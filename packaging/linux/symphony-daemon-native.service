@@ -1,0 +1,16 @@
+[Unit]
+Description=Symphony Local Compute Mesh Daemon (Linux Native Worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/symphony-daemon
+Nice=10
+IOSchedulingClass=idle
+Restart=on-failure
+RestartSec=3
+Environment="PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,192 @@
+import { Monitor, Moon, Palette, ShieldCheck, Sun } from "lucide-react";
+import type { FoundationStatus } from "../types";
+import type { ResolvedTheme, ThemePreference } from "../theme";
+
+interface SettingsViewProps {
+  themePreference: ThemePreference;
+  resolvedTheme: ResolvedTheme;
+  onChangeTheme: (preference: ThemePreference) => void;
+  status: FoundationStatus;
+}
+
+const THEME_OPTIONS: Array<{
+  value: ThemePreference;
+  label: string;
+  description: string;
+  icon: typeof Monitor;
+}> = [
+  {
+    value: "auto",
+    label: "Auto",
+    description: "Match your operating system appearance automatically.",
+    icon: Monitor,
+  },
+  {
+    value: "light",
+    label: "Light",
+    description: "Bright neutral Zinc surfaces with crisp Violet accents.",
+    icon: Sun,
+  },
+  {
+    value: "dark",
+    label: "Dark",
+    description: "Default neutral dark Zinc surfaces with Violet accents.",
+    icon: Moon,
+  },
+];
+
+export function SettingsView({
+  themePreference,
+  resolvedTheme,
+  onChangeTheme,
+  status,
+}: SettingsViewProps) {
+  return (
+    <section className="mt-5 max-w-3xl space-y-5">
+      {/* Appearance Card */}
+      <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+              <Palette className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Appearance
+              </h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Choose how Symphony looks on this device. Defaults to Dark.
+              </p>
+            </div>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                resolvedTheme === "dark" ? "bg-violet-400" : "bg-amber-400"
+              }`}
+            />
+            Active: {resolvedTheme === "dark" ? "Dark" : "Light"}
+            {themePreference === "auto" ? " (System)" : ""}
+          </span>
+        </div>
+
+        {/* Auto / Light / Dark Segmented Control */}
+        <div
+          role="radiogroup"
+          aria-label="Theme mode"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+        >
+          {THEME_OPTIONS.map((option) => {
+            const Icon = option.icon;
+            const active = themePreference === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => onChangeTheme(option.value)}
+                className={`group text-left rounded-xl border p-3.5 transition ${
+                  active
+                    ? "border-violet-500/60 bg-violet-500/15 ring-1 ring-violet-500/30"
+                    : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700 hover:bg-zinc-900/80"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Icon
+                      className={`h-4 w-4 ${
+                        active
+                          ? "text-violet-300"
+                          : "text-zinc-400 group-hover:text-zinc-200"
+                      }`}
+                    />
+                    <span
+                      className={`text-sm font-medium ${
+                        active ? "text-violet-100" : "text-zinc-200"
+                      }`}
+                    >
+                      {option.label}
+                    </span>
+                  </div>
+                  <span
+                    className={`h-4 w-4 rounded-full border flex items-center justify-center ${
+                      active
+                        ? "border-violet-400 bg-violet-600"
+                        : "border-zinc-700 bg-zinc-900"
+                    }`}
+                  >
+                    {active && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    )}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 mt-2 leading-relaxed">
+                  {option.description}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Palette Swatches */}
+        <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="text-zinc-400">Active palette tokens</span>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-zinc-950 border border-zinc-600" />
+              Surface
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
+              Violet
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+              Status
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Environment Summary Card */}
+      <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-5 space-y-3">
+        <div className="flex items-center gap-2.5">
+          <ShieldCheck className="h-4 w-4 text-violet-300" />
+          <h3 className="text-sm font-semibold text-zinc-100">
+            Application & Runtime
+          </h3>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+            <span className="text-zinc-400">Version</span>
+            <span className="font-mono text-zinc-200">Symphony v0.1</span>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+            <span className="text-zinc-400">Runtime Mode</span>
+            <span className="font-mono text-zinc-200">
+              In-Process Engine (:{status.daemon_port})
+            </span>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+            <span className="text-zinc-400">Mesh Port</span>
+            <span className="font-mono text-zinc-200">
+              :{status.mesh_port} (mTLS 1.3)
+            </span>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+            <span className="text-zinc-400">Secret Storage</span>
+            <span className="font-mono text-zinc-200">
+              {status.secret_backend === "android_keystore"
+                ? "Android Keystore"
+                : status.secret_backend === "os_keychain"
+                  ? "OS Keychain"
+                  : "0600 Vault"}
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

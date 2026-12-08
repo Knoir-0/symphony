@@ -1,0 +1,21 @@
+[package]
+name = "symphony-idle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "OS-specific idle, power, thermal, and handheld game watchers plus fast-yield (<500ms) preemption state machine."
+
+[dependencies]
+symphony-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "symphony-inference"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Hardware profiler, GGUF model catalog, SHA-256 downloader, LAN peer cache, and llama-server supervisor."
+
+[dependencies]
+symphony-core.workspace = true
+symphony-idle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+axum.workspace = true

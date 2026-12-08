@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  /* Light theme token mapping for Tailwind v4 zinc + violet + semantic palettes */
+  html:not(.dark) {
+    color-scheme: light;
+
+    /* Neutral Zinc surfaces & ink (inverted for crisp light mode) */
+    --color-zinc-950: #f4f4f5;
+    --color-zinc-900: #ffffff;
+    --color-zinc-800: #e4e4e7;
+    --color-zinc-700: #d4d4d8;
+    --color-zinc-600: #a1a1aa;
+    --color-zinc-500: #71717a;
+    --color-zinc-400: #52525b;
+    --color-zinc-300: #3f3f46;
+    --color-zinc-200: #27272a;
+    --color-zinc-100: #18181b;
+    --color-zinc-50: #09090b;
+
+    /* Violet accent: keep 500/600 vibrant for solid buttons, deepen light text & soften 900/950 tints */
+    --color-violet-950: #f5f3ff;
+    --color-violet-900: #ede9fe;
+    --color-violet-400: #7c3aed;
+    --color-violet-300: #6d28d9;
+    --color-violet-200: #5b21b6;
+    --color-violet-100: #4c1d95;
+
+    /* Semantic Emerald */
+    --color-emerald-950: #ecfdf5;
+    --color-emerald-900: #d1fae5;
+    --color-emerald-400: #059669;
+    --color-emerald-300: #047857;
+    --color-emerald-200: #065f46;
+    --color-emerald-100: #064e3b;
+
+    /* Semantic Amber */
+    --color-amber-950: #fffbeb;
+    --color-amber-900: #fef3c7;
+    --color-amber-400: #d97706;
+    --color-amber-300: #b45309;
+    --color-amber-200: #92400e;
+    --color-amber-100: #78350f;
+
+    /* Semantic Rose */
+    --color-rose-950: #fff1f2;
+    --color-rose-900: #ffe4e6;
+    --color-rose-400: #e11d48;
+    --color-rose-300: #be123c;
+    --color-rose-200: #9f1239;
+    --color-rose-100: #881337;
+  }
+}
+
+@layer utilities {
+  .safe-top {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+  }
+  .safe-bottom {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+}

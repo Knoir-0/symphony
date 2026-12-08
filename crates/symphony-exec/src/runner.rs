@@ -1,0 +1,208 @@
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use symphony_core::domain::{CapabilityManifest, NodeCapability};
+use symphony_core::{Result, SymphonyError};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+use crate::authorize_workspace_access;
+
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Structured pass/fail report produced by the `symphony-exec` Verifier runner (`PLAN.md` §6.3 & §8.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationReport {
+    pub command: String,
+    pub passed: bool,
+    pub timed_out: bool,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+    pub summary: String,
+    pub executed_at: DateTime<Utc>,
+}
+
+/// Inspects standard project manifests in `repo_root` to suggest a deterministic test command.
+pub fn detect_default_test_command(repo_root: &Path) -> Option<String> {
+    if repo_root.join("Cargo.toml").is_file() {
+        return Some("cargo test".to_string());
+    }
+    if repo_root.join("package.json").is_file() {
+        if let Ok(raw) = std::fs::read_to_string(repo_root.join("package.json")) {
+            if raw.contains("\"test\"") && !raw.contains("no test specified") {
+                return Some("npm test".to_string());
+            }
+            if raw.contains("\"build\"") {
+                return Some("npm run build".to_string());
+            }
+        }
+    }
+    if repo_root.join("pyproject.toml").is_file()
+        || repo_root.join("pytest.ini").is_file()
+        || repo_root.join("tests").is_dir() && repo_root.join("requirements.txt").is_file()
+    {
+        return Some("python3 -m unittest discover".to_string());
+    }
+    if repo_root.join("go.mod").is_file() {
+        return Some("go test ./...".to_string());
+    }
+    if repo_root.join("Makefile").is_file() {
+        if let Ok(mk) = std::fs::read_to_string(repo_root.join("Makefile")) {
+            if mk.contains("\ntest:") || mk.starts_with("test:") {
+                return Some("make test".to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Validates that a verification command does not contain destructive privilege-escalation or host-escape patterns.
+pub fn validate_verification_command(cmd: &str) -> Result<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return Err(SymphonyError::Validation(
+            "verification command cannot be empty".into(),
+        ));
+    }
+    if trimmed.len() > 512 {
+        return Err(SymphonyError::Validation(
+            "verification command exceeds 512 character limit".into(),
+        ));
+    }
+
+    let forbidden = [
+        "sudo ",
+        "rm -rf /",
+        "mkfs",
+        "shutdown",
+        "reboot",
+        "launchctl ",
+        "systemctl ",
+        "dd if=",
+        "> /etc/",
+    ];
+    let lower = trimmed.to_ascii_lowercase();
+    for pat in forbidden {
+        if lower.contains(pat) {
+            return Err(SymphonyError::Validation(format!(
+                "verification command rejected by sandbox policy (matched '{pat}')"
+            )));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Executes a bounded, non-interactive verification/test command inside the isolated git worktree
+/// on an authorized `code_exec` host (`PLAN.md` §4.3 & §6.3).
+pub async fn run_sandboxed_verification(
+    host_manifest: &CapabilityManifest,
+    workspace_root: &Path,
+    worktree_path: &Path,
+    explicit_command: Option<&str>,
+    timeout: Duration,
+) -> Result<VerificationReport> {
+    if !host_manifest.has_capability(NodeCapability::CodeExec) {
+        return Err(SymphonyError::Validation(format!(
+            "node {} does not have opt-in code_exec authorization",
+            host_manifest.node_id
+        )));
+    }
+
+    let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_path)?;
+
+    let resolved_cmd = explicit_command
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| detect_default_test_command(&canon_wt))
+        .unwrap_or_else(|| "git diff --check HEAD".to_string());
+
+    let safe_cmd = validate_verification_command(&resolved_cmd)?;
+    let started = Instant::now();
+
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(&safe_cmd)
+        .current_dir(&canon_wt)
+        .env("CI", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("CARGO_TERM_COLOR", "never")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| SymphonyError::Exec(format!("failed spawning verification runner: {e}")))?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let read_stdout = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut out) = stdout_pipe {
+            let _ = out.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let read_stderr = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut err) = stderr_pipe {
+            let _ = err.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let wait_res = tokio::time::timeout(timeout, child.wait()).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    let (timed_out, exit_code, passed) = match wait_res {
+        Ok(Ok(status)) => (false, status.code(), status.success()),
+        Ok(Err(e)) => {
+            return Err(SymphonyError::Exec(format!(
+                "verification process wait failed: {e}"
+            )));
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            (true, None, false)
+        }
+    };
+
+    let stdout = read_stdout.await.unwrap_or_default();
+    let stderr = read_stderr.await.unwrap_or_default();
+
+    let summary = if timed_out {
+        format!("TIMED OUT after {}ms running `{safe_cmd}`", duration_ms)
+    } else if passed {
+        format!(
+            "PASSED in {}ms (`{safe_cmd}`, exit {})",
+            duration_ms,
+            exit_code.unwrap_or(0)
+        )
+    } else {
+        format!(
+            "FAILED in {}ms (`{safe_cmd}`, exit {:?})",
+            duration_ms, exit_code
+        )
+    };
+
+    Ok(VerificationReport {
+        command: safe_cmd,
+        passed,
+        timed_out,
+        exit_code,
+        duration_ms,
+        stdout,
+        stderr,
+        summary,
+        executed_at: Utc::now(),
+    })
+}

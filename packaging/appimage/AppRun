@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# AppImage entrypoint for Symphony on Linux (x86_64).
+# - Default: launches `symphony-app` (Tauri v2 Mission Control UI)
+# - `--daemon [...]`: launches headless `symphony-daemon` (used by `~/.config/systemd/user/symphony-daemon.service`)
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PATH="${HERE}/usr/bin:${PATH}"
+export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH:-}"
+
+if [[ "${1:-}" == "--daemon" ]]; then
+  shift
+  exec "${HERE}/usr/bin/symphony-daemon" "$@"
+fi
+
+exec "${HERE}/usr/bin/symphony-app" "$@"

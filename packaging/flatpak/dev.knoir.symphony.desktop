@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Symphony
+GenericName=Local AI Compute Mesh
+Comment=Cooperative LAN multi-device AI code harness and idle Vulkan inference worker
+Exec=symphony-entrypoint.sh %U
+Icon=dev.knoir.symphony
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;LLM;GGUF;Vulkan;Mesh;Linux;
+StartupNotify=true
+StartupWMClass=symphony-app

@@ -1,0 +1,669 @@
+export type InferenceBackend = "metal" | "cuda" | "vulkan" | "cpu_neon";
+export type OsFamily = "macos" | "linux" | "android";
+export type CpuArch = "arm64" | "x86_64";
+export type PlatformTarget =
+  | "macos"
+  | "linux_x86_64"
+  | "linux_arm64"
+  | "android";
+
+export type NodeLifecycleState =
+  | "ACTIVE_USER"
+  | "IDLE_ELIGIBLE"
+  | "MODEL_WARM"
+  | "COMPUTING"
+  | "YIELDING";
+
+export type IdleSharePreset =
+  | "plugged_in_only"
+  | "always_when_idle"
+  | "paused";
+
+export type YieldReason =
+  | "user_input"
+  | "screen_on"
+  | "game_started"
+  | "unplugged"
+  | "thermal_spike"
+  | "memory_pressure"
+  | "manual_pause"
+  | "outside_schedule";
+
+export interface YieldEvent {
+  task_id: string;
+  lease_id: string;
+  worker_node_id: string;
+  reason: YieldReason;
+  generated_tokens: number;
+  partial_output?: string | null;
+  abort_latency_ms: number;
+  occurred_at: string;
+}
+
+export interface HostActivitySnapshot {
+  user_idle_secs: number;
+  screen_interactive: boolean;
+  active_game_detected: boolean;
+  active_game_label?: string | null;
+  memory_pressure: boolean;
+  free_mem_mb?: number | null;
+  power: PowerTelemetry;
+}
+
+export interface IdleRuntimeStatus {
+  state: NodeLifecycleState;
+  snapshot: HostActivitySnapshot;
+  policy: IdlePolicyConfig;
+  idle_eligible_now: boolean;
+  blocking_reason: YieldReason | null;
+  active_lease_id: string | null;
+  last_yield_event: YieldEvent | null;
+  thermal_cooldown_remaining_secs?: number;
+  thermal_throttled?: boolean;
+  throttle_target_tok_per_sec?: number | null;
+}
+
+export interface AndroidForegroundServiceState {
+  bridge_connected: boolean;
+  service_running: boolean;
+  notification_visible: boolean;
+  wake_lock_held: boolean;
+  wifi_lock_held: boolean;
+  multicast_lock_held: boolean;
+  ignoring_battery_optimizations: boolean;
+  notifications_permission_granted: boolean;
+  screen_interactive: boolean;
+  screen_off_since_epoch_ms: number | null;
+  on_ac_charging: boolean;
+  battery_pct: number;
+  battery_temp_c: number;
+  os_thermal_status: number;
+  free_mem_mb: number;
+  memory_pressure: boolean;
+  jni_llama_backend?: string | null;
+  updated_at_epoch_ms: number;
+}
+
+export interface TriggerYieldResponse {
+  yielded: YieldEvent | null;
+  idle: IdleRuntimeStatus;
+}
+
+export type RuntimeConnectionMode = "integrated_daemon";
+
+export interface ResolvedLlamaBinary {
+  path: string;
+  is_managed: boolean;
+  recommended_backend: InferenceBackend;
+}
+
+export interface HardwareProfile {
+  os: OsFamily;
+  arch: CpuArch;
+  platform: PlatformTarget;
+  cpu_brand: string;
+  cpu_cores: number;
+  gpu_name: string;
+  total_ram_mb: number;
+  usable_mem_mb: number;
+  discrete_vram_mb: number | null;
+  recommended_backend: InferenceBackend;
+  recommended_tier: "small" | "medium" | "large";
+}
+
+export type SupervisorState = "stopped" | "starting" | "ready" | "error";
+
+export interface SupervisorStatus {
+  state: SupervisorState;
+  loaded_model_id: string | null;
+  loaded_model_name: string | null;
+  endpoint: string | null;
+  pid: number | null;
+  backend: InferenceBackend;
+  context_length: number | null;
+  last_tok_per_sec: number | null;
+  last_error: string | null;
+}
+
+export interface ElectedConductorView {
+  node_id: string;
+  display_name: string;
+  loaded_model: string | null;
+  total_score: number;
+  is_local: boolean;
+}
+
+export interface FoundationStatus {
+  connection_mode: RuntimeConnectionMode;
+  daemon_pid: number | null;
+  daemon_uptime_secs: number | null;
+  daemon_port: number;
+  autostart_enabled: boolean;
+  node_id: string;
+  display_name: string;
+  os: OsFamily;
+  arch: CpuArch;
+  platform: PlatformTarget;
+  lifecycle_state: NodeLifecycleState;
+  share_enabled: boolean;
+  share_preset: IdleSharePreset;
+  idle: IdleRuntimeStatus;
+  sqlite_journal_mode: string;
+  db_path: string;
+  mesh_fingerprint: string;
+  mesh_port: number;
+  secret_backend: string;
+  hardware: HardwareProfile;
+  supervisor: SupervisorStatus;
+  llama_server: ResolvedLlamaBinary | null;
+  paired_peers_count: number;
+  online_peers_count: number;
+  elected_conductor: ElectedConductorView | null;
+  goals_count: number;
+  code_exec_enabled: boolean;
+  workspaces_count: number;
+  ready_for_review_count: number;
+  active_delegations: ActiveDelegationView[];
+  android_runtime?: AndroidForegroundServiceState | null;
+}
+
+export interface PairingPreview {
+  pin_code: string;
+  qr_uri: string;
+  qr_svg: string;
+  host_endpoint: string;
+  mesh_fingerprint: string;
+  expires_at: string;
+}
+
+export type NodeCapability = "inference" | "code_exec" | "lan_model_cache";
+export type ThermalStatus = "nominal" | "fair" | "serious" | "critical";
+
+export interface PowerTelemetry {
+  on_ac: boolean;
+  battery_pct: number;
+  thermal: ThermalStatus;
+  battery_temp_c?: number | null;
+  silicon_temp_c?: number | null;
+  gpu_temp_c?: number | null;
+}
+
+export interface ComputeTelemetry {
+  share_enabled: boolean;
+  loaded_model: string | null;
+  param_billions: number;
+  context_length: number;
+  bench_tok_per_sec: number;
+  free_mem_mb: number;
+}
+
+export interface CapabilityManifest {
+  node_id: string;
+  display_name: string;
+  os: OsFamily;
+  arch: CpuArch;
+  state: NodeLifecycleState;
+  power: PowerTelemetry;
+  compute: ComputeTelemetry;
+  capabilities: NodeCapability[];
+}
+
+export interface IdlePolicyConfig {
+  share_enabled: boolean;
+  idle_delay_secs: number;
+  require_ac_power: boolean;
+  min_battery_pct_when_unplugged: number;
+  max_battery_temp_celsius: number;
+  max_silicon_temp_celsius?: number;
+  game_guard: boolean;
+  keep_model_warm: boolean;
+  share_while_active?: boolean;
+  paused_until_epoch_secs?: number | null;
+  schedule_enabled?: boolean;
+  schedule_start_hour?: number;
+  schedule_end_hour?: number;
+  max_tok_per_sec?: number | null;
+}
+
+export interface LanCachedModelBlob {
+  sha256: string;
+  model_id: string;
+  display_name: string;
+  size_bytes: number;
+  quantization: string;
+  param_billions: number;
+}
+
+export interface FleetLocalNodeView {
+  manifest: CapabilityManifest;
+  platform: PlatformTarget;
+  idle_policy: IdlePolicyConfig;
+  idle_status: IdleRuntimeStatus;
+  share_preset: IdleSharePreset;
+  mesh_port: number;
+  mesh_bind_addr: string;
+  primary_lan_endpoint: string;
+  mesh_fingerprint: string;
+  secret_backend: string;
+  is_ca_issuer: boolean;
+  static_peers: string[];
+  cached_models: LanCachedModelBlob[];
+}
+
+export interface PairedPeerStatusView {
+  node_id: string;
+  display_name: string;
+  endpoint: string | null;
+  cert_sha256: string;
+  online: boolean;
+  latency_ms: number | null;
+  platform: PlatformTarget;
+  is_ca_issuer: boolean;
+  manifest: CapabilityManifest | null;
+  cached_models: LanCachedModelBlob[];
+  last_seen_at: string;
+}
+
+export interface MdnsTxtRecord {
+  node_id: string;
+  protocol_version: string;
+  mesh_fingerprint: string;
+}
+
+export interface DiscoveredPeer {
+  txt: MdnsTxtRecord;
+  addresses: string[];
+  paired: boolean;
+}
+
+export interface FleetOverviewSnapshot {
+  local_node: FleetLocalNodeView;
+  elected_conductor: ElectedConductorView | null;
+  paired_peers: PairedPeerStatusView[];
+  discovered_unpaired: DiscoveredPeer[];
+  recent_yield_events?: YieldEvent[];
+}
+
+export type JoinMeshRequest =
+  | { method: "qr_uri"; qr_uri: string }
+  | {
+      method: "endpoint_pin";
+      endpoint: string;
+      pin_code: string;
+      expected_mesh_fingerprint?: string | null;
+    };
+
+export type HardwareFitBadge = "fast" | "balanced" | "too_large";
+
+export interface ModelShardSpec {
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  download_url: string;
+}
+
+export interface ModelCatalogEntry {
+  model_id: string;
+  display_name: string;
+  quantization: string;
+  param_billions: number;
+  size_bytes: number;
+  sha256: string;
+  recommended_context: number;
+  download_url: string;
+  resident_size_bytes?: number | null;
+  primary_filename?: string | null;
+  extra_shards?: ModelShardSpec[];
+}
+
+export interface CatalogModelView {
+  entry: ModelCatalogEntry;
+  fit_badge: HardwareFitBadge;
+  is_installed: boolean;
+  lan_peers: string[];
+}
+
+export interface InstalledModel {
+  model_id: string;
+  display_name: string;
+  file_path: string;
+  size_bytes: number;
+  sha256: string;
+  quantization: string;
+  param_billions: number;
+  recommended_context: number;
+  source_url: string | null;
+  bench_tok_per_sec: number | null;
+  installed_at: string;
+}
+
+export type DownloadState =
+  | "resolving_metadata"
+  | "downloading"
+  | "verifying_sha256"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface DownloadProgress {
+  model_id: string;
+  display_name: string;
+  state: DownloadState;
+  bytes_downloaded: number;
+  total_bytes: number | null;
+  speed_bps: number;
+  expected_sha256: string | null;
+  source_peer: string | null;
+  error: string | null;
+  updated_at: string;
+}
+
+export interface ModelsInventorySnapshot {
+  hardware: HardwareProfile;
+  catalog: CatalogModelView[];
+  installed: InstalledModel[];
+  downloads: DownloadProgress[];
+  supervisor: SupervisorStatus;
+  llama_server: ResolvedLlamaBinary | null;
+}
+
+export interface CustomModelDownloadRequest {
+  url: string;
+  display_name?: string | null;
+  expected_sha256?: string | null;
+  quantization?: string | null;
+  param_billions?: number | null;
+  recommended_context?: number | null;
+}
+
+export interface ChatSession {
+  id: string;
+  workspace_id: string | null;
+  title: string;
+  prompt: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentMessage {
+  id: string;
+  goal_id: string;
+  task_id: string | null;
+  sender_role: "user" | "conductor" | "worker" | "system";
+  sender_node_id: string | null;
+  content: string;
+  created_at: string;
+}
+
+export interface ChatTurnResponse {
+  goal_id: string;
+  user_message: AgentMessage;
+  assistant_message: AgentMessage;
+  tokens_generated: number;
+  tok_per_sec: number;
+  model_id: string;
+  routed_node_id?: string | null;
+  routed_display_name?: string | null;
+}
+
+export interface ChatDeltaEventPayload {
+  goal_id: string;
+  delta: string;
+}
+
+export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";
+
+export type GoalStatus =
+  | "queued"
+  | "planning"
+  | "running"
+  | "ready_for_review"
+  | "merged"
+  | "discarded"
+  | "failed";
+
+export type TaskStatus =
+  | "pending"
+  | "ready"
+  | "leased"
+  | "yielded_requeued"
+  | "completed"
+  | "failed";
+
+export type LeaseStatus = "active" | "completed" | "yielded" | "expired";
+
+export type RunStatus =
+  | "running"
+  | "succeeded"
+  | "aborted_on_yield"
+  | "failed";
+
+export type ArtifactKind =
+  | "unified_diff"
+  | "test_report"
+  | "summary_brief"
+  | "log_excerpt";
+
+export interface RegisteredWorkspace {
+  id: string;
+  name: string;
+  root_path: string;
+  default_branch: string;
+  test_command?: string | null;
+  owner_node_id?: string | null;
+  owner_display_name?: string | null;
+  created_at: string;
+}
+
+export interface CodingGoal {
+  id: string;
+  workspace_id: string | null;
+  title: string;
+  prompt: string;
+  status: GoalStatus;
+  worktree_path: string | null;
+  branch_name: string | null;
+  conductor_node_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskPacket {
+  instructions: string;
+  target_files: string[];
+  interfaces_summary: string;
+  constraints: string[];
+  acceptance_checks: string[];
+  max_context_tokens: number;
+}
+
+export interface TaskNode {
+  id: string;
+  goal_id: string;
+  parent_task_id: string | null;
+  role: AgentRole;
+  title: string;
+  status: TaskStatus;
+  depends_on: string[];
+  packet: TaskPacket;
+  assigned_node_id: string | null;
+  retry_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskLease {
+  id: string;
+  task_id: string;
+  worker_node_id: string;
+  status: LeaseStatus;
+  acquired_at: string;
+  heartbeat_at: string;
+  expires_at: string;
+  released_reason: string | null;
+}
+
+export interface TaskRun {
+  id: string;
+  task_id: string;
+  lease_id: string;
+  worker_node_id: string;
+  model_id: string;
+  status: RunStatus;
+  tokens_generated: number;
+  tok_per_sec: number | null;
+  partial_output: string | null;
+  error_text: string | null;
+  started_at: string;
+  ended_at: string | null;
+}
+
+export interface Artifact {
+  id: string;
+  goal_id: string;
+  task_id: string | null;
+  kind: ArtifactKind;
+  title: string;
+  uri_or_path: string | null;
+  sha256: string | null;
+  content_preview: string;
+  created_at: string;
+}
+
+export interface GoalDetailBundle {
+  goal: CodingGoal;
+  workspace: RegisteredWorkspace | null;
+  tasks: TaskNode[];
+  leases: TaskLease[];
+  runs: TaskRun[];
+  messages: AgentMessage[];
+  artifacts: Artifact[];
+}
+
+export interface ActiveDelegationView {
+  goal_id: string;
+  goal_title: string;
+  task_id: string;
+  task_title: string;
+  role: AgentRole;
+  worker_node_id: string;
+  worker_display_name: string;
+  is_remote_worker: boolean;
+  yield_handoffs: number;
+  started_at: string;
+}
+
+export interface SubmitCodingGoalRequest {
+  workspace_id: string;
+  title: string;
+  prompt: string;
+  test_command_override?: string | null;
+  queue_only?: boolean;
+}
+
+export interface VerificationReport {
+  command: string;
+  passed: boolean;
+  timed_out: boolean;
+  exit_code: number | null;
+  duration_ms: number;
+  stdout: string;
+  stderr: string;
+  summary: string;
+  executed_at: string;
+}
+
+export type SkillScope = "builtin" | "global" | "workspace";
+export type ChatAgentMode = "chat" | "plan" | "agent";
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  scope: SkillScope;
+  domain: string;
+  roles: AgentRole[];
+  recommended_tools: string[];
+  auto_match: string[];
+}
+
+export interface SkillDocument extends SkillSummary {
+  source_path?: string | null;
+  instructions: string;
+}
+
+export type ToolCategory =
+  | "filesystem"
+  | "search"
+  | "edit"
+  | "shell"
+  | "git"
+  | "web"
+  | "skills"
+  | "memory"
+  | "orchestration"
+  | "mcp";
+
+export interface AgentToolDefinition {
+  name: string;
+  description: string;
+  category: ToolCategory;
+  parameters_schema: Record<string, unknown>;
+  allowed_roles: AgentRole[];
+  read_only: boolean;
+  requires_code_exec: boolean;
+  mcp_server?: string | null;
+}
+
+export type McpTransport =
+  | {
+      type: "stdio";
+      command: string;
+      args?: string[];
+      env?: Record<string, string>;
+    }
+  | {
+      type: "http";
+      url: string;
+      headers?: Record<string, string>;
+    };
+
+export interface McpServerConfig {
+  name: string;
+  transport: McpTransport;
+  enabled: boolean;
+}
+
+export interface McpServerStatus {
+  name: string;
+  enabled: boolean;
+  connected: boolean;
+  tools_count: number;
+  last_error: string | null;
+}
+
+export interface McpServerView {
+  config: McpServerConfig;
+  status: McpServerStatus;
+}
+
+export interface ToolInvocationRecord {
+  id: string;
+  goal_id: string;
+  task_id: string | null;
+  tool_name: string;
+  arguments_json: string;
+  output_preview: string;
+  success: boolean;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface WorkspaceMemory {
+  id: string;
+  workspace_id: string;
+  key: string;
+  content: string;
+  tags: string[];
+  updated_at: string;
+}

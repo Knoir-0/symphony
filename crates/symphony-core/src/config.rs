@@ -1,0 +1,180 @@
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+use crate::domain::{IdlePolicyConfig, LlamaServerSource, NodeCapability, NodeId, PlatformTarget};
+use crate::error::{Result, SymphonyError};
+use crate::protocol::{DEFAULT_DAEMON_PORT, DEFAULT_MESH_PORT};
+
+static PLATFORM_DATA_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn platform_root_cell() -> &'static RwLock<Option<PathBuf>> {
+    PLATFORM_DATA_ROOT.get_or_init(|| RwLock::new(None))
+}
+
+/// Registers an explicit platform application data directory (used on Android where `$HOME` is unset
+/// inside the app sandbox and paths come from `Context.getFilesDir()` / Tauri `app_data_dir()`).
+pub fn set_platform_data_root(root: impl AsRef<Path>) {
+    if let Ok(mut guard) = platform_root_cell().write() {
+        *guard = Some(root.as_ref().to_path_buf());
+    }
+}
+
+/// Returns any explicitly registered platform data directory.
+pub fn platform_data_root() -> Option<PathBuf> {
+    platform_root_cell().read().ok().and_then(|g| g.clone())
+}
+
+/// Canonical filesystem layout for Symphony's local state, models, and certificates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SymphonyPaths {
+    pub data_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub models_dir: PathBuf,
+    pub bin_dir: PathBuf,
+    pub certs_dir: PathBuf,
+    pub worktrees_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub node_config_path: PathBuf,
+}
+
+impl SymphonyPaths {
+    /// Resolves standard OS application directories (`~/Library/Application Support/dev.symphony.symphony` on macOS,
+    /// `~/.local/share/symphony` on Linux, `<filesDir>` on Android), honoring `SYMPHONY_DATA_ROOT` when set.
+    pub fn discover() -> Result<Self> {
+        if let Ok(override_root) = std::env::var("SYMPHONY_DATA_ROOT") {
+            let trimmed = override_root.trim();
+            if !trimmed.is_empty() {
+                return Ok(Self::from_root(trimmed));
+            }
+        }
+        if let Some(platform_root) = platform_data_root() {
+            return Ok(Self::from_root(platform_root));
+        }
+        if let Some(proj) = ProjectDirs::from("dev", "symphony", "symphony") {
+            return Ok(Self::from_roots(
+                proj.data_local_dir().to_path_buf(),
+                proj.config_dir().to_path_buf(),
+            ));
+        }
+        #[cfg(target_os = "android")]
+        {
+            for candidate in [
+                "/data/user/0/dev.knoir.symphony/files",
+                "/data/data/dev.knoir.symphony/files",
+            ] {
+                let p = PathBuf::from(candidate);
+                if p.exists() || std::fs::create_dir_all(&p).is_ok() {
+                    return Ok(Self::from_root(p));
+                }
+            }
+        }
+        Err(SymphonyError::Validation(
+            "unable to determine user home/data directory".into(),
+        ))
+    }
+
+    /// Creates a `SymphonyPaths` rooted inside an explicit directory (ideal for tests or portable mode).
+    pub fn from_root(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref().to_path_buf();
+        Self::from_roots(root.join("data"), root.join("config"))
+    }
+
+    fn from_roots(data_dir: PathBuf, config_dir: PathBuf) -> Self {
+        Self {
+            db_path: data_dir.join("symphony.db"),
+            models_dir: data_dir.join("models"),
+            bin_dir: data_dir.join("bin"),
+            certs_dir: config_dir.join("certs"),
+            worktrees_dir: data_dir.join("worktrees"),
+            logs_dir: data_dir.join("logs"),
+            node_config_path: config_dir.join("node_config.json"),
+            data_dir,
+            config_dir,
+        }
+    }
+
+    pub fn ensure_dirs(&self) -> Result<()> {
+        for dir in [
+            &self.data_dir,
+            &self.config_dir,
+            &self.models_dir,
+            &self.bin_dir,
+            &self.certs_dir,
+            &self.worktrees_dir,
+            &self.logs_dir,
+        ] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+}
+
+fn default_daemon_port() -> u16 {
+    DEFAULT_DAEMON_PORT
+}
+
+/// Persistent per-node configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeConfig {
+    pub node_id: NodeId,
+    pub display_name: String,
+    pub platform: PlatformTarget,
+    pub mesh_port: u16,
+    #[serde(default = "default_daemon_port")]
+    pub daemon_port: u16,
+    pub capabilities: Vec<NodeCapability>,
+    pub idle_policy: IdlePolicyConfig,
+    pub llama_server_source: LlamaServerSource,
+    #[serde(default)]
+    pub preferred_model_id: Option<String>,
+    pub static_peers: Vec<String>,
+}
+
+impl NodeConfig {
+    pub fn default_for_local_host(display_name: impl Into<String>, platform: PlatformTarget) -> Self {
+        let display_name = display_name.into();
+        let node_id = NodeId::generate(&display_name);
+        Self {
+            node_id,
+            display_name,
+            platform,
+            mesh_port: DEFAULT_MESH_PORT,
+            daemon_port: DEFAULT_DAEMON_PORT,
+            capabilities: platform.default_capabilities(),
+            idle_policy: IdlePolicyConfig::default_for_platform(platform),
+            llama_server_source: LlamaServerSource::default(),
+            preferred_model_id: None,
+            static_peers: Vec::new(),
+        }
+    }
+
+    /// Loads `node_config.json` from `paths` if present, otherwise initializes and persists a new config.
+    pub fn load_or_init(
+        paths: &SymphonyPaths,
+        default_display_name: impl Into<String>,
+        platform: PlatformTarget,
+    ) -> Result<Self> {
+        if paths.node_config_path.is_file() {
+            let raw = std::fs::read_to_string(&paths.node_config_path)?;
+            if let Ok(cfg) = serde_json::from_str::<Self>(&raw) {
+                return Ok(cfg);
+            }
+        }
+        let cfg = Self::default_for_local_host(default_display_name, platform);
+        cfg.save(paths)?;
+        Ok(cfg)
+    }
+
+    pub fn save(&self, paths: &SymphonyPaths) -> Result<()> {
+        if let Some(parent) = paths.node_config_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let payload = serde_json::to_string_pretty(self)?;
+        std::fs::write(&paths.node_config_path, payload)?;
+        Ok(())
+    }
+}

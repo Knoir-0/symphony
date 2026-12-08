@@ -1,0 +1,946 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use symphony_core::config::{NodeConfig, SymphonyPaths};
+use symphony_core::domain::{
+    AgentMessage, Goal, GoalStatus, IdlePolicyConfig, InstalledModel, MessageRole, PlatformTarget,
+};
+use symphony_core::protocol::YieldEvent;
+use symphony_core::{Result, SymphonyError, SymphonyStore};
+use symphony_idle::{
+    create_platform_idle_monitor, BoxFuture, HostActivitySnapshot, IdlePreemptionEngine,
+    IdleRuntimeStatus, ModelLifecycleController, OverridableIdleMonitor, PlatformIdleMonitor,
+};
+use uuid::Uuid;
+
+use crate::catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
+use crate::downloader::{CustomModelDownloadRequest, DownloadProgress, GgufDownloadManager};
+use crate::profiler::{profile_local_hardware, HardwareProfile};
+use crate::supervisor::{
+    ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor, SupervisorState,
+    SupervisorStatus, ToolChatCompletionOutput,
+};
+use crate::tool_parser::AgentChatMessage;
+use crate::{resolve_llama_server_binary, ResolvedLlamaBinary};
+
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Symphony, a fast, privacy-preserving local software engineering assistant running 100% locally on the user's hardware. Provide clear, accurate, concise answers and clean code.";
+
+/// Computes the effective `--ctx-size` for a model on the local host when no explicit override
+/// was supplied, capping context on `LinuxArm64` and `<= 4 GiB` discrete GPUs to prevent KV-cache OOMs.
+pub fn effective_context_for_hardware(
+    hardware: &HardwareProfile,
+    model: &InstalledModel,
+    context_override: Option<u32>,
+) -> Option<u32> {
+    if let Some(c) = context_override {
+        return Some(c);
+    }
+    if hardware.platform == PlatformTarget::LinuxArm64 {
+        return Some(model.recommended_context.min(8_192));
+    }
+    if hardware
+        .discrete_vram_mb
+        .is_some_and(|vram_mb| vram_mb <= 4_096)
+    {
+        let model_mb = model.size_bytes / (1024 * 1024);
+        let cap = if model_mb >= 2_048 { 8_192 } else { 16_384 };
+        return Some(model.recommended_context.min(cap));
+    }
+    None
+}
+
+/// Combined snapshot of hardware sizing, curated GGUF catalog, installed models, and active downloads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelsInventorySnapshot {
+    pub hardware: HardwareProfile,
+    pub catalog: Vec<CatalogModelView>,
+    pub installed: Vec<InstalledModel>,
+    pub downloads: Vec<DownloadProgress>,
+    pub supervisor: SupervisorStatus,
+    pub llama_server: Option<ResolvedLlamaBinary>,
+}
+
+/// Result of a persisted local chat turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatTurnResponse {
+    pub goal_id: Uuid,
+    pub user_message: AgentMessage,
+    pub assistant_message: AgentMessage,
+    pub tokens_generated: u32,
+    pub tok_per_sec: f32,
+    pub model_id: String,
+    #[serde(default)]
+    pub routed_node_id: Option<String>,
+    #[serde(default)]
+    pub routed_display_name: Option<String>,
+}
+
+/// Result of executing a preemptible inference subtask on an idle worker node (`PLAN.md` §5 & §6.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PreemptibleCompletionOutcome {
+    Completed(ChatCompletionOutput),
+    Yielded(YieldEvent),
+}
+
+/// Result of executing a structured multi-turn, tool-aware preemptible subtask on an idle worker node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PreemptibleToolCompletionOutcome {
+    Completed(ToolChatCompletionOutput),
+    Yielded(YieldEvent),
+}
+
+/// Unified local inference coordinator shared by `symphony-daemon` and `symphony-app` fallback mode.
+#[derive(Clone)]
+pub struct LocalInferenceRuntime {
+    paths: SymphonyPaths,
+    store: SymphonyStore,
+    hardware: HardwareProfile,
+    downloader: GgufDownloadManager,
+    supervisor: LlamaServerSupervisor,
+    node_config: Arc<Mutex<NodeConfig>>,
+    idle_monitor: Arc<OverridableIdleMonitor>,
+    idle_engine: Arc<OnceLock<IdlePreemptionEngine>>,
+    idle_poll_interval: Duration,
+}
+
+struct RuntimeLifecycleBridge {
+    runtime: LocalInferenceRuntime,
+}
+
+impl ModelLifecycleController for RuntimeLifecycleBridge {
+    fn has_warm_model(&self) -> bool {
+        self.runtime.supervisor.status_snapshot_sync().state == SupervisorState::Ready
+    }
+
+    fn can_warm_model(&self) -> bool {
+        self.runtime.resolve_llama_binary().is_some()
+            && self
+                .runtime
+                .store
+                .list_installed_models()
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+    }
+
+    fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            self.runtime.ensure_model_ready(None).await?;
+            Ok(self.runtime.supervisor.status().await.loaded_model_id)
+        })
+    }
+
+    fn abort_and_evict(&self, unload_weights: bool) -> BoxFuture<'_, Result<u32>> {
+        Box::pin(async move {
+            let started = Instant::now();
+            self.runtime.supervisor.abort_active_generation();
+            if unload_weights {
+                let _ = self.runtime.supervisor.unload_model().await;
+            }
+            Ok(started.elapsed().as_millis() as u32)
+        })
+    }
+}
+
+impl LocalInferenceRuntime {
+    pub fn new(
+        paths: SymphonyPaths,
+        store: SymphonyStore,
+        node_config: NodeConfig,
+    ) -> Result<Self> {
+        Self::with_idle_monitor(
+            paths,
+            store,
+            node_config,
+            create_platform_idle_monitor(),
+            Duration::from_millis(150),
+        )
+    }
+
+    pub fn with_idle_monitor(
+        paths: SymphonyPaths,
+        store: SymphonyStore,
+        node_config: NodeConfig,
+        idle_monitor: Arc<OverridableIdleMonitor>,
+        idle_poll_interval: Duration,
+    ) -> Result<Self> {
+        let mut hardware = profile_local_hardware();
+        hardware.platform = node_config.platform;
+        if hardware.platform == PlatformTarget::Android
+            && !matches!(
+                hardware.recommended_backend,
+                symphony_core::domain::InferenceBackend::Vulkan
+                    | symphony_core::domain::InferenceBackend::CpuNeon
+            )
+        {
+            hardware.recommended_backend = symphony_core::domain::InferenceBackend::Vulkan;
+        }
+        if hardware.platform == PlatformTarget::LinuxArm64
+            && !matches!(
+                hardware.recommended_backend,
+                symphony_core::domain::InferenceBackend::CpuNeon
+                    | symphony_core::domain::InferenceBackend::Vulkan
+            )
+        {
+            hardware.recommended_backend = symphony_core::domain::InferenceBackend::CpuNeon;
+            hardware.gpu_name = "Linux ARM64 NEON CPU".to_string();
+        }
+        let downloader = GgufDownloadManager::new(paths.clone(), store.clone())?;
+        let llama_pid_file = paths.data_dir.join("llama-server.pid");
+        LlamaServerSupervisor::reap_stale_pid_file(&llama_pid_file);
+        let mut supervisor =
+            LlamaServerSupervisor::new(hardware.recommended_backend)?.with_pid_file(llama_pid_file);
+        if let Some(jni_engine) = crate::jni_backend::InProcessLlamaEngine::try_initialize_for_host(&hardware) {
+            hardware.recommended_backend = jni_engine.resolved_binary_descriptor().recommended_backend;
+            supervisor = supervisor.with_embedded_jni(jni_engine);
+        }
+        Ok(Self {
+            paths,
+            store,
+            hardware,
+            downloader,
+            supervisor,
+            node_config: Arc::new(Mutex::new(node_config)),
+            idle_monitor,
+            idle_engine: Arc::new(OnceLock::new()),
+            idle_poll_interval,
+        })
+    }
+
+    pub fn paths(&self) -> &SymphonyPaths {
+        &self.paths
+    }
+
+    pub fn store(&self) -> &SymphonyStore {
+        &self.store
+    }
+
+    pub fn hardware_profile(&self) -> &HardwareProfile {
+        &self.hardware
+    }
+
+    pub fn downloader(&self) -> &GgufDownloadManager {
+        &self.downloader
+    }
+
+    pub fn supervisor(&self) -> &LlamaServerSupervisor {
+        &self.supervisor
+    }
+
+    pub fn idle_monitor(&self) -> &Arc<OverridableIdleMonitor> {
+        &self.idle_monitor
+    }
+
+    /// Lazily starts (or returns) the `<500ms` `IdlePreemptionEngine`. Must be called within a Tokio runtime.
+    pub fn ensure_idle_engine(&self) -> IdlePreemptionEngine {
+        self.idle_engine
+            .get_or_init(|| {
+                let cfg = self.node_config().unwrap_or_else(|_| {
+                    NodeConfig::default_for_local_host("Symphony Node", self.hardware.platform)
+                });
+                let monitor: Arc<dyn PlatformIdleMonitor> = self.idle_monitor.clone();
+                let controller: Arc<dyn ModelLifecycleController> = Arc::new(RuntimeLifecycleBridge {
+                    runtime: self.clone(),
+                });
+                IdlePreemptionEngine::start(
+                    cfg.node_id,
+                    cfg.platform,
+                    cfg.idle_policy,
+                    monitor,
+                    controller,
+                    self.idle_poll_interval,
+                )
+            })
+            .clone()
+    }
+
+    pub fn idle_status(&self) -> IdleRuntimeStatus {
+        if let Some(engine) = self.idle_engine.get() {
+            return engine.status();
+        }
+        let cfg = self.node_config().unwrap_or_else(|_| {
+            NodeConfig::default_for_local_host("Symphony Node", self.hardware.platform)
+        });
+        let mut snap = self.idle_monitor.sample().unwrap_or_default();
+        snap.power.thermal = symphony_idle::effective_thermal_status(&cfg.idle_policy, &snap);
+        let (eligible, blocking) =
+            match symphony_idle::evaluate_idle_guardrails(&cfg.idle_policy, &snap) {
+                Ok(true) => (true, None),
+                Ok(false) => (false, Some(symphony_core::domain::YieldReason::UserInput)),
+                Err(r) => (false, Some(r)),
+            };
+        let thermal_cap = symphony_idle::evaluate_thermal_throttle_tok_per_sec(
+            cfg.platform,
+            &cfg.idle_policy,
+            &snap,
+        );
+        let throttle_target_tok_per_sec = symphony_idle::evaluate_effective_tok_per_sec_cap(
+            cfg.platform,
+            &cfg.idle_policy,
+            &snap,
+        );
+        IdleRuntimeStatus {
+            state: if eligible {
+                symphony_core::domain::NodeLifecycleState::IdleEligible
+            } else {
+                symphony_core::domain::NodeLifecycleState::ActiveUser
+            },
+            snapshot: snap,
+            policy: cfg.idle_policy,
+            idle_eligible_now: eligible,
+            blocking_reason: blocking,
+            active_lease_id: None,
+            last_yield_event: None,
+            thermal_cooldown_remaining_secs: 0,
+            thermal_throttled: thermal_cap.is_some(),
+            throttle_target_tok_per_sec,
+        }
+    }
+
+    pub fn set_idle_override_snapshot(&self, snap: Option<HostActivitySnapshot>) {
+        self.idle_monitor.set_memory_override(snap);
+    }
+
+    pub fn shutdown_idle_engine(&self) {
+        if let Some(engine) = self.idle_engine.get() {
+            engine.shutdown();
+        }
+    }
+
+    pub fn update_idle_policy(&self, policy: IdlePolicyConfig) -> Result<IdlePolicyConfig> {
+        let updated = self.update_node_config(|cfg| {
+            cfg.idle_policy = policy;
+        })?;
+        Ok(updated.idle_policy)
+    }
+
+    pub fn node_config(&self) -> Result<NodeConfig> {
+        self.node_config
+            .lock()
+            .map(|c| c.clone())
+            .map_err(|_| SymphonyError::Validation("node config mutex poisoned".into()))
+    }
+
+    pub fn set_share_enabled(&self, enabled: bool) -> Result<bool> {
+        let updated = self.update_node_config(|cfg| {
+            cfg.idle_policy.share_enabled = enabled;
+        })?;
+        Ok(updated.idle_policy.share_enabled)
+    }
+
+    pub fn code_exec_enabled(&self) -> bool {
+        self.node_config()
+            .map(|c| c.capabilities.contains(&symphony_core::domain::NodeCapability::CodeExec))
+            .unwrap_or(false)
+    }
+
+    /// Opts a primary dev host (`MacBook` / `LinuxLaptop`) into or out of `code_exec` (`PLAN.md` §4.3).
+    pub fn set_code_exec_enabled(&self, enabled: bool) -> Result<bool> {
+        let cfg = self.node_config()?;
+        if enabled && !cfg.platform.supports_code_exec_host() {
+            return Err(SymphonyError::Validation(format!(
+                "device class {:?} cannot enable code_exec host tools by Symphony security policy",
+                cfg.platform
+            )));
+        }
+        let updated = self.update_node_config(|c| {
+            let cap = symphony_core::domain::NodeCapability::CodeExec;
+            if enabled {
+                if !c.capabilities.contains(&cap) {
+                    c.capabilities.push(cap);
+                }
+            } else {
+                c.capabilities.retain(|x| *x != cap);
+            }
+        })?;
+        Ok(updated
+            .capabilities
+            .contains(&symphony_core::domain::NodeCapability::CodeExec))
+    }
+
+    pub fn update_node_config<F>(&self, mutator: F) -> Result<NodeConfig>
+    where
+        F: FnOnce(&mut NodeConfig),
+    {
+        let mut guard = self
+            .node_config
+            .lock()
+            .map_err(|_| SymphonyError::Validation("node config mutex poisoned".into()))?;
+        mutator(&mut guard);
+        guard.save(&self.paths)?;
+        let cloned = guard.clone();
+        drop(guard);
+        if let Some(engine) = self.idle_engine.get() {
+            engine.update_policy(cloned.idle_policy.clone());
+        }
+        Ok(cloned)
+    }
+
+    pub fn resolve_llama_binary(&self) -> Option<ResolvedLlamaBinary> {
+        if let Some(jni_engine) = self.supervisor.embedded_jni() {
+            return Some(jni_engine.resolved_binary_descriptor());
+        }
+        let cfg = self.node_config().ok()?;
+        let mut resolved = resolve_llama_server_binary(&cfg.llama_server_source, &self.paths)?;
+        resolved.recommended_backend = self.hardware.recommended_backend;
+        Some(resolved)
+    }
+
+    pub fn sync_thermal_throttle(&self) {
+        let st = self.idle_status();
+        self.supervisor
+            .set_thermal_throttle_tps(st.throttle_target_tok_per_sec);
+    }
+
+    pub async fn models_inventory(&self) -> Result<ModelsInventorySnapshot> {
+        let raw_installed = self.store.list_installed_models()?;
+        let mut installed = Vec::with_capacity(raw_installed.len());
+        for m in raw_installed {
+            if Path::new(&m.file_path).is_file() {
+                installed.push(m);
+            } else {
+                let _ = self.store.remove_installed_model(&m.model_id);
+            }
+        }
+
+        let installed_ids: HashSet<&str> =
+            installed.iter().map(|m| m.model_id.as_str()).collect();
+
+        let catalog = curated_gguf_catalog()
+            .into_iter()
+            .map(|entry| {
+                let fit_badge = entry.evaluate_fit(self.hardware.usable_mem_mb);
+                let is_installed = installed_ids.contains(entry.model_id.as_str());
+                let lan_peers = self.downloader.peers_having_sha256(&entry.sha256);
+                CatalogModelView {
+                    entry,
+                    fit_badge,
+                    is_installed,
+                    lan_peers,
+                }
+            })
+            .collect();
+
+        let downloads = self.downloader.list_downloads();
+        let supervisor = self.supervisor.status().await;
+        let llama_server = self.resolve_llama_binary();
+
+        Ok(ModelsInventorySnapshot {
+            hardware: self.hardware.clone(),
+            catalog,
+            installed,
+            downloads,
+            supervisor,
+            llama_server,
+        })
+    }
+
+    pub fn start_catalog_download(&self, model_id: &str) -> Result<DownloadProgress> {
+        let entry = find_catalog_entry(model_id).ok_or_else(|| {
+            SymphonyError::NotFound(format!("catalog model '{model_id}' not found"))
+        })?;
+        self.downloader.spawn_catalog_download(entry)
+    }
+
+    pub async fn start_custom_download(
+        &self,
+        req: CustomModelDownloadRequest,
+    ) -> Result<DownloadProgress> {
+        self.downloader.start_custom_download(req).await
+    }
+
+    pub fn cancel_download(&self, model_id: &str) -> bool {
+        self.downloader.cancel_download(model_id)
+    }
+
+    pub async fn import_local_gguf(
+        &self,
+        path: PathBuf,
+        display_name: Option<String>,
+    ) -> Result<InstalledModel> {
+        self.downloader.import_local_gguf(path, display_name).await
+    }
+
+    pub async fn delete_installed_model(&self, model_id: &str) -> Result<bool> {
+        let sup = self.supervisor.status().await;
+        if sup.loaded_model_id.as_deref() == Some(model_id) {
+            let _ = self.supervisor.unload_model().await;
+        }
+
+        let Some(removed) = self.store.remove_installed_model(model_id)? else {
+            return Ok(false);
+        };
+
+        // Only unlink files on disk if they live inside Symphony's managed `models_dir`.
+        let file_path = Path::new(&removed.file_path);
+        if let Ok(canon_models_dir) = self.paths.models_dir.canonicalize() {
+            if let Ok(canon_file) = file_path.canonicalize() {
+                if canon_file.starts_with(&canon_models_dir) {
+                    let _ = tokio::fs::remove_file(&canon_file).await;
+                }
+            }
+            if let Some(entry) = find_catalog_entry(&removed.model_id) {
+                for shard in entry.extra_shards {
+                    let shard_path = self.paths.models_dir.join(&shard.filename);
+                    if let Ok(canon_shard) = shard_path.canonicalize() {
+                        if canon_shard.starts_with(&canon_models_dir) {
+                            let _ = tokio::fs::remove_file(&canon_shard).await;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub async fn load_model(
+        &self,
+        model_id: &str,
+        context_override: Option<u32>,
+    ) -> Result<SupervisorStatus> {
+        let model = self
+            .store
+            .get_installed_model(model_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("installed model '{model_id}'")))?;
+
+        let llama_bin = self.resolve_llama_binary().ok_or_else(|| {
+            SymphonyError::NotFound(
+                "llama-server executable not found in PATH or Symphony bin directory. Install llama.cpp (e.g. `brew install llama.cpp` on macOS or build/install `llama-server` on Linux).".into(),
+            )
+        })?;
+
+        let effective_ctx =
+            effective_context_for_hardware(&self.hardware, &model, context_override);
+
+        let status = self
+            .supervisor
+            .load_model(
+                &llama_bin.path,
+                llama_bin.recommended_backend,
+                &model,
+                effective_ctx,
+            )
+            .await?;
+
+        if let Ok(mut guard) = self.node_config.lock() {
+            guard.preferred_model_id = Some(model.model_id.clone());
+            let _ = guard.save(&self.paths);
+        }
+
+        Ok(status)
+    }
+
+    pub async fn unload_model(&self) -> Result<SupervisorStatus> {
+        self.supervisor.unload_model().await
+    }
+
+    pub fn abort_generation(&self) -> bool {
+        self.supervisor.abort_active_generation()
+    }
+
+    pub fn list_chat_sessions(&self) -> Result<Vec<Goal>> {
+        self.store.list_goals()
+    }
+
+    pub fn create_chat_session(&self, title: Option<String>) -> Result<Goal> {
+        self.create_chat_session_in_workspace(None, title)
+    }
+
+    pub fn create_chat_session_in_workspace(
+        &self,
+        workspace_id: Option<Uuid>,
+        title: Option<String>,
+    ) -> Result<Goal> {
+        let cfg = self.node_config()?;
+        let clean_title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "New Chat".to_string());
+        let goal = self.store.create_goal(
+            workspace_id,
+            &clean_title,
+            &clean_title,
+            Some(cfg.node_id),
+        )?;
+        let _ = self.store.update_goal_status(goal.id, GoalStatus::Running);
+        Ok(self.store.get_goal(goal.id)?.unwrap_or(goal))
+    }
+
+    pub fn delete_chat_session(&self, goal_id: Uuid) -> Result<bool> {
+        self.store.delete_goal(goal_id)
+    }
+
+    pub fn list_chat_messages(&self, goal_id: Uuid) -> Result<Vec<AgentMessage>> {
+        self.store.list_messages_for_goal(goal_id)
+    }
+
+    /// Sends a user prompt to the local `llama-server` (auto-loading a preferred/installed model if needed),
+    /// streams tokens through `on_delta`, and persists both messages in SQLite WAL.
+    pub async fn send_chat_message_streaming<F>(
+        &self,
+        goal_id: Uuid,
+        content: String,
+        model_id_hint: Option<String>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(SymphonyError::Validation(
+                "chat prompt cannot be empty".into(),
+            ));
+        }
+
+        // Ensure goal exists.
+        if self.store.get_goal(goal_id)?.is_none() {
+            return Err(SymphonyError::NotFound(format!("chat session {goal_id}")));
+        }
+
+        // Ensure a model is loaded in `llama-server` (or hot-swap if `model_id_hint` differs).
+        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+
+        let cfg = self.node_config()?;
+        let user_msg = self.store.append_message(
+            goal_id,
+            None,
+            MessageRole::User,
+            Some(cfg.node_id.clone()),
+            trimmed,
+        )?;
+
+        let history = self.store.list_messages_for_goal(goal_id)?;
+        let mut llm_messages = Vec::with_capacity(history.len() + 1);
+        llm_messages.push(ChatMessageInput {
+            role: "system".to_string(),
+            content: DEFAULT_SYSTEM_PROMPT.to_string(),
+        });
+        for m in history {
+            let role = match m.sender_role {
+                MessageRole::User => "user",
+                MessageRole::Conductor | MessageRole::Worker => "assistant",
+                MessageRole::System => "system",
+            };
+            llm_messages.push(ChatMessageInput {
+                role: role.to_string(),
+                content: m.content,
+            });
+        }
+
+        self.sync_thermal_throttle();
+        let completion = self
+            .supervisor
+            .stream_chat_completion(&llm_messages, Some(0.3), on_delta)
+            .await?;
+
+        let _ = self
+            .store
+            .update_model_benchmark(&completion.model_id, completion.tok_per_sec);
+
+        let assistant_msg = self.store.append_message(
+            goal_id,
+            None,
+            MessageRole::Conductor,
+            Some(cfg.node_id.clone()),
+            &completion.content,
+        )?;
+
+        Ok(ChatTurnResponse {
+            goal_id,
+            user_message: user_msg,
+            assistant_message: assistant_msg,
+            tokens_generated: completion.tokens_generated,
+            tok_per_sec: completion.tok_per_sec,
+            model_id: completion.model_id,
+            routed_node_id: Some(cfg.node_id.to_string()),
+            routed_display_name: Some(cfg.display_name),
+        })
+    }
+
+    /// Ensures a GGUF model is warm in the supervised `llama-server`, auto-loading the requested,
+    /// preferred, or most recently installed model on demand.
+    pub async fn ensure_model_ready(&self, model_id_hint: Option<&str>) -> Result<()> {
+        let current_sup = self.supervisor.status().await;
+        if let Some(requested_id) = model_id_hint {
+            if current_sup.state != SupervisorState::Ready
+                || current_sup.loaded_model_id.as_deref() != Some(requested_id)
+            {
+                self.load_model(requested_id, None).await?;
+            }
+            return Ok(());
+        }
+
+        if current_sup.state != SupervisorState::Ready {
+            let preferred = self
+                .node_config()
+                .ok()
+                .and_then(|c| c.preferred_model_id);
+            let installed = self.store.list_installed_models()?;
+            let chosen = preferred
+                .and_then(|pid| {
+                    installed
+                        .iter()
+                        .find(|m| m.model_id == pid)
+                        .map(|m| m.model_id.clone())
+                })
+                .or_else(|| installed.first().map(|m| m.model_id.clone()))
+                .ok_or_else(|| {
+                    SymphonyError::Validation(
+                        "No GGUF model is installed yet. Open Models Library to download or import a model first.".into(),
+                    )
+                })?;
+            self.load_model(&chosen, None).await?;
+        }
+        Ok(())
+    }
+
+    /// Serves a streaming chat completion requested by an authenticated remote LAN mesh peer over mTLS 1.3.
+    pub async fn stream_ephemeral_chat_for_peer<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let cfg = self.node_config()?;
+        if !cfg.idle_policy.share_enabled {
+            return Err(SymphonyError::Validation(
+                "Peer node currently has 'Share Idle Compute' paused".into(),
+            ));
+        }
+        if messages.is_empty() {
+            return Err(SymphonyError::Validation(
+                "remote chat messages list cannot be empty".into(),
+            ));
+        }
+
+        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        self.sync_thermal_throttle();
+        let completion = self
+            .supervisor
+            .stream_chat_completion(messages, temperature.or(Some(0.3)), on_delta)
+            .await?;
+        let _ = self
+            .store
+            .update_model_benchmark(&completion.model_id, completion.tok_per_sec);
+        Ok(completion)
+    }
+
+    /// Executes a preemptible inference subtask on an idle worker node (`PLAN.md` §5 & §6.2):
+    /// - Enforces idle, power, thermal, and handheld game guardrails before accepting the lease;
+    /// - Streams tokens while monitoring host sensors every `<75ms`;
+    /// - On user wake, unplug, thermal spike, or game launch, aborts generation + unloads VRAM/RAM in `<500ms`
+    ///   and returns `PreemptibleCompletionOutcome::Yielded(YieldEvent)` with partial output.
+    pub async fn execute_preemptible_subtask<F>(
+        &self,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        mut on_delta: F,
+    ) -> Result<PreemptibleCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        if messages.is_empty() {
+            return Err(SymphonyError::Validation(
+                "subtask messages list cannot be empty".into(),
+            ));
+        }
+
+        let engine = self.ensure_idle_engine();
+        let _ = engine.refresh_now().await;
+        let mut handle = engine.begin_computing(task_id, lease_id)?;
+        let cancel_tok = handle.cancellation_token();
+
+        // Load or reuse warm model while honoring `<500ms` preemption even during cold-start!
+        let ready_res = tokio::select! {
+            _ = cancel_tok.cancelled() => {
+                if let Some(ev) = handle.take_yield_event().await {
+                    return Ok(PreemptibleCompletionOutcome::Yielded(ev));
+                }
+                return Err(SymphonyError::Preempted {
+                    reason: "cancelled during model warmup".into(),
+                });
+            }
+            r = self.ensure_model_ready(model_id_hint.as_deref()) => r,
+        };
+
+        if let Err(err) = ready_res {
+            if let Some(ev) = handle.take_yield_event().await {
+                return Ok(PreemptibleCompletionOutcome::Yielded(ev));
+            }
+            engine.finish_computing(lease_id).await;
+            return Err(err);
+        }
+
+        self.sync_thermal_throttle();
+        let stream_res = self
+            .supervisor
+            .stream_chat_completion_cancellable(
+                messages,
+                temperature.or(Some(0.3)),
+                Some(cancel_tok),
+                |delta| {
+                    handle.record_delta(delta);
+                    on_delta(delta);
+                },
+            )
+            .await;
+
+        if handle.is_preempted() {
+            if let Some(ev) = handle.take_yield_event().await {
+                return Ok(PreemptibleCompletionOutcome::Yielded(ev));
+            }
+        }
+
+        match stream_res {
+            Ok(out) => {
+                engine.finish_computing(lease_id).await;
+                let _ = self
+                    .store
+                    .update_model_benchmark(&out.model_id, out.tok_per_sec);
+                Ok(PreemptibleCompletionOutcome::Completed(out))
+            }
+            Err(err) => {
+                if let Some(ev) = handle.take_yield_event().await {
+                    return Ok(PreemptibleCompletionOutcome::Yielded(ev));
+                }
+                engine.finish_computing(lease_id).await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Executes a structured multi-turn, tool-aware inference subtask (`AgentChatMessage` + optional
+    /// OpenAI `tools` JSON) while enforcing the exact same `<500ms` fast-yield preemption contract
+    /// and on-demand model warmup as [`Self::execute_preemptible_subtask`].
+    pub async fn execute_preemptible_subtask_with_tools<F>(
+        &self,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        mut on_delta: F,
+    ) -> Result<PreemptibleToolCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        if messages.is_empty() {
+            return Err(SymphonyError::Validation(
+                "subtask messages list cannot be empty".into(),
+            ));
+        }
+
+        let engine = self.ensure_idle_engine();
+        let _ = engine.refresh_now().await;
+        let mut handle = engine.begin_computing(task_id, lease_id)?;
+        let cancel_tok = handle.cancellation_token();
+
+        let ready_res = tokio::select! {
+            _ = cancel_tok.cancelled() => {
+                if let Some(ev) = handle.take_yield_event().await {
+                    return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
+                }
+                return Err(SymphonyError::Preempted {
+                    reason: "cancelled during model warmup".into(),
+                });
+            }
+            r = self.ensure_model_ready(model_id_hint.as_deref()) => r,
+        };
+
+        if let Err(err) = ready_res {
+            if let Some(ev) = handle.take_yield_event().await {
+                return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
+            }
+            engine.finish_computing(lease_id).await;
+            return Err(err);
+        }
+
+        self.sync_thermal_throttle();
+        let stream_res = self
+            .supervisor
+            .stream_chat_completion_with_tools(
+                messages,
+                tools,
+                temperature.or(Some(0.2)),
+                Some(cancel_tok),
+                |delta| {
+                    handle.record_delta(delta);
+                    on_delta(delta);
+                },
+            )
+            .await;
+
+        if handle.is_preempted() {
+            if let Some(ev) = handle.take_yield_event().await {
+                return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
+            }
+        }
+
+        match stream_res {
+            Ok(out) => {
+                engine.finish_computing(lease_id).await;
+                let _ = self
+                    .store
+                    .update_model_benchmark(&out.model_id, out.tok_per_sec);
+                Ok(PreemptibleToolCompletionOutcome::Completed(out))
+            }
+            Err(err) => {
+                if let Some(ev) = handle.take_yield_event().await {
+                    return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
+                }
+                engine.finish_computing(lease_id).await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Serves a remote peer chat request, automatically applying the `<500ms` idle preemption contract
+    /// when `game_guard` is active or when running on `Linux (arm64)` / `Android` worker nodes.
+    pub async fn stream_peer_chat_preemptible<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        on_delta: F,
+    ) -> Result<PreemptibleCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let cfg = self.node_config()?;
+        if cfg.idle_policy.game_guard
+            || matches!(
+                cfg.platform,
+                PlatformTarget::LinuxArm64 | PlatformTarget::Android
+            )
+        {
+            return self
+                .execute_preemptible_subtask(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    messages,
+                    model_id_hint,
+                    temperature,
+                    on_delta,
+                )
+                .await;
+        }
+
+        let out = self
+            .stream_ephemeral_chat_for_peer(messages, model_id_hint, temperature, on_delta)
+            .await?;
+        Ok(PreemptibleCompletionOutcome::Completed(out))
+    }
+}

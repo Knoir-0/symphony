@@ -1,0 +1,294 @@
+//! Rust <-> Kotlin JNI bridge for Android 12+ (`arm64-v8a`) Foreground Service,
+//! `BatteryManager`/`PowerManager` telemetry interrupts, `WakeLock`/`WifiLock` coordination,
+//! and hardware-backed `AndroidKeyStore` AES-256-GCM secret storage (`PLAN.md` §4.2, §5, Phase 5).
+
+use std::sync::{Arc, OnceLock, RwLock};
+
+use base64::Engine;
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::sys::jboolean;
+use jni::{JNIEnv, JavaVM};
+use symphony_core::config::set_platform_data_root;
+use symphony_core::crypto::{register_platform_secret_store, SecretStore};
+use symphony_core::domain::YieldReason;
+use symphony_core::{Result, SymphonyError};
+use symphony_idle::{
+    get_android_bridge_state, push_android_bridge_state, update_android_bridge_state,
+    AndroidForegroundServiceState,
+};
+use symphony_inference::LocalInferenceRuntime;
+
+struct JvmBridgeHandles {
+    vm: JavaVM,
+    bridge_class: GlobalRef,
+    keystore_obj: GlobalRef,
+}
+
+static JVM_HANDLES: OnceLock<JvmBridgeHandles> = OnceLock::new();
+static EMBEDDED_RUNTIME_HOOK: OnceLock<RwLock<Option<LocalInferenceRuntime>>> = OnceLock::new();
+
+fn runtime_hook_cell() -> &'static RwLock<Option<LocalInferenceRuntime>> {
+    EMBEDDED_RUNTIME_HOOK.get_or_init(|| RwLock::new(None))
+}
+
+/// Registers the active `LocalInferenceRuntime` so notification action buttons ("Pause Sharing" / "Yield Now")
+/// and emergency `ACTION_SCREEN_ON` / `onTrimMemory` broadcasts can preempt immediately.
+pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
+    if let Ok(mut guard) = runtime_hook_cell().write() {
+        *guard = Some(runtime);
+    }
+}
+
+/// Hardware-backed `AndroidKeyStore` `SecretStore` delegating AES-256-GCM wrap/unwrap to Kotlin's
+/// `dev.knoir.symphony.SymphonyKeystoreStore`.
+struct AndroidKeystoreSecretStore;
+
+impl SecretStore for AndroidKeystoreSecretStore {
+    fn put_secret(&self, key: &str, value: &[u8]) -> Result<()> {
+        let Some(handles) = JVM_HANDLES.get() else {
+            return Err(SymphonyError::Crypto("Android JVM bridge not attached".into()));
+        };
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Crypto(format!("JNI attach failed: {e}")))?;
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(value);
+        let j_key = env
+            .new_string(key)
+            .map_err(|e| SymphonyError::Crypto(e.to_string()))?;
+        let j_b64 = env
+            .new_string(&b64)
+            .map_err(|e| SymphonyError::Crypto(e.to_string()))?;
+
+        let ok = env
+            .call_method(
+                handles.keystore_obj.as_obj(),
+                "putSecretBase64",
+                "(Ljava/lang/String;Ljava/lang/String;)Z",
+                &[JValue::Object(&j_key), JValue::Object(&j_b64)],
+            )
+            .and_then(|v| v.z())
+            .map_err(|e| SymphonyError::Crypto(format!("AndroidKeyStore put failed: {e}")))?;
+
+        if !ok {
+            return Err(SymphonyError::Crypto(
+                "AndroidKeyStore rejected secret write".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn get_secret(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let Some(handles) = JVM_HANDLES.get() else {
+            return Ok(None);
+        };
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Crypto(format!("JNI attach failed: {e}")))?;
+
+        let j_key = env
+            .new_string(key)
+            .map_err(|e| SymphonyError::Crypto(e.to_string()))?;
+
+        let ret = env
+            .call_method(
+                handles.keystore_obj.as_obj(),
+                "getSecretBase64",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&j_key)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| SymphonyError::Crypto(format!("AndroidKeyStore get failed: {e}")))?;
+
+        if ret.is_null() {
+            return Ok(None);
+        }
+        let j_str = JString::from(ret);
+        let raw_b64: String = env
+            .get_string(&j_str)
+            .map_err(|e| SymphonyError::Crypto(e.to_string()))?
+            .into();
+        if raw_b64.trim().is_empty() {
+            return Ok(None);
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64.trim())
+            .map_err(|e| SymphonyError::Crypto(format!("invalid KeyStore base64: {e}")))?;
+        Ok(Some(bytes))
+    }
+
+    fn delete_secret(&self, key: &str) -> Result<()> {
+        let Some(handles) = JVM_HANDLES.get() else {
+            return Ok(());
+        };
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Crypto(format!("JNI attach failed: {e}")))?;
+
+        let j_key = env
+            .new_string(key)
+            .map_err(|e| SymphonyError::Crypto(e.to_string()))?;
+        let _ = env.call_method(
+            handles.keystore_obj.as_obj(),
+            "deleteSecret",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&j_key)],
+        );
+        Ok(())
+    }
+}
+
+/// Notifies Kotlin's `SymphonyNativeBridge` to start/update or stop `SymphonyMeshForegroundService`
+/// and synchronize `WakeLock` / `WifiLock` / persistent notification text.
+pub fn sync_kotlin_foreground_service(
+    service_enabled: bool,
+    share_enabled: bool,
+    max_battery_temp_c: f32,
+    status_line: &str,
+) -> AndroidForegroundServiceState {
+    if let Some(handles) = JVM_HANDLES.get() {
+        if let Ok(mut env) = handles.vm.attach_current_thread() {
+            if let Ok(j_line) = env.new_string(status_line) {
+                let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+                let _ = env.call_static_method(
+                    cls,
+                    "onRustSyncServicePolicy",
+                    "(ZZFLjava/lang/String;)V",
+                    &[
+                        JValue::Bool(jboolean::from(service_enabled)),
+                        JValue::Bool(jboolean::from(share_enabled)),
+                        JValue::Float(max_battery_temp_c),
+                        JValue::Object(&j_line),
+                    ],
+                );
+            }
+        }
+        return get_android_bridge_state();
+    }
+
+    // Non-JVM fallback (used in desktop browser/Tauri previews or pre-JVM attach).
+    update_android_bridge_state(|st| {
+        st.service_running = service_enabled;
+        st.notification_visible = service_enabled;
+        if !service_enabled || !share_enabled {
+            st.wake_lock_held = false;
+            st.wifi_lock_held = false;
+            st.multicast_lock_held = false;
+        }
+    })
+}
+
+/// Launches Android's system `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` opt-in dialog (`PLAN.md` §10).
+pub fn launch_android_battery_exemption_prompt() -> bool {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return false;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return false;
+    };
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    env.call_static_method(cls, "requestBatteryOptimizationExemption", "()Z", &[])
+        .and_then(|v| v.z())
+        .unwrap_or(false)
+}
+
+// ============================================================================
+// Exported JNI Entrypoints (`dev.knoir.symphony.SymphonyNativeBridge`)
+// ============================================================================
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeRegisterAppContext(
+    mut env: JNIEnv<'_>,
+    bridge_class: JClass<'_>,
+    files_dir: JString<'_>,
+    keystore_store: JObject<'_>,
+) {
+    if let Ok(dir_rs) = env.get_string(&files_dir) {
+        let dir_str: String = dir_rs.into();
+        if !dir_str.trim().is_empty() {
+            set_platform_data_root(dir_str.trim());
+        }
+    }
+
+    if let (Ok(vm), Ok(cls_ref), Ok(ks_ref)) = (
+        env.get_java_vm(),
+        env.new_global_ref(bridge_class),
+        env.new_global_ref(keystore_store),
+    ) {
+        let _ = JVM_HANDLES.set(JvmBridgeHandles {
+            vm,
+            bridge_class: cls_ref,
+            keystore_obj: ks_ref,
+        });
+        register_platform_secret_store(Arc::new(AndroidKeystoreSecretStore), "android_keystore");
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTelemetryJson(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    telemetry_json: JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&telemetry_json) else {
+        return;
+    };
+    let json_str: String = raw.into();
+    let Ok(parsed) = serde_json::from_str::<AndroidForegroundServiceState>(&json_str) else {
+        return;
+    };
+
+    let emergency_abort = parsed.screen_interactive
+        || !parsed.on_ac_charging
+        || parsed.memory_pressure
+        || parsed.battery_temp_c > 40.0;
+
+    push_android_bridge_state(parsed);
+
+    if emergency_abort {
+        if let Ok(guard) = runtime_hook_cell().read() {
+            if let Some(ref rt) = *guard {
+                let _ = rt.abort_generation();
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetShareEnabledFromNotification(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    enabled: jboolean,
+) {
+    let share_on = enabled != 0;
+    if let Ok(guard) = runtime_hook_cell().read() {
+        if let Some(ref rt) = *guard {
+            let _ = rt.set_share_enabled(share_on);
+            if !share_on {
+                let _ = rt.abort_generation();
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTriggerEmergencyYield(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    if let Ok(guard) = runtime_hook_cell().read() {
+        if let Some(ref rt) = *guard {
+            let _ = rt.abort_generation();
+            let rt_clone = rt.clone();
+            tauri::async_runtime::spawn(async move {
+                let engine = rt_clone.ensure_idle_engine();
+                let _ = engine
+                    .trigger_immediate_yield(YieldReason::ManualPause)
+                    .await;
+            });
+        }
+    }
+}

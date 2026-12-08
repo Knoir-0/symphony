@@ -1,0 +1,15 @@
+[Unit]
+Description=Symphony Local Compute Mesh Daemon (Linux AppImage Worker)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart="%h/Applications/Symphony-x86_64.AppImage" --daemon
+Nice=10
+IOSchedulingClass=idle
+Restart=on-failure
+RestartSec=4
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+[Install]
+WantedBy=default.target

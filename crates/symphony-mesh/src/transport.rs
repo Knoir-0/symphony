@@ -1,0 +1,1222 @@
+use std::convert::Infallible;
+use std::io::SeekFrom;
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Extension, Path, State};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_util::stream::Stream;
+use futures_util::{SinkExt, StreamExt};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as HyperAutoBuilder;
+use rustls::pki_types::ServerName;
+use rustls::ServerConfig;
+use serde::{Deserialize, Serialize};
+use symphony_core::crypto::{
+    build_pairing_tls_client_config, extract_node_id_from_cert_der, verify_signed_manifest,
+    NodeIdentity,
+};
+use symphony_core::domain::{
+    Goal, GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
+    RegisteredWorkspace,
+};
+use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
+use symphony_core::{Result, SymphonyError};
+use symphony_inference::{
+    AgentChatMessage, ChatMessageInput, PreemptibleCompletionOutcome,
+    PreemptibleToolCompletionOutcome, ToolCallRequest, DEFAULT_SYSTEM_PROMPT,
+};
+use symphony_orchestrator::{
+    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest,
+};
+use uuid::Uuid;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_tungstenite::tungstenite::Message as ClientWsMessage;
+use tokio_util::io::ReaderStream;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+use tracing::{debug, warn};
+
+use crate::orchestrator_bridge::{
+    execute_local_exec_rpc, RemoteExecRpcRequest, RemoteExecRpcResponse,
+};
+use crate::pairing::{PairJoinRequest, PairJoinResponse, PairingTicketWithQr};
+use crate::MeshInner;
+
+/// Verified peer identity extracted from the client's X.509 certificate after a TLS 1.3 handshake.
+#[derive(Debug, Clone)]
+pub struct AuthenticatedPeer {
+    pub node_id: NodeId,
+    pub cert_sha256: String,
+    pub remote_addr: SocketAddr,
+}
+
+/// Raw TCP remote socket address injected into every request's extensions.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerSocketAddr(pub SocketAddr);
+
+/// Metadata for a locally verified GGUF model available via LAN Peer Model Cache (`PLAN.md` §7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanCachedModelBlob {
+    pub sha256: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub size_bytes: u64,
+    pub quantization: String,
+    pub param_billions: u16,
+}
+
+/// Lightweight summary of a chat/goal exchanged during peer sync so all chats
+/// replicate automatically across the entire connected network of devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSyncDigest {
+    pub goal_id: Uuid,
+    pub updated_at: chrono::DateTime<Utc>,
+    pub message_count: usize,
+}
+
+/// Full peer announcement exchanged over authenticated mTLS 1.3 `/mesh/v1/announce`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeAnnouncementBundle {
+    pub signed_manifest: SignedCapabilityManifest,
+    pub platform: PlatformTarget,
+    pub mesh_port: u16,
+    pub is_ca_issuer: bool,
+    pub cached_models: Vec<LanCachedModelBlob>,
+    #[serde(default)]
+    pub workspaces: Vec<RegisteredWorkspace>,
+    #[serde(default)]
+    pub chat_digests: Vec<ChatSyncDigest>,
+}
+
+/// Remote chat completion payload sent over mTLS 1.3 (`POST /mesh/v1/chat/completions`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteChatRequest {
+    pub messages: Vec<ChatMessageInput>,
+    pub model_id: Option<String>,
+    pub temperature: Option<f32>,
+    #[serde(default = "default_true")]
+    pub stream: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Non-streaming or final completion summary returned by a remote peer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteChatDonePayload {
+    pub content: String,
+    pub tokens_generated: u32,
+    pub tok_per_sec: f32,
+    pub model_id: String,
+    pub responder_node_id: String,
+    pub responder_display_name: String,
+    /// Structured tool calls emitted by the remote worker when invoked in tool-aware multi-turn mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallRequest>,
+}
+
+/// SSE event stream emitted by `POST /mesh/v1/chat/completions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteChatSseEvent {
+    Delta { delta: String },
+    Done { payload: RemoteChatDonePayload },
+    Yielded { event: YieldEvent },
+    Error { error: String },
+}
+
+/// Preemptible subtask payload sent by the Conductor to an idle worker (`POST /mesh/v1/subtasks/execute`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSubtaskRequest {
+    pub task_id: Uuid,
+    pub lease_id: Uuid,
+    pub prompt: String,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    /// Optional structured multi-turn conversation history (`AgentChatMessage`) for native tool-calling
+    /// and KV-cache prefix reuse across ReAct turns. When non-empty, takes precedence over `prompt`/`system_prompt`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<AgentChatMessage>,
+    /// Optional OpenAI-format `tools` JSON schemas passed directly to `llama-server --jinja`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<serde_json::Value>,
+}
+
+/// SSE event stream emitted by `POST /mesh/v1/subtasks/execute`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteSubtaskSseEvent {
+    Delta { delta: String },
+    Completed { payload: RemoteChatDonePayload },
+    Yielded { event: YieldEvent },
+    Error { error: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YieldAckResponse {
+    pub recorded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteAbortResponse {
+    pub aborted: bool,
+}
+
+type MeshApiResult<T> = std::result::Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
+
+fn mesh_err(
+    status: StatusCode,
+    msg: impl std::fmt::Display,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (status, Json(serde_json::json!({ "error": msg.to_string() })))
+}
+
+/// Middleware enforcing mutual TLS client certificate verification on all `/mesh/v1/*` RPC routes
+/// (except `/mesh/v1/pair/join`). Unpaired devices on the same Wi-Fi receive `401 Unauthorized`.
+async fn require_mtls_peer(req: Request<Body>, next: Next) -> Response {
+    if req.extensions().get::<AuthenticatedPeer>().is_none() {
+        return mesh_err(
+            StatusCode::UNAUTHORIZED,
+            "mutual TLS 1.3 client certificate required for Symphony mesh RPCs",
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
+/// Builds the Axum router mounted on the TLS 1.3 mesh listener.
+pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
+    let authed_routes = Router::new()
+        .route("/mesh/v1/manifest", get(handle_get_manifest))
+        .route("/mesh/v1/announce", post(handle_post_announce))
+        .route(
+            "/mesh/v1/pair/delegate-ticket",
+            post(handle_delegate_ticket),
+        )
+        .route("/mesh/v1/ws", get(handle_ws_upgrade))
+        .route("/mesh/v1/chat/completions", post(handle_remote_chat))
+        .route("/mesh/v1/chat/abort", post(handle_remote_abort))
+        .route("/mesh/v1/subtasks/execute", post(handle_remote_subtask))
+        .route("/mesh/v1/yield", post(handle_remote_yield))
+        .route("/mesh/v1/models/blobs", get(handle_list_model_blobs))
+        .route("/mesh/v1/models/blobs/:sha256", get(handle_get_model_blob))
+        .route("/mesh/v1/exec/rpc", post(handle_remote_exec_rpc))
+        .route("/mesh/v1/goals", get(handle_mesh_list_goals))
+        .route("/mesh/v1/goals/submit", post(handle_mesh_submit_goal))
+        .route(
+            "/mesh/v1/goals/run-queued",
+            post(handle_mesh_run_queued_goals),
+        )
+        .route(
+            "/mesh/v1/goals/sync-bundle",
+            post(handle_mesh_sync_goal_bundle),
+        )
+        .route(
+            "/mesh/v1/goals/:goal_id",
+            get(handle_mesh_get_goal_bundle).delete(handle_mesh_delete_goal),
+        )
+        .route("/mesh/v1/goals/:goal_id/merge", post(handle_mesh_merge_goal))
+        .route(
+            "/mesh/v1/goals/:goal_id/revise",
+            post(handle_mesh_revise_goal),
+        )
+        .route(
+            "/mesh/v1/goals/:goal_id/discard",
+            post(handle_mesh_discard_goal),
+        )
+        .route(
+            "/mesh/v1/orchestrator/delegations",
+            get(handle_mesh_list_delegations),
+        )
+        .layer(middleware::from_fn(require_mtls_peer));
+
+    Router::new()
+        .route("/mesh/v1/pair/join", post(handle_pair_join))
+        .merge(authed_routes)
+        .with_state(inner)
+}
+
+/// Spawns the TLS 1.3 HTTP/2 + HTTP/1.1 + WebSocket server on `bind_addr`, returning the bound `SocketAddr`.
+pub async fn spawn_mtls_mesh_server(
+    bind_addr: SocketAddr,
+    server_tls_config: Arc<RwLock<Arc<ServerConfig>>>,
+    inner: Arc<MeshInner>,
+    shutdown: CancellationToken,
+) -> Result<SocketAddr> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    let router = build_mesh_router(inner.clone());
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => {
+                    break;
+                }
+                accept_res = listener.accept() => {
+                    let (tcp_stream, remote_addr) = match accept_res {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            warn!(error = %err, "mesh TCP accept error");
+                            continue;
+                        }
+                    };
+                    let _ = tcp_stream.set_nodelay(true);
+
+                    let tls_cfg = match server_tls_config.read() {
+                        Ok(g) => g.clone(),
+                        Err(_) => continue,
+                    };
+                    let acceptor = TlsAcceptor::from(tls_cfg);
+                    let router_conn = router.clone();
+                    let store_conn = inner.runtime.store().clone();
+
+                    tokio::spawn(async move {
+                        let tls_stream = match tokio::time::timeout(
+                            Duration::from_secs(6),
+                            acceptor.accept(tcp_stream),
+                        )
+                        .await
+                        {
+                            Ok(Ok(s)) => s,
+                            Ok(Err(err)) => {
+                                debug!(peer = %remote_addr, error = %err, "rejected TLS 1.3 handshake");
+                                return;
+                            }
+                            Err(_) => {
+                                debug!(peer = %remote_addr, "TLS 1.3 handshake timed out");
+                                return;
+                            }
+                        };
+
+                        let mut authed_peer: Option<AuthenticatedPeer> = None;
+                        if let Some(certs) = tls_stream.get_ref().1.peer_certificates() {
+                            if let Some(leaf) = certs.first() {
+                                match extract_node_id_from_cert_der(leaf.as_ref()) {
+                                    Ok((node_id, cert_sha256)) => {
+                                        if store_conn.is_cert_revoked(&cert_sha256).unwrap_or(false) {
+                                            warn!(
+                                                peer_id = %node_id,
+                                                cert_sha256 = %cert_sha256,
+                                                "rejecting revoked peer certificate"
+                                            );
+                                            return;
+                                        }
+                                        authed_peer = Some(AuthenticatedPeer {
+                                            node_id,
+                                            cert_sha256,
+                                            remote_addr,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        warn!(error = %err, "client certificate missing valid NodeId");
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+
+                        let svc = service_fn(move |mut req: Request<Incoming>| {
+                            let router_svc = router_conn.clone();
+                            let peer_ext = authed_peer.clone();
+                            async move {
+                                req.extensions_mut().insert(PeerSocketAddr(remote_addr));
+                                if let Some(p) = peer_ext {
+                                    req.extensions_mut().insert(p);
+                                }
+                                router_svc.oneshot(req).await
+                            }
+                        });
+
+                        let io = TokioIo::new(tls_stream);
+                        if let Err(err) = HyperAutoBuilder::new(TokioExecutor::new())
+                            .serve_connection_with_upgrades(io, svc)
+                            .await
+                        {
+                            debug!(peer = %remote_addr, error = %err, "mesh connection closed");
+                        }
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(local_addr)
+}
+
+async fn handle_pair_join(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(PeerSocketAddr(remote_addr)): Extension<PeerSocketAddr>,
+    Json(req): Json<PairJoinRequest>,
+) -> MeshApiResult<PairJoinResponse> {
+    verify_signed_manifest(&req.joiner_manifest)
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    if req.joiner_manifest.manifest.node_id != req.joiner_node_id {
+        return Err(mesh_err(
+            StatusCode::BAD_REQUEST,
+            "joiner manifest node_id does not match request joiner_node_id",
+        ));
+    }
+
+    inner
+        .pairing_book
+        .verify_and_consume(&req.joiner_node_id, &req.auth, Utc::now())
+        .map_err(|e| mesh_err(StatusCode::FORBIDDEN, e))?;
+
+    let issued_identity = inner
+        .issue_certificate_for_peer(&req.joiner_node_id, &[remote_addr.ip()])
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+
+    let joiner_endpoint = SocketAddr::new(remote_addr.ip(), req.joiner_mesh_port);
+    inner
+        .record_authenticated_peer(
+            &req.joiner_node_id,
+            &issued_identity.cert_sha256,
+            joiner_endpoint,
+            req.joiner_manifest,
+            req.joiner_platform,
+            false,
+            Vec::new(),
+            req.joiner_workspaces,
+            false,
+            None,
+        )
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let local_bundle = inner
+        .build_local_announcement()
+        .await
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(PairJoinResponse {
+        issued_identity,
+        issuer_manifest: local_bundle.signed_manifest,
+        issuer_platform: local_bundle.platform,
+        issuer_mesh_port: local_bundle.mesh_port,
+        issuer_workspaces: local_bundle.workspaces,
+    }))
+}
+
+async fn handle_get_manifest(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<NodeAnnouncementBundle> {
+    let bundle = inner
+        .build_local_announcement()
+        .await
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_post_announce(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
+    Json(incoming): Json<NodeAnnouncementBundle>,
+) -> MeshApiResult<NodeAnnouncementBundle> {
+    verify_signed_manifest(&incoming.signed_manifest)
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    if incoming.signed_manifest.manifest.node_id != peer.node_id {
+        return Err(mesh_err(
+            StatusCode::FORBIDDEN,
+            "manifest node_id does not match authenticated mTLS client certificate",
+        ));
+    }
+
+    let endpoint = SocketAddr::new(peer.remote_addr.ip(), incoming.mesh_port);
+    let incoming_digests = incoming.chat_digests;
+    inner
+        .record_authenticated_peer(
+            &peer.node_id,
+            &peer.cert_sha256,
+            endpoint,
+            incoming.signed_manifest,
+            incoming.platform,
+            incoming.is_ca_issuer,
+            incoming.cached_models,
+            incoming.workspaces,
+            true,
+            None,
+        )
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    inner.mark_peer_inbound_seen(&peer.node_id);
+
+    if !incoming_digests.is_empty() {
+        let sync_inner = inner.clone();
+        let sync_peer_id = peer.node_id.clone();
+        tokio::spawn(async move {
+            sync_inner
+                .reconcile_peer_chats(sync_peer_id, endpoint, incoming_digests)
+                .await;
+        });
+    }
+
+    let reply = inner
+        .build_local_announcement()
+        .await
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(reply))
+}
+
+async fn handle_delegate_ticket(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<PairingTicketWithQr> {
+    let ticket = inner
+        .create_local_ca_pairing_ticket()
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ticket))
+}
+
+async fn handle_ws_upgrade(
+    ws: WebSocketUpgrade,
+    State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| serve_mesh_websocket(socket, inner, peer))
+}
+
+async fn serve_mesh_websocket(
+    mut socket: WebSocket,
+    inner: Arc<MeshInner>,
+    peer: AuthenticatedPeer,
+) {
+    if let Ok(bundle) = inner.build_local_announcement().await {
+        let msg = MeshRpcMessage::AnnounceCapabilities(bundle.signed_manifest);
+        if let Ok(text) = serde_json::to_string(&msg) {
+            let _ = socket.send(WsMessage::Text(text)).await;
+        }
+    }
+
+    while let Some(Ok(frame)) = socket.next().await {
+        match frame {
+            WsMessage::Text(txt) => {
+                let Ok(rpc) = serde_json::from_str::<MeshRpcMessage>(&txt) else {
+                    continue;
+                };
+                match rpc {
+                    MeshRpcMessage::AnnounceCapabilities(signed) => {
+                        if verify_signed_manifest(&signed).is_ok()
+                            && signed.manifest.node_id == peer.node_id
+                        {
+                            let _ = inner.update_peer_manifest_only(
+                                &peer.node_id,
+                                &peer.cert_sha256,
+                                signed,
+                            );
+                        }
+                    }
+                    MeshRpcMessage::Ping { sent_at } => {
+                        let pong = MeshRpcMessage::Pong {
+                            sent_at,
+                            replied_at: Utc::now(),
+                        };
+                        if let Ok(resp) = serde_json::to_string(&pong) {
+                            let _ = socket.send(WsMessage::Text(resp)).await;
+                        }
+                    }
+                    MeshRpcMessage::QueryModelBlob { sha256 } => {
+                        let blob = inner.lookup_shareable_local_blob(&sha256);
+                        let reply = MeshRpcMessage::ModelBlobAvailability {
+                            sha256,
+                            available: blob.is_some(),
+                            size_bytes: blob.map(|m| m.size_bytes),
+                        };
+                        if let Ok(resp) = serde_json::to_string(&reply) {
+                            let _ = socket.send(WsMessage::Text(resp)).await;
+                        }
+                    }
+                    MeshRpcMessage::WorkerYield(ev) => {
+                        if ev.worker_node_id == peer.node_id {
+                            inner.record_yield_event(ev);
+                        }
+                    }
+                    MeshRpcMessage::GoalBundleUpdated { bundle } => {
+                        let _ = inner.runtime.store().sync_goal_bundle(&bundle);
+                    }
+                    _ => {}
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn handle_remote_chat(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(_peer): Extension<AuthenticatedPeer>,
+    Json(req): Json<RemoteChatRequest>,
+) -> Response {
+    let Ok(cfg) = inner.runtime.node_config() else {
+        return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "node config error").into_response();
+    };
+    if !cfg.idle_policy.share_enabled {
+        return mesh_err(
+            StatusCode::FORBIDDEN,
+            "Share Idle Compute is currently paused on this peer",
+        )
+        .into_response();
+    }
+
+    if !req.stream {
+        return match inner
+            .runtime
+            .stream_peer_chat_preemptible(&req.messages, req.model_id, req.temperature, |_| {})
+            .await
+        {
+            Ok(PreemptibleCompletionOutcome::Completed(out)) => Json(RemoteChatDonePayload {
+                content: out.content,
+                tokens_generated: out.tokens_generated,
+                tok_per_sec: out.tok_per_sec,
+                model_id: out.model_id,
+                responder_node_id: cfg.node_id.to_string(),
+                responder_display_name: cfg.display_name,
+                tool_calls: Vec::new(),
+            })
+            .into_response(),
+            Ok(PreemptibleCompletionOutcome::Yielded(ev)) => mesh_err(
+                StatusCode::CONFLICT,
+                format!("worker preempted ({:?})", ev.reason),
+            )
+            .into_response(),
+            Err(e) => mesh_err(StatusCode::BAD_REQUEST, e).into_response(),
+        };
+    }
+
+    let (tx, rx) = mpsc::unbounded_channel::<RemoteChatSseEvent>();
+    let runtime = inner.runtime.clone();
+    let responder_node_id = cfg.node_id.to_string();
+    let responder_display_name = cfg.display_name;
+
+    tokio::spawn(async move {
+        let tx_delta = tx.clone();
+        let res = runtime
+            .stream_peer_chat_preemptible(
+                &req.messages,
+                req.model_id,
+                req.temperature,
+                move |delta| {
+                    let _ = tx_delta.send(RemoteChatSseEvent::Delta {
+                        delta: delta.to_string(),
+                    });
+                },
+            )
+            .await;
+
+        match res {
+            Ok(PreemptibleCompletionOutcome::Completed(out)) => {
+                let _ = tx.send(RemoteChatSseEvent::Done {
+                    payload: RemoteChatDonePayload {
+                        content: out.content,
+                        tokens_generated: out.tokens_generated,
+                        tok_per_sec: out.tok_per_sec,
+                        model_id: out.model_id,
+                        responder_node_id,
+                        responder_display_name,
+                        tool_calls: Vec::new(),
+                    },
+                });
+            }
+            Ok(PreemptibleCompletionOutcome::Yielded(event)) => {
+                let _ = tx.send(RemoteChatSseEvent::Yielded { event });
+            }
+            Err(err) => {
+                let _ = tx.send(RemoteChatSseEvent::Error {
+                    error: err.to_string(),
+                });
+            }
+        }
+    });
+
+    let stream = make_remote_sse_stream(rx);
+    Sse::new(stream).into_response()
+}
+
+fn make_remote_sse_stream(
+    rx: mpsc::UnboundedReceiver<RemoteChatSseEvent>,
+) -> impl Stream<Item = std::result::Result<Event, Infallible>> {
+    futures_util::stream::unfold(rx, |mut receiver| async move {
+        let evt = receiver.recv().await?;
+        let json = serde_json::to_string(&evt).unwrap_or_default();
+        Some((Ok(Event::default().data(json)), receiver))
+    })
+}
+
+async fn handle_remote_abort(State(inner): State<Arc<MeshInner>>) -> MeshApiResult<RemoteAbortResponse> {
+    Ok(Json(RemoteAbortResponse {
+        aborted: inner.runtime.abort_generation(),
+    }))
+}
+
+async fn handle_remote_subtask(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(_peer): Extension<AuthenticatedPeer>,
+    Json(req): Json<RemoteSubtaskRequest>,
+) -> Response {
+    let Ok(cfg) = inner.runtime.node_config() else {
+        return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "node config error").into_response();
+    };
+    if !cfg.idle_policy.share_enabled {
+        return mesh_err(
+            StatusCode::FORBIDDEN,
+            "Share Idle Compute is currently paused on this worker",
+        )
+        .into_response();
+    }
+
+    let (tx, rx) = mpsc::unbounded_channel::<RemoteSubtaskSseEvent>();
+    let runtime = inner.runtime.clone();
+    let responder_node_id = cfg.node_id.to_string();
+    let responder_display_name = cfg.display_name;
+    let use_structured_tools = !req.messages.is_empty() || !req.tools.is_empty();
+
+    if use_structured_tools {
+        let agent_messages = if !req.messages.is_empty() {
+            req.messages
+        } else {
+            let sys = req
+                .system_prompt
+                .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+            vec![
+                AgentChatMessage::system(sys),
+                AgentChatMessage::user(req.prompt),
+            ]
+        };
+        let tools_opt = (!req.tools.is_empty()).then_some(req.tools);
+
+        tokio::spawn(async move {
+            let tx_delta = tx.clone();
+            let res = runtime
+                .execute_preemptible_subtask_with_tools(
+                    req.task_id,
+                    req.lease_id,
+                    &agent_messages,
+                    tools_opt.as_deref(),
+                    req.model_id,
+                    req.temperature,
+                    move |delta| {
+                        let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
+                            delta: delta.to_string(),
+                        });
+                    },
+                )
+                .await;
+
+            match res {
+                Ok(PreemptibleToolCompletionOutcome::Completed(out)) => {
+                    let _ = tx.send(RemoteSubtaskSseEvent::Completed {
+                        payload: RemoteChatDonePayload {
+                            content: out.content,
+                            tokens_generated: out.tokens_generated,
+                            tok_per_sec: out.tok_per_sec,
+                            model_id: out.model_id,
+                            responder_node_id,
+                            responder_display_name,
+                            tool_calls: out.tool_calls,
+                        },
+                    });
+                }
+                Ok(PreemptibleToolCompletionOutcome::Yielded(event)) => {
+                    let _ = tx.send(RemoteSubtaskSseEvent::Yielded { event });
+                }
+                Err(err) => {
+                    let _ = tx.send(RemoteSubtaskSseEvent::Error {
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    } else {
+        let sys = req
+            .system_prompt
+            .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+        let messages = vec![
+            ChatMessageInput {
+                role: "system".to_string(),
+                content: sys,
+            },
+            ChatMessageInput {
+                role: "user".to_string(),
+                content: req.prompt,
+            },
+        ];
+
+        tokio::spawn(async move {
+            let tx_delta = tx.clone();
+            let res = runtime
+                .execute_preemptible_subtask(
+                    req.task_id,
+                    req.lease_id,
+                    &messages,
+                    req.model_id,
+                    req.temperature,
+                    move |delta| {
+                        let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
+                            delta: delta.to_string(),
+                        });
+                    },
+                )
+                .await;
+
+            match res {
+                Ok(PreemptibleCompletionOutcome::Completed(out)) => {
+                    let _ = tx.send(RemoteSubtaskSseEvent::Completed {
+                        payload: RemoteChatDonePayload {
+                            content: out.content,
+                            tokens_generated: out.tokens_generated,
+                            tok_per_sec: out.tok_per_sec,
+                            model_id: out.model_id,
+                            responder_node_id,
+                            responder_display_name,
+                            tool_calls: Vec::new(),
+                        },
+                    });
+                }
+                Ok(PreemptibleCompletionOutcome::Yielded(event)) => {
+                    let _ = tx.send(RemoteSubtaskSseEvent::Yielded { event });
+                }
+                Err(err) => {
+                    let _ = tx.send(RemoteSubtaskSseEvent::Error {
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    let stream = futures_util::stream::unfold(rx, |mut receiver| async move {
+        let evt = receiver.recv().await?;
+        let json = serde_json::to_string(&evt).unwrap_or_default();
+        Some((Ok::<Event, Infallible>(Event::default().data(json)), receiver))
+    });
+    Sse::new(stream).into_response()
+}
+
+async fn handle_remote_yield(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
+    Json(event): Json<YieldEvent>,
+) -> MeshApiResult<YieldAckResponse> {
+    if event.worker_node_id != peer.node_id {
+        return Err(mesh_err(
+            StatusCode::FORBIDDEN,
+            "yield event worker_node_id does not match authenticated mTLS client certificate",
+        ));
+    }
+    let _ = NodeLifecycleState::ActiveUser;
+    inner.record_yield_event(event);
+    Ok(Json(YieldAckResponse { recorded: true }))
+}
+
+async fn handle_list_model_blobs(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<Vec<LanCachedModelBlob>> {
+    Ok(Json(inner.list_shareable_local_blobs()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedGoalsRunResponse {
+    pub launched_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleSyncAck {
+    pub synced: bool,
+}
+
+async fn handle_remote_exec_rpc(
+    State(inner): State<Arc<MeshInner>>,
+    Json(req): Json<RemoteExecRpcRequest>,
+) -> MeshApiResult<RemoteExecRpcResponse> {
+    let out = execute_local_exec_rpc(&inner, req)
+        .await
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(out))
+}
+
+async fn handle_mesh_list_goals(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<Vec<Goal>> {
+    let goals = inner
+        .runtime
+        .store()
+        .list_coding_goals()
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(goals))
+}
+
+async fn handle_mesh_get_goal_bundle(
+    State(inner): State<Arc<MeshInner>>,
+    Path(goal_id): Path<Uuid>,
+) -> MeshApiResult<GoalDetailBundle> {
+    let bundle = inner
+        .runtime
+        .store()
+        .get_goal_bundle(goal_id)
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| mesh_err(StatusCode::NOT_FOUND, format!("goal {goal_id} not found")))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_submit_goal(
+    State(inner): State<Arc<MeshInner>>,
+    Json(req): Json<SubmitCodingGoalRequest>,
+) -> MeshApiResult<GoalDetailBundle> {
+    let orch = inner.ensure_orchestrator();
+    let bundle = orch
+        .submit_coding_goal(req)
+        .await
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_run_queued_goals(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<QueuedGoalsRunResponse> {
+    let orch = inner.ensure_orchestrator();
+    let launched_count = orch
+        .start_queued_goals()
+        .await
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(QueuedGoalsRunResponse { launched_count }))
+}
+
+async fn handle_mesh_sync_goal_bundle(
+    State(inner): State<Arc<MeshInner>>,
+    Json(bundle): Json<GoalDetailBundle>,
+) -> MeshApiResult<BundleSyncAck> {
+    if inner
+        .orchestrator
+        .get()
+        .is_some_and(|orch| orch.is_goal_running(bundle.goal.id))
+    {
+        return Ok(Json(BundleSyncAck { synced: false }));
+    }
+    inner
+        .runtime
+        .store()
+        .sync_goal_bundle(&bundle)
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(BundleSyncAck { synced: true }))
+}
+
+async fn handle_mesh_delete_goal(
+    State(inner): State<Arc<MeshInner>>,
+    Path(goal_id): Path<Uuid>,
+) -> MeshApiResult<BundleSyncAck> {
+    let _ = inner
+        .runtime
+        .store()
+        .delete_goal(goal_id)
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(BundleSyncAck { synced: true }))
+}
+
+async fn handle_mesh_merge_goal(
+    State(inner): State<Arc<MeshInner>>,
+    Path(goal_id): Path<Uuid>,
+) -> MeshApiResult<GoalDetailBundle> {
+    let orch = inner.ensure_orchestrator();
+    let bundle = orch
+        .approve_and_merge(goal_id)
+        .await
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_revise_goal(
+    State(inner): State<Arc<MeshInner>>,
+    Path(goal_id): Path<Uuid>,
+    Json(mut req): Json<RequestGoalRevision>,
+) -> MeshApiResult<GoalDetailBundle> {
+    req.goal_id = goal_id;
+    let orch = inner.ensure_orchestrator();
+    let bundle = orch
+        .request_revision(req)
+        .await
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_discard_goal(
+    State(inner): State<Arc<MeshInner>>,
+    Path(goal_id): Path<Uuid>,
+) -> MeshApiResult<GoalDetailBundle> {
+    let orch = inner.ensure_orchestrator();
+    let bundle = orch
+        .discard_goal_worktree(goal_id)
+        .await
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_list_delegations(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<Vec<ActiveDelegationView>> {
+    let orch = inner.ensure_orchestrator();
+    Ok(Json(orch.list_active_delegations()))
+}
+
+async fn handle_get_model_blob(
+    State(inner): State<Arc<MeshInner>>,
+    Path(sha256): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(cfg) = inner.runtime.node_config() else {
+        return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "node config error").into_response();
+    };
+    if !cfg.idle_policy.share_enabled
+        || !cfg.capabilities.contains(&NodeCapability::LanModelCache)
+    {
+        return mesh_err(
+            StatusCode::FORBIDDEN,
+            "LAN Model Cache sharing is disabled on this peer",
+        )
+        .into_response();
+    }
+
+    let Some(model) = inner
+        .runtime
+        .store()
+        .get_installed_model_by_sha256(&sha256)
+        .ok()
+        .flatten()
+    else {
+        return mesh_err(StatusCode::NOT_FOUND, "GGUF blob not found on this peer").into_response();
+    };
+
+    let mut file = match tokio::fs::File::open(&model.file_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return mesh_err(
+                StatusCode::NOT_FOUND,
+                format!("GGUF file missing on disk: {e}"),
+            )
+            .into_response();
+        }
+    };
+
+    let total_size = match file.metadata().await {
+        Ok(m) => m.len(),
+        Err(e) => {
+            return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+        }
+    };
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    resp_headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
+    if let Ok(hv) = HeaderValue::from_str(&model.sha256) {
+        resp_headers.insert("x-checksum-sha256", hv);
+    }
+
+    // Parse optional `Range: bytes=<start>-<end>` header for resumable LAN transfers.
+    if let Some(range_raw) = headers.get("range").and_then(|v| v.to_str().ok()) {
+        if let Some((start, end_inclusive)) = parse_byte_range(range_raw, total_size) {
+            if start >= total_size {
+                if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{total_size}")) {
+                    resp_headers.insert("content-range", cr);
+                }
+                return (StatusCode::RANGE_NOT_SATISFIABLE, resp_headers, Body::empty())
+                    .into_response();
+            }
+
+            let length = end_inclusive.saturating_sub(start) + 1;
+            if file.seek(SeekFrom::Start(start)).await.is_err() {
+                return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "file seek failed")
+                    .into_response();
+            }
+
+            if let Ok(cl) = HeaderValue::from_str(&length.to_string()) {
+                resp_headers.insert("content-length", cl);
+            }
+            if let Ok(cr) =
+                HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
+            {
+                resp_headers.insert("content-range", cr);
+            }
+
+            let reader = ReaderStream::with_capacity(file.take(length), 256 * 1024);
+            return (
+                StatusCode::PARTIAL_CONTENT,
+                resp_headers,
+                Body::from_stream(reader),
+            )
+                .into_response();
+        }
+    }
+
+    if let Ok(cl) = HeaderValue::from_str(&total_size.to_string()) {
+        resp_headers.insert("content-length", cl);
+    }
+    let reader = ReaderStream::with_capacity(file, 256 * 1024);
+    (StatusCode::OK, resp_headers, Body::from_stream(reader)).into_response()
+}
+
+fn parse_byte_range(header: &str, total_size: u64) -> Option<(u64, u64)> {
+    if total_size == 0 {
+        return Some((0, 0));
+    }
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    if start >= total_size {
+        return Some((start, total_size));
+    }
+    let end = if end_s.trim().is_empty() {
+        total_size - 1
+    } else {
+        end_s
+            .trim()
+            .parse::<u64>()
+            .ok()?
+            .min(total_size - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+/// Builds an HTTP/2-enabled mTLS 1.3 `reqwest::Client` pinned to `identity`'s Mesh Root CA
+/// and resolving `peer_dns` (or `localhost` when probing static IPs) to `peer_addr`.
+pub fn build_mtls_http_client(
+    identity: &NodeIdentity,
+    peer_id: Option<&NodeId>,
+    peer_addr: SocketAddr,
+) -> Result<(reqwest::Client, String)> {
+    let tls_cfg = identity.build_mtls_client_config()?;
+    let sni_host = peer_id
+        .map(NodeIdentity::peer_dns_name)
+        .unwrap_or_else(|| "localhost".to_string());
+    let base_url = format!("https://{sni_host}:{}", peer_addr.port());
+
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls((*tls_cfg).clone())
+        .resolve(&sni_host, peer_addr)
+        .connect_timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| SymphonyError::Network(format!("mTLS HTTP client build error: {e}")))?;
+
+    Ok((client, base_url))
+}
+
+/// Builds a TLS 1.3 `reqwest::Client` used strictly for `/mesh/v1/pair/join`.
+pub fn build_pairing_http_client(
+    expected_mesh_fingerprint: Option<String>,
+    target_addr: SocketAddr,
+) -> Result<(reqwest::Client, String)> {
+    let tls_cfg = build_pairing_tls_client_config(expected_mesh_fingerprint)?;
+    let base_url = format!("https://localhost:{}", target_addr.port());
+
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls((*tls_cfg).clone())
+        .resolve("localhost", target_addr)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| SymphonyError::Network(format!("pairing TLS client build error: {e}")))?;
+
+    Ok((client, base_url))
+}
+
+/// Opens a mutual TLS 1.3 WebSocket (`/mesh/v1/ws`) to a paired peer, exchanges
+/// `AnnounceCapabilities` and `Ping`/`Pong`, and returns `(peer_manifest, rtt_ms)`.
+pub async fn probe_mtls_websocket_roundtrip(
+    identity: &NodeIdentity,
+    peer_id: &NodeId,
+    peer_addr: SocketAddr,
+    local_manifest: SignedCapabilityManifest,
+) -> Result<(Option<SignedCapabilityManifest>, u32)> {
+    let mut ws_tls = (*identity.build_mtls_client_config()?).clone();
+    // RFC 6455 WebSocket upgrade runs over HTTP/1.1 ALPN inside TLS 1.3.
+    ws_tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = TlsConnector::from(Arc::new(ws_tls));
+
+    let sni_host = NodeIdentity::peer_dns_name(peer_id);
+    let server_name = ServerName::try_from(sni_host.clone())
+        .map_err(|e| SymphonyError::Crypto(format!("invalid peer SNI: {e}")))?;
+
+    let started = Instant::now();
+    let tcp = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(peer_addr))
+        .await
+        .map_err(|_| SymphonyError::Network(format!("WebSocket TCP timeout to {peer_addr}")))?
+        .map_err(|e| SymphonyError::Network(format!("WebSocket TCP connect failed: {e}")))?;
+    let _ = tcp.set_nodelay(true);
+
+    let tls_stream = tokio::time::timeout(Duration::from_secs(4), connector.connect(server_name, tcp))
+        .await
+        .map_err(|_| SymphonyError::Network("WebSocket mTLS handshake timeout".into()))?
+        .map_err(|e| SymphonyError::Crypto(format!("WebSocket mTLS handshake failed: {e}")))?;
+
+    let ws_url = format!("wss://{sni_host}:{}/mesh/v1/ws", peer_addr.port());
+    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_url, tls_stream)
+        .await
+        .map_err(|e| SymphonyError::Network(format!("WebSocket upgrade failed: {e}")))?;
+
+    let announce_json = serde_json::to_string(&MeshRpcMessage::AnnounceCapabilities(local_manifest))?;
+    ws_stream
+        .send(ClientWsMessage::Text(announce_json.into()))
+        .await
+        .map_err(|e| SymphonyError::Network(format!("WebSocket send announce failed: {e}")))?;
+
+    let ping_sent = Instant::now();
+    let ping_json = serde_json::to_string(&MeshRpcMessage::Ping {
+        sent_at: Utc::now(),
+    })?;
+    ws_stream
+        .send(ClientWsMessage::Text(ping_json.into()))
+        .await
+        .map_err(|e| SymphonyError::Network(format!("WebSocket send ping failed: {e}")))?;
+
+    let mut peer_manifest = None;
+    let mut rtt_ms = started.elapsed().as_millis() as u32;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let next_msg = tokio::time::timeout(Duration::from_millis(1500), ws_stream.next()).await;
+        let Ok(Some(Ok(frame))) = next_msg else {
+            break;
+        };
+        if let ClientWsMessage::Text(txt) = frame {
+            if let Ok(rpc) = serde_json::from_str::<MeshRpcMessage>(&txt) {
+                match rpc {
+                    MeshRpcMessage::AnnounceCapabilities(signed) => {
+                        if verify_signed_manifest(&signed).is_ok() {
+                            peer_manifest = Some(signed);
+                        }
+                    }
+                    MeshRpcMessage::Pong { .. } => {
+                        rtt_ms = ping_sent.elapsed().as_millis().max(1) as u32;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let _ = ws_stream.close(None).await;
+    Ok((peer_manifest, rtt_ms))
+}

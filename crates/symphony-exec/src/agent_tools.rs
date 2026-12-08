@@ -1,0 +1,1180 @@
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use symphony_core::domain::{CapabilityManifest, NodeCapability};
+use symphony_core::{Result, SymphonyError};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+use crate::runner::{detect_default_test_command, run_sandboxed_verification};
+use crate::tools::{
+    apply_file_changes, apply_unified_diff_patch, resolve_confined_relative_path,
+    should_skip_repo_path, FileChangeSpec,
+};
+use crate::worktree::run_git_sync;
+use crate::authorize_workspace_access;
+
+const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
+const MAX_WEB_FETCH_BYTES: usize = 256 * 1024;
+
+/// Unified output returned by executing any built-in agent tool on a `code_exec` host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolExecutionOutput {
+    pub tool_name: String,
+    pub success: bool,
+    pub output: String,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub modified_files: Vec<String>,
+}
+
+impl ToolExecutionOutput {
+    pub fn ok(tool_name: impl Into<String>, output: impl Into<String>, duration_ms: u64) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            success: true,
+            output: truncate_chars(&output.into(), MAX_TOOL_OUTPUT_CHARS),
+            duration_ms,
+            modified_files: Vec::new(),
+        }
+    }
+
+    pub fn ok_with_files(
+        tool_name: impl Into<String>,
+        output: impl Into<String>,
+        duration_ms: u64,
+        modified_files: Vec<String>,
+    ) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            success: true,
+            output: truncate_chars(&output.into(), MAX_TOOL_OUTPUT_CHARS),
+            duration_ms,
+            modified_files,
+        }
+    }
+
+    pub fn err(tool_name: impl Into<String>, message: impl Into<String>, duration_ms: u64) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            success: false,
+            output: truncate_chars(&message.into(), MAX_TOOL_OUTPUT_CHARS),
+            duration_ms,
+            modified_files: Vec::new(),
+        }
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push_str("\n...[truncated]...");
+    out
+}
+
+/// Dispatches a named built-in agent tool (`list_dir`, `find_files`, `read_file`, `grep_search`,
+/// `symbol_outline`, `edit_file`, `write_file`, `delete_file`, `apply_patch`, `run_shell`,
+/// `run_tests`, `run_linter`, `git_status`, `git_diff`, `git_log`, `git_blame`, `git_commit`,
+/// `git_push`, `create_pull_request`, `web_search`, `fetch_url`, `lookup_package_docs`)
+/// strictly confined to `worktree_root` on an authorized `code_exec` host.
+pub async fn execute_exec_tool(
+    host_manifest: &CapabilityManifest,
+    workspace_root: &Path,
+    worktree_root: &Path,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<ToolExecutionOutput> {
+    let started = Instant::now();
+
+    // Web tools do not touch the filesystem and can run without worktree confinement,
+    // though they still require an authorized host when invoked via `symphony-exec`.
+    match tool_name {
+        "web_search" => {
+            let query = req_str(arguments, "query")?;
+            let max_results = opt_usize(arguments, "max_results").unwrap_or(5).clamp(1, 10);
+            return match tool_web_search(query, max_results).await {
+                Ok(out) => Ok(ToolExecutionOutput::ok(tool_name, out, started.elapsed().as_millis() as u64)),
+                Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), started.elapsed().as_millis() as u64)),
+            };
+        }
+        "fetch_url" => {
+            let url = req_str(arguments, "url")?;
+            let max_chars = opt_usize(arguments, "max_chars").unwrap_or(12_000).clamp(500, MAX_TOOL_OUTPUT_CHARS);
+            return match tool_fetch_url(url, max_chars).await {
+                Ok(out) => Ok(ToolExecutionOutput::ok(tool_name, out, started.elapsed().as_millis() as u64)),
+                Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), started.elapsed().as_millis() as u64)),
+            };
+        }
+        "lookup_package_docs" => {
+            let ecosystem = req_str(arguments, "ecosystem")?;
+            let package = req_str(arguments, "package")?;
+            return match tool_lookup_package_docs(ecosystem, package).await {
+                Ok(out) => Ok(ToolExecutionOutput::ok(tool_name, out, started.elapsed().as_millis() as u64)),
+                Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), started.elapsed().as_millis() as u64)),
+            };
+        }
+        _ => {}
+    }
+
+    if !host_manifest.has_capability(NodeCapability::CodeExec) {
+        return Err(SymphonyError::Validation(format!(
+            "node {} does not have opt-in code_exec authorization",
+            host_manifest.node_id
+        )));
+    }
+    let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_root)?;
+
+    let res: Result<(String, Vec<String>)> = match tool_name {
+        "list_dir" => {
+            let rel = opt_str(arguments, "path").unwrap_or(".");
+            let max_depth = opt_usize(arguments, "max_depth").unwrap_or(2).clamp(1, 5);
+            tool_list_dir(&canon_wt, rel, max_depth).map(|s| (s, vec![]))
+        }
+        "find_files" => {
+            let pattern = opt_str(arguments, "pattern").unwrap_or("");
+            let max_results = opt_usize(arguments, "max_results").unwrap_or(80).clamp(1, 300);
+            tool_find_files(&canon_wt, pattern, max_results).map(|s| (s, vec![]))
+        }
+        "read_file" => {
+            let path = req_str(arguments, "path")?;
+            let start_line = opt_usize(arguments, "start_line");
+            let end_line = opt_usize(arguments, "end_line");
+            tool_read_file_range(&canon_wt, path, start_line, end_line).map(|s| (s, vec![]))
+        }
+        "grep_search" => {
+            let query = req_str(arguments, "query")?;
+            let path_filter = opt_str(arguments, "path");
+            let case_sensitive = arguments
+                .get("case_sensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let max_matches = opt_usize(arguments, "max_matches").unwrap_or(50).clamp(1, 200);
+            tool_grep_search(&canon_wt, query, path_filter, case_sensitive, max_matches)
+                .await
+                .map(|s| (s, vec![]))
+        }
+        "symbol_outline" => {
+            let path = req_str(arguments, "path")?;
+            tool_symbol_outline(&canon_wt, path).map(|s| (s, vec![]))
+        }
+        "edit_file" => tool_edit_file(host_manifest, &canon_wt, arguments),
+        "write_file" => {
+            let path = req_str(arguments, "path")?;
+            let content = req_str(arguments, "content")?;
+            let applied = apply_file_changes(
+                host_manifest,
+                &canon_wt,
+                &[FileChangeSpec::Write {
+                    path: path.to_string(),
+                    content: content.to_string(),
+                }],
+            )?;
+            Ok((
+                format!("Wrote {} bytes to `{}`.", content.len(), path),
+                applied.modified_files,
+            ))
+        }
+        "delete_file" => {
+            let path = req_str(arguments, "path")?;
+            let applied = apply_file_changes(
+                host_manifest,
+                &canon_wt,
+                &[FileChangeSpec::Delete {
+                    path: path.to_string(),
+                }],
+            )?;
+            Ok((format!("Deleted `{}`.", path), applied.modified_files))
+        }
+        "apply_patch" => {
+            let diff = req_str(arguments, "diff")?;
+            let applied = apply_unified_diff_patch(host_manifest, &canon_wt, diff)?;
+            Ok((
+                format!(
+                    "Applied unified diff to {} file(s): {}",
+                    applied.modified_files.len(),
+                    applied.modified_files.join(", ")
+                ),
+                applied.modified_files,
+            ))
+        }
+        "run_shell" => {
+            let command = req_str(arguments, "command")?;
+            let timeout_secs = opt_usize(arguments, "timeout_secs").unwrap_or(60).clamp(5, 300) as u64;
+            let report = run_sandboxed_verification(
+                host_manifest,
+                workspace_root,
+                &canon_wt,
+                Some(command),
+                Duration::from_secs(timeout_secs),
+            )
+            .await?;
+            let formatted = format_verification_report(&report);
+            return Ok(ToolExecutionOutput {
+                tool_name: tool_name.to_string(),
+                success: report.passed,
+                output: truncate_chars(&formatted, MAX_TOOL_OUTPUT_CHARS),
+                duration_ms: report.duration_ms,
+                modified_files: vec![],
+            });
+        }
+        "run_tests" => {
+            let command_override = opt_str(arguments, "command");
+            let timeout_secs = opt_usize(arguments, "timeout_secs").unwrap_or(120).clamp(10, 600) as u64;
+            let report = run_sandboxed_verification(
+                host_manifest,
+                workspace_root,
+                &canon_wt,
+                command_override,
+                Duration::from_secs(timeout_secs),
+            )
+            .await?;
+            let formatted = format_verification_report(&report);
+            return Ok(ToolExecutionOutput {
+                tool_name: tool_name.to_string(),
+                success: report.passed,
+                output: truncate_chars(&formatted, MAX_TOOL_OUTPUT_CHARS),
+                duration_ms: report.duration_ms,
+                modified_files: vec![],
+            });
+        }
+        "run_linter" => {
+            let command_override = opt_str(arguments, "command");
+            let detected = command_override
+                .map(ToString::to_string)
+                .or_else(|| detect_default_linter_command(&canon_wt))
+                .or_else(|| detect_default_test_command(&canon_wt));
+            let timeout_secs = opt_usize(arguments, "timeout_secs").unwrap_or(90).clamp(10, 300) as u64;
+            let report = run_sandboxed_verification(
+                host_manifest,
+                workspace_root,
+                &canon_wt,
+                detected.as_deref(),
+                Duration::from_secs(timeout_secs),
+            )
+            .await?;
+            let formatted = format_verification_report(&report);
+            return Ok(ToolExecutionOutput {
+                tool_name: tool_name.to_string(),
+                success: report.passed,
+                output: truncate_chars(&formatted, MAX_TOOL_OUTPUT_CHARS),
+                duration_ms: report.duration_ms,
+                modified_files: vec![],
+            });
+        }
+        "git_status" => {
+            let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
+            Ok((if out.trim().is_empty() { "Working tree clean.".to_string() } else { out }, vec![]))
+        }
+        "git_diff" => {
+            let staged = arguments.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            let path = opt_str(arguments, "path");
+            let mut args: Vec<&str> = vec!["diff", "--no-color"];
+            if staged {
+                args.push("--cached");
+            }
+            if let Some(p) = path {
+                let _ = resolve_confined_relative_path(&canon_wt, p)?;
+                args.push("--");
+                args.push(p);
+            }
+            let out = run_git_sync(&canon_wt, &args)?;
+            Ok((if out.trim().is_empty() { "(no diff)".to_string() } else { out }, vec![]))
+        }
+        "git_log" => {
+            let limit = opt_usize(arguments, "limit").unwrap_or(15).clamp(1, 50);
+            let limit_arg = format!("-n{limit}");
+            let path = opt_str(arguments, "path");
+            let mut args: Vec<&str> = vec![
+                "log",
+                &limit_arg,
+                "--pretty=format:%h %ad %an | %s",
+                "--date=short",
+            ];
+            if let Some(p) = path {
+                let _ = resolve_confined_relative_path(&canon_wt, p)?;
+                args.push("--");
+                args.push(p);
+            }
+            let out = run_git_sync(&canon_wt, &args)?;
+            Ok((out, vec![]))
+        }
+        "git_blame" => {
+            let path = req_str(arguments, "path")?;
+            let _ = resolve_confined_relative_path(&canon_wt, path)?;
+            let start = opt_usize(arguments, "start_line").unwrap_or(1).max(1);
+            let end = opt_usize(arguments, "end_line").unwrap_or(start + 60).max(start);
+            let range = format!("{start},{end}");
+            let out = run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
+            Ok((out, vec![]))
+        }
+        "git_commit" => {
+            let message = req_str(arguments, "message")?;
+            let _ = run_git_sync(&canon_wt, &["add", "-A"])?;
+            let status = run_git_sync(&canon_wt, &["status", "--porcelain"])?;
+            if status.trim().is_empty() {
+                Ok(("Nothing to commit; working tree clean.".to_string(), vec![]))
+            } else {
+                let out = run_git_sync(&canon_wt, &["commit", "-m", message])?;
+                Ok((out, vec![]))
+            }
+        }
+        "git_push" => {
+            let remote = opt_str(arguments, "remote").unwrap_or("origin");
+            let branch = opt_str(arguments, "branch");
+            let set_upstream = arguments
+                .get("set_upstream")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut args = vec!["push"];
+            if set_upstream {
+                args.push("-u");
+            }
+            args.push(remote);
+            if let Some(b) = branch {
+                args.push(b);
+            }
+            let out = run_git_async(&canon_wt, &args, Duration::from_secs(60)).await?;
+            Ok((out, vec![]))
+        }
+        "create_pull_request" => {
+            let title = req_str(arguments, "title")?;
+            let body = opt_str(arguments, "body").unwrap_or("");
+            let base = opt_str(arguments, "base");
+            let draft = arguments.get("draft").and_then(Value::as_bool).unwrap_or(false);
+            let out = tool_create_pr(&canon_wt, title, body, base, draft).await?;
+            Ok((out, vec![]))
+        }
+        other => {
+            return Ok(ToolExecutionOutput::err(
+                other,
+                format!("unknown built-in exec tool '{other}'"),
+                started.elapsed().as_millis() as u64,
+            ));
+        }
+    };
+
+    let elapsed = started.elapsed().as_millis() as u64;
+    match res {
+        Ok((output, modified_files)) => Ok(ToolExecutionOutput::ok_with_files(
+            tool_name,
+            output,
+            elapsed,
+            modified_files,
+        )),
+        Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), elapsed)),
+    }
+}
+
+fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| SymphonyError::Validation(format!("missing required string parameter '{key}'")))
+}
+
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn opt_usize(args: &Value, key: &str) -> Option<usize> {
+    args.get(key)
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+}
+
+fn format_verification_report(report: &crate::runner::VerificationReport) -> String {
+    let mut out = format!("{}\n", report.summary);
+    if !report.stdout.trim().is_empty() {
+        out.push_str("\n--- stdout ---\n");
+        out.push_str(report.stdout.trim());
+        out.push('\n');
+    }
+    if !report.stderr.trim().is_empty() {
+        out.push_str("\n--- stderr ---\n");
+        out.push_str(report.stderr.trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// Detects a standard linter/typecheck command for the workspace.
+pub fn detect_default_linter_command(repo_root: &Path) -> Option<String> {
+    if repo_root.join("Cargo.toml").is_file() {
+        return Some("cargo clippy --all-targets -- -D warnings".to_string());
+    }
+    if repo_root.join("package.json").is_file() {
+        if let Ok(raw) = std::fs::read_to_string(repo_root.join("package.json")) {
+            if raw.contains("\"lint\"") {
+                return Some("npm run lint".to_string());
+            }
+            if raw.contains("\"typecheck\"") {
+                return Some("npm run typecheck".to_string());
+            }
+        }
+        if repo_root.join("tsconfig.json").is_file() {
+            return Some("npx tsc --noEmit".to_string());
+        }
+    }
+    if repo_root.join("pyproject.toml").is_file() || repo_root.join("ruff.toml").is_file() {
+        return Some("ruff check .".to_string());
+    }
+    if repo_root.join("go.mod").is_file() {
+        return Some("go vet ./...".to_string());
+    }
+    None
+}
+
+fn tool_list_dir(canon_wt: &Path, rel: &str, max_depth: usize) -> Result<String> {
+    let target = if rel == "." || rel.is_empty() {
+        canon_wt.to_path_buf()
+    } else {
+        resolve_confined_relative_path(canon_wt, rel)?
+    };
+    if !target.is_dir() {
+        return Err(SymphonyError::NotFound(format!("directory '{rel}' not found")));
+    }
+
+    let mut lines = Vec::new();
+    collect_dir_entries(canon_wt, &target, 0, max_depth, &mut lines, 200)?;
+    if lines.is_empty() {
+        Ok("(empty directory)".to_string())
+    } else {
+        Ok(lines.join("\n"))
+    }
+}
+
+fn collect_dir_entries(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<String>,
+    limit: usize,
+) -> Result<()> {
+    if depth >= max_depth || out.len() >= limit {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+
+    let indent = "  ".repeat(depth);
+    for entry in entries {
+        if out.len() >= limit {
+            out.push("...(limit reached)...".to_string());
+            break;
+        }
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with(".git")
+            || rel.starts_with(".symphony")
+            || rel.contains("node_modules")
+            || rel.starts_with("target")
+        {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            out.push(format!("{indent}{name}/"));
+            collect_dir_entries(root, &path, depth + 1, max_depth, out, limit)?;
+        } else {
+            out.push(format!("{indent}{name} ({} B)", meta.len()));
+        }
+    }
+    Ok(())
+}
+
+fn tool_find_files(canon_wt: &Path, pattern: &str, max_results: usize) -> Result<String> {
+    let tracked = run_git_sync(
+        canon_wt,
+        &["ls-files", "--cached", "--others", "--exclude-standard"],
+    )?;
+    let pat_lower = pattern.to_ascii_lowercase();
+    let matches: Vec<&str> = tracked
+        .lines()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !should_skip_repo_path(p))
+        .filter(|p| {
+            if pat_lower.is_empty() {
+                true
+            } else {
+                simple_glob_match(&pat_lower, &p.to_ascii_lowercase())
+                    || p.to_ascii_lowercase().contains(&pat_lower)
+            }
+        })
+        .take(max_results)
+        .collect();
+
+    if matches.is_empty() {
+        Ok(format!("No files matched pattern '{pattern}'."))
+    } else {
+        Ok(matches.join("\n"))
+    }
+}
+
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn tool_read_file_range(
+    canon_wt: &Path,
+    path: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<String> {
+    let full = resolve_confined_relative_path(canon_wt, path)?;
+    if !full.is_file() {
+        return Err(SymphonyError::NotFound(format!("file '{path}' does not exist")));
+    }
+    let raw = std::fs::read(&full)?;
+    if raw.iter().take(2048).any(|&b| b == 0) {
+        return Err(SymphonyError::Validation(format!(
+            "file '{path}' appears to be binary"
+        )));
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let all_lines: Vec<&str> = text.lines().collect();
+    let total = all_lines.len();
+    let start = start_line.unwrap_or(1).max(1);
+    let end = end_line
+        .unwrap_or((start + 249).min(total.max(1)))
+        .min(total)
+        .max(start.saturating_sub(1));
+
+    let mut out = format!("File: {path} (lines {start}-{end} of {total})\n");
+    if start <= total {
+        for (idx, line) in all_lines[(start - 1)..end].iter().enumerate() {
+            out.push_str(&format!("{:>5} | {}\n", start + idx, line));
+        }
+    }
+    Ok(out)
+}
+
+async fn tool_grep_search(
+    canon_wt: &Path,
+    query: &str,
+    path_filter: Option<&str>,
+    case_sensitive: bool,
+    max_matches: usize,
+) -> Result<String> {
+    // Prefer `rg` (ripgrep) if installed for blazing speed, otherwise pure-Rust fallback.
+    let mut rg_cmd = Command::new("rg");
+    rg_cmd
+        .current_dir(canon_wt)
+        .arg("--line-number")
+        .arg("--no-heading")
+        .arg("--color=never")
+        .arg("--max-count")
+        .arg(max_matches.to_string());
+    if !case_sensitive {
+        rg_cmd.arg("-i");
+    }
+    rg_cmd.arg("--").arg(query);
+    if let Some(pf) = path_filter {
+        let _ = resolve_confined_relative_path(canon_wt, pf)?;
+        rg_cmd.arg(pf);
+    }
+    rg_cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Ok(output) = rg_cmd.output().await {
+        if output.status.success() || output.status.code() == Some(1) {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let lines: Vec<&str> = stdout.lines().take(max_matches).collect();
+            return Ok(if lines.is_empty() {
+                format!("No matches for '{query}'.")
+            } else {
+                lines.join("\n")
+            });
+        }
+    }
+
+    // Pure-Rust fallback over git-tracked files.
+    let tracked = run_git_sync(
+        canon_wt,
+        &["ls-files", "--cached", "--others", "--exclude-standard"],
+    )?;
+    let needle = if case_sensitive {
+        query.to_string()
+    } else {
+        query.to_ascii_lowercase()
+    };
+    let mut results = Vec::new();
+    for rel in tracked.lines().map(str::trim) {
+        if rel.is_empty() || should_skip_repo_path(rel) {
+            continue;
+        }
+        if let Some(pf) = path_filter {
+            if !rel.starts_with(pf) && !simple_glob_match(pf, rel) {
+                continue;
+            }
+        }
+        let Ok(full) = resolve_confined_relative_path(canon_wt, rel) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        if bytes.iter().take(1024).any(|&b| b == 0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (idx, line) in text.lines().enumerate() {
+            let matched = if case_sensitive {
+                line.contains(&needle)
+            } else {
+                line.to_ascii_lowercase().contains(&needle)
+            };
+            if matched {
+                results.push(format!("{}:{}:{}", rel, idx + 1, line.trim()));
+                if results.len() >= max_matches {
+                    return Ok(results.join("\n"));
+                }
+            }
+        }
+    }
+    if results.is_empty() {
+        Ok(format!("No matches for '{query}'."))
+    } else {
+        Ok(results.join("\n"))
+    }
+}
+
+fn tool_symbol_outline(canon_wt: &Path, path: &str) -> Result<String> {
+    let full = resolve_confined_relative_path(canon_wt, path)?;
+    if !full.is_file() {
+        return Err(SymphonyError::NotFound(format!("file '{path}' not found")));
+    }
+    let text = std::fs::read_to_string(&full)?;
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        let is_sig = trimmed.starts_with("pub fn ")
+            || trimmed.starts_with("pub async fn ")
+            || trimmed.starts_with("fn ")
+            || trimmed.starts_with("async fn ")
+            || trimmed.starts_with("pub struct ")
+            || trimmed.starts_with("struct ")
+            || trimmed.starts_with("pub enum ")
+            || trimmed.starts_with("enum ")
+            || trimmed.starts_with("pub trait ")
+            || trimmed.starts_with("impl ")
+            || trimmed.starts_with("export function ")
+            || trimmed.starts_with("export async function ")
+            || trimmed.starts_with("export interface ")
+            || trimmed.starts_with("export type ")
+            || trimmed.starts_with("export class ")
+            || trimmed.starts_with("def ")
+            || trimmed.starts_with("async def ")
+            || trimmed.starts_with("class ")
+            || trimmed.starts_with("func ");
+        if is_sig {
+            out.push(format!("L{}: {}", idx + 1, trimmed));
+        }
+    }
+    if out.is_empty() {
+        Ok(format!("No top-level symbols detected in `{path}`."))
+    } else {
+        Ok(out.join("\n"))
+    }
+}
+
+fn tool_edit_file(
+    host_manifest: &CapabilityManifest,
+    canon_wt: &Path,
+    arguments: &Value,
+) -> Result<(String, Vec<String>)> {
+    let path = req_str(arguments, "path")?;
+    let mut specs = Vec::new();
+
+    if let Some(edits) = arguments.get("edits").and_then(Value::as_array) {
+        for item in edits {
+            let search = item
+                .get("target")
+                .or_else(|| item.get("search"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| SymphonyError::Validation("each edit requires a 'target' string".into()))?;
+            let replace = item
+                .get("replacement")
+                .or_else(|| item.get("replace"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    SymphonyError::Validation("each edit requires a 'replacement' string".into())
+                })?;
+            specs.push(FileChangeSpec::SearchReplace {
+                path: path.to_string(),
+                search: search.to_string(),
+                replace: replace.to_string(),
+            });
+        }
+    } else {
+        let search = arguments
+            .get("target")
+            .or_else(|| arguments.get("search"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SymphonyError::Validation("edit_file requires 'target' (or 'edits' array)".into()))?;
+        let replace = arguments
+            .get("replacement")
+            .or_else(|| arguments.get("replace"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SymphonyError::Validation("edit_file requires 'replacement'".into()))?;
+        specs.push(FileChangeSpec::SearchReplace {
+            path: path.to_string(),
+            search: search.to_string(),
+            replace: replace.to_string(),
+        });
+    }
+
+    let applied = apply_file_changes(host_manifest, canon_wt, &specs)?;
+    Ok((
+        format!(
+            "Applied {} surgical edit(s) to `{}`.",
+            applied.applied_ops_count, path
+        ),
+        applied.modified_files,
+    ))
+}
+
+async fn run_git_async(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+    let mut child = Command::new("git")
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| SymphonyError::Exec(format!("failed spawning git: {e}")))?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stdout_pipe {
+            let _ = p.take(64 * 1024).read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stderr_pipe {
+            let _ = p.take(64 * 1024).read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let status = tokio::time::timeout(timeout, child.wait())
+        .await
+        .map_err(|_| SymphonyError::Exec("git command timed out".into()))?
+        .map_err(|e| SymphonyError::Exec(format!("git wait failed: {e}")))?;
+
+    let stdout = out_task.await.unwrap_or_default();
+    let stderr = err_task.await.unwrap_or_default();
+    if !status.success() {
+        return Err(SymphonyError::Exec(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            stderr.trim()
+        )));
+    }
+    Ok(format!("{}{}", stdout, stderr).trim().to_string())
+}
+
+async fn tool_create_pr(
+    cwd: &Path,
+    title: &str,
+    body: &str,
+    base: Option<&str>,
+    draft: bool,
+) -> Result<String> {
+    let mut cmd = Command::new("gh");
+    cmd.current_dir(cwd)
+        .args(["pr", "create", "--title", title, "--body", body]);
+    if let Some(b) = base {
+        cmd.args(["--base", b]);
+    }
+    if draft {
+        cmd.arg("--draft");
+    }
+    let output = cmd
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| SymphonyError::Exec(format!("failed invoking `gh` CLI (ensure GitHub CLI is installed & authenticated): {e}")))?;
+    if !output.status.success() {
+        return Err(SymphonyError::Exec(format!(
+            "gh pr create failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let resp = client
+        .get("https://html.duckduckgo.com/html/")
+        .query(&[("q", query)])
+        .send()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("web_search request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(SymphonyError::Network(format!(
+            "web_search returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let html = resp
+        .text()
+        .await
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let mut results = Vec::new();
+    let mut cursor = html.as_str();
+    while results.len() < max_results {
+        let Some(pos) = cursor.find("class=\"result__a\"") else {
+            break;
+        };
+        let slice = &cursor[pos..];
+        let href = extract_attr(slice, "href").unwrap_or_default();
+        let title = slice
+            .find('>')
+            .and_then(|s| slice[s + 1..].find("</a>").map(|e| strip_html_tags(&slice[s + 1..s + 1 + e])))
+            .unwrap_or_default();
+        let snippet = slice
+            .find("class=\"result__snippet\"")
+            .and_then(|s| {
+                let sub = &slice[s..];
+                sub.find('>').and_then(|gt| {
+                    sub[gt + 1..]
+                        .find("</a>")
+                        .or_else(|| sub[gt + 1..].find("</div>"))
+                        .map(|e| strip_html_tags(&sub[gt + 1..gt + 1 + e]))
+                })
+            })
+            .unwrap_or_default();
+
+        if !title.is_empty() {
+            results.push(format!("{}. {}\n   URL: {}\n   {}", results.len() + 1, title, href, snippet));
+        }
+        cursor = &slice[17..];
+    }
+
+    if results.is_empty() {
+        Ok(format!("No web search results extracted for '{query}'."))
+    } else {
+        Ok(results.join("\n\n"))
+    }
+}
+
+async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(SymphonyError::Validation(
+            "fetch_url only accepts http:// or https:// URLs".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("fetch_url failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(SymphonyError::Network(format!(
+            "fetch_url returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+    let capped = &bytes[..bytes.len().min(MAX_WEB_FETCH_BYTES)];
+    let raw = String::from_utf8_lossy(capped);
+    let cleaned = strip_html_tags(&raw);
+    Ok(truncate_chars(&cleaned, max_chars))
+}
+
+async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1 (https://github.com/symphony)")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let eco = ecosystem.to_ascii_lowercase();
+    match eco.as_str() {
+        "rust" | "cargo" | "crates" => {
+            let url = format!("https://crates.io/api/v1/crates/{package}");
+            let v: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            let c = v.get("crate").cloned().unwrap_or(json!({}));
+            Ok(format!(
+                "Crate: {}\nLatest: {}\nDescription: {}\nDocs: https://docs.rs/{}\nRepository: {}",
+                c.get("name").and_then(Value::as_str).unwrap_or(package),
+                c.get("max_stable_version").or_else(|| c.get("max_version")).and_then(Value::as_str).unwrap_or("unknown"),
+                c.get("description").and_then(Value::as_str).unwrap_or(""),
+                package,
+                c.get("repository").and_then(Value::as_str).unwrap_or("none"),
+            ))
+        }
+        "npm" | "node" | "js" | "ts" => {
+            let url = format!("https://registry.npmjs.org/{package}/latest");
+            let v: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            Ok(format!(
+                "npm Package: {}\nLatest: {}\nDescription: {}\nHomepage: {}",
+                v.get("name").and_then(Value::as_str).unwrap_or(package),
+                v.get("version").and_then(Value::as_str).unwrap_or("unknown"),
+                v.get("description").and_then(Value::as_str).unwrap_or(""),
+                v.get("homepage").and_then(Value::as_str).unwrap_or("none"),
+            ))
+        }
+        "python" | "pypi" | "pip" => {
+            let url = format!("https://pypi.org/pypi/{package}/json");
+            let v: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            let info = v.get("info").cloned().unwrap_or(json!({}));
+            Ok(format!(
+                "PyPI Package: {}\nLatest: {}\nSummary: {}\nDocs/Home: {}",
+                info.get("name").and_then(Value::as_str).unwrap_or(package),
+                info.get("version").and_then(Value::as_str).unwrap_or("unknown"),
+                info.get("summary").and_then(Value::as_str).unwrap_or(""),
+                info.get("home_page").or_else(|| info.get("project_url")).and_then(Value::as_str).unwrap_or("none"),
+            ))
+        }
+        _ => Err(SymphonyError::Validation(format!(
+            "unsupported ecosystem '{ecosystem}'; use rust, npm, or python"
+        ))),
+    }
+}
+
+fn extract_attr(fragment: &str, attr: &str) -> Option<String> {
+    let pat = format!("{attr}=\"");
+    let start = fragment.find(&pat)? + pat.len();
+    let end = fragment[start..].find('"')?;
+    Some(fragment[start..start + end].to_string())
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    let mut last_was_space = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !last_was_space {
+                    out.push(' ');
+                    last_was_space = true;
+                }
+            }
+            _ if !in_tag => {
+                if ch.is_whitespace() {
+                    if !last_was_space {
+                        out.push(if ch == '\n' { '\n' } else { ' ' });
+                        last_was_space = true;
+                    }
+                } else {
+                    out.push(ch);
+                    last_was_space = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command as StdCommand;
+    use symphony_core::domain::{
+        ComputeTelemetry, CpuArch, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry,
+        ThermalStatus,
+    };
+
+    fn test_manifest() -> CapabilityManifest {
+        CapabilityManifest {
+            node_id: NodeId::new("node_tool_test").unwrap(),
+            display_name: "Tool Test Host".into(),
+            os: OsFamily::Macos,
+            arch: CpuArch::Arm64,
+            state: NodeLifecycleState::IdleEligible,
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: None,
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+            compute: ComputeTelemetry {
+                share_enabled: true,
+                loaded_model: None,
+                param_billions: 32,
+                context_length: 32_768,
+                bench_tok_per_sec: 30.0,
+                free_mem_mb: 24_000,
+            },
+            capabilities: vec![NodeCapability::Inference, NodeCapability::CodeExec],
+        }
+    }
+
+    #[tokio::test]
+    async fn built_in_exec_tools_search_read_edit_and_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn greet(name: &str) -> String {\n    format!(\"Hello, {name}\")\n}\n",
+        )
+        .unwrap();
+
+        let git = |args: &[&str]| {
+            assert!(StdCommand::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Symphony"]);
+        git(&["config", "user.email", "symphony@local"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+
+        let m = test_manifest();
+
+        let listed = execute_exec_tool(&m, &repo, &repo, "list_dir", &json!({})).await.unwrap();
+        assert!(listed.success && listed.output.contains("src/"));
+
+        let found = execute_exec_tool(&m, &repo, &repo, "find_files", &json!({"pattern": "*.rs"})).await.unwrap();
+        assert!(found.success && found.output.contains("src/lib.rs"));
+
+        let read = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "read_file",
+            &json!({"path": "src/lib.rs", "start_line": 1, "end_line": 2}),
+        )
+        .await
+        .unwrap();
+        assert!(read.success && read.output.contains("1 | pub fn greet"));
+
+        let grep = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "grep_search",
+            &json!({"query": "Hello"}),
+        )
+        .await
+        .unwrap();
+        assert!(grep.success && grep.output.contains("src/lib.rs:2:"));
+
+        let edited = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "edit_file",
+            &json!({
+                "path": "src/lib.rs",
+                "target": "Hello, {name}",
+                "replacement": "Welcome, {name}!"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(edited.success);
+        assert_eq!(edited.modified_files, vec!["src/lib.rs".to_string()]);
+
+        let diff = execute_exec_tool(&m, &repo, &repo, "git_diff", &json!({})).await.unwrap();
+        assert!(diff.success && diff.output.contains("+    format!(\"Welcome, {name}!\")"));
+
+        let outline = execute_exec_tool(&m, &repo, &repo, "symbol_outline", &json!({"path": "src/lib.rs"})).await.unwrap();
+        assert!(outline.success && outline.output.contains("L1: pub fn greet"));
+    }
+}

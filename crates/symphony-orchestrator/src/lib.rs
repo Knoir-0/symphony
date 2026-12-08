@@ -1,0 +1,895 @@
+//! `symphony-orchestrator` — Conductor election, Task DAG planner, Context Packet
+//! builder, worker scheduler, and preemption handoff (`PLAN.md` §6 & §9 Phase 4).
+
+pub mod agent_loop;
+pub mod engine;
+pub mod packer;
+pub mod planner;
+
+use std::collections::HashMap;
+
+use symphony_core::domain::{
+    AgentRole, CapabilityManifest, ConductorScore, ConductorWeights, ModelTier, NodeCapability,
+    NodeId, NodeLifecycleState, PlatformTarget, ThermalStatus,
+};
+
+pub use agent_loop::{
+    run_agent_loop, run_agent_loop_with_delegation, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
+    AgentLoopResult, SubagentDelegationPort, SubagentTaskResult, SubagentTaskSpec,
+};
+pub use engine::{
+    ActiveDelegationView, BoxFuture, InferenceMeshPort, OrchestratorEngine, RequestGoalRevision,
+    SubmitCodingGoalRequest, WorkerCompletionPayload, WorkerSubtaskStep, WorkspaceExecPort,
+};
+pub use packer::{
+    build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
+    format_researcher_prompts, select_relevant_files, summarize_workspace_interfaces,
+    token_budget_for_role,
+};
+pub use planner::{parse_or_synthesize_plan, PlannedCoderSubtask};
+
+/// Candidate peer input for deterministic Conductor election and worker scheduling across the LAN mesh.
+#[derive(Debug, Clone)]
+pub struct ElectionCandidate {
+    pub manifest: CapabilityManifest,
+    pub platform: PlatformTarget,
+    /// True when the peer advertises at least one locally installed GGUF model blob (`cached_models`)
+    /// that can be loaded on demand even if `manifest.compute.loaded_model` is currently `None`.
+    pub has_cached_models: bool,
+}
+
+impl ElectionCandidate {
+    pub fn new(manifest: CapabilityManifest, platform: PlatformTarget) -> Self {
+        Self {
+            manifest,
+            platform,
+            has_cached_models: false,
+        }
+    }
+
+    pub fn with_cached_models(mut self, has_cached_models: bool) -> Self {
+        self.has_cached_models = has_cached_models;
+        self
+    }
+}
+
+/// Elects the highest-scoring online node as the active Symphony Conductor (`PLAN.md` §6.1).
+/// Ties are broken deterministically by lexicographical `NodeId` order so every peer converges.
+pub fn elect_conductor(
+    candidates: &[ElectionCandidate],
+    weights: &ConductorWeights,
+) -> Option<ConductorScore> {
+    let mut scored: Vec<ConductorScore> = candidates
+        .iter()
+        .filter_map(|c| ConductorScore::evaluate(&c.manifest, c.platform, weights))
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.total_score
+            .total_cmp(&a.total_score)
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+    scored.into_iter().next()
+}
+
+/// Ranks eligible idle worker nodes (`IDLE_ELIGIBLE` or `MODEL_WARM`) for preemptible subtasks,
+/// preferring dedicated idle workers with already-warm models (`MODEL_WARM`) and excluding nodes
+/// that recently yielded (`excluded_nodes`).
+pub fn rank_idle_workers(
+    candidates: &[ElectionCandidate],
+    excluded_nodes: &[NodeId],
+) -> Vec<NodeId> {
+    rank_workers_for_role(AgentRole::Coder, candidates, excluded_nodes)
+}
+
+/// Role-aware worker ranking (`PLAN.md` §6.3):
+/// - `AgentRole::Researcher` favors `Small` / `Medium` idle workers (`Android`, `Linux (arm64)`) first;
+/// - `AgentRole::Coder` favors `Medium` / `Large` idle workers (`Linux (x86_64)`, `macOS`);
+/// - `AgentRole::Conductor` favors `Large` high-context nodes.
+///
+/// Peers with `has_cached_models == true` are also eligible for on-demand model loading even when
+/// `loaded_model` is `None`, scored below already-warm peers.
+pub fn rank_workers_for_role(
+    role: AgentRole,
+    candidates: &[ElectionCandidate],
+    excluded_nodes: &[NodeId],
+) -> Vec<NodeId> {
+    let empty_slots = HashMap::new();
+    rank_workers_for_role_with_load(role, candidates, excluded_nodes, &empty_slots, usize::MAX, None)
+}
+
+/// Role-aware worker ranking that also enforces per-worker concurrency caps (`busy_slots` /
+/// `max_slots_per_worker`) and applies a sticky-affinity bonus for `preferred_worker` so multi-turn
+/// ReAct subtasks reuse KV cache on the same peer.
+pub fn rank_workers_for_role_with_load(
+    role: AgentRole,
+    candidates: &[ElectionCandidate],
+    excluded_nodes: &[NodeId],
+    busy_slots: &HashMap<NodeId, usize>,
+    max_slots_per_worker: usize,
+    preferred_worker: Option<&NodeId>,
+) -> Vec<NodeId> {
+    let mut eligible: Vec<(&ElectionCandidate, f64)> = candidates
+        .iter()
+        .filter(|c| {
+            let m = &c.manifest;
+            let in_flight = busy_slots.get(&m.node_id).copied().unwrap_or(0);
+            let small_mobile_on_coder = role == AgentRole::Coder
+                && c.platform == PlatformTarget::Android
+                && m.compute.param_billions <= 4;
+            let has_model_or_cache = m.compute.loaded_model.is_some() || c.has_cached_models;
+            !small_mobile_on_coder
+                && in_flight < max_slots_per_worker
+                && !excluded_nodes.contains(&m.node_id)
+                && m.compute.share_enabled
+                && m.has_capability(NodeCapability::Inference)
+                && has_model_or_cache
+                && m.state.is_available_for_work()
+                && !matches!(
+                    m.power.thermal,
+                    ThermalStatus::Serious | ThermalStatus::Critical
+                )
+        })
+        .map(|c| {
+            let warm_bonus = if c.manifest.state == NodeLifecycleState::ModelWarm
+                && c.manifest.compute.loaded_model.is_some()
+            {
+                if role == AgentRole::Researcher {
+                    8.0
+                } else {
+                    25.0
+                }
+            } else if c.manifest.compute.loaded_model.is_some() {
+                // Configured model ready to load on demand (slightly preferred over generic cache)
+                4.0
+            } else {
+                // Cold peer with cached GGUF blob(s) — eligible for on-demand load
+                0.0
+            };
+            let sticky_bonus = if preferred_worker == Some(&c.manifest.node_id) {
+                18.0
+            } else {
+                0.0
+            };
+            let load_penalty = (busy_slots.get(&c.manifest.node_id).copied().unwrap_or(0) as f64) * 30.0;
+            let tier = ModelTier::from_param_billions(c.manifest.compute.param_billions);
+            let role_tier_score = match (role, tier) {
+                (AgentRole::Researcher, ModelTier::Small) => 28.0,
+                (AgentRole::Researcher, ModelTier::Medium) => 18.0,
+                (AgentRole::Researcher, ModelTier::Large) => 8.0,
+                (AgentRole::Coder, ModelTier::Medium) => 24.0,
+                (AgentRole::Coder, ModelTier::Large) => 20.0,
+                (AgentRole::Coder, ModelTier::Small) => 8.0,
+                (_, ModelTier::Large) => 25.0,
+                (_, ModelTier::Medium) => 15.0,
+                (_, ModelTier::Small) => 5.0,
+            };
+            let worker_affinity = match c.platform {
+                PlatformTarget::LinuxArm64 => {
+                    if role == AgentRole::Researcher {
+                        18.0
+                    } else {
+                        12.0
+                    }
+                }
+                PlatformTarget::LinuxX86_64 => 14.0,
+                PlatformTarget::Macos => 10.0,
+                PlatformTarget::Android => {
+                    if role == AgentRole::Researcher {
+                        16.0
+                    } else {
+                        4.0
+                    }
+                }
+            };
+            let tps_score = (c.manifest.compute.bench_tok_per_sec as f64).clamp(1.0, 80.0) * 0.5;
+            (
+                c,
+                warm_bonus + sticky_bonus + role_tier_score + worker_affinity + tps_score - load_penalty,
+            )
+        })
+        .collect();
+
+    eligible.sort_by(|(ca, sa), (cb, sb)| {
+        sb.total_cmp(sa)
+            .then_with(|| ca.manifest.node_id.cmp(&cb.manifest.node_id))
+    });
+
+    eligible
+        .into_iter()
+        .map(|(c, _)| c.manifest.node_id.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use chrono::Utc;
+    use symphony_core::domain::{
+        ArtifactKind, CapabilityManifest, ComputeTelemetry, CpuArch, GoalDetailBundle, GoalStatus,
+        NodeCapability, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry, RegisteredWorkspace,
+        RunStatus, TaskStatus, ThermalStatus, YieldReason,
+    };
+    use symphony_core::protocol::YieldEvent;
+    use symphony_core::{Result, SymphonyStore};
+    use symphony_exec::{
+        apply_coder_llm_output, capture_worktree_diff, commit_worktree_checkpoint,
+        discard_goal_worktree, inspect_git_repository, merge_goal_worktree,
+        provision_goal_worktree, read_confined_files, run_sandboxed_verification,
+        snapshot_workspace_files, ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult,
+        VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
+        WorktreeProvisionResult,
+    };
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn make_manifest(
+        id: &str,
+        name: &str,
+        params_b: u16,
+        state: NodeLifecycleState,
+        code_exec: bool,
+    ) -> CapabilityManifest {
+        let mut caps = vec![NodeCapability::Inference];
+        if code_exec {
+            caps.push(NodeCapability::CodeExec);
+        }
+        CapabilityManifest {
+            node_id: NodeId::new(id).unwrap(),
+            display_name: name.into(),
+            os: OsFamily::Macos,
+            arch: CpuArch::Arm64,
+            state,
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: None,
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+            compute: ComputeTelemetry {
+                share_enabled: true,
+                loaded_model: Some(format!("qwen-{params_b}b")),
+                param_billions: params_b,
+                context_length: 32_768,
+                bench_tok_per_sec: 28.0,
+                free_mem_mb: 20_000,
+            },
+            capabilities: caps,
+        }
+    }
+
+    struct LocalTestExecAdapter {
+        host_manifest: CapabilityManifest,
+    }
+
+    impl WorkspaceExecPort for LocalTestExecAdapter {
+        fn provision_worktree(
+            &self,
+            workspace: RegisteredWorkspace,
+            goal_id: Uuid,
+        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+            Box::pin(async move { provision_goal_worktree(&self.host_manifest, &workspace, goal_id) })
+        }
+
+        fn snapshot_files(
+            &self,
+            _workspace: RegisteredWorkspace,
+            worktree_path: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            Box::pin(async move {
+                snapshot_workspace_files(&self.host_manifest, Path::new(&worktree_path), 40, 1500)
+            })
+        }
+
+        fn read_files(
+            &self,
+            _workspace: RegisteredWorkspace,
+            worktree_path: String,
+            paths: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            Box::pin(async move {
+                read_confined_files(&self.host_manifest, Path::new(&worktree_path), &paths, 16_384)
+            })
+        }
+
+        fn apply_coder_output(
+            &self,
+            _workspace: RegisteredWorkspace,
+            worktree_path: String,
+            raw_output: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            Box::pin(async move {
+                apply_coder_llm_output(&self.host_manifest, Path::new(&worktree_path), &raw_output)
+            })
+        }
+
+        fn run_verification(
+            &self,
+            workspace: RegisteredWorkspace,
+            worktree_path: String,
+            command_override: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            Box::pin(async move {
+                run_sandboxed_verification(
+                    &self.host_manifest,
+                    Path::new(&workspace.root_path),
+                    Path::new(&worktree_path),
+                    command_override
+                        .as_deref()
+                        .or(workspace.test_command.as_deref()),
+                    Duration::from_secs(15),
+                )
+                .await
+            })
+        }
+
+        fn capture_diff_and_checkpoint(
+            &self,
+            workspace: RegisteredWorkspace,
+            worktree_path: String,
+            commit_message: String,
+        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+            Box::pin(async move {
+                let diff =
+                    capture_worktree_diff(Path::new(&worktree_path), &workspace.default_branch)?;
+                let _ = commit_worktree_checkpoint(Path::new(&worktree_path), &commit_message)?;
+                Ok(diff)
+            })
+        }
+
+        fn merge_worktree(
+            &self,
+            workspace: RegisteredWorkspace,
+            goal_id: Uuid,
+            commit_title: String,
+        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+            Box::pin(async move {
+                merge_goal_worktree(&self.host_manifest, &workspace, goal_id, &commit_title)
+            })
+        }
+
+        fn discard_worktree(
+            &self,
+            workspace: RegisteredWorkspace,
+            goal_id: Uuid,
+        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+            Box::pin(async move { discard_goal_worktree(&self.host_manifest, &workspace, goal_id) })
+        }
+    }
+
+    struct MockMeshAdapter {
+        conductor_id: NodeId,
+        deck_id: NodeId,
+        pop_id: NodeId,
+        deck_yielded_once: AtomicBool,
+    }
+
+    impl InferenceMeshPort for MockMeshAdapter {
+        fn local_node_identity(&self) -> Result<(NodeId, String)> {
+            Ok((self.conductor_id.clone(), "MacBook Conductor".into()))
+        }
+
+        fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+            Box::pin(async move {
+                let deck_state = if self.deck_yielded_once.load(Ordering::SeqCst) {
+                    NodeLifecycleState::ActiveUser
+                } else {
+                    NodeLifecycleState::ModelWarm
+                };
+                Ok(vec![
+                    ElectionCandidate::new(
+                        make_manifest(
+                            self.deck_id.as_str(),
+                            "Linux (x86_64) Worker A",
+                            14,
+                            deck_state,
+                            false,
+                        ),
+                        PlatformTarget::LinuxX86_64,
+                    ),
+                    ElectionCandidate::new(
+                        make_manifest(
+                            self.pop_id.as_str(),
+                            "Linux (x86_64) Worker B",
+                            14,
+                            NodeLifecycleState::ModelWarm,
+                            true,
+                        ),
+                        PlatformTarget::LinuxX86_64,
+                    ),
+                ])
+            })
+        }
+
+        fn execute_on_remote_worker(
+            &self,
+            worker_id: NodeId,
+            task_id: Uuid,
+            lease_id: Uuid,
+            _system_prompt: String,
+            user_prompt: String,
+        ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+            Box::pin(async move {
+                // Simulate Steam Deck waking on game launch during its first Coder subtask (<500ms yield)!
+                if worker_id == self.deck_id
+                    && user_prompt.contains("Subtask Instructions:")
+                    && !self.deck_yielded_once.swap(true, Ordering::SeqCst)
+                {
+                    return Ok(WorkerSubtaskStep::Yielded(YieldEvent {
+                        task_id,
+                        lease_id,
+                        worker_node_id: worker_id,
+                        reason: YieldReason::GameStarted,
+                        generated_tokens: 12,
+                        partial_output: Some("<file path=\"auth.py\">".into()),
+                        abort_latency_ms: 84,
+                        occurred_at: Utc::now(),
+                    }));
+                }
+
+                let content = if user_prompt.contains("Target Files: auth.py") {
+                    r#"<file path="auth.py">
+def verify_token(tok: str) -> bool:
+    return tok.startswith("sym_")
+
+def refresh_token(tok: str) -> str:
+    if not verify_token(tok):
+        raise ValueError("invalid token")
+    return tok + "_refreshed"
+</file>"#
+                        .to_string()
+                } else if user_prompt.contains("Target Files: test_auth.py") {
+                    r#"<file path="test_auth.py">
+import unittest
+from auth import verify_token, refresh_token
+
+class AuthTest(unittest.TestCase):
+    def test_refresh_valid(self):
+        self.assertEqual(refresh_token("sym_abc"), "sym_abc_refreshed")
+
+    def test_refresh_invalid_raises(self):
+        with self.assertRaises(ValueError):
+            refresh_token("bad")
+
+if __name__ == "__main__":
+    unittest.main()
+</file>"#
+                        .to_string()
+                } else {
+                    "Repository has `auth.py` and `test_auth.py`. Add `refresh_token` and unit tests.".to_string()
+                };
+
+                Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                    content,
+                    tokens_generated: 64,
+                    tok_per_sec: 31.5,
+                    model_id: "qwen2.5-coder-14b-q4_k_m".into(),
+                    responder_node_id: worker_id,
+                    responder_display_name: "Idle Mesh Worker".into(),
+                    tool_calls: Vec::new(),
+                }))
+            })
+        }
+
+        fn execute_on_local_conductor(
+            &self,
+            _system_prompt: String,
+            _user_prompt: String,
+        ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+            Box::pin(async move {
+                let plan_json = r#"{
+                    "subtasks": [
+                        {
+                            "title": "Implement refresh_token in auth.py",
+                            "target_files": ["auth.py"],
+                            "instructions": "Add refresh_token(tok: str) -> str to auth.py",
+                            "depends_on_indices": []
+                        },
+                        {
+                            "title": "Add unit tests in test_auth.py",
+                            "target_files": ["test_auth.py"],
+                            "instructions": "Test valid and invalid token refresh in test_auth.py",
+                            "depends_on_indices": []
+                        }
+                    ]
+                }"#;
+                Ok(WorkerCompletionPayload {
+                    content: plan_json.to_string(),
+                    tokens_generated: 90,
+                    tok_per_sec: 34.0,
+                    model_id: "qwen2.5-coder-32b-q4_k_m".into(),
+                    responder_node_id: self.conductor_id.clone(),
+                    responder_display_name: "MacBook Conductor".into(),
+                    tool_calls: Vec::new(),
+                })
+            })
+        }
+
+        fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+            Box::pin(async move {})
+        }
+    }
+
+    #[tokio::test]
+    async fn orchestrates_parallel_dag_handles_worker_yield_verifies_tests_and_merges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_dir = tmp.path().join("auth-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::write(
+            repo_dir.join("auth.py"),
+            "def verify_token(tok: str) -> bool:\n    return tok.startswith(\"sym_\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo_dir.join("test_auth.py"),
+            "import unittest\nfrom auth import verify_token\n\nclass AuthTest(unittest.TestCase):\n    def test_verify(self):\n        self.assertTrue(verify_token(\"sym_1\"))\n",
+        )
+        .unwrap();
+
+        let git = |args: &[&str]| {
+            assert!(Command::new("git")
+                .current_dir(&repo_dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Dev"]);
+        git(&["config", "user.email", "dev@example.com"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "Initial auth module"]);
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let meta = inspect_git_repository(&repo_dir).unwrap();
+        let conductor_id = NodeId::new("node_macos").unwrap();
+        let ws = store
+            .register_workspace_with_meta(
+                &meta.repo_name,
+                &meta.root_path,
+                &meta.default_branch,
+                Some("python3 -m unittest -v".into()),
+                Some(conductor_id.clone()),
+                Some("macOS Conductor".into()),
+            )
+            .unwrap();
+
+        let mesh_port = Arc::new(MockMeshAdapter {
+            conductor_id: conductor_id.clone(),
+            deck_id: NodeId::new("node_linux_a").unwrap(),
+            pop_id: NodeId::new("node_linux_b").unwrap(),
+            deck_yielded_once: AtomicBool::new(false),
+        });
+        let exec_port = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                conductor_id.as_str(),
+                "macOS Conductor",
+                32,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+
+        let engine = OrchestratorEngine::new(store.clone(), mesh_port, exec_port);
+        let initial = engine
+            .submit_coding_goal(SubmitCodingGoalRequest {
+                workspace_id: ws.id,
+                title: "Add OAuth token refresh".into(),
+                prompt: "Implement refresh_token in auth.py and unit tests in test_auth.py".into(),
+                test_command_override: None,
+                queue_only: true,
+            })
+            .await
+            .unwrap();
+
+        let finished = engine.execute_goal_blocking(initial.goal.id).await.unwrap();
+        assert_eq!(finished.goal.status, GoalStatus::ReadyForReview);
+        assert!(finished.tasks.iter().all(|t| t.status == TaskStatus::Completed));
+
+        // Verify that the Steam Deck yield was durably recorded as `AbortedOnYield` and seamlessly handed off!
+        assert!(finished
+            .runs
+            .iter()
+            .any(|r| r.status == RunStatus::AbortedOnYield));
+        assert!(finished
+            .artifacts
+            .iter()
+            .any(|a| a.kind == ArtifactKind::UnifiedDiff && a.content_preview.contains("+def refresh_token")));
+        assert!(finished
+            .artifacts
+            .iter()
+            .any(|a| a.kind == ArtifactKind::TestReport && a.title.starts_with("PASSED")));
+
+        // Main workspace branch is untouched before Approve & Merge!
+        let main_before = std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
+        assert!(!main_before.contains("refresh_token"));
+
+        // Approve & Merge!
+        let merged = engine.approve_and_merge(initial.goal.id).await.unwrap();
+        assert_eq!(merged.goal.status, GoalStatus::Merged);
+        let main_after = std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
+        assert!(main_after.contains("def refresh_token"));
+    }
+
+    #[test]
+    fn role_aware_worker_ranking_prefers_small_for_researcher_and_medium_for_coder() {
+        let candidates = vec![
+            ElectionCandidate::new(
+                make_manifest(
+                    "node_android",
+                    "Android",
+                    3,
+                    NodeLifecycleState::ModelWarm,
+                    false,
+                ),
+                PlatformTarget::Android,
+            ),
+            ElectionCandidate::new(
+                make_manifest(
+                    "node_linux_x86",
+                    "Linux (x86_64)",
+                    14,
+                    NodeLifecycleState::ModelWarm,
+                    false,
+                ),
+                PlatformTarget::LinuxX86_64,
+            ),
+        ];
+
+        let res_ranked = rank_workers_for_role(AgentRole::Researcher, &candidates, &[]);
+        assert_eq!(res_ranked[0].as_str(), "node_android");
+
+        let coder_ranked = rank_workers_for_role(AgentRole::Coder, &candidates, &[]);
+        assert_eq!(coder_ranked[0].as_str(), "node_linux_x86");
+
+        // Adding a Linux (arm64) node (7B Q4_K_M) gives top Researcher affinity while keeping 14B Linux (x86_64) #1 for Coder
+        let mut with_arm64 = candidates;
+        with_arm64.push(ElectionCandidate::new(
+            make_manifest(
+                "node_linux_arm64",
+                "Linux (arm64)",
+                7,
+                NodeLifecycleState::ModelWarm,
+                false,
+            ),
+            PlatformTarget::LinuxArm64,
+        ));
+        let res_with_arm64 = rank_workers_for_role(AgentRole::Researcher, &with_arm64, &[]);
+        assert_eq!(res_with_arm64[0].as_str(), "node_linux_arm64");
+        let coder_with_arm64 = rank_workers_for_role(AgentRole::Coder, &with_arm64, &[]);
+        assert_eq!(coder_with_arm64[0].as_str(), "node_linux_x86");
+        assert_eq!(coder_with_arm64[1].as_str(), "node_linux_arm64");
+    }
+
+    #[test]
+    fn cold_cached_model_peer_is_eligible_and_sticky_and_slot_cap_work() {
+        let mut cold_manifest = make_manifest(
+            "node_cold_cached",
+            "Cold Cached Worker",
+            14,
+            NodeLifecycleState::IdleEligible,
+            false,
+        );
+        cold_manifest.compute.loaded_model = None;
+
+        let mut no_model_manifest = make_manifest(
+            "node_no_model",
+            "Empty Worker",
+            0,
+            NodeLifecycleState::IdleEligible,
+            false,
+        );
+        no_model_manifest.compute.loaded_model = None;
+
+        let warm_manifest = make_manifest(
+            "node_warm",
+            "Warm Worker",
+            14,
+            NodeLifecycleState::ModelWarm,
+            false,
+        );
+
+        let candidates = vec![
+            ElectionCandidate::new(cold_manifest, PlatformTarget::LinuxX86_64)
+                .with_cached_models(true),
+            ElectionCandidate::new(no_model_manifest, PlatformTarget::LinuxX86_64)
+                .with_cached_models(false),
+            ElectionCandidate::new(warm_manifest, PlatformTarget::LinuxX86_64),
+        ];
+
+        // Warm peer ranks first, cold-with-cache ranks second, empty peer is excluded.
+        let ranked = rank_workers_for_role(AgentRole::Coder, &candidates, &[]);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].as_str(), "node_warm");
+        assert_eq!(ranked[1].as_str(), "node_cold_cached");
+
+        // When node_warm already has 1 active slot (max_slots = 1), the next parallel subtask
+        // automatically spreads to node_cold_cached instead of piling onto node_warm!
+        let mut busy = HashMap::new();
+        busy.insert(NodeId::new("node_warm").unwrap(), 1);
+        let spread = rank_workers_for_role_with_load(
+            AgentRole::Coder,
+            &candidates,
+            &[],
+            &busy,
+            1,
+            None,
+        );
+        assert_eq!(spread.len(), 1);
+        assert_eq!(spread[0].as_str(), "node_cold_cached");
+
+        // Sticky affinity prefers the previous worker for multi-turn KV-cache reuse when free.
+        let mut warm_b = make_manifest(
+            "node_warm_b",
+            "Warm Worker B",
+            14,
+            NodeLifecycleState::ModelWarm,
+            false,
+        );
+        warm_b.compute.bench_tok_per_sec = 28.0;
+        let two_warm = vec![
+            ElectionCandidate::new(
+                make_manifest(
+                    "node_warm_a",
+                    "Warm Worker A",
+                    14,
+                    NodeLifecycleState::ModelWarm,
+                    false,
+                ),
+                PlatformTarget::LinuxX86_64,
+            ),
+            ElectionCandidate::new(warm_b, PlatformTarget::LinuxX86_64),
+        ];
+        let pref = NodeId::new("node_warm_b").unwrap();
+        let sticky = rank_workers_for_role_with_load(
+            AgentRole::Coder,
+            &two_warm,
+            &[],
+            &HashMap::new(),
+            1,
+            Some(&pref),
+        );
+        assert_eq!(sticky[0].as_str(), "node_warm_b");
+    }
+
+    #[tokio::test]
+    async fn delegate_subtasks_fans_out_across_distinct_workers_without_pileup() {
+        use std::sync::Mutex as StdMutex;
+
+        struct SpreadTrackingMesh {
+            conductor_id: NodeId,
+            worker_a: NodeId,
+            worker_b: NodeId,
+            assigned: StdMutex<Vec<NodeId>>,
+        }
+
+        impl InferenceMeshPort for SpreadTrackingMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.conductor_id.clone(), "Conductor".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let a = self.worker_a.clone();
+                let b = self.worker_b.clone();
+                Box::pin(async move {
+                    Ok(vec![
+                        ElectionCandidate::new(
+                            make_manifest(a.as_str(), "Worker A", 14, NodeLifecycleState::ModelWarm, false),
+                            PlatformTarget::LinuxX86_64,
+                        ),
+                        ElectionCandidate::new(
+                            make_manifest(b.as_str(), "Worker B", 14, NodeLifecycleState::ModelWarm, false),
+                            PlatformTarget::LinuxX86_64,
+                        ),
+                    ])
+                })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.assigned.lock().unwrap().push(worker_id.clone());
+                Box::pin(async move {
+                    // Hold the slot briefly so the concurrent sibling subtask must pick the other worker!
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: format!("done: {user_prompt}"),
+                        tokens_generated: 16,
+                        tok_per_sec: 30.0,
+                        model_id: "qwen-14b".into(),
+                        responder_node_id: worker_id.clone(),
+                        responder_display_name: worker_id.to_string(),
+                        tool_calls: Vec::new(),
+                    }))
+                })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let cid = self.conductor_id.clone();
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: format!("local: {user_prompt}"),
+                        tokens_generated: 10,
+                        tok_per_sec: 25.0,
+                        model_id: "local-32b".into(),
+                        responder_node_id: cid,
+                        responder_display_name: "Conductor".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async move {})
+            }
+        }
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let conductor_id = NodeId::new("node_conductor").unwrap();
+        let mesh = Arc::new(SpreadTrackingMesh {
+            conductor_id: conductor_id.clone(),
+            worker_a: NodeId::new("node_worker_a").unwrap(),
+            worker_b: NodeId::new("node_worker_b").unwrap(),
+            assigned: StdMutex::new(Vec::new()),
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                conductor_id.as_str(),
+                "Conductor",
+                32,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        let results = engine
+            .delegate_subtasks(vec![
+                SubagentTaskSpec {
+                    title: "Analyze module A".into(),
+                    role: AgentRole::Coder,
+                    system_prompt: "sys".into(),
+                    user_prompt: "A".into(),
+                },
+                SubagentTaskSpec {
+                    title: "Analyze module B".into(),
+                    role: AgentRole::Coder,
+                    system_prompt: "sys".into(),
+                    user_prompt: "B".into(),
+                },
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 2);
+        let used: std::collections::HashSet<String> = mesh
+            .assigned
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        assert_eq!(
+            used.len(),
+            2,
+            "expected parallel subtasks to spread across both distinct workers, got {used:?}"
+        );
+    }
+}

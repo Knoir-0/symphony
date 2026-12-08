@@ -1,0 +1,1124 @@
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
+use serde::{Deserialize, Serialize};
+use symphony_core::domain::{
+    AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalStatus, IdlePolicyConfig, InstalledModel,
+    NodeLifecycleState, OsFamily, PlatformTarget, RegisteredWorkspace, YieldReason,
+};
+use symphony_core::protocol::YieldEvent;
+use symphony_idle::IdleRuntimeStatus;
+use symphony_inference::{
+    ChatTurnResponse, CustomModelDownloadRequest, DownloadProgress, HardwareProfile,
+    LocalInferenceRuntime, ModelsInventorySnapshot, ResolvedLlamaBinary, SupervisorStatus,
+};
+use symphony_mesh::{
+    ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset, JoinMeshRequest, MeshManager,
+    PairedPeerStatusView, PairingTicketWithQr, QueuedGoalsRunResponse, SubtaskDispatchRequest,
+    SubtaskDispatchResult,
+};
+use symphony_orchestrator::{
+    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest,
+};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::service::{query_service_status, DaemonServiceStatus};
+use crate::skills_api::{
+    handle_delete_mcp_server, handle_delete_skill, handle_delete_workspace_memory,
+    handle_get_skill, handle_list_goal_tool_invocations, handle_list_mcp_servers,
+    handle_list_skills, handle_list_tools, handle_list_workspace_memories,
+    handle_refresh_mcp_server, handle_save_skill, handle_upsert_mcp_server,
+    run_workspace_chat_agent_turn, SkillsRouterState,
+};
+
+/// Monotonic HTTP API revision bumped whenever required daemon endpoints change.
+/// `symphony-app` checks this so it never proxies to an older/stale external
+/// `symphony-daemon` binary that lacks newer endpoints (e.g. `/v1/skills`,
+/// `/v1/tools`, `/v1/mcp/servers`).
+pub const DAEMON_API_REVISION: u32 = 2;
+
+/// Shared state mounted into the `symphony-daemon` loopback HTTP router (`127.0.0.1:<port>`).
+#[derive(Clone)]
+pub struct DaemonHttpState {
+    pub runtime: LocalInferenceRuntime,
+    pub mesh: MeshManager,
+    pub started_at: Instant,
+}
+
+/// Handle for an in-process `symphony-daemon` loopback HTTP server embedded inside `symphony-app`.
+pub struct EmbeddedDaemonServer {
+    port: u16,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl EmbeddedDaemonServer {
+    /// Starts the `symphony-daemon` loopback HTTP API in-process.
+    ///
+    /// Tries `127.0.0.1:<preferred_port>` first; if that port is occupied (e.g. by an
+    /// older standalone daemon), falls back to an ephemeral loopback port (`127.0.0.1:0`)
+    /// so the integrated daemon never fails to start.
+    pub async fn start(state: DaemonHttpState, preferred_port: u16) -> std::io::Result<Self> {
+        let primary = std::net::SocketAddr::from(([127, 0, 0, 1], preferred_port));
+        let listener = match tokio::net::TcpListener::bind(primary).await {
+            Ok(l) => l,
+            Err(_) => {
+                let ephemeral = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+                tokio::net::TcpListener::bind(ephemeral).await?
+            }
+        };
+        let port = listener.local_addr()?.port();
+        let router = build_daemon_router(state);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        Ok(Self {
+            port,
+            shutdown_tx: Some(shutdown_tx),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for EmbeddedDaemonServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Comprehensive node, mesh & daemon status payload returned by `GET /v1/status`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonStatusResponse {
+    pub daemon_version: String,
+    #[serde(default)]
+    pub api_revision: u32,
+    pub pid: u32,
+    pub uptime_secs: u64,
+    pub node_id: String,
+    pub display_name: String,
+    pub os: OsFamily,
+    pub arch: CpuArch,
+    pub platform: PlatformTarget,
+    pub lifecycle_state: NodeLifecycleState,
+    pub share_enabled: bool,
+    pub share_preset: IdleSharePreset,
+    pub idle: IdleRuntimeStatus,
+    pub sqlite_journal_mode: String,
+    pub db_path: String,
+    pub mesh_fingerprint: String,
+    pub mesh_port: u16,
+    pub secret_backend: String,
+    pub daemon_port: u16,
+    pub hardware: HardwareProfile,
+    pub supervisor: SupervisorStatus,
+    pub llama_server: Option<ResolvedLlamaBinary>,
+    pub service: DaemonServiceStatus,
+    pub paired_peers_count: usize,
+    pub online_peers_count: usize,
+    pub elected_conductor: Option<ElectedConductorView>,
+    pub goals_count: usize,
+    #[serde(default)]
+    pub code_exec_enabled: bool,
+    #[serde(default)]
+    pub workspaces_count: usize,
+    #[serde(default)]
+    pub ready_for_review_count: usize,
+    #[serde(default)]
+    pub active_delegations: Vec<ActiveDelegationView>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetCodeExecRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetCodeExecResponse {
+    pub code_exec_enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisterWorkspaceRequest {
+    pub path: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub test_command: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CloneWorkspaceRequest {
+    pub repo_url: String,
+    #[serde(default)]
+    pub destination_parent: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReviseGoalHttpRequest {
+    pub revision_prompt: String,
+    #[serde(default)]
+    pub test_command_override: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetShareRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetShareResponse {
+    pub share_enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetSharePresetRequest {
+    pub preset: IdleSharePreset,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TriggerYieldRequest {
+    #[serde(default)]
+    pub reason: Option<YieldReason>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TriggerYieldResponse {
+    pub yielded: Option<YieldEvent>,
+    pub idle: IdleRuntimeStatus,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StaticPeerRequest {
+    pub endpoint: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StaticPeersResponse {
+    pub static_peers: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CatalogDownloadRequest {
+    pub model_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CancelDownloadRequest {
+    pub model_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CancelDownloadResponse {
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImportLocalGgufRequest {
+    pub path: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeleteResponse {
+    pub deleted: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LoadModelRequest {
+    pub model_id: String,
+    pub context_length: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AbortResponse {
+    pub aborted: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateChatSessionRequest {
+    pub title: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ChatCompletionRequest {
+    pub goal_id: Uuid,
+    pub content: String,
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
+    #[serde(default)]
+    pub stream: bool,
+    /// Optional agent execution mode for workspace-attached chats: `"chat"` (default), `"plan"` (read-only planning tools), or `"agent"` (full autonomous tools).
+    #[serde(default)]
+    pub agent_mode: Option<String>,
+}
+
+/// Streaming SSE envelope emitted by `POST /v1/chat/completions` when `stream: true`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DaemonChatSseEvent {
+    Delta {
+        delta: String,
+    },
+    SkillLoaded {
+        skill_name: String,
+        scope: String,
+    },
+    ToolStart {
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolEnd {
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
+    Done {
+        response: ChatTurnResponse,
+    },
+    Error {
+        error: String,
+    },
+}
+
+/// Builds the loopback Axum HTTP control router for `symphony-daemon`.
+pub fn build_daemon_router(state: DaemonHttpState) -> Router {
+    Router::new()
+        .route("/v1/status", get(handle_status))
+        .route("/v1/config/share", post(handle_set_share))
+        .route("/v1/config/code-exec", post(handle_set_code_exec))
+        .route("/v1/config/idle-policy", post(handle_update_idle_policy))
+        .route("/v1/idle/status", get(handle_idle_status))
+        .route("/v1/idle/yield", post(handle_trigger_yield))
+        .route(
+            "/v1/workspaces",
+            get(handle_list_workspaces).post(handle_register_workspace),
+        )
+        .route("/v1/workspaces/clone", post(handle_clone_workspace))
+        .route(
+            "/v1/workspaces/:workspace_id",
+            delete(handle_remove_workspace),
+        )
+        .route(
+            "/v1/goals",
+            get(handle_list_coding_goals).post(handle_submit_coding_goal),
+        )
+        .route("/v1/goals/run-queued", post(handle_run_queued_goals))
+        .route(
+            "/v1/goals/:goal_id",
+            get(handle_get_coding_goal).delete(handle_delete_coding_goal),
+        )
+        .route("/v1/goals/:goal_id/merge", post(handle_merge_coding_goal))
+        .route("/v1/goals/:goal_id/revise", post(handle_revise_coding_goal))
+        .route(
+            "/v1/goals/:goal_id/discard",
+            post(handle_discard_coding_goal),
+        )
+        .route(
+            "/v1/orchestrator/delegations",
+            get(handle_list_delegations),
+        )
+        .route("/v1/mesh/fleet", get(handle_mesh_fleet))
+        .route("/v1/mesh/sync", post(handle_mesh_sync))
+        .route("/v1/mesh/subtasks", post(handle_mesh_dispatch_subtask))
+        .route("/v1/mesh/pair/ticket", post(handle_mesh_pair_ticket))
+        .route("/v1/mesh/pair/join", post(handle_mesh_pair_join))
+        .route("/v1/mesh/peers/:node_id", delete(handle_mesh_remove_peer))
+        .route("/v1/mesh/preset", post(handle_mesh_set_preset))
+        .route("/v1/mesh/static-peers", post(handle_mesh_add_static_peer))
+        .route(
+            "/v1/mesh/static-peers/remove",
+            post(handle_mesh_remove_static_peer),
+        )
+        .route("/v1/models", get(handle_models_inventory))
+        .route(
+            "/v1/models/download/catalog",
+            post(handle_start_catalog_download),
+        )
+        .route(
+            "/v1/models/download/custom",
+            post(handle_start_custom_download),
+        )
+        .route(
+            "/v1/models/download/cancel",
+            post(handle_cancel_download),
+        )
+        .route("/v1/models/import", post(handle_import_gguf))
+        .route("/v1/models/:model_id", delete(handle_delete_model))
+        .route("/v1/models/load", post(handle_load_model))
+        .route("/v1/models/unload", post(handle_unload_model))
+        .route("/v1/chat/abort", post(handle_abort_chat))
+        .route(
+            "/v1/chat/sessions",
+            get(handle_list_sessions).post(handle_create_session),
+        )
+        .route(
+            "/v1/chat/sessions/:goal_id",
+            delete(handle_delete_session),
+        )
+        .route(
+            "/v1/chat/sessions/:goal_id/messages",
+            get(handle_list_messages),
+        )
+        .with_state(Arc::new(state.clone()))
+        .merge({
+            let skills_state = Arc::new(SkillsRouterState::from_daemon(state));
+            Router::new()
+                .route("/v1/chat/completions", post(handle_chat_completions))
+                .route("/v1/skills", get(handle_list_skills).post(handle_save_skill))
+                .route(
+                    "/v1/skills/:name",
+                    get(handle_get_skill).delete(handle_delete_skill),
+                )
+                .route("/v1/tools", get(handle_list_tools))
+                .route(
+                    "/v1/mcp/servers",
+                    get(handle_list_mcp_servers).post(handle_upsert_mcp_server),
+                )
+                .route("/v1/mcp/servers/:name", delete(handle_delete_mcp_server))
+                .route(
+                    "/v1/mcp/servers/:name/refresh",
+                    post(handle_refresh_mcp_server),
+                )
+                .route(
+                    "/v1/goals/:goal_id/tool-invocations",
+                    get(handle_list_goal_tool_invocations),
+                )
+                .route(
+                    "/v1/workspaces/:workspace_id/memories",
+                    get(handle_list_workspace_memories),
+                )
+                .route(
+                    "/v1/workspaces/:workspace_id/memories/:memory_id",
+                    delete(handle_delete_workspace_memory),
+                )
+                .with_state(skills_state)
+        })
+        .layer(middleware::from_fn(loopback_cors_layer))
+}
+
+async fn loopback_cors_layer(req: Request, next: Next) -> Response {
+    let mut resp = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let headers = resp.headers_mut();
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Content-Type, Authorization"),
+    );
+    resp
+}
+
+type ApiResult<T> = std::result::Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
+
+fn api_err(
+    status: StatusCode,
+    err: impl std::fmt::Display,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({
+            "error": err.to_string()
+        })),
+    )
+}
+
+async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<DaemonStatusResponse> {
+    let cfg = st
+        .runtime
+        .node_config()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let journal_mode = st
+        .runtime
+        .store()
+        .journal_mode()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let goals = st
+        .runtime
+        .store()
+        .list_goals()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let supervisor = st.runtime.supervisor().status().await;
+    let fleet = st
+        .mesh
+        .fleet_overview()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
+    let workspaces_count = st.mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
+    let ready_for_review_count = goals
+        .iter()
+        .filter(|g| g.workspace_id.is_some() && g.status == GoalStatus::ReadyForReview)
+        .count();
+    let active_delegations = st.mesh.list_active_delegations().await;
+    let code_exec_enabled = st.runtime.code_exec_enabled();
+
+    Ok(Json(DaemonStatusResponse {
+        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+        api_revision: DAEMON_API_REVISION,
+        pid: std::process::id(),
+        uptime_secs: st.started_at.elapsed().as_secs(),
+        node_id: cfg.node_id.to_string(),
+        display_name: cfg.display_name,
+        os: OsFamily::current(),
+        arch: CpuArch::current(),
+        platform: cfg.platform,
+        lifecycle_state: fleet.local_node.manifest.state,
+        share_enabled: cfg.idle_policy.share_enabled,
+        share_preset: IdleSharePreset::from_policy(&cfg.idle_policy),
+        idle: fleet.local_node.idle_status,
+        sqlite_journal_mode: journal_mode,
+        db_path: st.runtime.paths().db_path.display().to_string(),
+        mesh_fingerprint: st.mesh.mesh_fingerprint(),
+        mesh_port: st.mesh.mesh_port(),
+        secret_backend: st.mesh.secret_backend(),
+        daemon_port: cfg.daemon_port,
+        hardware: st.runtime.hardware_profile().clone(),
+        supervisor: supervisor,
+        llama_server: st.runtime.resolve_llama_binary(),
+        service: query_service_status(),
+        paired_peers_count: fleet.paired_peers.len(),
+        online_peers_count,
+        elected_conductor: fleet.elected_conductor,
+        goals_count: goals.len(),
+        code_exec_enabled,
+        workspaces_count,
+        ready_for_review_count,
+        active_delegations,
+    }))
+}
+
+async fn handle_set_share(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SetShareRequest>,
+) -> ApiResult<SetShareResponse> {
+    let updated = st
+        .runtime
+        .set_share_enabled(req.enabled)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let _ = st.runtime.ensure_idle_engine().refresh_now().await;
+    let _ = st.mesh.sync_peers_now().await;
+    Ok(Json(SetShareResponse {
+        share_enabled: updated,
+    }))
+}
+
+async fn handle_set_code_exec(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SetCodeExecRequest>,
+) -> ApiResult<SetCodeExecResponse> {
+    let code_exec_enabled = st
+        .mesh
+        .set_code_exec_enabled(req.enabled)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(SetCodeExecResponse { code_exec_enabled }))
+}
+
+async fn handle_list_workspaces(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<Vec<RegisteredWorkspace>> {
+    let list = st
+        .mesh
+        .list_workspaces()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(list))
+}
+
+async fn handle_register_workspace(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<RegisterWorkspaceRequest>,
+) -> ApiResult<RegisteredWorkspace> {
+    let ws = st
+        .mesh
+        .register_workspace(&req.path, req.name, req.test_command)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ws))
+}
+
+async fn handle_clone_workspace(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<CloneWorkspaceRequest>,
+) -> ApiResult<RegisteredWorkspace> {
+    let ws = st
+        .mesh
+        .clone_repository_workspace(&req.repo_url, req.destination_parent, req.name)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ws))
+}
+
+async fn handle_remove_workspace(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(workspace_id): Path<Uuid>,
+) -> ApiResult<DeleteResponse> {
+    let deleted = st
+        .mesh
+        .remove_workspace(workspace_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(DeleteResponse { deleted }))
+}
+
+async fn handle_list_coding_goals(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<Vec<Goal>> {
+    let goals = st
+        .mesh
+        .list_coding_goals()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(goals))
+}
+
+async fn handle_submit_coding_goal(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SubmitCodingGoalRequest>,
+) -> ApiResult<GoalDetailBundle> {
+    let bundle = st
+        .mesh
+        .submit_coding_goal(req)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_run_queued_goals(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<QueuedGoalsRunResponse> {
+    let launched_count = st
+        .mesh
+        .start_queued_coding_goals()
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(QueuedGoalsRunResponse { launched_count }))
+}
+
+async fn handle_get_coding_goal(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<GoalDetailBundle> {
+    let bundle = st
+        .mesh
+        .get_coding_goal_detail(goal_id)
+        .await
+        .map_err(|e| api_err(StatusCode::NOT_FOUND, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_merge_coding_goal(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<GoalDetailBundle> {
+    let bundle = st
+        .mesh
+        .approve_and_merge_goal(goal_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_revise_coding_goal(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+    Json(req): Json<ReviseGoalHttpRequest>,
+) -> ApiResult<GoalDetailBundle> {
+    let bundle = st
+        .mesh
+        .request_goal_revision(RequestGoalRevision {
+            goal_id,
+            revision_prompt: req.revision_prompt,
+            test_command_override: req.test_command_override,
+        })
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_discard_coding_goal(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<GoalDetailBundle> {
+    let bundle = st
+        .mesh
+        .discard_coding_goal(goal_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(bundle))
+}
+
+async fn handle_delete_coding_goal(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<DeleteResponse> {
+    let _ = st.mesh.discard_coding_goal(goal_id).await;
+    let deleted = st
+        .runtime
+        .store()
+        .delete_goal(goal_id)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(DeleteResponse { deleted }))
+}
+
+async fn handle_list_delegations(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<Vec<ActiveDelegationView>> {
+    Ok(Json(st.mesh.list_active_delegations().await))
+}
+
+async fn handle_idle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<IdleRuntimeStatus> {
+    let status = st.runtime.ensure_idle_engine().refresh_now().await;
+    Ok(Json(status))
+}
+
+async fn handle_update_idle_policy(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(mut policy): Json<IdlePolicyConfig>,
+) -> ApiResult<IdleRuntimeStatus> {
+    policy.idle_delay_secs = policy.idle_delay_secs.min(86_400);
+    policy.min_battery_pct_when_unplugged = policy.min_battery_pct_when_unplugged.clamp(5, 100);
+    policy.max_battery_temp_celsius = policy.max_battery_temp_celsius.clamp(25.0, 65.0);
+    policy.max_silicon_temp_celsius = policy.max_silicon_temp_celsius.clamp(65.0, 100.0);
+
+    st.runtime
+        .update_idle_policy(policy)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let status = st.runtime.ensure_idle_engine().refresh_now().await;
+    let _ = st.mesh.sync_peers_now().await;
+    Ok(Json(status))
+}
+
+async fn handle_trigger_yield(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<TriggerYieldRequest>,
+) -> ApiResult<TriggerYieldResponse> {
+    let reason = req.reason.unwrap_or(YieldReason::ManualPause);
+    let engine = st.runtime.ensure_idle_engine();
+    let yielded = engine.trigger_immediate_yield(reason).await;
+    let idle = engine.status();
+    let _ = st.mesh.sync_peers_now().await;
+    Ok(Json(TriggerYieldResponse { yielded, idle }))
+}
+
+async fn handle_mesh_dispatch_subtask(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SubtaskDispatchRequest>,
+) -> ApiResult<SubtaskDispatchResult> {
+    let res = st
+        .mesh
+        .dispatch_inference_subtask(req, |_| {})
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(res))
+}
+
+async fn handle_mesh_fleet(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<FleetOverviewSnapshot> {
+    let fleet = st
+        .mesh
+        .fleet_overview()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(fleet))
+}
+
+async fn handle_mesh_sync(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<FleetOverviewSnapshot> {
+    let _ = st.mesh.sync_peers_now().await;
+    let fleet = st
+        .mesh
+        .fleet_overview()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(fleet))
+}
+
+async fn handle_mesh_pair_ticket(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<PairingTicketWithQr> {
+    let ticket = st
+        .mesh
+        .generate_pairing_ticket()
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ticket))
+}
+
+async fn handle_mesh_pair_join(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<JoinMeshRequest>,
+) -> ApiResult<PairedPeerStatusView> {
+    let peer = st
+        .mesh
+        .join_mesh(req)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(peer))
+}
+
+async fn handle_mesh_remove_peer(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(node_id): Path<String>,
+) -> ApiResult<DeleteResponse> {
+    let deleted = st
+        .mesh
+        .remove_paired_peer(&node_id)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(DeleteResponse { deleted }))
+}
+
+async fn handle_mesh_set_preset(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SetSharePresetRequest>,
+) -> ApiResult<IdlePolicyConfig> {
+    let policy = st
+        .mesh
+        .set_share_preset(req.preset)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(policy))
+}
+
+async fn handle_mesh_add_static_peer(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<StaticPeerRequest>,
+) -> ApiResult<StaticPeersResponse> {
+    let static_peers = st
+        .mesh
+        .add_static_peer(&req.endpoint)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(StaticPeersResponse { static_peers }))
+}
+
+async fn handle_mesh_remove_static_peer(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<StaticPeerRequest>,
+) -> ApiResult<StaticPeersResponse> {
+    let static_peers = st
+        .mesh
+        .remove_static_peer(&req.endpoint)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(StaticPeersResponse { static_peers }))
+}
+
+async fn handle_models_inventory(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<ModelsInventorySnapshot> {
+    let inv = st
+        .runtime
+        .models_inventory()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(inv))
+}
+
+async fn handle_start_catalog_download(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<CatalogDownloadRequest>,
+) -> ApiResult<DownloadProgress> {
+    let prog = st
+        .runtime
+        .start_catalog_download(&req.model_id)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(prog))
+}
+
+async fn handle_start_custom_download(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<CustomModelDownloadRequest>,
+) -> ApiResult<DownloadProgress> {
+    let prog = st
+        .runtime
+        .start_custom_download(req)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(prog))
+}
+
+async fn handle_cancel_download(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<CancelDownloadRequest>,
+) -> ApiResult<CancelDownloadResponse> {
+    let cancelled = st.runtime.cancel_download(&req.model_id);
+    Ok(Json(CancelDownloadResponse { cancelled }))
+}
+
+async fn handle_import_gguf(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<ImportLocalGgufRequest>,
+) -> ApiResult<InstalledModel> {
+    let installed = st
+        .runtime
+        .import_local_gguf(PathBuf::from(req.path), req.display_name)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(installed))
+}
+
+async fn handle_delete_model(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(model_id): Path<String>,
+) -> ApiResult<DeleteResponse> {
+    let deleted = st
+        .runtime
+        .delete_installed_model(&model_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(deleted.then_some(DeleteResponse { deleted: true }).unwrap_or(DeleteResponse { deleted: false })))
+}
+
+async fn handle_load_model(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<LoadModelRequest>,
+) -> ApiResult<SupervisorStatus> {
+    let sup = st
+        .runtime
+        .load_model(&req.model_id, req.context_length)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(sup))
+}
+
+async fn handle_unload_model(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<SupervisorStatus> {
+    let sup = st
+        .runtime
+        .unload_model()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(sup))
+}
+
+async fn handle_abort_chat(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<AbortResponse> {
+    Ok(Json(AbortResponse {
+        aborted: st.mesh.abort_active_chat().await,
+    }))
+}
+
+async fn handle_list_sessions(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Vec<Goal>> {
+    let goals = st
+        .runtime
+        .list_chat_sessions()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(goals))
+}
+
+async fn handle_create_session(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<CreateChatSessionRequest>,
+) -> ApiResult<Goal> {
+    let goal = st
+        .mesh
+        .create_chat_session(req.workspace_id, req.title)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(goal))
+}
+
+async fn handle_delete_session(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<DeleteResponse> {
+    let deleted = st
+        .mesh
+        .delete_chat_session(goal_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(DeleteResponse { deleted }))
+}
+
+async fn handle_list_messages(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<Vec<AgentMessage>> {
+    let msgs = st
+        .runtime
+        .list_chat_messages(goal_id)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(msgs))
+}
+
+async fn handle_chat_completions(
+    State(st): State<Arc<SkillsRouterState>>,
+    Json(req): Json<ChatCompletionRequest>,
+) -> Response {
+    let mode = req
+        .agent_mode
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("chat")
+        .to_ascii_lowercase();
+
+    // If `agent_mode` is `"plan"` (read-only) or `"agent"` (full autonomous) and the session is
+    // attached to a registered workspace, execute the multi-turn ReAct tool/skill agent loop!
+    let agent_workspace = if matches!(mode.as_str(), "plan" | "agent") {
+        st.daemon
+            .runtime
+            .store()
+            .get_goal(req.goal_id)
+            .ok()
+            .flatten()
+            .and_then(|g| g.workspace_id)
+            .and_then(|wid| st.daemon.runtime.store().get_workspace(wid).ok().flatten())
+    } else {
+        None
+    };
+
+    if let Some(workspace) = agent_workspace {
+        let read_only = mode == "plan";
+        if !req.stream {
+            return match run_workspace_chat_agent_turn(
+                st,
+                req.goal_id,
+                workspace,
+                req.content,
+                req.model_id,
+                read_only,
+                None,
+            )
+            .await
+            {
+                Ok(resp) => Json(resp).into_response(),
+                Err(e) => api_err(StatusCode::BAD_REQUEST, e).into_response(),
+            };
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel::<DaemonChatSseEvent>();
+        let st_clone = st.clone();
+        tokio::spawn(async move {
+            let res = run_workspace_chat_agent_turn(
+                st_clone,
+                req.goal_id,
+                workspace,
+                req.content,
+                req.model_id,
+                read_only,
+                Some(tx.clone()),
+            )
+            .await;
+            match res {
+                Ok(response) => {
+                    let _ = tx.send(DaemonChatSseEvent::Done { response });
+                }
+                Err(err) => {
+                    let _ = tx.send(DaemonChatSseEvent::Error {
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+        return Sse::new(make_sse_stream(rx)).into_response();
+    }
+
+    if !req.stream {
+        return match st
+            .daemon
+            .mesh
+            .send_routed_chat_streaming(
+                req.goal_id,
+                req.content,
+                req.model_id,
+                req.target_node_id,
+                |_| {},
+            )
+            .await
+        {
+            Ok(resp) => Json(resp).into_response(),
+            Err(e) => api_err(StatusCode::BAD_REQUEST, e).into_response(),
+        };
+    }
+
+    let (tx, rx) = mpsc::unbounded_channel::<DaemonChatSseEvent>();
+    let mesh = st.daemon.mesh.clone();
+    tokio::spawn(async move {
+        let tx_delta = tx.clone();
+        let res = mesh
+            .send_routed_chat_streaming(
+                req.goal_id,
+                req.content,
+                req.model_id,
+                req.target_node_id,
+                move |delta| {
+                    let _ = tx_delta.send(DaemonChatSseEvent::Delta {
+                        delta: delta.to_string(),
+                    });
+                },
+            )
+            .await;
+
+        match res {
+            Ok(response) => {
+                let _ = tx.send(DaemonChatSseEvent::Done { response });
+            }
+            Err(err) => {
+                let _ = tx.send(DaemonChatSseEvent::Error {
+                    error: err.to_string(),
+                });
+            }
+        }
+    });
+
+    let stream = make_sse_stream(rx);
+    Sse::new(stream).into_response()
+}
+
+fn make_sse_stream(
+    rx: mpsc::UnboundedReceiver<DaemonChatSseEvent>,
+) -> impl Stream<Item = std::result::Result<Event, Infallible>> {
+    futures_util::stream::unfold(rx, |mut receiver| async move {
+        let evt = receiver.recv().await?;
+        let json = serde_json::to_string(&evt).unwrap_or_default();
+        Some((Ok(Event::default().data(json)), receiver))
+    })
+}

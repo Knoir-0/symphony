@@ -1,0 +1,802 @@
+//! `symphony-inference` — Hardware profiler, curated GGUF catalog, resumable SHA-256 downloader
+//! (with Hugging Face LFS hash auto-resolution), and `llama-server` process supervisor (Phase 1).
+
+pub mod catalog;
+pub mod downloader;
+pub mod jni_backend;
+pub mod profiler;
+pub mod runtime;
+pub mod supervisor;
+pub mod tool_parser;
+
+use std::env;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use symphony_core::config::SymphonyPaths;
+use symphony_core::domain::{InferenceBackend, LlamaServerSource};
+
+pub use catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
+pub use downloader::{
+    compute_file_sha256_streaming, infer_model_details_from_url, is_valid_sha256_hex,
+    normalize_gguf_url, resolve_remote_gguf_metadata, verify_file_sha256,
+    CustomModelDownloadRequest, DownloadProgress, DownloadState, GgufDownloadManager,
+    LanBlobCandidate, LanBlobSource,
+};
+pub use jni_backend::{
+    format_chatml_prompt, DynamicNdkLlamaDriver, EmbeddedLlamaDriver, FallbackEmbeddedLlamaDriver,
+    InProcessLlamaEngine, IN_PROCESS_JNI_SENTINEL_PATH,
+};
+pub use profiler::{
+    parse_linux_cpu_brand_text, profile_local_hardware, size_linux_arm64_usable_mem_mb,
+    size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
+};
+pub use runtime::{
+    effective_context_for_hardware, ChatTurnResponse, LocalInferenceRuntime,
+    ModelsInventorySnapshot, PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome,
+    DEFAULT_SYSTEM_PROMPT,
+};
+pub use supervisor::{
+    ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor, SupervisorState,
+    SupervisorStatus, ToolChatCompletionOutput,
+};
+pub use tool_parser::{
+    parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ToolCallRequest,
+};
+
+/// Resolved `llama-server` executable location and provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedLlamaBinary {
+    pub path: PathBuf,
+    pub is_managed: bool,
+    pub recommended_backend: InferenceBackend,
+}
+
+/// Selects the optimal `llama.cpp` GPU/CPU backend for the host platform using hardware profiling.
+pub fn detect_default_backend() -> InferenceBackend {
+    profile_local_hardware().recommended_backend
+}
+
+/// Resolves the `llama-server` executable according to the node's `LlamaServerSource` policy,
+/// supporting both system `PATH` installations (e.g. Homebrew `llama.cpp`) and
+/// Symphony-managed binaries stored under `SymphonyPaths::bin_dir`.
+pub fn resolve_llama_server_binary(
+    source: &LlamaServerSource,
+    paths: &SymphonyPaths,
+) -> Option<ResolvedLlamaBinary> {
+    let recommended_backend = detect_default_backend();
+    let binary_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+
+    if let Ok(env_bin) = env::var("SYMPHONY_LLAMA_BIN") {
+        let trimmed = env_bin.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(ResolvedLlamaBinary {
+                    path: p,
+                    is_managed: false,
+                    recommended_backend,
+                });
+            }
+        }
+    }
+
+    match source {
+        LlamaServerSource::SystemPreferred { explicit_path } => {
+            if let Some(explicit) = explicit_path {
+                if explicit.is_file() {
+                    return Some(ResolvedLlamaBinary {
+                        path: explicit.clone(),
+                        is_managed: false,
+                        recommended_backend,
+                    });
+                }
+            }
+            if let Some(sys_bin) = find_in_system_path(binary_name) {
+                return Some(ResolvedLlamaBinary {
+                    path: sys_bin,
+                    is_managed: false,
+                    recommended_backend,
+                });
+            }
+            let managed = paths.bin_dir.join(binary_name);
+            if managed.is_file() {
+                return Some(ResolvedLlamaBinary {
+                    path: managed,
+                    is_managed: true,
+                    recommended_backend,
+                });
+            }
+            None
+        }
+        LlamaServerSource::SymphonyManaged { version_tag } => {
+            let versioned = paths.bin_dir.join(version_tag).join(binary_name);
+            if versioned.is_file() {
+                Some(ResolvedLlamaBinary {
+                    path: versioned,
+                    is_managed: true,
+                    recommended_backend,
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn find_in_system_path(binary_name: &str) -> Option<PathBuf> {
+    if let Some(path_os) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_os) {
+            let candidate = dir.join(binary_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        let local_bin = home.join(".local/bin").join(binary_name);
+        if local_bin.is_file() {
+            return Some(local_bin);
+        }
+    }
+    for fallback_dir in ["/app/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        let candidate = Path::new(fallback_dir).join(binary_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::Router;
+    use symphony_core::domain::{InstalledModel, ModelCatalogEntry};
+    use symphony_core::SymphonyStore;
+
+    use super::*;
+
+    #[test]
+    fn resolves_managed_binary_and_verifies_streaming_sha256() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SymphonyPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+
+        let version_dir = paths.bin_dir.join("b4500");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let fake_bin = version_dir.join("llama-server");
+        std::fs::write(&fake_bin, b"symphony-test-binary").unwrap();
+
+        let src = LlamaServerSource::SymphonyManaged {
+            version_tag: "b4500".into(),
+        };
+        let resolved = resolve_llama_server_binary(&src, &paths).expect("managed binary found");
+        assert!(resolved.is_managed);
+        assert_eq!(resolved.path, fake_bin);
+
+        let digest = symphony_core::crypto::sha256_hex(b"symphony-test-binary");
+        verify_file_sha256(&fake_bin, &digest).expect("sha256 matches");
+        assert!(verify_file_sha256(&fake_bin, &"00".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn hardware_profiler_and_curated_catalog_are_populated() {
+        let profile = profile_local_hardware();
+        assert!(profile.total_ram_mb >= 4096);
+        assert!(profile.usable_mem_mb >= 1536);
+        assert!(profile.cpu_cores >= 1);
+
+        let catalog = curated_gguf_catalog();
+        assert!(catalog.len() >= 5);
+        for item in &catalog {
+            assert!(is_valid_sha256_hex(&item.sha256));
+            assert!(item.size_bytes > 500_000_000);
+        }
+
+        assert_eq!(
+            normalize_gguf_url(
+                "https://huggingface.co/Qwen/Test/blob/main/qwen-7b-q4_k_m.gguf"
+            ),
+            "https://huggingface.co/Qwen/Test/resolve/main/qwen-7b-q4_k_m.gguf"
+        );
+    }
+
+    #[test]
+    fn linux_arm64_8gb_profiler_parses_arm_cpu_and_sizes_catalog_accurately() {
+        use symphony_core::domain::{CpuArch, HardwareFitBadge, ModelTier};
+
+        let arm64_cpuinfo = "\
+processor\t: 0
+BogoMIPS\t: 108.00
+Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp
+CPU implementer\t: 0x41
+CPU architecture: 8
+CPU variant\t: 0x4
+CPU part\t: 0xd0b
+CPU revision\t: 1
+";
+
+        let brand = parse_linux_cpu_brand_text(arm64_cpuinfo, CpuArch::Arm64)
+            .expect("ARM Cortex-A76 brand");
+        assert_eq!(brand, "ARM Cortex-A76");
+
+        // 8GB Linux arm64 node (`MemTotal` ~ 8060 MB, `MemAvailable` ~ 7100 MB)
+        let usable_8gb = size_linux_arm64_usable_mem_mb(8_060, 7_100);
+        assert_eq!(usable_8gb, 6_012);
+        assert_eq!(tier_for_usable_mem(usable_8gb), ModelTier::Small);
+
+        let catalog = curated_gguf_catalog();
+        let fit_for = |id: &str| {
+            catalog
+                .iter()
+                .find(|m| m.model_id == id)
+                .unwrap()
+                .evaluate_fit(usable_8gb)
+        };
+        assert_eq!(fit_for("qwen3.5-2b-ud-q4_k_xl"), HardwareFitBadge::Fast);
+        assert_eq!(fit_for("qwen3.5-4b-ud-q3_k_xl"), HardwareFitBadge::Fast);
+        assert_eq!(
+            fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::Fast
+        );
+        assert_eq!(fit_for("qwen3.5-4b-ud-q4_k_xl"), HardwareFitBadge::Fast);
+        assert_eq!(
+            fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::Balanced
+        );
+        assert_eq!(
+            fit_for("qwen3.5-9b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("gemma-4-12b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("gemma-4-26b-a4b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("qwen3.8-27b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("qwen4-35b-a3b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("qwen3-coder-next-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+
+        // On a 48 GB Mac (~36 GB usable RAM), Qwen4's ~24.7 GB backbone fits as Balanced
+        // while the 11.5 GB engram shard streams lazily from SSD.
+        let qwen4 = catalog
+            .iter()
+            .find(|m| m.model_id == "qwen4-35b-a3b-ud-q4_k_xl")
+            .expect("Qwen4 catalog entry present");
+        assert_eq!(qwen4.extra_shards.len(), 1);
+        assert_eq!(qwen4.evaluate_fit(36_000), HardwareFitBadge::Balanced);
+        assert_eq!(qwen4.evaluate_fit(50_000), HardwareFitBadge::Fast);
+
+        // On a 96 GB workstation (~72 GB usable RAM), Qwen 3 Coder Next (~49.6 GB) fits as Balanced.
+        let coder_next = catalog
+            .iter()
+            .find(|m| m.model_id == "qwen3-coder-next-ud-q4_k_xl")
+            .expect("Qwen3-Coder-Next catalog entry present");
+        assert_eq!(coder_next.evaluate_fit(48_000), HardwareFitBadge::TooLarge);
+        assert_eq!(coder_next.evaluate_fit(72_000), HardwareFitBadge::Balanced);
+    }
+
+    #[test]
+    fn low_vram_4gb_nvidia_gpu_sizes_catalog_and_caps_context_safely() {
+        use symphony_core::domain::{CpuArch, HardwareFitBadge, ModelTier, OsFamily, PlatformTarget};
+
+        let usable_4gb = size_nvidia_usable_vram_mb(4_096);
+        assert_eq!(usable_4gb, 3_712);
+        assert_eq!(tier_for_usable_mem(usable_4gb), ModelTier::Small);
+        assert_eq!(size_nvidia_usable_vram_mb(6_144), 5_632);
+        assert_eq!(size_nvidia_usable_vram_mb(8_192), 7_424);
+
+        let catalog = curated_gguf_catalog();
+        let fit_for = |id: &str| {
+            catalog
+                .iter()
+                .find(|m| m.model_id == id)
+                .unwrap()
+                .evaluate_fit(usable_4gb)
+        };
+        assert_eq!(fit_for("qwen3.5-2b-ud-q4_k_xl"), HardwareFitBadge::Fast);
+        assert_eq!(fit_for("qwen3.5-4b-ud-q3_k_xl"), HardwareFitBadge::Balanced);
+        assert_eq!(
+            fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::Balanced
+        );
+        assert_eq!(fit_for("qwen3.5-4b-ud-q4_k_xl"), HardwareFitBadge::Balanced);
+        assert_eq!(
+            fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("qwen3.5-9b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+
+        let hw_4gb = HardwareProfile {
+            os: OsFamily::Linux,
+            arch: CpuArch::X86_64,
+            platform: PlatformTarget::LinuxX86_64,
+            cpu_brand: "Intel Core i7-10750H".into(),
+            cpu_cores: 12,
+            gpu_name: "NVIDIA GeForce GTX 1650 Ti with Max-Q Design (CUDA)".into(),
+            total_ram_mb: 16_384,
+            usable_mem_mb: usable_4gb,
+            discrete_vram_mb: Some(4_096),
+            recommended_backend: InferenceBackend::Cuda,
+            recommended_tier: ModelTier::Small,
+        };
+
+        let make_model = |size_bytes: u64, recommended_context: u32| InstalledModel {
+            model_id: "test-model".into(),
+            display_name: "Test Model".into(),
+            file_path: "/tmp/test.gguf".into(),
+            size_bytes,
+            sha256: "00".repeat(32),
+            quantization: "UD-Q3_K_XL".into(),
+            param_billions: 4,
+            recommended_context,
+            source_url: None,
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        let compact_4b = make_model(2_436_420_768, 16_384);
+        assert_eq!(effective_context_for_hardware(&hw_4gb, &compact_4b, None), Some(8_192));
+        assert_eq!(
+            effective_context_for_hardware(&hw_4gb, &compact_4b, Some(12_288)),
+            Some(12_288)
+        );
+
+        let tiny_2b = make_model(1_339_752_704, 32_768);
+        assert_eq!(effective_context_for_hardware(&hw_4gb, &tiny_2b, None), Some(16_384));
+
+        let mut hw_8gb = hw_4gb.clone();
+        hw_8gb.discrete_vram_mb = Some(8_192);
+        hw_8gb.usable_mem_mb = size_nvidia_usable_vram_mb(8_192);
+        assert_eq!(effective_context_for_hardware(&hw_8gb, &compact_4b, None), None);
+    }
+
+    #[tokio::test]
+    async fn resumable_range_downloader_verifies_sha256_and_auto_resolves_lfs_etag() {
+        let payload: Arc<Vec<u8>> = Arc::new(
+            (0..256_000u32)
+                .flat_map(|n| n.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        );
+        let expected_sha = symphony_core::crypto::sha256_hex(&payload);
+        let sha_for_srv = expected_sha.clone();
+
+        async fn serve_gguf(
+            State((blob, sha)): State<(Arc<Vec<u8>>, String)>,
+            headers: HeaderMap,
+        ) -> impl IntoResponse {
+            let total = blob.len();
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(
+                "x-linked-etag",
+                HeaderValue::from_str(&format!("\"{sha}\"")).unwrap(),
+            );
+            resp_headers.insert(
+                "x-linked-size",
+                HeaderValue::from_str(&total.to_string()).unwrap(),
+            );
+
+            if let Some(range_val) = headers.get("range").and_then(|h| h.to_str().ok()) {
+                if let Some(start_str) = range_val
+                    .strip_prefix("bytes=")
+                    .and_then(|r| r.strip_suffix('-'))
+                {
+                    if let Ok(start) = start_str.parse::<usize>() {
+                        if start < total {
+                            let slice = blob[start..].to_vec();
+                            resp_headers.insert(
+                                "content-length",
+                                HeaderValue::from_str(&slice.len().to_string()).unwrap(),
+                            );
+                            return (StatusCode::PARTIAL_CONTENT, resp_headers, Body::from(slice));
+                        }
+                    }
+                }
+            }
+
+            resp_headers.insert(
+                "content-length",
+                HeaderValue::from_str(&total.to_string()).unwrap(),
+            );
+            (StatusCode::OK, resp_headers, Body::from((*blob).clone()))
+        }
+
+        let app = Router::new()
+            .route("/models/test-7b-q4_k_m.gguf", get(serve_gguf))
+            .with_state((payload.clone(), sha_for_srv));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let url = format!("http://{addr}/models/test-7b-q4_k_m.gguf");
+
+        // 1. Test Hugging Face `x-linked-etag` auto-resolution when SHA-256 is omitted!
+        let meta = resolve_remote_gguf_metadata(&url, None)
+            .await
+            .expect("auto-resolve x-linked-etag");
+        assert_eq!(meta.sha256, expected_sha);
+        assert_eq!(meta.size_bytes, Some(payload.len() as u64));
+
+        // 2. Pre-populate partial `.part` file (first 400 KB) to verify HTTP Range resumption!
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SymphonyPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let store = SymphonyStore::open(&paths.db_path).unwrap();
+        let mgr = GgufDownloadManager::new(paths.clone(), store.clone()).unwrap();
+
+        let part_file = paths.models_dir.join("test-resume-model.gguf.part");
+        tokio::fs::write(&part_file, &payload[..400_000])
+            .await
+            .unwrap();
+
+        let entry = ModelCatalogEntry {
+            model_id: "test-resume-model".into(),
+            display_name: "Test Resume 7B".into(),
+            quantization: "Q4_K_M".into(),
+            param_billions: 7,
+            size_bytes: payload.len() as u64,
+            sha256: expected_sha.clone(),
+            recommended_context: 8_192,
+            download_url: url.clone(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+        };
+
+        let installed = mgr
+            .download_blocking(entry)
+            .await
+            .expect("resumable download succeeds");
+        assert_eq!(installed.size_bytes, payload.len() as u64);
+        assert_eq!(installed.sha256, expected_sha);
+        assert_eq!(store.list_installed_models().unwrap().len(), 1);
+
+        // 3. Verify tampered SHA-256 is strictly rejected and `.part` is cleaned up!
+        let bad_entry = ModelCatalogEntry {
+            model_id: "tampered-model".into(),
+            display_name: "Tampered".into(),
+            quantization: "Q4_K_M".into(),
+            param_billions: 7,
+            size_bytes: payload.len() as u64,
+            sha256: "ff".repeat(32),
+            recommended_context: 8_192,
+            download_url: url.clone(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+        };
+        assert!(mgr.download_blocking(bad_entry).await.is_err());
+        assert!(!paths.models_dir.join("tampered-model.gguf").exists());
+        assert!(!paths.models_dir.join("tampered-model.gguf.part").exists());
+
+        // 4. Verify split-shard GGUF download (e.g. Qwen4 backbone + engram shard) downloads
+        //    both shards with exact filenames, verifies both SHA-256s, and reports combined size.
+        let split_entry = ModelCatalogEntry {
+            model_id: "test-qwen4-split".into(),
+            display_name: "Test Qwen4 Split".into(),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 35,
+            size_bytes: (payload.len() * 2) as u64,
+            sha256: expected_sha.clone(),
+            recommended_context: 65_536,
+            download_url: url.clone(),
+            resident_size_bytes: Some(payload.len() as u64),
+            primary_filename: Some("Test-Qwen4-00001-of-00002.gguf".into()),
+            extra_shards: vec![symphony_core::domain::ModelShardSpec {
+                filename: "Test-Qwen4-00002-of-00002.gguf".into(),
+                size_bytes: payload.len() as u64,
+                sha256: expected_sha.clone(),
+                download_url: url,
+            }],
+        };
+        let split_installed = mgr
+            .download_blocking(split_entry)
+            .await
+            .expect("split-shard download succeeds");
+        assert_eq!(split_installed.size_bytes, (payload.len() * 2) as u64);
+        assert!(split_installed
+            .file_path
+            .ends_with("Test-Qwen4-00001-of-00002.gguf"));
+        assert!(paths
+            .models_dir
+            .join("Test-Qwen4-00001-of-00002.gguf")
+            .is_file());
+        assert!(paths
+            .models_dir
+            .join("Test-Qwen4-00002-of-00002.gguf")
+            .is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn llama_supervisor_streams_sse_tokens_and_evicts_fast() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Spin up a mock OpenAI SSE endpoint and create a tiny wrapper script acting as `llama-server`
+        // that forwards `--port` or we can test SSE parsing + child supervision via python3!
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_model_path = tmp.path().join("mock.gguf");
+        std::fs::write(&fake_model_path, b"GGUF-mock").unwrap();
+
+        let fake_server_script = tmp.path().join("mock-llama-server.sh");
+        let script_body = r#"#!/usr/bin/env python3
+import http.server, json, sys
+
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def do_POST(self):
+        if self.path == "/v1/chat/completions":
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            chunks = [
+                {"choices": [{"delta": {"content": "Hello "}}]},
+                {"choices": [{"delta": {"content": "from "}}]},
+                {"choices": [{"delta": {"content": "Symphony!"}}], "timings": {"predicted_n": 3, "predicted_per_second": 48.5}},
+            ]
+            for c in chunks:
+                self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"#;
+        std::fs::write(&fake_server_script, script_body).unwrap();
+        let mut perms = std::fs::metadata(&fake_server_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_server_script, perms).unwrap();
+
+        let sup = LlamaServerSupervisor::new(InferenceBackend::Metal).unwrap();
+        let model = InstalledModel {
+            model_id: "mock-coder-7b".into(),
+            display_name: "Mock Coder 7B".into(),
+            file_path: fake_model_path.display().to_string(),
+            size_bytes: 9,
+            sha256: "00".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 7,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        let status = sup
+            .load_model(&fake_server_script, InferenceBackend::Metal, &model, None)
+            .await
+            .expect("supervisor starts mock llama-server");
+        assert_eq!(status.state, SupervisorState::Ready);
+        assert!(status.pid.is_some());
+
+        let mut deltas = Vec::new();
+        let out = sup
+            .stream_chat_completion(
+                &[ChatMessageInput {
+                    role: "user".into(),
+                    content: "Hi".into(),
+                }],
+                Some(0.2),
+                |piece| deltas.push(piece.to_string()),
+            )
+            .await
+            .expect("SSE chat completion");
+
+        assert_eq!(out.content, "Hello from Symphony!");
+        assert_eq!(deltas, vec!["Hello ", "from ", "Symphony!"]);
+        assert!((out.tok_per_sec - 48.5).abs() < 0.1);
+
+        let unload_started = std::time::Instant::now();
+        let stopped = sup.unload_model().await.expect("unload");
+        assert_eq!(stopped.state, SupervisorState::Stopped);
+        assert!(
+            unload_started.elapsed().as_millis() < 500,
+            "eviction must satisfy <500ms contract"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn android_ndk_jni_shared_lib_driver_validates_gguf_throttles_and_aborts_under_500ms() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+        use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
+        use tokio_util::sync::CancellationToken;
+
+        let cpp_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/symphony-app/src-tauri/gen/android/app/src/main/cpp/symphony_llama_jni.cpp");
+        assert!(cpp_src.is_file(), "C++ JNI source exists at {}", cpp_src.display());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let lib_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let lib_out = tmp.path().join(format!("libsymphony_llama_jni.{lib_ext}"));
+
+        let compile_status = Command::new("c++")
+            .args([
+                "-std=c++17",
+                "-O2",
+                "-shared",
+                "-fPIC",
+                cpp_src.to_str().unwrap(),
+                "-o",
+                lib_out.to_str().unwrap(),
+            ])
+            .status()
+            .expect("host C++17 compiler available");
+        assert!(compile_status.success(), "symphony_llama_jni.cpp compiled cleanly");
+
+        let driver = Arc::new(
+            DynamicNdkLlamaDriver::open(Some(&lib_out)).expect("dlopen libsymphony_llama_jni"),
+        );
+        let android_hw = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "ARM64 Mobile SoC".into(),
+            cpu_cores: 8,
+            gpu_name: driver.backend_description(),
+            total_ram_mb: 12_288,
+            usable_mem_mb: 3_584,
+            discrete_vram_mb: None,
+            recommended_backend: driver.backend_kind(),
+            recommended_tier: ModelTier::Small,
+        };
+        let engine = InProcessLlamaEngine::new(driver, &android_hw);
+
+        // 1. Write a real 24-byte GGUF v3 binary header + a corrupt file
+        let valid_gguf = tmp.path().join("qwen2.5-coder-1.5b-q4_k_m.gguf");
+        let mut gguf_bytes = Vec::new();
+        gguf_bytes.extend_from_slice(b"GGUF");
+        gguf_bytes.extend_from_slice(&3u32.to_le_bytes()); // version 3
+        gguf_bytes.extend_from_slice(&196u64.to_le_bytes()); // tensor_count
+        gguf_bytes.extend_from_slice(&24u64.to_le_bytes()); // kv_count
+        std::fs::write(&valid_gguf, &gguf_bytes).unwrap();
+
+        let corrupt_file = tmp.path().join("corrupt.gguf");
+        std::fs::write(&corrupt_file, b"NOT_A_GGUF_HEADER_AT_ALL_12345678").unwrap();
+
+        // 2. Verify oversized 32B model is rejected by Android RAM safety guard
+        let oversized_32b = InstalledModel {
+            model_id: "qwen-32b".into(),
+            display_name: "Qwen 32B".into(),
+            file_path: valid_gguf.display().to_string(),
+            size_bytes: 19_851_335_872,
+            sha256: "00".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 32,
+            recommended_context: 32_768,
+            source_url: None,
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+        assert!(engine.load_model(&oversized_32b, None).await.is_err());
+
+        // 3. Verify corrupt GGUF header is rejected by C++ validator
+        let bad_small = InstalledModel {
+            model_id: "bad-1.5b".into(),
+            display_name: "Corrupt 1.5B".into(),
+            file_path: corrupt_file.display().to_string(),
+            size_bytes: 33,
+            sha256: "11".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 2,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+        assert!(engine.load_model(&bad_small, None).await.is_err());
+
+        // 4. Load valid Small-tier 1.5B GGUF and stream Researcher completion
+        let small_1_5b = InstalledModel {
+            model_id: "qwen2.5-coder-1.5b-instruct-q4_k_m".into(),
+            display_name: "Qwen 2.5 Coder 1.5B".into(),
+            file_path: valid_gguf.display().to_string(),
+            size_bytes: 1_117_320_768,
+            sha256: "22".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 2,
+            recommended_context: 16_384, // clamped to 8192 on AndroidPhone
+            source_url: None,
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+        let loaded = engine.load_model(&small_1_5b, None).await.expect("load 1.5B GGUF");
+        assert_eq!(loaded.state, SupervisorState::Ready);
+        assert_eq!(loaded.context_length, Some(8_192));
+
+        let mut pieces = Vec::new();
+        let out = engine
+            .stream_chat_completion_cancellable(
+                &[ChatMessageInput {
+                    role: "user".into(),
+                    content: "Role: Researcher\nSummarize auth module".into(),
+                }],
+                Some(0.2),
+                None,
+                None,
+                |d| pieces.push(d.to_string()),
+            )
+            .await
+            .expect("JNI stream succeeds");
+        assert!(out.content.contains("Android NDK/JNI Researcher Brief"));
+        assert!(pieces.len() >= 5);
+
+        // 5. Verify <500ms cooperative atomic abort even under slow 8 tok/s thermal throttle!
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        let abort_t0 = Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            cancel_trigger.cancel();
+        });
+
+        let _partial = engine
+            .stream_chat_completion_cancellable(
+                &[ChatMessageInput {
+                    role: "user".into(),
+                    content: "Role: Researcher\nSummarize logs".into(),
+                }],
+                Some(0.2),
+                Some(8.0), // 125ms per token thermal throttle, yet 5ms slice abort exits in <60ms!
+                Some(cancel),
+                |_| {},
+            )
+            .await
+            .expect("cooperative abort returns partial output cleanly");
+        assert!(
+            abort_t0.elapsed() < Duration::from_millis(350),
+            "JNI atomic decode abort + thread join must complete well under 500ms"
+        );
+
+        let unloaded = engine.unload_model().await.expect("unload weights");
+        assert_eq!(unloaded.state, SupervisorState::Stopped);
+    }
+}

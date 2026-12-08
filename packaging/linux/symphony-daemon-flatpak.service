@@ -1,0 +1,15 @@
+[Unit]
+Description=Symphony Local Compute Mesh Daemon (Linux Flatpak Worker)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/flatpak run --command=symphony-daemon dev.knoir.symphony
+ExecStop=/usr/bin/flatpak kill dev.knoir.symphony
+Nice=10
+IOSchedulingClass=idle
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=default.target

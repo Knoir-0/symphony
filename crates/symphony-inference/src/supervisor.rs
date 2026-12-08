@@ -1,0 +1,1072 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use symphony_core::domain::{InferenceBackend, InstalledModel};
+use symphony_core::{Result, SymphonyError};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+use crate::jni_backend::InProcessLlamaEngine;
+use crate::tool_parser::{parse_xml_tool_calls, AgentChatMessage, ToolCallRequest};
+
+/// Operational state of the local `llama-server` child process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisorState {
+    Stopped,
+    Starting,
+    Ready,
+    Error,
+}
+
+/// Snapshot of the supervised `llama-server` instance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SupervisorStatus {
+    pub state: SupervisorState,
+    pub loaded_model_id: Option<String>,
+    pub loaded_model_name: Option<String>,
+    pub endpoint: Option<String>,
+    pub pid: Option<u32>,
+    pub backend: InferenceBackend,
+    pub context_length: Option<u32>,
+    pub last_tok_per_sec: Option<f32>,
+    pub last_error: Option<String>,
+}
+
+impl SupervisorStatus {
+    pub fn stopped(backend: InferenceBackend) -> Self {
+        Self {
+            state: SupervisorState::Stopped,
+            loaded_model_id: None,
+            loaded_model_name: None,
+            endpoint: None,
+            pid: None,
+            backend,
+            context_length: None,
+            last_tok_per_sec: None,
+            last_error: None,
+        }
+    }
+}
+
+/// Single chat message formatted for `llama-server` `/v1/chat/completions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageInput {
+    pub role: String,
+    pub content: String,
+}
+
+/// Completed assistant response along with token throughput telemetry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatCompletionOutput {
+    pub content: String,
+    pub tokens_generated: u32,
+    pub tok_per_sec: f32,
+    pub model_id: String,
+}
+
+/// Completed assistant response supporting native OpenAI `tool_calls` and XML fallback tool calls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolChatCompletionOutput {
+    pub content: String,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRequest>,
+    pub tokens_generated: u32,
+    pub tok_per_sec: f32,
+    pub model_id: String,
+}
+
+struct RunningProcess {
+    child: Child,
+    port: u16,
+    model_id: String,
+    model_name: String,
+    context_length: u32,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+/// Supervises a child `llama-server` process (Metal on macOS, CUDA/Vulkan on Linux) or an
+/// in-process NDK/JNI `llama.cpp` engine (`libsymphony_llama_jni.so` on Android `arm64-v8a`)
+/// with health-check readiness, crash recovery diagnostics, `<500ms` eviction, thermal pacing, and SSE streaming.
+#[derive(Clone)]
+pub struct LlamaServerSupervisor {
+    proc_lock: Arc<tokio::sync::Mutex<Option<RunningProcess>>>,
+    generation_lock: Arc<tokio::sync::Mutex<()>>,
+    status_snapshot: Arc<Mutex<SupervisorStatus>>,
+    active_generation_cancel: Arc<Mutex<Option<CancellationToken>>>,
+    throttle_rate_tps: Arc<Mutex<Option<f32>>>,
+    embedded_jni: Option<InProcessLlamaEngine>,
+    http_client: reqwest::Client,
+    startup_timeout: Duration,
+    pid_file: Option<PathBuf>,
+}
+
+impl LlamaServerSupervisor {
+    pub fn new(default_backend: InferenceBackend) -> Result<Self> {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+        Ok(Self {
+            proc_lock: Arc::new(tokio::sync::Mutex::new(None)),
+            generation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            status_snapshot: Arc::new(Mutex::new(SupervisorStatus::stopped(default_backend))),
+            active_generation_cancel: Arc::new(Mutex::new(None)),
+            throttle_rate_tps: Arc::new(Mutex::new(None)),
+            embedded_jni: None,
+            http_client,
+            startup_timeout: Duration::from_secs(90),
+            pid_file: None,
+        })
+    }
+
+    pub fn with_pid_file(mut self, path: PathBuf) -> Self {
+        self.pid_file = Some(path);
+        self
+    }
+
+    /// Terminates any orphaned `llama-server` process recorded in `pid_file` from a prior crashed
+    /// or forcibly killed run, verifying the PID still belongs to `llama-server` before signaling.
+    pub fn reap_stale_pid_file(pid_file: &Path) {
+        let Ok(raw) = std::fs::read_to_string(pid_file) else {
+            return;
+        };
+        let _ = std::fs::remove_file(pid_file);
+        let Ok(pid) = raw.trim().parse::<u32>() else {
+            return;
+        };
+        if pid <= 1 {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let is_llama = std::process::Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "args="])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
+                .is_some_and(|cmd| cmd.contains("llama-server"));
+            if !is_llama {
+                return;
+            }
+            warn!(pid, "reaping orphaned llama-server process from previous run");
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+            std::thread::sleep(Duration::from_millis(200));
+            let still_alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|s| s.success());
+            if still_alive {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .status();
+        }
+    }
+
+    fn write_pid_file(&self, pid: Option<u32>) {
+        if let (Some(ref path), Some(pid)) = (&self.pid_file, pid) {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, pid.to_string());
+        }
+    }
+
+    fn remove_pid_file(&self) {
+        if let Some(ref path) = self.pid_file {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    pub fn with_embedded_jni(mut self, engine: InProcessLlamaEngine) -> Self {
+        self.embedded_jni = Some(engine);
+        self
+    }
+
+    pub fn embedded_jni(&self) -> Option<&InProcessLlamaEngine> {
+        self.embedded_jni.as_ref()
+    }
+
+    pub fn set_thermal_throttle_tps(&self, target_tps: Option<f32>) {
+        if let Ok(mut guard) = self.throttle_rate_tps.lock() {
+            *guard = target_tps.filter(|&v| v > 0.5);
+        }
+    }
+
+    pub fn current_thermal_throttle_tps(&self) -> Option<f32> {
+        self.throttle_rate_tps.lock().ok().and_then(|g| *g)
+    }
+
+    pub fn with_startup_timeout(mut self, timeout: Duration) -> Self {
+        self.startup_timeout = timeout;
+        self
+    }
+
+    /// Returns the latest status snapshot, refreshing crash state if the child exited unexpectedly.
+    pub async fn status(&self) -> SupervisorStatus {
+        if let Some(ref jni) = self.embedded_jni {
+            return jni.status();
+        }
+        let mut guard = self.proc_lock.lock().await;
+        if let Some(proc_state) = guard.as_mut() {
+            if let Ok(Some(exit_status)) = proc_state.child.try_wait() {
+                let tail = join_stderr_tail(&proc_state.stderr_tail);
+                let msg = if tail.is_empty() {
+                    format!("llama-server exited unexpectedly with {exit_status}")
+                } else {
+                    format!("llama-server exited ({exit_status}): {tail}")
+                };
+                *guard = None;
+                self.mutate_status(|s| {
+                    s.state = SupervisorState::Error;
+                    s.pid = None;
+                    s.endpoint = None;
+                    s.last_error = Some(msg);
+                });
+            }
+        }
+        self.status_snapshot_sync()
+    }
+
+    pub fn status_snapshot_sync(&self) -> SupervisorStatus {
+        if let Some(ref jni) = self.embedded_jni {
+            return jni.status();
+        }
+        self.status_snapshot
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| SupervisorStatus::stopped(InferenceBackend::Metal))
+    }
+
+    /// Cancels any in-flight `/v1/chat/completions` or NDK/JNI token stream immediately.
+    pub fn abort_active_generation(&self) -> bool {
+        if let Some(ref jni) = self.embedded_jni {
+            return jni.abort_active_generation();
+        }
+        if let Ok(mut guard) = self.active_generation_cancel.lock() {
+            if let Some(token) = guard.take() {
+                token.cancel();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Spawns (or hot-swaps) `llama-server` (or loads via NDK/JNI on Android) for `model`.
+    pub async fn load_model(
+        &self,
+        llama_server_bin: &Path,
+        backend: InferenceBackend,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+    ) -> Result<SupervisorStatus> {
+        if let Some(ref jni) = self.embedded_jni {
+            return jni.load_model(model, context_override).await;
+        }
+        if !llama_server_bin.is_file() {
+            return Err(SymphonyError::NotFound(format!(
+                "llama-server executable not found at {}",
+                llama_server_bin.display()
+            )));
+        }
+        let model_path = Path::new(&model.file_path);
+        if !model_path.is_file() {
+            return Err(SymphonyError::NotFound(format!(
+                "GGUF model file missing on disk: {}",
+                model.file_path
+            )));
+        }
+
+        // If the exact model is already loaded and healthy, reuse the warm process!
+        {
+            let current = self.status().await;
+            if current.state == SupervisorState::Ready
+                && current.loaded_model_id.as_deref() == Some(model.model_id.as_str())
+            {
+                return Ok(current);
+            }
+        }
+
+        self.unload_model().await?;
+
+        let port = allocate_loopback_port()?;
+        let endpoint = format!("http://127.0.0.1:{port}");
+        let ctx_len = context_override
+            .unwrap_or(model.recommended_context)
+            .clamp(2048, 131_072);
+        let gpu_layers = match backend {
+            InferenceBackend::Metal | InferenceBackend::Cuda | InferenceBackend::Vulkan => "999",
+            InferenceBackend::CpuNeon => "0",
+        };
+
+        self.mutate_status(|s| {
+            s.state = SupervisorState::Starting;
+            s.backend = backend;
+            s.loaded_model_id = Some(model.model_id.clone());
+            s.loaded_model_name = Some(model.display_name.clone());
+            s.endpoint = Some(endpoint.clone());
+            s.context_length = Some(ctx_len);
+            s.last_error = None;
+        });
+
+        let mut cmd = Command::new(llama_server_bin);
+        cmd.arg("--model")
+            .arg(&model.file_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--ctx-size")
+            .arg(ctx_len.to_string())
+            .arg("-ngl")
+            .arg(gpu_layers)
+            .arg("--flash-attn")
+            .arg("auto")
+            .arg("--cache-type-k")
+            .arg("q8_0")
+            .arg("--cache-type-v")
+            .arg("q8_0")
+            .arg("--jinja");
+
+        // Qwen4 MoE models pair a ~35B backbone with a ~20.5B Per-Layer N-gram Embedding (PLE/engram)
+        // lookup table. Keep the lookup table CPU/mmap-mapped and lazy-streamed from SSD so
+        // 24–48 GB Macs & desktops don't pin the 11.5+ GB engram table in VRAM/RAM.
+        let is_qwen4 = model.model_id.to_ascii_lowercase().contains("qwen4")
+            || model.file_path.to_ascii_lowercase().contains("qwen4");
+        if is_qwen4 {
+            cmd.arg("--load-mode")
+                .arg("mmap")
+                .arg("--lazy-mode")
+                .arg("auto")
+                .arg("-ot")
+                .arg("per_layer_token_embd=CPU");
+        }
+
+        if backend == InferenceBackend::CpuNeon {
+            let neon_threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 16);
+            cmd.arg("--threads").arg(neon_threads.to_string());
+        }
+
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(target_os = "linux")]
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            let err_msg = format!("failed spawning llama-server: {e}");
+            self.mutate_status(|s| {
+                s.state = SupervisorState::Error;
+                s.last_error = Some(err_msg.clone());
+            });
+            SymphonyError::Inference(err_msg)
+        })?;
+
+        let pid = child.id();
+        self.write_pid_file(pid);
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(40)));
+        if let Some(stderr) = child.stderr.take() {
+            let tail_clone = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Ok(mut buf) = tail_clone.lock() {
+                        if buf.len() >= 40 {
+                            buf.pop_front();
+                        }
+                        buf.push_back(line);
+                    }
+                }
+            });
+        }
+
+        self.mutate_status(|s| {
+            s.pid = pid;
+        });
+
+        {
+            let mut guard = self.proc_lock.lock().await;
+            *guard = Some(RunningProcess {
+                child,
+                port,
+                model_id: model.model_id.clone(),
+                model_name: model.display_name.clone(),
+                context_length: ctx_len,
+                stderr_tail: stderr_tail.clone(),
+            });
+        }
+
+        // Poll `/health` until `200 OK` or early process exit / timeout.
+        let health_url = format!("{endpoint}/health");
+        let deadline = Instant::now() + self.startup_timeout;
+
+        loop {
+            {
+                let mut guard = self.proc_lock.lock().await;
+                if let Some(proc_state) = guard.as_mut() {
+                    if let Ok(Some(exit)) = proc_state.child.try_wait() {
+                        let tail = join_stderr_tail(&proc_state.stderr_tail);
+                        let err_msg = format!(
+                            "llama-server exited during model startup ({exit}): {tail}"
+                        );
+                        *guard = None;
+                        self.mutate_status(|s| {
+                            s.state = SupervisorState::Error;
+                            s.pid = None;
+                            s.endpoint = None;
+                            s.last_error = Some(err_msg.clone());
+                        });
+                        return Err(SymphonyError::Inference(err_msg));
+                    }
+                } else {
+                    return Err(SymphonyError::Inference(
+                        "llama-server process was stopped while starting".into(),
+                    ));
+                }
+            }
+
+            if let Ok(resp) = self
+                .http_client
+                .get(&health_url)
+                .timeout(Duration::from_millis(600))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    self.mutate_status(|s| {
+                        s.state = SupervisorState::Ready;
+                        s.last_tok_per_sec = model.bench_tok_per_sec.or(s.last_tok_per_sec);
+                        s.last_error = None;
+                    });
+                    info!(
+                        model_id = %model.model_id,
+                        endpoint = %endpoint,
+                        ?backend,
+                        "llama-server ready"
+                    );
+                    return Ok(self.status_snapshot_sync());
+                }
+            }
+
+            if Instant::now() >= deadline {
+                let tail = join_stderr_tail(&stderr_tail);
+                let _ = self.unload_model().await;
+                let err_msg = format!(
+                    "timed out waiting for llama-server /health readiness ({tail})"
+                );
+                self.mutate_status(|s| {
+                    s.state = SupervisorState::Error;
+                    s.last_error = Some(err_msg.clone());
+                });
+                return Err(SymphonyError::Inference(err_msg));
+            }
+
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
+    /// Stops `llama-server` (or unloads NDK/JNI weights) and releases RAM/VRAM within `<500ms`.
+    pub async fn unload_model(&self) -> Result<SupervisorStatus> {
+        if let Some(ref jni) = self.embedded_jni {
+            return jni.unload_model().await;
+        }
+        self.abort_active_generation();
+        let running = {
+            let mut guard = self.proc_lock.lock().await;
+            guard.take()
+        };
+
+        if let Some(mut proc_state) = running {
+            #[cfg(unix)]
+            if let Some(pid) = proc_state.child.id() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .status();
+            }
+
+            let graceful = tokio::time::timeout(
+                Duration::from_millis(250),
+                proc_state.child.wait(),
+            )
+            .await;
+
+            if graceful.is_err() {
+                warn!(
+                    model_id = %proc_state.model_id,
+                    port = proc_state.port,
+                    "llama-server exceeded 250ms SIGTERM grace; sending SIGKILL"
+                );
+                let _ = proc_state.child.kill().await;
+                let _ = proc_state.child.wait().await;
+            }
+            let _ = (&proc_state.model_name, proc_state.context_length);
+        }
+
+        self.remove_pid_file();
+        self.mutate_status(|s| {
+            s.state = SupervisorState::Stopped;
+            s.loaded_model_id = None;
+            s.loaded_model_name = None;
+            s.endpoint = None;
+            s.pid = None;
+            s.context_length = None;
+            s.last_error = None;
+        });
+
+        Ok(self.status_snapshot_sync())
+    }
+
+    /// Streams chat completion tokens from `llama-server` (`/v1/chat/completions`),
+    /// invoking `on_delta` for each streamed token piece and computing `tok/s`.
+    pub async fn stream_chat_completion<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_cancellable(messages, temperature, None, on_delta)
+            .await
+    }
+
+    /// Streams chat completion tokens while honoring an optional `<500ms` preemption `CancellationToken`.
+    pub async fn stream_chat_completion_cancellable<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        external_cancel: Option<CancellationToken>,
+        mut on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let throttle_tps = self.current_thermal_throttle_tps();
+        if let Some(ref jni) = self.embedded_jni {
+            return jni
+                .stream_chat_completion_cancellable(
+                    messages,
+                    temperature,
+                    throttle_tps,
+                    external_cancel,
+                    on_delta,
+                )
+                .await;
+        }
+        // Serialize concurrent subtasks dispatched to the same single-slot local model while still
+        // allowing `external_cancel` / `abort_active_generation()` to preempt immediately (<500ms).
+        let ext_token = external_cancel.unwrap_or_default();
+        let _gen_permit = tokio::select! {
+            _ = ext_token.cancelled() => {
+                let fallback_model_id = self
+                    .status_snapshot_sync()
+                    .loaded_model_id
+                    .unwrap_or_else(|| "local-model".to_string());
+                return Ok(ChatCompletionOutput {
+                    content: String::new(),
+                    tokens_generated: 0,
+                    tok_per_sec: 0.0,
+                    model_id: fallback_model_id,
+                });
+            }
+            permit = self.generation_lock.lock() => permit,
+        };
+
+        let current = self.status().await;
+        if current.state != SupervisorState::Ready {
+            return Err(SymphonyError::Inference(
+                "no local model is currently loaded in llama-server".into(),
+            ));
+        }
+        let endpoint = current.endpoint.ok_or_else(|| {
+            SymphonyError::Inference("missing llama-server endpoint".into())
+        })?;
+        let model_id = current
+            .loaded_model_id
+            .unwrap_or_else(|| "local-model".to_string());
+
+        let cancel_token = CancellationToken::new();
+        if let Ok(mut guard) = self.active_generation_cancel.lock() {
+            *guard = Some(cancel_token.clone());
+        }
+
+        let url = format!("{endpoint}/v1/chat/completions");
+        let body = serde_json::json!({
+            "model": model_id,
+            "messages": messages,
+            "stream": true,
+            "temperature": temperature.unwrap_or(0.3),
+        });
+
+        let started = Instant::now();
+        let send_fut = self.http_client.post(&url).json(&body).send();
+        let resp_res = tokio::select! {
+            _ = cancel_token.cancelled() => {
+                if let Ok(mut guard) = self.active_generation_cancel.lock() {
+                    *guard = None;
+                }
+                return Ok(ChatCompletionOutput {
+                    content: String::new(),
+                    tokens_generated: 0,
+                    tok_per_sec: 0.0,
+                    model_id,
+                });
+            }
+            _ = ext_token.cancelled() => {
+                if let Ok(mut guard) = self.active_generation_cancel.lock() {
+                    *guard = None;
+                }
+                return Ok(ChatCompletionOutput {
+                    content: String::new(),
+                    tokens_generated: 0,
+                    tok_per_sec: 0.0,
+                    model_id,
+                });
+            }
+            r = send_fut => r,
+        };
+        let resp = resp_res
+            .map_err(|e| SymphonyError::Network(format!("llama-server request failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status_code = resp.status().as_u16();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(SymphonyError::Inference(format!(
+                "llama-server HTTP {status_code}: {err_body}"
+            )));
+        }
+
+        let mut full_content = String::new();
+        let mut token_pieces: u32 = 0;
+        let mut server_reported_tps: Option<f32> = None;
+        let mut sse_buffer = String::new();
+        let mut byte_stream = resp.bytes_stream();
+
+        loop {
+            tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    break;
+                }
+                _ = ext_token.cancelled() => {
+                    break;
+                }
+                maybe_chunk = byte_stream.next() => {
+                    match maybe_chunk {
+                        Some(Ok(bytes)) => {
+                            sse_buffer.push_str(&String::from_utf8_lossy(&bytes));
+                            while let Some(newline_idx) = sse_buffer.find('\n') {
+                                let line = sse_buffer[..newline_idx].trim().to_string();
+                                sse_buffer.drain(..=newline_idx);
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                if let Some(data_str) = line.strip_prefix("data:") {
+                                    let payload = data_str.trim();
+                                    if payload == "[DONE]" {
+                                        continue;
+                                    }
+                                    if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload) {
+                                        if let Some(delta) = json_val
+                                            .pointer("/choices/0/delta/content")
+                                            .and_then(|v| v.as_str())
+                                        {
+                                            if !delta.is_empty() {
+                                                full_content.push_str(delta);
+                                                token_pieces += 1;
+                                                on_delta(delta);
+                                                if let Some(cap_tps) = throttle_tps {
+                                                    let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
+                                                    tokio::select! {
+                                                        _ = cancel_token.cancelled() => break,
+                                                        _ = ext_token.cancelled() => break,
+                                                        _ = tokio::time::sleep(pace_dur) => {}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if let Some(tps) = json_val
+                                            .pointer("/timings/predicted_per_second")
+                                            .and_then(|v| v.as_f64())
+                                        {
+                                            if tps > 0.0 {
+                                                server_reported_tps = Some(tps as f32);
+                                            }
+                                        }
+                                        if let Some(predicted_n) = json_val
+                                            .pointer("/timings/predicted_n")
+                                            .and_then(|v| v.as_u64())
+                                        {
+                                            if predicted_n > 0 {
+                                                token_pieces = predicted_n as u32;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(Err(err)) => {
+                            return Err(SymphonyError::Network(format!(
+                                "SSE stream interrupted: {err}"
+                            )));
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.active_generation_cancel.lock() {
+            *guard = None;
+        }
+
+        let elapsed_secs = started.elapsed().as_secs_f32().max(0.02);
+        let estimated_tokens = token_pieces.max((full_content.len() as u32) / 4).max(1);
+        let wall_tps = estimated_tokens as f32 / elapsed_secs;
+        let tok_per_sec = if let Some(cap) = throttle_tps {
+            wall_tps.min(cap)
+        } else {
+            server_reported_tps.unwrap_or(wall_tps)
+        };
+
+        self.mutate_status(|s| {
+            s.last_tok_per_sec = Some(tok_per_sec);
+        });
+
+        Ok(ChatCompletionOutput {
+            content: full_content,
+            tokens_generated: estimated_tokens,
+            tok_per_sec,
+            model_id,
+        })
+    }
+
+    /// Streams a chat completion with dual-mode tool calling:
+    /// 1. Sends OpenAI-compatible `tools` JSON to `llama-server --jinja` and accumulates streamed `delta.tool_calls`.
+    /// 2. Automatically falls back to parsing `<tool_call>` XML tags for 3B–8B local models or Android JNI.
+    pub async fn stream_chat_completion_with_tools<F>(
+        &self,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        temperature: Option<f32>,
+        external_cancel: Option<CancellationToken>,
+        mut on_delta: F,
+    ) -> Result<ToolChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let throttle_tps = self.current_thermal_throttle_tps();
+        if let Some(ref jni) = self.embedded_jni {
+            let flat_msgs: Vec<ChatMessageInput> = messages
+                .iter()
+                .map(|m| ChatMessageInput {
+                    role: if m.role == "tool" { "user".into() } else { m.role.clone() },
+                    content: m.content.clone().unwrap_or_default(),
+                })
+                .collect();
+            let out = jni
+                .stream_chat_completion_cancellable(
+                    &flat_msgs,
+                    temperature,
+                    throttle_tps,
+                    external_cancel,
+                    on_delta,
+                )
+                .await?;
+            let tool_calls = parse_xml_tool_calls(&out.content);
+            return Ok(ToolChatCompletionOutput {
+                content: out.content,
+                tool_calls,
+                tokens_generated: out.tokens_generated,
+                tok_per_sec: out.tok_per_sec,
+                model_id: out.model_id,
+            });
+        }
+
+        let ext_token = external_cancel.unwrap_or_default();
+        let _gen_permit = tokio::select! {
+            _ = ext_token.cancelled() => {
+                let fallback_model_id = self
+                    .status_snapshot_sync()
+                    .loaded_model_id
+                    .unwrap_or_else(|| "local-model".to_string());
+                return Ok(ToolChatCompletionOutput {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    tokens_generated: 0,
+                    tok_per_sec: 0.0,
+                    model_id: fallback_model_id,
+                });
+            }
+            permit = self.generation_lock.lock() => permit,
+        };
+
+        let current = self.status().await;
+        if current.state != SupervisorState::Ready {
+            return Err(SymphonyError::Inference(
+                "no local model is currently loaded in llama-server".into(),
+            ));
+        }
+        let endpoint = current.endpoint.ok_or_else(|| {
+            SymphonyError::Inference("missing llama-server endpoint".into())
+        })?;
+        let model_id = current
+            .loaded_model_id
+            .unwrap_or_else(|| "local-model".to_string());
+
+        let cancel_token = CancellationToken::new();
+        if let Ok(mut guard) = self.active_generation_cancel.lock() {
+            *guard = Some(cancel_token.clone());
+        }
+
+        let url = format!("{endpoint}/v1/chat/completions");
+        let mut body = serde_json::json!({
+            "model": model_id,
+            "messages": messages,
+            "stream": true,
+            "temperature": temperature.unwrap_or(0.2),
+        });
+        if let Some(tool_defs) = tools {
+            if !tool_defs.is_empty() {
+                body["tools"] = serde_json::Value::Array(tool_defs.to_vec());
+                body["tool_choice"] = serde_json::Value::String("auto".into());
+            }
+        }
+
+        let started = Instant::now();
+        let send_fut = self.http_client.post(&url).json(&body).send();
+        let resp_res = tokio::select! {
+            _ = cancel_token.cancelled() => {
+                if let Ok(mut guard) = self.active_generation_cancel.lock() {
+                    *guard = None;
+                }
+                return Ok(ToolChatCompletionOutput {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    tokens_generated: 0,
+                    tok_per_sec: 0.0,
+                    model_id,
+                });
+            }
+            _ = ext_token.cancelled() => {
+                if let Ok(mut guard) = self.active_generation_cancel.lock() {
+                    *guard = None;
+                }
+                return Ok(ToolChatCompletionOutput {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    tokens_generated: 0,
+                    tok_per_sec: 0.0,
+                    model_id,
+                });
+            }
+            r = send_fut => r,
+        };
+        let resp = resp_res
+            .map_err(|e| SymphonyError::Network(format!("llama-server request failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status_code = resp.status().as_u16();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(SymphonyError::Inference(format!(
+                "llama-server HTTP {status_code}: {err_body}"
+            )));
+        }
+
+        let mut full_content = String::new();
+        let mut token_pieces: u32 = 0;
+        let mut server_reported_tps: Option<f32> = None;
+        let mut sse_buffer = String::new();
+        let mut byte_stream = resp.bytes_stream();
+        // Accumulate chunked OpenAI `delta.tool_calls` by index: (id, name, raw_args_json)
+        let mut partial_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+
+        loop {
+            tokio::select! {
+                _ = cancel_token.cancelled() => break,
+                _ = ext_token.cancelled() => break,
+                maybe_chunk = byte_stream.next() => {
+                    match maybe_chunk {
+                        Some(Ok(bytes)) => {
+                            sse_buffer.push_str(&String::from_utf8_lossy(&bytes));
+                            while let Some(newline_idx) = sse_buffer.find('\n') {
+                                let line = sse_buffer[..newline_idx].trim().to_string();
+                                sse_buffer.drain(..=newline_idx);
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                if let Some(data_str) = line.strip_prefix("data:") {
+                                    let payload = data_str.trim();
+                                    if payload == "[DONE]" {
+                                        continue;
+                                    }
+                                    if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload) {
+                                        if let Some(delta) = json_val
+                                            .pointer("/choices/0/delta/content")
+                                            .and_then(|v| v.as_str())
+                                        {
+                                            if !delta.is_empty() {
+                                                full_content.push_str(delta);
+                                                token_pieces += 1;
+                                                on_delta(delta);
+                                            }
+                                        }
+                                        if let Some(tc_arr) = json_val
+                                            .pointer("/choices/0/delta/tool_calls")
+                                            .and_then(|v| v.as_array())
+                                        {
+                                            for tc in tc_arr {
+                                                let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                                                let entry = partial_calls.entry(idx).or_insert_with(|| {
+                                                    (format!("call_{}", idx + 1), String::new(), String::new())
+                                                });
+                                                if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                                    if !id.is_empty() {
+                                                        entry.0 = id.to_string();
+                                                    }
+                                                }
+                                                if let Some(fname) = tc.pointer("/function/name").and_then(|v| v.as_str()) {
+                                                    entry.1.push_str(fname);
+                                                }
+                                                if let Some(fargs) = tc.pointer("/function/arguments").and_then(|v| v.as_str()) {
+                                                    entry.2.push_str(fargs);
+                                                    token_pieces += 1;
+                                                }
+                                            }
+                                        }
+                                        if let Some(tps) = json_val
+                                            .pointer("/timings/predicted_per_second")
+                                            .and_then(|v| v.as_f64())
+                                        {
+                                            if tps > 0.0 {
+                                                server_reported_tps = Some(tps as f32);
+                                            }
+                                        }
+                                        if let Some(predicted_n) = json_val
+                                            .pointer("/timings/predicted_n")
+                                            .and_then(|v| v.as_u64())
+                                        {
+                                            if predicted_n > 0 {
+                                                token_pieces = predicted_n as u32;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(Err(err)) => {
+                            return Err(SymphonyError::Network(format!(
+                                "SSE stream interrupted: {err}"
+                            )));
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.active_generation_cancel.lock() {
+            *guard = None;
+        }
+
+        let mut tool_calls: Vec<ToolCallRequest> = partial_calls
+            .into_values()
+            .filter(|(_, name, _)| !name.trim().is_empty())
+            .map(|(id, name, raw_args)| {
+                let arguments = serde_json::from_str::<serde_json::Value>(&raw_args)
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                ToolCallRequest {
+                    id,
+                    name: name.trim().to_string(),
+                    arguments,
+                }
+            })
+            .collect();
+
+        // Fallback to XML `<tool_call>` parsing if the model emitted XML tool calls instead of JSON.
+        if tool_calls.is_empty() {
+            tool_calls = parse_xml_tool_calls(&full_content);
+        }
+
+        let elapsed_secs = started.elapsed().as_secs_f32().max(0.02);
+        let estimated_tokens = token_pieces.max((full_content.len() as u32) / 4).max(1);
+        let wall_tps = estimated_tokens as f32 / elapsed_secs;
+        let tok_per_sec = if let Some(cap) = throttle_tps {
+            wall_tps.min(cap)
+        } else {
+            server_reported_tps.unwrap_or(wall_tps)
+        };
+
+        self.mutate_status(|s| {
+            s.last_tok_per_sec = Some(tok_per_sec);
+        });
+
+        Ok(ToolChatCompletionOutput {
+            content: full_content,
+            tool_calls,
+            tokens_generated: estimated_tokens,
+            tok_per_sec,
+            model_id,
+        })
+    }
+
+    fn mutate_status(&self, f: impl FnOnce(&mut SupervisorStatus)) {
+        if let Ok(mut guard) = self.status_snapshot.lock() {
+            f(&mut guard);
+        }
+    }
+}
+
+fn allocate_loopback_port() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    Ok(port)
+}
+
+fn join_stderr_tail(buf: &Arc<Mutex<VecDeque<String>>>) -> String {
+    buf.lock()
+        .map(|q| {
+            q.iter()
+                .rev()
+                .take(6)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .unwrap_or_default()
+}

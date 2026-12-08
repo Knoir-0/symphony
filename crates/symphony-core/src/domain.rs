@@ -1,0 +1,893 @@
+use std::fmt;
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{Result, SymphonyError};
+
+/// Unique identifier for a node in the Symphony LAN mesh (e.g. `node_macos_arm64`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NodeId(String);
+
+impl NodeId {
+    pub fn new(raw: impl Into<String>) -> Result<Self> {
+        let s = raw.into();
+        if s.is_empty() || s.len() > 64 {
+            return Err(SymphonyError::Validation(
+                "node_id must be between 1 and 64 characters".into(),
+            ));
+        }
+        if !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(SymphonyError::Validation(
+                "node_id may only contain ASCII alphanumeric, '_', or '-' characters".into(),
+            ));
+        }
+        Ok(Self(s))
+    }
+
+    pub fn generate(prefix: &str) -> Self {
+        let sanitized: String = prefix
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .take(24)
+            .collect();
+        let short = &Uuid::new_v4().simple().to_string()[..8];
+        Self(format!("node_{sanitized}_{short}"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Target operating system families supported by Symphony.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OsFamily {
+    Macos,
+    Linux,
+    Android,
+}
+
+impl OsFamily {
+    pub fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos
+        }
+        #[cfg(target_os = "android")]
+        {
+            Self::Android
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
+        {
+            Self::Linux
+        }
+    }
+}
+
+/// CPU architectures targeted across desktop and mobile hardware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuArch {
+    Arm64,
+    X86_64,
+}
+
+impl CpuArch {
+    pub fn current() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self::Arm64
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            Self::X86_64
+        }
+    }
+}
+
+/// Target OS + architecture platforms in the Symphony matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlatformTarget {
+    #[serde(rename = "macos")]
+    Macos,
+    #[serde(rename = "linux_x86_64")]
+    LinuxX86_64,
+    #[serde(rename = "linux_arm64")]
+    LinuxArm64,
+    #[serde(rename = "android")]
+    Android,
+}
+
+impl PlatformTarget {
+    pub fn current() -> Self {
+        Self::from_os_arch(OsFamily::current(), CpuArch::current())
+    }
+
+    pub fn from_os_arch(os: OsFamily, arch: CpuArch) -> Self {
+        match (os, arch) {
+            (OsFamily::Macos, _) => Self::Macos,
+            (OsFamily::Android, _) => Self::Android,
+            (OsFamily::Linux, CpuArch::Arm64) => Self::LinuxArm64,
+            (OsFamily::Linux, CpuArch::X86_64) => Self::LinuxX86_64,
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Macos => "macOS",
+            Self::LinuxX86_64 => "Linux (x86_64)",
+            Self::LinuxArm64 => "Linux (arm64)",
+            Self::Android => "Android",
+        }
+    }
+
+    /// Returns the default capability set for a platform target.
+    /// Per PLAN.md §4.3, `code_exec` is disabled by default and must be explicitly opted in.
+    pub fn default_capabilities(self) -> Vec<NodeCapability> {
+        match self {
+            Self::Macos | Self::LinuxX86_64 | Self::LinuxArm64 => {
+                vec![NodeCapability::Inference, NodeCapability::LanModelCache]
+            }
+            Self::Android => vec![NodeCapability::Inference],
+        }
+    }
+
+    /// Whether this platform is permitted to opt into `code_exec` by default policy.
+    pub fn supports_code_exec_host(self) -> bool {
+        matches!(self, Self::Macos | Self::LinuxX86_64 | Self::LinuxArm64)
+    }
+
+    /// Whether this platform is an orchestrating device (desktop/laptop) allowed to create projects.
+    /// Mobile devices (Android) access projects created on orchestrating devices and create chats within them.
+    pub fn can_create_projects(self) -> bool {
+        !matches!(self, Self::Android)
+    }
+
+    /// Stability bonus in `[0.0, 1.0]` used during Conductor election.
+    pub fn stability_factor(self, on_ac: bool) -> f64 {
+        let base = match self {
+            Self::Macos | Self::LinuxX86_64 => 1.0,
+            Self::LinuxArm64 => 0.85,
+            Self::Android => 0.25,
+        };
+        if on_ac {
+            base
+        } else {
+            base * 0.5
+        }
+    }
+}
+
+/// Local inference backend used by `llama-server` (or Android JNI `llama.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceBackend {
+    Metal,
+    Cuda,
+    Vulkan,
+    CpuNeon,
+}
+
+/// How `llama-server` binaries are resolved on macOS and Linux hosts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum LlamaServerSource {
+    /// Discover `llama-server` from system `PATH` (e.g. Homebrew `/opt/homebrew/bin/llama-server`)
+    /// or an explicit binary override path, falling back to Symphony-managed binaries if missing.
+    SystemPreferred { explicit_path: Option<PathBuf> },
+    /// Always use a pinned, SHA-256 verified binary managed inside Symphony's app data directory.
+    SymphonyManaged { version_tag: String },
+}
+
+impl Default for LlamaServerSource {
+    fn default() -> Self {
+        Self::SystemPreferred {
+            explicit_path: None,
+        }
+    }
+}
+
+/// Node preemption & idle compute lifecycle states (PLAN.md §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NodeLifecycleState {
+    ActiveUser,
+    IdleEligible,
+    ModelWarm,
+    Computing,
+    Yielding,
+}
+
+impl NodeLifecycleState {
+    /// Validates whether transitioning from `self` to `next` conforms to the §5 state machine.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        if self == next {
+            return true;
+        }
+        matches!(
+            (self, next),
+            (Self::ActiveUser, Self::IdleEligible)
+                | (Self::IdleEligible, Self::ActiveUser)
+                | (Self::IdleEligible, Self::ModelWarm)
+                | (Self::IdleEligible, Self::Computing)
+                | (Self::ModelWarm, Self::Computing)
+                | (Self::ModelWarm, Self::ActiveUser)
+                | (Self::ModelWarm, Self::IdleEligible)
+                | (Self::Computing, Self::IdleEligible)
+                | (Self::Computing, Self::ModelWarm)
+                | (Self::Computing, Self::Yielding)
+                | (Self::Yielding, Self::ActiveUser)
+        )
+    }
+
+    pub fn transition_to(self, next: Self) -> Result<Self> {
+        if self.can_transition_to(next) {
+            Ok(next)
+        } else {
+            Err(SymphonyError::InvalidStateTransition {
+                from: format!("{self:?}"),
+                to: format!("{next:?}"),
+            })
+        }
+    }
+
+    pub fn is_available_for_work(self) -> bool {
+        matches!(self, Self::IdleEligible | Self::ModelWarm)
+    }
+}
+
+/// Trigger that caused an idle worker node to preempt active inference (`<500ms` contract).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YieldReason {
+    UserInput,
+    ScreenOn,
+    GameStarted,
+    Unplugged,
+    ThermalSpike,
+    MemoryPressure,
+    ManualPause,
+    OutsideSchedule,
+}
+
+fn default_schedule_start_hour() -> u8 {
+    22
+}
+
+fn default_schedule_end_hour() -> u8 {
+    7
+}
+
+fn default_max_silicon_temp_celsius() -> f32 {
+    95.0
+}
+
+/// Per-node configurable guardrails for contributing idle compute (PLAN.md §5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdlePolicyConfig {
+    pub share_enabled: bool,
+    pub idle_delay_secs: u64,
+    pub require_ac_power: bool,
+    pub min_battery_pct_when_unplugged: u8,
+    pub max_battery_temp_celsius: f32,
+    /// Maximum sustained CPU/GPU silicon temperature (`°C`) before triggering thermal cooldown.
+    #[serde(default = "default_max_silicon_temp_celsius")]
+    pub max_silicon_temp_celsius: f32,
+    pub game_guard: bool,
+    pub keep_model_warm: bool,
+    /// Allow sharing compute even while the user is actively using this device (dedicated node mode).
+    #[serde(default)]
+    pub share_while_active: bool,
+    /// Optional temporary pause / snooze expiration (Unix epoch seconds). Auto-resumes once passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_until_epoch_secs: Option<u64>,
+    /// Optional local time-of-day sharing window (`0..=23` hours).
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    #[serde(default = "default_schedule_start_hour")]
+    pub schedule_start_hour: u8,
+    #[serde(default = "default_schedule_end_hour")]
+    pub schedule_end_hour: u8,
+    /// Optional voluntary token-rate cap (`tok/s`) for quiet/balanced fan control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tok_per_sec: Option<f32>,
+}
+
+impl IdlePolicyConfig {
+    pub fn is_snoozed_at(&self, now_epoch_secs: u64) -> bool {
+        self.paused_until_epoch_secs
+            .is_some_and(|until| now_epoch_secs < until)
+    }
+
+    pub fn is_within_schedule_hour(&self, local_hour: u8) -> bool {
+        if !self.schedule_enabled {
+            return true;
+        }
+        let start = self.schedule_start_hour % 24;
+        let end = self.schedule_end_hour % 24;
+        let h = local_hour % 24;
+        if start == end {
+            true
+        } else if start < end {
+            h >= start && h < end
+        } else {
+            h >= start || h < end
+        }
+    }
+
+    pub fn default_for_platform(platform: PlatformTarget) -> Self {
+        match platform {
+            PlatformTarget::Android => Self {
+                share_enabled: true,
+                idle_delay_secs: 60,
+                require_ac_power: true,
+                min_battery_pct_when_unplugged: 80,
+                max_battery_temp_celsius: 40.0,
+                max_silicon_temp_celsius: 80.0,
+                game_guard: false,
+                keep_model_warm: false,
+                share_while_active: false,
+                paused_until_epoch_secs: None,
+                schedule_enabled: false,
+                schedule_start_hour: default_schedule_start_hour(),
+                schedule_end_hour: default_schedule_end_hour(),
+                max_tok_per_sec: None,
+            },
+            PlatformTarget::LinuxArm64 => Self {
+                share_enabled: true,
+                idle_delay_secs: 60,
+                require_ac_power: true,
+                min_battery_pct_when_unplugged: 80,
+                max_battery_temp_celsius: 45.0,
+                max_silicon_temp_celsius: 82.0,
+                game_guard: false,
+                keep_model_warm: true,
+                share_while_active: false,
+                paused_until_epoch_secs: None,
+                schedule_enabled: false,
+                schedule_start_hour: default_schedule_start_hour(),
+                schedule_end_hour: default_schedule_end_hour(),
+                max_tok_per_sec: None,
+            },
+            PlatformTarget::LinuxX86_64 => Self {
+                share_enabled: true,
+                idle_delay_secs: 300,
+                require_ac_power: true,
+                min_battery_pct_when_unplugged: 80,
+                max_battery_temp_celsius: 45.0,
+                max_silicon_temp_celsius: 95.0,
+                game_guard: true,
+                keep_model_warm: true,
+                share_while_active: false,
+                paused_until_epoch_secs: None,
+                schedule_enabled: false,
+                schedule_start_hour: default_schedule_start_hour(),
+                schedule_end_hour: default_schedule_end_hour(),
+                max_tok_per_sec: None,
+            },
+            PlatformTarget::Macos => Self {
+                share_enabled: true,
+                idle_delay_secs: 300,
+                require_ac_power: true,
+                min_battery_pct_when_unplugged: 80,
+                max_battery_temp_celsius: 45.0,
+                max_silicon_temp_celsius: 95.0,
+                game_guard: false,
+                keep_model_warm: true,
+                share_while_active: false,
+                paused_until_epoch_secs: None,
+                schedule_enabled: false,
+                schedule_start_hour: default_schedule_start_hour(),
+                schedule_end_hour: default_schedule_end_hour(),
+                max_tok_per_sec: None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThermalStatus {
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PowerTelemetry {
+    pub on_ac: bool,
+    pub battery_pct: u8,
+    pub thermal: ThermalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_temp_c: Option<f32>,
+    /// Current CPU/SoC package silicon temperature (`°C`), when exposed by OS sensors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silicon_temp_c: Option<f32>,
+    /// Current discrete/integrated GPU temperature (`°C`), when exposed by OS or driver telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_temp_c: Option<f32>,
+}
+
+impl PowerTelemetry {
+    /// Returns the peak measured silicon temperature (`°C`) across CPU/SoC and GPU sensors.
+    pub fn peak_silicon_temp_c(&self) -> Option<f32> {
+        match (self.silicon_temp_c, self.gpu_temp_c) {
+            (Some(cpu), Some(gpu)) => Some(cpu.max(gpu)),
+            (Some(cpu), None) => Some(cpu),
+            (None, Some(gpu)) => Some(gpu),
+            (None, None) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComputeTelemetry {
+    pub share_enabled: bool,
+    pub loaded_model: Option<String>,
+    pub param_billions: u16,
+    pub context_length: u32,
+    pub bench_tok_per_sec: f32,
+    pub free_mem_mb: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeCapability {
+    Inference,
+    CodeExec,
+    LanModelCache,
+}
+
+/// Capability manifest advertised by a node *after* mutual TLS authentication (PLAN.md §4.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapabilityManifest {
+    pub node_id: NodeId,
+    pub display_name: String,
+    pub os: OsFamily,
+    pub arch: CpuArch,
+    pub state: NodeLifecycleState,
+    pub power: PowerTelemetry,
+    pub compute: ComputeTelemetry,
+    pub capabilities: Vec<NodeCapability>,
+}
+
+impl CapabilityManifest {
+    pub fn has_capability(&self, cap: NodeCapability) -> bool {
+        self.capabilities.contains(&cap)
+    }
+}
+
+/// Model parameter tiers mapped to Symphony agent roles (PLAN.md §6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTier {
+    /// 1.5B–8B models (Android / low-memory Linux arm64 / small background tasks)
+    Small,
+    /// 7B–14B models (mid-range macOS and Linux hosts)
+    Medium,
+    /// 24B–70B models (high-memory macOS unified memory / dGPU Linux workstations)
+    Large,
+}
+
+impl ModelTier {
+    pub fn from_param_billions(params_b: u16) -> Self {
+        if params_b >= 24 {
+            Self::Large
+        } else if params_b >= 9 {
+            Self::Medium
+        } else {
+            Self::Small
+        }
+    }
+
+    pub fn normalized_score(self) -> f64 {
+        match self {
+            Self::Small => 0.25,
+            Self::Medium => 0.60,
+            Self::Large => 1.00,
+        }
+    }
+}
+
+/// Weights for automatic Conductor election (PLAN.md §6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ConductorWeights {
+    pub model_tier: f64,
+    pub context_size: f64,
+    pub tok_per_sec: f64,
+    pub stability_bonus: f64,
+}
+
+impl Default for ConductorWeights {
+    fn default() -> Self {
+        Self {
+            model_tier: 45.0,
+            context_size: 20.0,
+            tok_per_sec: 15.0,
+            stability_bonus: 20.0,
+        }
+    }
+}
+
+/// Computed Conductor score for a candidate node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConductorScore {
+    pub node_id: NodeId,
+    pub total_score: f64,
+}
+
+impl ConductorScore {
+    /// Evaluates the PLAN.md §6.1 Conductor election score:
+    /// `Score = w1 * ModelTier + w2 * ContextSize + w3 * TokPerSec + w4 * StabilityBonus`
+    pub fn evaluate(
+        manifest: &CapabilityManifest,
+        platform: PlatformTarget,
+        weights: &ConductorWeights,
+    ) -> Option<Self> {
+        if !manifest.compute.share_enabled || !manifest.has_capability(NodeCapability::Inference) {
+            return None;
+        }
+        if manifest.compute.loaded_model.is_none() && manifest.compute.param_billions == 0 {
+            return None;
+        }
+        if matches!(
+            manifest.power.thermal,
+            ThermalStatus::Serious | ThermalStatus::Critical
+        ) {
+            return None;
+        }
+        if manifest.state == NodeLifecycleState::Yielding {
+            return None;
+        }
+        // Preemptible mobile & Linux arm64 worker nodes only join active inference routing when idle.
+        if matches!(platform, PlatformTarget::LinuxArm64 | PlatformTarget::Android)
+            && manifest.state == NodeLifecycleState::ActiveUser
+        {
+            return None;
+        }
+
+        let tier_norm = ModelTier::from_param_billions(manifest.compute.param_billions)
+            .normalized_score();
+        let ctx_norm = (manifest.compute.context_length as f64 / 65_536.0).clamp(0.0, 1.0);
+        let tps_norm = (manifest.compute.bench_tok_per_sec as f64 / 60.0).clamp(0.0, 1.0);
+        let stability_norm = platform.stability_factor(manifest.power.on_ac);
+
+        let total_score = (weights.model_tier * tier_norm)
+            + (weights.context_size * ctx_norm)
+            + (weights.tok_per_sec * tps_norm)
+            + (weights.stability_bonus * stability_norm);
+
+        Some(Self {
+            node_id: manifest.node_id.clone(),
+            total_score,
+        })
+    }
+}
+
+/// Specialized multi-agent roles within the Symphony orchestrator (PLAN.md §6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    Conductor,
+    Coder,
+    Researcher,
+    Verifier,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStatus {
+    Queued,
+    Planning,
+    Running,
+    ReadyForReview,
+    Merged,
+    Discarded,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: Uuid,
+    pub workspace_id: Option<Uuid>,
+    pub title: String,
+    pub prompt: String,
+    pub status: GoalStatus,
+    pub worktree_path: Option<String>,
+    pub branch_name: Option<String>,
+    pub conductor_node_id: Option<NodeId>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    Ready,
+    Leased,
+    YieldedRequeued,
+    Completed,
+    Failed,
+}
+
+/// Compact, self-contained context packet tailored for smaller 3B–14B idle workers (PLAN.md §6.4).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskPacket {
+    pub instructions: String,
+    pub target_files: Vec<String>,
+    pub interfaces_summary: String,
+    pub constraints: Vec<String>,
+    pub acceptance_checks: Vec<String>,
+    pub max_context_tokens: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskNode {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub parent_task_id: Option<Uuid>,
+    pub role: AgentRole,
+    pub title: String,
+    pub status: TaskStatus,
+    pub depends_on: Vec<Uuid>,
+    pub packet: TaskPacket,
+    pub assigned_node_id: Option<NodeId>,
+    pub retry_count: u32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaseStatus {
+    Active,
+    Completed,
+    Yielded,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskLease {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub worker_node_id: NodeId,
+    pub status: LeaseStatus,
+    pub acquired_at: DateTime<Utc>,
+    pub heartbeat_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub released_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Running,
+    Succeeded,
+    AbortedOnYield,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRun {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub lease_id: Uuid,
+    pub worker_node_id: NodeId,
+    pub model_id: String,
+    pub status: RunStatus,
+    pub tokens_generated: u32,
+    pub tok_per_sec: Option<f32>,
+    pub partial_output: Option<String>,
+    pub error_text: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    User,
+    Conductor,
+    Worker,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub sender_role: MessageRole,
+    pub sender_node_id: Option<NodeId>,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    UnifiedDiff,
+    TestReport,
+    SummaryBrief,
+    LogExcerpt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub kind: ArtifactKind,
+    pub title: String,
+    pub uri_or_path: Option<String>,
+    pub sha256: Option<String>,
+    pub content_preview: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Explicitly registered local git repository eligible for `code_exec` git worktrees.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegisteredWorkspace {
+    pub id: Uuid,
+    pub name: String,
+    pub root_path: String,
+    pub default_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_node_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_display_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Complete hydrated state of an autonomous coding goal (Task DAG, leases, runs, messages, and review artifacts).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoalDetailBundle {
+    pub goal: Goal,
+    pub workspace: Option<RegisteredWorkspace>,
+    pub tasks: Vec<TaskNode>,
+    pub leases: Vec<TaskLease>,
+    pub runs: Vec<TaskRun>,
+    pub messages: Vec<AgentMessage>,
+    pub artifacts: Vec<Artifact>,
+}
+
+/// Hardware compatibility badge displayed in the Models Library (PLAN.md §8.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareFitBadge {
+    Fast,
+    Balanced,
+    TooLarge,
+}
+
+/// Additional GGUF shard downloaded alongside a primary split-GGUF model
+/// (for example, Qwen4's SSD-offloadable Per-Layer N-gram Embedding / engram shard).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelShardSpec {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub download_url: String,
+}
+
+/// GGUF model catalog entry for local & LAN-cached model management (PLAN.md §7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCatalogEntry {
+    pub model_id: String,
+    pub display_name: String,
+    pub quantization: String,
+    pub param_billions: u16,
+    /// Total on-disk size in bytes across the primary GGUF and any extra shards.
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub recommended_context: u32,
+    pub download_url: String,
+    /// Optional resident RAM footprint in bytes when large lookup shards (such as Qwen4 engram
+    /// tables) are streamed lazily from SSD via `mmap` + `--lazy-mode`. Defaults to `size_bytes`.
+    #[serde(default)]
+    pub resident_size_bytes: Option<u64>,
+    /// Optional explicit filename for the primary GGUF (used for split GGUFs whose sibling
+    /// shards follow `llama.cpp`'s `*-00001-of-0000N.gguf` naming convention).
+    #[serde(default)]
+    pub primary_filename: Option<String>,
+    /// Optional additional GGUF shards downloaded alongside the primary file.
+    #[serde(default)]
+    pub extra_shards: Vec<ModelShardSpec>,
+}
+
+impl ModelCatalogEntry {
+    /// Bytes expected to remain resident in RAM/VRAM during inference (excluding SSD-lazy shards).
+    pub fn effective_resident_bytes(&self) -> u64 {
+        self.resident_size_bytes.unwrap_or(self.size_bytes)
+    }
+
+    pub fn evaluate_fit(&self, usable_mem_mb: u64) -> HardwareFitBadge {
+        let model_mb = self.effective_resident_bytes() / (1024 * 1024);
+        // Reserve KV-cache + compute-buffer headroom scaled to model footprint:
+        // compact <= 3 GiB models (e.g. 2B-4B quants with q8_0 KV cache and capped context)
+        // need ~512 MiB, while larger models reserve a full 1,024 MiB.
+        let kv_headroom_mb = if model_mb <= 3_072 { 512 } else { 1_024 };
+        if model_mb + kv_headroom_mb > usable_mem_mb {
+            HardwareFitBadge::TooLarge
+        } else if model_mb * 2 <= usable_mem_mb {
+            HardwareFitBadge::Fast
+        } else {
+            HardwareFitBadge::Balanced
+        }
+    }
+}
+
+/// Locally installed and SHA-256 verified GGUF model tracked in `SymphonyStore`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstalledModel {
+    pub model_id: String,
+    pub display_name: String,
+    pub file_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub quantization: String,
+    pub param_billions: u16,
+    pub recommended_context: u32,
+    pub source_url: Option<String>,
+    pub bench_tok_per_sec: Option<f32>,
+    pub installed_at: DateTime<Utc>,
+}
+
+/// Audited record of a single agent tool call executed during a Goal or Workspace Chat session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolInvocationRecord {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub output_preview: String,
+    pub success: bool,
+    pub duration_ms: u64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Persistent technical memory / convention learned by agents for a specific workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMemory {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub key: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Persisted Model Context Protocol (MCP) server registration stored in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerRecord {
+    pub name: String,
+    pub transport_json: String,
+    pub enabled: bool,
+    pub updated_at: DateTime<Utc>,
+}

@@ -1,0 +1,348 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use symphony_core::domain::{AgentRole, ModelTier};
+use symphony_core::{Result, SymphonyError};
+
+use crate::builtin_skills::embedded_builtin_skills;
+
+/// Discovery tier from which a `SKILL.md` playbook was loaded (precedence: `Workspace > Global > Builtin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScope {
+    Builtin,
+    Global,
+    Workspace,
+}
+
+/// Parsed `SKILL.md` playbook containing frontmatter metadata and procedural markdown instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillDocument {
+    pub name: String,
+    pub description: String,
+    pub scope: SkillScope,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub roles: Vec<AgentRole>,
+    #[serde(default)]
+    pub recommended_tools: Vec<String>,
+    #[serde(default)]
+    pub auto_match: Vec<String>,
+    #[serde(default)]
+    pub min_model_tier: Option<ModelTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    pub instructions: String,
+}
+
+/// Compact metadata view used for progressive disclosure in agent system prompts and UI lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSummary {
+    pub name: String,
+    pub description: String,
+    pub scope: SkillScope,
+    pub domain: String,
+    pub roles: Vec<AgentRole>,
+    pub recommended_tools: Vec<String>,
+    pub auto_match: Vec<String>,
+}
+
+impl From<&SkillDocument> for SkillSummary {
+    fn from(doc: &SkillDocument) -> Self {
+        Self {
+            name: doc.name.clone(),
+            description: doc.description.clone(),
+            scope: doc.scope,
+            domain: doc.domain.clone(),
+            roles: doc.roles.clone(),
+            recommended_tools: doc.recommended_tools.clone(),
+            auto_match: doc.auto_match.clone(),
+        }
+    }
+}
+
+/// Layered catalog of discovered `SKILL.md` playbooks across Builtin, Global, and Workspace scopes.
+#[derive(Debug, Clone, Default)]
+pub struct SkillCatalog {
+    skills: BTreeMap<String, SkillDocument>,
+}
+
+impl SkillCatalog {
+    /// Loads built-in skills, then overlays global (`<global_dir>/<name>/SKILL.md`) and
+    /// optional workspace (`<workspace_root>/.symphony/skills/<name>/SKILL.md`) skills.
+    pub fn discover(global_skills_dir: Option<&Path>, workspace_root: Option<&Path>) -> Self {
+        let mut catalog = Self::default();
+
+        // 1. Built-in embedded skills
+        for (name, raw) in embedded_builtin_skills() {
+            if let Ok(doc) = parse_skill_markdown(raw, SkillScope::Builtin, None) {
+                catalog.skills.insert(doc.name.clone(), doc);
+            } else {
+                tracing::warn!(skill = name, "failed parsing embedded builtin SKILL.md");
+            }
+        }
+
+        // 2. Global user skills (`~/.symphony/skills/<name>/SKILL.md`)
+        if let Some(gdir) = global_skills_dir {
+            catalog.load_dir(gdir, SkillScope::Global);
+        }
+
+        // 3. Workspace repo skills (`<repo>/.symphony/skills/<name>/SKILL.md`)
+        if let Some(ws_root) = workspace_root {
+            let ws_skills = ws_root.join(".symphony").join("skills");
+            catalog.load_dir(&ws_skills, SkillScope::Workspace);
+        }
+
+        catalog
+    }
+
+    fn load_dir(&mut self, dir: &Path, scope: SkillScope) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let skill_file = if path.is_dir() {
+                path.join("SKILL.md")
+            } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                path
+            } else {
+                continue;
+            };
+            if !skill_file.is_file() {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&skill_file) {
+                if let Ok(doc) = parse_skill_markdown(
+                    &raw,
+                    scope,
+                    Some(skill_file.display().to_string()),
+                ) {
+                    self.skills.insert(doc.name.clone(), doc);
+                }
+            }
+        }
+    }
+
+    pub fn list(&self) -> Vec<SkillDocument> {
+        self.skills.values().cloned().collect()
+    }
+
+    pub fn list_summaries(&self) -> Vec<SkillSummary> {
+        self.skills.values().map(SkillSummary::from).collect()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&SkillDocument> {
+        self.skills.get(name.trim())
+    }
+
+    /// Automatically selects up to `limit` high-confidence skills whose `auto_match` keywords
+    /// appear in `goal_text` and match `role`.
+    pub fn auto_match(&self, goal_text: &str, role: AgentRole, limit: usize) -> Vec<SkillDocument> {
+        let lower = goal_text.to_ascii_lowercase();
+        let mut scored: Vec<(&SkillDocument, usize)> = self
+            .skills
+            .values()
+            .filter(|s| s.roles.is_empty() || s.roles.contains(&role))
+            .filter_map(|s| {
+                let hits = s
+                    .auto_match
+                    .iter()
+                    .filter(|kw| !kw.is_empty() && lower.contains(&kw.to_ascii_lowercase()))
+                    .count();
+                if hits > 0 {
+                    Some((s, hits))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        scored.sort_by(|(a, ha), (b, hb)| hb.cmp(ha).then_with(|| a.name.cmp(&b.name)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(doc, _)| doc.clone())
+            .collect()
+    }
+
+    /// Formats a compact, progressive-disclosure skill index for an agent's system prompt.
+    pub fn format_skill_index_for_role(&self, role: AgentRole) -> String {
+        let mut lines = Vec::new();
+        for s in self.skills.values() {
+            if s.roles.is_empty() || s.roles.contains(&role) {
+                lines.push(format!("- `{}`: {}", s.name, s.description));
+            }
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!(
+            "Available Skills (call `load_skill` with the exact name before following a specialized workflow):\n{}",
+            lines.join("\n")
+        )
+    }
+}
+
+/// Writes a custom `SKILL.md` file into `base_dir/<name>/SKILL.md` after validating `name`.
+pub fn save_custom_skill(base_dir: &Path, name: &str, markdown_content: &str) -> Result<SkillDocument> {
+    let clean = sanitize_skill_name(name)?;
+    let mut doc = parse_skill_markdown(markdown_content, SkillScope::Global, None)?;
+    // Keep directory name and parsed frontmatter name aligned so deletion always finds the folder.
+    let dir_name = sanitize_skill_name(&doc.name).unwrap_or(clean);
+    doc.name = dir_name.clone();
+    let dir = base_dir.join(&dir_name);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("SKILL.md");
+    std::fs::write(&path, markdown_content)?;
+    doc.source_path = Some(path.display().to_string());
+    Ok(doc)
+}
+
+/// Deletes a custom `SKILL.md` directory from `base_dir/<name>`.
+pub fn delete_custom_skill(base_dir: &Path, name: &str) -> Result<bool> {
+    let clean = sanitize_skill_name(name)?;
+    let dir = base_dir.join(&clean);
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn default_global_skills_dir(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("skills")
+}
+
+fn sanitize_skill_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(SymphonyError::Validation(
+            "skill name must be 1..=64 characters".into(),
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(SymphonyError::Validation(
+            "skill name must contain only lowercase ASCII letters, digits, '-' or '_'".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Parses a `SKILL.md` document with YAML-like frontmatter delimited by `---`.
+pub fn parse_skill_markdown(
+    raw: &str,
+    scope: SkillScope,
+    source_path: Option<String>,
+) -> Result<SkillDocument> {
+    let trimmed = raw.trim_start();
+    let (frontmatter, body) = if let Some(rest) = trimmed.strip_prefix("---") {
+        let rest = rest.trim_start_matches(['\r', '\n']);
+        if let Some(end_idx) = rest.find("\n---") {
+            let fm = &rest[..end_idx];
+            let after = &rest[end_idx + 4..];
+            let body = after.trim_start_matches(['\r', '\n']).trim().to_string();
+            (fm, body)
+        } else {
+            ("", trimmed.to_string())
+        }
+    } else {
+        ("", trimmed.to_string())
+    };
+
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut domain = "general".to_string();
+    let mut roles = Vec::new();
+    let mut recommended_tools = Vec::new();
+    let mut auto_match = Vec::new();
+    let mut min_model_tier = None;
+
+    for line in frontmatter.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches('"').trim_matches('\'');
+        match key {
+            "name" => name = val.to_string(),
+            "description" => description = val.to_string(),
+            "domain" => domain = val.to_string(),
+            "roles" => {
+                roles = parse_inline_list(val)
+                    .into_iter()
+                    .filter_map(|r| match r.to_ascii_lowercase().as_str() {
+                        "conductor" => Some(AgentRole::Conductor),
+                        "coder" => Some(AgentRole::Coder),
+                        "researcher" => Some(AgentRole::Researcher),
+                        "verifier" => Some(AgentRole::Verifier),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            "tools" | "recommended_tools" => {
+                recommended_tools = parse_inline_list(val);
+            }
+            "auto_match" => {
+                auto_match = parse_inline_list(val);
+            }
+            "min_model_tier" => {
+                min_model_tier = match val.to_ascii_lowercase().as_str() {
+                    "small" => Some(ModelTier::Small),
+                    "medium" => Some(ModelTier::Medium),
+                    "large" => Some(ModelTier::Large),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    if name.is_empty() {
+        return Err(SymphonyError::Validation(
+            "SKILL.md frontmatter is missing required 'name' field".into(),
+        ));
+    }
+    if description.is_empty() {
+        description = format!("Workflow playbook for {name}");
+    }
+    if roles.is_empty() {
+        roles = vec![
+            AgentRole::Conductor,
+            AgentRole::Researcher,
+            AgentRole::Coder,
+            AgentRole::Verifier,
+        ];
+    }
+
+    Ok(SkillDocument {
+        name,
+        description,
+        scope,
+        domain,
+        roles,
+        recommended_tools,
+        auto_match,
+        min_model_tier,
+        source_path,
+        instructions: body,
+    })
+}
+
+fn parse_inline_list(raw: &str) -> Vec<String> {
+    raw.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}

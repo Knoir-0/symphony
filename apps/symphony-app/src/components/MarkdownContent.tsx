@@ -1,0 +1,237 @@
+import { isValidElement, memo, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Check, Copy } from "lucide-react";
+
+const REMARK_PLUGINS = [remarkGfm];
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractText).join("");
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractText(node.props.children);
+  }
+  return "";
+}
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+
+  let language = "";
+  let codeText = "";
+
+  if (
+    isValidElement<{ className?: string; children?: ReactNode }>(children)
+  ) {
+    const match = /language-([\w-]+)/.exec(children.props.className ?? "");
+    if (match) {
+      language = match[1];
+    }
+    codeText = extractText(children.props.children);
+  } else {
+    codeText = extractText(children);
+  }
+
+  const trimmed = codeText.replace(/\n$/, "");
+
+  function handleCopy() {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(trimmed);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  }
+
+  return (
+    <div className="my-3 first:mt-0 last:mb-0 rounded-xl border border-zinc-800 bg-zinc-900/90 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-950/60 text-[11px]">
+        <span className="font-mono text-zinc-400 lowercase">
+          {language || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+          title="Copy code"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-300">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3.5 text-xs leading-relaxed font-mono text-zinc-100">
+        <code>{trimmed}</code>
+      </pre>
+    </div>
+  );
+}
+
+function buildComponents(compact: boolean): Components {
+  return {
+    h1: ({ children }) => (
+      <h1
+        className={`${
+          compact ? "text-sm mt-4 mb-2" : "text-lg mt-5 mb-2.5"
+        } first:mt-0 font-semibold tracking-tight text-zinc-50 pb-1.5 border-b border-zinc-800/80`}
+      >
+        {children}
+      </h1>
+    ),
+    h2: ({ children }) => (
+      <h2
+        className={`${
+          compact ? "text-[13px] mt-3.5 mb-1.5" : "text-base mt-4 mb-2"
+        } first:mt-0 font-semibold tracking-tight text-zinc-50 pb-1 border-b border-zinc-800/60`}
+      >
+        {children}
+      </h2>
+    ),
+    h3: ({ children }) => (
+      <h3
+        className={`${
+          compact ? "text-xs mt-3 mb-1" : "text-sm mt-3.5 mb-1.5"
+        } first:mt-0 font-semibold text-zinc-100`}
+      >
+        {children}
+      </h3>
+    ),
+    h4: ({ children }) => (
+      <h4
+        className={`${
+          compact ? "text-xs mt-2.5 mb-1" : "text-sm mt-3 mb-1"
+        } first:mt-0 font-medium text-zinc-200`}
+      >
+        {children}
+      </h4>
+    ),
+    p: ({ children }) => (
+      <p className="my-2.5 first:mt-0 last:mb-0 leading-relaxed">{children}</p>
+    ),
+    ul: ({ children }) => (
+      <ul className="my-2.5 first:mt-0 last:mb-0 pl-5 list-disc space-y-1 marker:text-zinc-500">
+        {children}
+      </ul>
+    ),
+    ol: ({ children }) => (
+      <ol className="my-2.5 first:mt-0 last:mb-0 pl-5 list-decimal space-y-1 marker:text-zinc-400">
+        {children}
+      </ol>
+    ),
+    li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+    a: ({ href, children }) => (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-violet-400 hover:text-violet-300 underline underline-offset-2 break-all transition"
+      >
+        {children}
+      </a>
+    ),
+    blockquote: ({ children }) => (
+      <blockquote className="my-3 first:mt-0 last:mb-0 border-l-2 border-violet-500/60 bg-violet-500/5 pl-3.5 pr-3 py-1.5 rounded-r-lg text-zinc-300">
+        {children}
+      </blockquote>
+    ),
+    hr: () => <hr className="my-4 border-zinc-800" />,
+    strong: ({ children }) => (
+      <strong className="font-semibold text-zinc-50">{children}</strong>
+    ),
+    em: ({ children }) => <em className="italic text-zinc-200">{children}</em>,
+    del: ({ children }) => (
+      <del className="line-through text-zinc-400">{children}</del>
+    ),
+    pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+    code: ({ children }) => (
+      <code className="rounded-md bg-zinc-800/90 border border-zinc-700/60 px-1.5 py-0.5 font-mono text-[0.85em] text-violet-200 break-words">
+        {children}
+      </code>
+    ),
+    table: ({ children }) => (
+      <div className="my-3 first:mt-0 last:mb-0 overflow-x-auto rounded-xl border border-zinc-800">
+        <table className="w-full border-collapse text-left text-xs">
+          {children}
+        </table>
+      </div>
+    ),
+    thead: ({ children }) => (
+      <thead className="bg-zinc-900/90 border-b border-zinc-800 text-zinc-200">
+        {children}
+      </thead>
+    ),
+    tbody: ({ children }) => (
+      <tbody className="divide-y divide-zinc-800/70">{children}</tbody>
+    ),
+    tr: ({ children }) => (
+      <tr className="hover:bg-zinc-900/40 transition">{children}</tr>
+    ),
+    th: ({ children }) => (
+      <th className="px-3 py-2 font-semibold text-zinc-100 whitespace-nowrap">
+        {children}
+      </th>
+    ),
+    td: ({ children }) => (
+      <td className="px-3 py-2 text-zinc-300 align-top">{children}</td>
+    ),
+    input: ({ type, checked }) => {
+      if (type === "checkbox") {
+        return (
+          <input
+            type="checkbox"
+            checked={Boolean(checked)}
+            readOnly
+            className="mr-1.5 align-middle accent-violet-500 rounded"
+          />
+        );
+      }
+      return null;
+    },
+    img: ({ src, alt }) => (
+      <img
+        src={src}
+        alt={alt ?? ""}
+        className="max-w-full rounded-xl border border-zinc-800 my-3"
+      />
+    ),
+  };
+}
+
+const DEFAULT_COMPONENTS = buildComponents(false);
+const COMPACT_COMPONENTS = buildComponents(true);
+
+interface MarkdownContentProps {
+  content: string;
+  compact?: boolean;
+  className?: string;
+}
+
+export const MarkdownContent = memo(function MarkdownContent({
+  content,
+  compact = false,
+  className = "",
+}: MarkdownContentProps) {
+  return (
+    <div
+      className={`min-w-0 break-words ${compact ? "text-xs" : "text-sm"} text-zinc-100 ${className}`}
+    >
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+});

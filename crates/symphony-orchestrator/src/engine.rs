@@ -1,0 +1,1642 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+
+use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
+use symphony_core::domain::{
+    AgentRole, ArtifactKind, Goal, GoalDetailBundle, GoalStatus, MessageRole, NodeId,
+    RegisteredWorkspace, TaskNode, TaskStatus,
+};
+use symphony_core::protocol::YieldEvent;
+use symphony_core::{Result, SymphonyError, SymphonyStore};
+use symphony_exec::{
+    ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult, ToolExecutionOutput,
+    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
+    WorktreeProvisionResult,
+};
+use tokio::sync::Mutex as AsyncMutex;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::agent_loop::{
+    run_agent_loop, AgentLlmPort, AgentLoopConfig, SubagentDelegationPort, SubagentTaskResult,
+    SubagentTaskSpec,
+};
+use crate::packer::{
+    build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
+    format_researcher_prompts, select_relevant_files,
+};
+use crate::planner::parse_or_synthesize_plan;
+use crate::{rank_workers_for_role_with_load, ElectionCandidate};
+use symphony_inference::{
+    parse_xml_tool_calls, AgentChatMessage, ToolCallRequest, ToolChatCompletionOutput,
+};
+use symphony_skills::{McpClientManager, SkillCatalog, ToolRegistry};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Request to create and execute (or queue) an autonomous multi-agent coding goal (`PLAN.md` §6.2 & §8.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitCodingGoalRequest {
+    pub workspace_id: Uuid,
+    pub title: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub test_command_override: Option<String>,
+    /// When `true`, leaves the goal in `GoalStatus::Queued` until overnight queue execution starts.
+    #[serde(default)]
+    pub queue_only: bool,
+}
+
+/// Request to run an incremental revision cycle inside an existing goal's isolated git worktree (`PLAN.md` §8.4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestGoalRevision {
+    pub goal_id: Uuid,
+    pub revision_prompt: String,
+    #[serde(default)]
+    pub test_command_override: Option<String>,
+}
+
+/// Live summary of an in-flight worker delegation surfaced in Mission Control (`PLAN.md` §8.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveDelegationView {
+    pub goal_id: Uuid,
+    pub goal_title: String,
+    pub task_id: Uuid,
+    pub task_title: String,
+    pub role: AgentRole,
+    pub worker_node_id: String,
+    pub worker_display_name: String,
+    pub is_remote_worker: bool,
+    pub yield_handoffs: u32,
+    pub started_at: DateTime<Utc>,
+}
+
+/// Output payload returned by a worker or local Conductor LLM completion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerCompletionPayload {
+    pub content: String,
+    pub tokens_generated: u32,
+    pub tok_per_sec: f32,
+    pub model_id: String,
+    pub responder_node_id: NodeId,
+    pub responder_display_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallRequest>,
+}
+
+/// Outcome of dispatching a single attempt of a preemptible subtask to an idle worker.
+#[derive(Debug, Clone)]
+pub enum WorkerSubtaskStep {
+    Completed(WorkerCompletionPayload),
+    Yielded(YieldEvent),
+}
+
+/// Port implemented by `symphony-mesh` for routing inference subtasks to idle LAN workers & Conductor.
+pub trait InferenceMeshPort: Send + Sync {
+    fn local_node_identity(&self) -> Result<(NodeId, String)>;
+    fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>>;
+    fn execute_on_remote_worker(
+        &self,
+        worker_id: NodeId,
+        task_id: Uuid,
+        lease_id: Uuid,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>>;
+    fn execute_on_local_conductor(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>>;
+
+    /// Structured multi-turn + OpenAI tool-schema execution on a remote idle worker.
+    /// Defaults to flattening `messages` into `execute_on_remote_worker` for mock/legacy adapters.
+    fn execute_on_remote_worker_with_tools(
+        &self,
+        worker_id: NodeId,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: Vec<AgentChatMessage>,
+        _openai_tools: Vec<serde_json::Value>,
+    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+        let (sys, transcript) = flatten_agent_messages(&messages);
+        self.execute_on_remote_worker(worker_id, task_id, lease_id, sys, transcript)
+    }
+
+    /// Structured multi-turn + OpenAI tool-schema execution on the local Conductor.
+    /// Defaults to flattening `messages` into `execute_on_local_conductor` for mock/legacy adapters.
+    fn execute_on_local_conductor_with_tools(
+        &self,
+        messages: Vec<AgentChatMessage>,
+        _openai_tools: Vec<serde_json::Value>,
+    ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+        let (sys, transcript) = flatten_agent_messages(&messages);
+        self.execute_on_local_conductor(sys, transcript)
+    }
+
+    fn on_goal_bundle_updated(&self, bundle: GoalDetailBundle) -> BoxFuture<'_, ()>;
+}
+
+fn flatten_agent_messages(messages: &[AgentChatMessage]) -> (String, String) {
+    let sys = messages
+        .iter()
+        .find(|m| m.role == "system")
+        .and_then(|m| m.content.clone())
+        .unwrap_or_default();
+
+    let mut transcript = String::new();
+    for m in messages.iter().filter(|m| m.role != "system") {
+        let body = m.content.as_deref().unwrap_or("");
+        match m.role.as_str() {
+            "user" => {
+                if !transcript.is_empty() {
+                    transcript.push_str("\n\n");
+                }
+                transcript.push_str(body);
+            }
+            "assistant" => {
+                transcript.push_str("\n\n[Assistant]\n");
+                transcript.push_str(body);
+            }
+            "tool" => {
+                let cid = m.tool_call_id.as_deref().unwrap_or("tool");
+                transcript.push_str(&format!("\n\n[Tool Result `{cid}`]\n{body}"));
+            }
+            _ => {}
+        }
+    }
+    (sys, transcript)
+}
+
+/// Port implemented by `symphony-mesh` / `symphony-exec` for executing isolated git worktree & verification
+/// operations either on the local `code_exec` dev host or over mTLS 1.3 on the workspace's `owner_node_id`.
+pub trait WorkspaceExecPort: Send + Sync {
+    fn provision_worktree(
+        &self,
+        workspace: RegisteredWorkspace,
+        goal_id: Uuid,
+    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>>;
+
+    fn snapshot_files(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+    ) -> BoxFuture<'_, Result<WorkspaceSnapshot>>;
+
+    fn read_files(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        paths: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>>;
+
+    fn apply_coder_output(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        raw_output: String,
+    ) -> BoxFuture<'_, Result<ApplyChangesResult>>;
+
+    fn run_verification(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        command_override: Option<String>,
+    ) -> BoxFuture<'_, Result<VerificationReport>>;
+
+    fn capture_diff_and_checkpoint(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        commit_message: String,
+    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>>;
+
+    fn merge_worktree(
+        &self,
+        workspace: RegisteredWorkspace,
+        goal_id: Uuid,
+        commit_title: String,
+    ) -> BoxFuture<'_, Result<MergeWorktreeResult>>;
+
+    fn discard_worktree(
+        &self,
+        workspace: RegisteredWorkspace,
+        goal_id: Uuid,
+    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>>;
+
+    /// Executes a named built-in agent tool (`grep_search`, `read_file`, `edit_file`, `run_shell`,
+    /// `git_*`, `web_search`, `fetch_url`, etc.) inside the goal's confined worktree.
+    fn execute_tool(
+        &self,
+        _workspace: RegisteredWorkspace,
+        _worktree_path: String,
+        tool_name: String,
+        _arguments: serde_json::Value,
+    ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+        Box::pin(async move {
+            Ok(ToolExecutionOutput::err(
+                tool_name,
+                "execute_tool is not implemented on this WorkspaceExecPort",
+                0,
+            ))
+        })
+    }
+}
+
+const DEFAULT_LEASE_TTL_SECS: i64 = 180;
+const MAX_WORKER_HANDOFFS_PER_TASK: usize = 4;
+const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
+
+/// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.
+struct WorkerSlotGuard {
+    slots: Arc<StdMutex<HashMap<NodeId, usize>>>,
+    worker_id: NodeId,
+}
+
+impl Drop for WorkerSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slots.lock() {
+            if let Some(count) = guard.get_mut(&self.worker_id) {
+                if *count <= 1 {
+                    guard.remove(&self.worker_id);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
+
+/// Multi-Agent Orchestrator Engine (`PLAN.md` §6 & §9 Phase 4).
+#[derive(Clone)]
+pub struct OrchestratorEngine {
+    store: SymphonyStore,
+    mesh_port: Arc<dyn InferenceMeshPort>,
+    exec_port: Arc<dyn WorkspaceExecPort>,
+    global_skills_dir: Option<std::path::PathBuf>,
+    mcp_manager: Option<McpClientManager>,
+    active_delegations: Arc<RwLock<BTreeMap<Uuid, ActiveDelegationView>>>,
+    running_goals: Arc<RwLock<HashSet<Uuid>>>,
+    goal_overrides: Arc<RwLock<BTreeMap<Uuid, String>>>,
+    queue_runner_lock: Arc<AsyncMutex<()>>,
+    /// Per-worker in-flight concurrency counter preventing parallel DAG waves from piling onto one peer.
+    in_flight_slots: Arc<StdMutex<HashMap<NodeId, usize>>>,
+    max_slots_per_worker: usize,
+    /// Sticky worker affinity per `TaskNode` so multi-turn ReAct loops reuse KV cache on the same peer.
+    task_worker_affinity: Arc<RwLock<HashMap<Uuid, NodeId>>>,
+}
+
+impl OrchestratorEngine {
+    pub fn new(
+        store: SymphonyStore,
+        mesh_port: Arc<dyn InferenceMeshPort>,
+        exec_port: Arc<dyn WorkspaceExecPort>,
+    ) -> Self {
+        Self {
+            store,
+            mesh_port,
+            exec_port,
+            global_skills_dir: None,
+            mcp_manager: None,
+            active_delegations: Arc::new(RwLock::new(BTreeMap::new())),
+            running_goals: Arc::new(RwLock::new(HashSet::new())),
+            goal_overrides: Arc::new(RwLock::new(BTreeMap::new())),
+            queue_runner_lock: Arc::new(AsyncMutex::new(())),
+            in_flight_slots: Arc::new(StdMutex::new(HashMap::new())),
+            max_slots_per_worker: DEFAULT_MAX_SLOTS_PER_WORKER,
+            task_worker_affinity: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub fn with_max_slots_per_worker(mut self, max_slots: usize) -> Self {
+        self.max_slots_per_worker = max_slots.max(1);
+        self
+    }
+
+    pub fn with_global_skills_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.global_skills_dir = Some(dir);
+        self
+    }
+
+    pub fn with_mcp_manager(mut self, mcp: McpClientManager) -> Self {
+        self.mcp_manager = Some(mcp);
+        self
+    }
+
+    pub fn store(&self) -> &SymphonyStore {
+        &self.store
+    }
+
+    pub fn is_goal_running(&self, goal_id: Uuid) -> bool {
+        self.running_goals
+            .read()
+            .map(|g| g.contains(&goal_id))
+            .unwrap_or(false)
+    }
+
+    /// Returns all currently executing subtask delegations for Mission Control's Live Delegation Bar (`PLAN.md` §8.1).
+    pub fn list_active_delegations(&self) -> Vec<ActiveDelegationView> {
+        self.active_delegations
+            .read()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Creates a new autonomous coding goal on `req.workspace_id` and immediately starts background orchestration
+    /// (unless `req.queue_only == true` for overnight queuing).
+    pub async fn submit_coding_goal(&self, req: SubmitCodingGoalRequest) -> Result<GoalDetailBundle> {
+        let title = req.title.trim().to_string();
+        let prompt = req.prompt.trim().to_string();
+        if title.is_empty() || prompt.is_empty() {
+            return Err(SymphonyError::Validation(
+                "goal title and prompt cannot be empty".into(),
+            ));
+        }
+
+        let ws = self
+            .store
+            .get_workspace(req.workspace_id)?
+            .ok_or_else(|| {
+                SymphonyError::NotFound(format!("registered workspace {}", req.workspace_id))
+            })?;
+
+        let (conductor_id, _) = self.mesh_port.local_node_identity()?;
+        let goal = self.store.create_goal(
+            Some(ws.id),
+            &title,
+            &prompt,
+            Some(conductor_id.clone()),
+        )?;
+
+        self.store.append_message(
+            goal.id,
+            None,
+            MessageRole::User,
+            Some(conductor_id),
+            &prompt,
+        )?;
+
+        if let Some(cmd) = req
+            .test_command_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(mut g) = self.goal_overrides.write() {
+                g.insert(goal.id, cmd);
+            }
+        }
+
+        let bundle = self
+            .store
+            .get_goal_bundle(goal.id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {}", goal.id)))?;
+        self.mesh_port.on_goal_bundle_updated(bundle.clone()).await;
+
+        if !req.queue_only {
+            self.spawn_goal_execution(goal.id);
+        }
+
+        Ok(bundle)
+    }
+
+    /// Starts executing any `Queued` goals sequentially/asynchronously (used by "Run Queued Goals" & failover recovery).
+    pub async fn start_queued_goals(&self) -> Result<usize> {
+        let _guard = self.queue_runner_lock.lock().await;
+        let _ = self.store.reclaim_expired_leases(Utc::now());
+        let goals = self.store.list_coding_goals()?;
+        let mut launched = 0usize;
+        for g in goals {
+            if g.status == GoalStatus::Queued {
+                self.spawn_goal_execution(g.id);
+                launched += 1;
+            }
+        }
+        Ok(launched)
+    }
+
+    /// Runs a Goal to completion synchronously (handy for deterministic E2E tests and CLI workflows).
+    pub async fn execute_goal_blocking(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
+        self.drive_goal_pipeline(goal_id).await?;
+        self.store
+            .get_goal_bundle(goal_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))
+    }
+
+    pub fn spawn_goal_execution(&self, goal_id: Uuid) {
+        {
+            let Ok(mut running) = self.running_goals.write() else {
+                return;
+            };
+            if !running.insert(goal_id) {
+                return;
+            }
+        }
+
+        let engine = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = engine.drive_goal_pipeline(goal_id).await {
+                warn!(goal_id = %goal_id, error = %err, "autonomous goal pipeline failed");
+                let _ = engine.store.update_goal_status(goal_id, GoalStatus::Failed);
+                let _ = engine.store.append_message(
+                    goal_id,
+                    None,
+                    MessageRole::System,
+                    None,
+                    format!("Orchestration failed: {err}"),
+                );
+                if let Ok(Some(bundle)) = engine.store.get_goal_bundle(goal_id) {
+                    engine.mesh_port.on_goal_bundle_updated(bundle).await;
+                }
+            }
+            if let Ok(mut running) = engine.running_goals.write() {
+                running.remove(&goal_id);
+            }
+        });
+    }
+
+    /// Requests an iterative code revision inside the goal's existing isolated git worktree (`PLAN.md` §8.4).
+    pub async fn request_revision(&self, req: RequestGoalRevision) -> Result<GoalDetailBundle> {
+        let feedback = req.revision_prompt.trim().to_string();
+        if feedback.is_empty() {
+            return Err(SymphonyError::Validation(
+                "revision prompt cannot be empty".into(),
+            ));
+        }
+
+        let goal = self
+            .store
+            .get_goal(req.goal_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {}", req.goal_id)))?;
+
+        if matches!(goal.status, GoalStatus::Merged | GoalStatus::Discarded) {
+            return Err(SymphonyError::Validation(format!(
+                "cannot request revision on a {:?} goal",
+                goal.status
+            )));
+        }
+
+        let combined_prompt = format!(
+            "{}\n\n--- Revision Request ---\n{}",
+            goal.prompt, feedback
+        );
+        self.store.update_goal_prompt(goal.id, &combined_prompt)?;
+        self.store
+            .update_goal_status(goal.id, GoalStatus::Planning)?;
+
+        let (local_id, _) = self.mesh_port.local_node_identity()?;
+        self.store.append_message(
+            goal.id,
+            None,
+            MessageRole::User,
+            Some(local_id),
+            format!("Revision requested: {feedback}"),
+        )?;
+
+        if let Some(cmd) = req
+            .test_command_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(mut g) = self.goal_overrides.write() {
+                g.insert(goal.id, cmd);
+            }
+        }
+
+        self.spawn_goal_execution(goal.id);
+        self.store
+            .get_goal_bundle(goal.id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {}", goal.id)))
+    }
+
+    /// Approves a `ReadyForReview` goal, merges its isolated git worktree branch into `default_branch`,
+    /// removes the worktree, and marks the goal `GoalStatus::Merged` (`PLAN.md` §6.4 & §8.4).
+    pub async fn approve_and_merge(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
+        let goal = self
+            .store
+            .get_goal(goal_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
+        let ws_id = goal.workspace_id.ok_or_else(|| {
+            SymphonyError::Validation("goal has no associated git workspace".into())
+        })?;
+        let ws = self
+            .store
+            .get_workspace(ws_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("workspace {ws_id}")))?;
+
+        let merge_res = self
+            .exec_port
+            .merge_worktree(ws, goal.id, goal.title.clone())
+            .await?;
+
+        self.store.update_goal_status(goal.id, GoalStatus::Merged)?;
+        self.store.set_goal_worktree(goal.id, None, Some(&merge_res.merged_branch))?;
+        self.store.append_message(
+            goal.id,
+            None,
+            MessageRole::System,
+            None,
+            format!(
+                "Approved & merged branch `{}` into `{}` (commit `{}`). Isolated worktree cleaned up.",
+                merge_res.merged_branch,
+                merge_res.target_branch,
+                &merge_res.merge_commit[..merge_res.merge_commit.len().min(12)]
+            ),
+        )?;
+
+        let bundle = self
+            .store
+            .get_goal_bundle(goal.id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
+        self.mesh_port.on_goal_bundle_updated(bundle.clone()).await;
+        Ok(bundle)
+    }
+
+    /// Discards a goal's isolated git worktree and deletes its temporary branch without touching `main` (`PLAN.md` §8.4).
+    pub async fn discard_goal_worktree(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
+        let goal = self
+            .store
+            .get_goal(goal_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
+        if let Some(ws_id) = goal.workspace_id {
+            if let Some(ws) = self.store.get_workspace(ws_id)? {
+                let _ = self.exec_port.discard_worktree(ws, goal.id).await?;
+            }
+        }
+
+        self.store
+            .update_goal_status(goal.id, GoalStatus::Discarded)?;
+        self.store.set_goal_worktree(goal.id, None, None)?;
+        self.store.append_message(
+            goal.id,
+            None,
+            MessageRole::System,
+            None,
+            "Discarded isolated git worktree and deleted temporary goal branch.",
+        )?;
+
+        let bundle = self
+            .store
+            .get_goal_bundle(goal.id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
+        self.mesh_port.on_goal_bundle_updated(bundle.clone()).await;
+        Ok(bundle)
+    }
+
+    async fn publish_bundle(&self, goal_id: Uuid) {
+        if let Ok(Some(bundle)) = self.store.get_goal_bundle(goal_id) {
+            self.mesh_port.on_goal_bundle_updated(bundle).await;
+        }
+    }
+
+    async fn drive_goal_pipeline(&self, goal_id: Uuid) -> Result<()> {
+        let _ = self.store.reclaim_expired_leases(Utc::now());
+
+        let goal = self
+            .store
+            .get_goal(goal_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
+        let ws_id = goal.workspace_id.ok_or_else(|| {
+            SymphonyError::Validation(format!("goal {goal_id} has no workspace_id"))
+        })?;
+        let ws = self
+            .store
+            .get_workspace(ws_id)?
+            .ok_or_else(|| SymphonyError::NotFound(format!("workspace {ws_id}")))?;
+
+        let (conductor_id, conductor_name) = self.mesh_port.local_node_identity()?;
+        let _ = self.store.set_goal_conductor(goal.id, &conductor_id);
+        self.store
+            .update_goal_status(goal.id, GoalStatus::Planning)?;
+        self.publish_bundle(goal.id).await;
+
+        // 1. Provision (or re-attach) isolated git worktree `.symphony/worktrees/goal-<id>`
+        let provisioned = self.exec_port.provision_worktree(ws.clone(), goal.id).await?;
+        let wt_path = provisioned.worktree_path.clone();
+        self.store.set_goal_worktree(
+            goal.id,
+            Some(&wt_path),
+            Some(&provisioned.branch_name),
+        )?;
+        self.store.append_message(
+            goal.id,
+            None,
+            MessageRole::Conductor,
+            Some(conductor_id.clone()),
+            format!(
+                "Conductor `{conductor_name}` provisioned isolated worktree `{}` on branch `{}`.",
+                wt_path, provisioned.branch_name
+            ),
+        )?;
+        self.publish_bundle(goal.id).await;
+
+        // 2. Snapshot workspace files & interfaces
+        let snapshot = self
+            .exec_port
+            .snapshot_files(ws.clone(), wt_path.clone())
+            .await?;
+
+        let explicit_cmd_override = self
+            .goal_overrides
+            .read()
+            .ok()
+            .and_then(|m| m.get(&goal.id).cloned())
+            .or_else(|| ws.test_command.clone());
+
+        // 3. Stage 1: Researcher Subtask (offloaded to Small/Medium idle worker if available!)
+        let research_targets = select_relevant_files(
+            &snapshot,
+            &format!("{}\n{}", goal.title, goal.prompt),
+            &[],
+            4,
+        );
+        let research_files = self
+            .exec_port
+            .read_files(ws.clone(), wt_path.clone(), research_targets.clone())
+            .await?;
+
+        let research_packet = build_task_packet(
+            AgentRole::Researcher,
+            format!("Summarize relevant modules and test contracts for: {}", goal.title),
+            research_targets,
+            &snapshot,
+            explicit_cmd_override.as_deref(),
+            vec![],
+        );
+        let research_task = self.store.create_task(
+            goal.id,
+            None,
+            AgentRole::Researcher,
+            "Inspect repository files & summarize interfaces",
+            vec![],
+            research_packet.clone(),
+        )?;
+        self.publish_bundle(goal.id).await;
+
+        let (res_sys, res_user) = format_researcher_prompts(
+            &goal.title,
+            &goal.prompt,
+            &research_packet,
+            &research_files,
+        );
+        let research_loop = self
+            .execute_agentic_task(
+                &goal,
+                &research_task,
+                &ws,
+                &wt_path,
+                res_sys,
+                res_user,
+                6,
+                true,
+            )
+            .await?;
+        let research_brief = research_loop.final_content;
+
+        // 4. Stage 2: Conductor Task DAG Decomposition
+        let planner_packet = build_task_packet(
+            AgentRole::Conductor,
+            format!("Decompose '{}' into scoped Coder subtasks", goal.title),
+            vec![],
+            &snapshot,
+            explicit_cmd_override.as_deref(),
+            vec![],
+        );
+        let planner_task = self.store.create_task(
+            goal.id,
+            Some(research_task.id),
+            AgentRole::Conductor,
+            "Plan multi-agent Task DAG & Context Packets",
+            vec![research_task.id],
+            planner_packet,
+        )?;
+        let (plan_sys, plan_user) =
+            format_planner_prompts(&goal.title, &goal.prompt, &research_brief, &snapshot);
+        let plan_completion = self
+            .execute_scheduled_inference_task(&goal, &planner_task, plan_sys, plan_user)
+            .await?;
+
+        let planned_subtasks = parse_or_synthesize_plan(
+            &plan_completion.content,
+            &goal.title,
+            &goal.prompt,
+            &snapshot,
+        );
+
+        self.store
+            .update_goal_status(goal.id, GoalStatus::Running)?;
+
+        // Persist all Coder TaskNodes + downstream Verifier TaskNode in SQLite DAG!
+        let mut coder_tasks: Vec<TaskNode> = Vec::with_capacity(planned_subtasks.len());
+        for spec in &planned_subtasks {
+            let mut deps = vec![planner_task.id];
+            for &dep_idx in &spec.depends_on_indices {
+                if let Some(upstream) = coder_tasks.get(dep_idx) {
+                    deps.push(upstream.id);
+                }
+            }
+            let targets = if spec.target_files.is_empty() {
+                select_relevant_files(&snapshot, &spec.instructions, &[], 3)
+            } else {
+                spec.target_files.clone()
+            };
+            let pkt = build_task_packet(
+                AgentRole::Coder,
+                &spec.instructions,
+                targets,
+                &snapshot,
+                explicit_cmd_override.as_deref(),
+                vec![],
+            );
+            let created = self.store.create_task(
+                goal.id,
+                Some(planner_task.id),
+                AgentRole::Coder,
+                &spec.title,
+                deps,
+                pkt,
+            )?;
+            coder_tasks.push(created);
+        }
+
+        let coder_ids: Vec<Uuid> = coder_tasks.iter().map(|t| t.id).collect();
+        let verifier_packet = build_task_packet(
+            AgentRole::Verifier,
+            "Apply patches in isolated git worktree and run verification suite",
+            vec![],
+            &snapshot,
+            explicit_cmd_override.as_deref(),
+            vec![],
+        );
+        let verifier_task = self.store.create_task(
+            goal.id,
+            Some(planner_task.id),
+            AgentRole::Verifier,
+            "Apply patches & run worktree verification tests",
+            coder_ids.clone(),
+            verifier_packet,
+        )?;
+        self.publish_bundle(goal.id).await;
+
+        // 5. Stage 3: Parallel wave execution of Coder subtasks across idle LAN workers!
+        let mut coder_outputs: BTreeMap<Uuid, WorkerCompletionPayload> = BTreeMap::new();
+        let mut loop_touched_files: Vec<String> = Vec::new();
+        loop {
+            let refreshed_tasks = self.store.list_tasks_for_goal(goal.id)?;
+            let ready_coders: Vec<TaskNode> = refreshed_tasks
+                .iter()
+                .filter(|t| {
+                    coder_ids.contains(&t.id)
+                        && matches!(t.status, TaskStatus::Ready | TaskStatus::YieldedRequeued)
+                })
+                .cloned()
+                .collect();
+
+            if ready_coders.is_empty() {
+                let any_pending = refreshed_tasks.iter().any(|t| {
+                    coder_ids.contains(&t.id)
+                        && matches!(t.status, TaskStatus::Pending | TaskStatus::Leased)
+                });
+                if !any_pending {
+                    break;
+                }
+                return Err(SymphonyError::Orchestration(
+                    "Task DAG deadlocked with pending Coder tasks".into(),
+                ));
+            }
+
+            // Dispatch all ready Coder subtasks in parallel across idle mesh workers!
+            let mut wave_futs = Vec::with_capacity(ready_coders.len());
+            for task in ready_coders {
+                let engine = self.clone();
+                let goal_clone = goal.clone();
+                let ws_clone = ws.clone();
+                let wt_clone = wt_path.clone();
+                let brief_clone = research_brief.clone();
+                let snap_clone = snapshot.clone();
+                wave_futs.push(async move {
+                    let read_targets = if task.packet.target_files.is_empty() {
+                        select_relevant_files(&snap_clone, &task.packet.instructions, &[], 3)
+                    } else {
+                        task.packet.target_files.clone()
+                    };
+                    let existing_contents = engine
+                        .exec_port
+                        .read_files(ws_clone.clone(), wt_clone.clone(), read_targets)
+                        .await?;
+                    let (sys_p, usr_p) = format_coder_prompts(
+                        &goal_clone.title,
+                        &goal_clone.prompt,
+                        &brief_clone,
+                        &task.packet,
+                        &existing_contents,
+                    );
+                    let loop_res = engine
+                        .execute_agentic_task(
+                            &goal_clone,
+                            &task,
+                            &ws_clone,
+                            &wt_clone,
+                            sys_p,
+                            usr_p,
+                            12,
+                            false,
+                        )
+                        .await?;
+                    let (local_id, local_name) = engine.mesh_port.local_node_identity()?;
+                    let out = WorkerCompletionPayload {
+                        content: loop_res.final_content,
+                        tokens_generated: loop_res.tokens_generated,
+                        tok_per_sec: loop_res.tok_per_sec,
+                        model_id: loop_res.model_id,
+                        responder_node_id: local_id,
+                        responder_display_name: local_name,
+                        tool_calls: Vec::new(),
+                    };
+                    Ok::<(Uuid, WorkerCompletionPayload, Vec<String>), SymphonyError>((
+                        task.id,
+                        out,
+                        loop_res.modified_files,
+                    ))
+                });
+            }
+
+            let wave_results = join_all(wave_futs).await;
+            for res in wave_results {
+                let (tid, payload, edited) = res?;
+                for f in edited {
+                    if !loop_touched_files.contains(&f) {
+                        loop_touched_files.push(f);
+                    }
+                }
+                coder_outputs.insert(tid, payload);
+            }
+            self.publish_bundle(goal.id).await;
+        }
+
+        // 6. Stage 4: Verifier — apply Coder edits into worktree & run sandboxed test runner!
+        let verifier_lease =
+            self.store
+                .acquire_task_lease(verifier_task.id, &conductor_id, DEFAULT_LEASE_TTL_SECS)?;
+        let verifier_run = self.store.record_run_start(
+            verifier_task.id,
+            verifier_lease.id,
+            &conductor_id,
+            "symphony-exec",
+        )?;
+
+        let mut touched_files = loop_touched_files;
+        for ctask in &coder_tasks {
+            if let Some(out) = coder_outputs.get(&ctask.id) {
+                match self
+                    .exec_port
+                    .apply_coder_output(ws.clone(), wt_path.clone(), out.content.clone())
+                    .await
+                {
+                    Ok(applied) => {
+                        for f in applied.modified_files {
+                            if !touched_files.contains(&f) {
+                                touched_files.push(f);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!(
+                            goal_id = %goal.id,
+                            task_id = %ctask.id,
+                            error = %err,
+                            "Coder output contained no structured file blocks; continuing verification"
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut report = self
+            .exec_port
+            .run_verification(ws.clone(), wt_path.clone(), explicit_cmd_override.clone())
+            .await?;
+
+        // Bounded Self-Repair Loop: if initial verification fails, run 1 targeted repair subtask!
+        if !report.passed {
+            let combined_diag = format!("{}\n{}", report.stdout.trim(), report.stderr.trim());
+            self.store.append_message(
+                goal.id,
+                Some(verifier_task.id),
+                MessageRole::System,
+                Some(conductor_id.clone()),
+                format!(
+                    "Initial verification failed (`{}`). Triggering automatic Coder self-repair pass...",
+                    report.command
+                ),
+            )?;
+
+            let repair_targets = if touched_files.is_empty() {
+                select_relevant_files(&snapshot, &goal.prompt, &[], 4)
+            } else {
+                touched_files.clone()
+            };
+            let current_files = self
+                .exec_port
+                .read_files(ws.clone(), wt_path.clone(), repair_targets.clone())
+                .await?;
+
+            let repair_pkt = build_task_packet(
+                AgentRole::Coder,
+                format!("Repair verification failure for `{}`", report.command),
+                repair_targets,
+                &snapshot,
+                Some(&report.command),
+                vec!["Fix all compiler and test errors reported in diagnostics.".into()],
+            );
+            let repair_task = self.store.create_task(
+                goal.id,
+                Some(verifier_task.id),
+                AgentRole::Coder,
+                "Self-repair failing verification checks",
+                vec![],
+                repair_pkt,
+            )?;
+            let (rep_sys, rep_usr) = format_repair_prompts(
+                &goal.title,
+                &goal.prompt,
+                &report.command,
+                &combined_diag,
+                &current_files,
+            );
+            if let Ok(rep_out) = self
+                .execute_scheduled_inference_task(&goal, &repair_task, rep_sys, rep_usr)
+                .await
+            {
+                if let Ok(applied) = self
+                    .exec_port
+                    .apply_coder_output(ws.clone(), wt_path.clone(), rep_out.content)
+                    .await
+                {
+                    for f in applied.modified_files {
+                        if !touched_files.contains(&f) {
+                            touched_files.push(f);
+                        }
+                    }
+                    report = self
+                        .exec_port
+                        .run_verification(ws.clone(), wt_path.clone(), explicit_cmd_override)
+                        .await?;
+                }
+            }
+        }
+
+        let report_json = serde_json::to_string_pretty(&report)?;
+        self.store.add_artifact(
+            goal.id,
+            Some(verifier_task.id),
+            ArtifactKind::TestReport,
+            format!(
+                "{} · `{}`",
+                if report.passed { "PASSED" } else { "FAILED" },
+                report.command
+            ),
+            Some(wt_path.clone()),
+            None,
+            &report_json,
+        )?;
+
+        // Capture Unified Diff + commit checkpoint on isolated `symphony/goal-*` branch!
+        let diff_summary = self
+            .exec_port
+            .capture_diff_and_checkpoint(
+                ws.clone(),
+                wt_path.clone(),
+                format!("Symphony goal: {}", goal.title),
+            )
+            .await?;
+
+        self.store.add_artifact(
+            goal.id,
+            Some(verifier_task.id),
+            ArtifactKind::UnifiedDiff,
+            format!(
+                "Unified Diff ({} file(s), +{} / -{})",
+                diff_summary.changed_files.len(),
+                diff_summary.insertions,
+                diff_summary.deletions
+            ),
+            Some(wt_path.clone()),
+            Some(diff_summary.diff_sha256.clone()),
+            &diff_summary.unified_diff,
+        )?;
+
+        let brief_markdown = format!(
+            "### Goal Summary: {}\n- **Isolated Branch:** `{}`\n- **Changed Files ({}):** {}\n- **Diff Stats:** `+{} / -{}`\n- **Verification:** {}\n\n#### Researcher Notes\n{}",
+            goal.title,
+            provisioned.branch_name,
+            diff_summary.changed_files.len(),
+            if diff_summary.changed_files.is_empty() {
+                "none".to_string()
+            } else {
+                diff_summary.changed_files.join(", ")
+            },
+            diff_summary.insertions,
+            diff_summary.deletions,
+            report.summary,
+            research_brief.trim()
+        );
+
+        self.store.add_artifact(
+            goal.id,
+            Some(verifier_task.id),
+            ArtifactKind::SummaryBrief,
+            "Orchestration Summary Brief",
+            Some(wt_path),
+            None,
+            &brief_markdown,
+        )?;
+
+        let _ = self.store.complete_task_lease(
+            verifier_lease.id,
+            verifier_run.id,
+            0,
+            0.0,
+            &report.summary,
+        )?;
+
+        let final_status = if report.passed {
+            GoalStatus::ReadyForReview
+        } else {
+            GoalStatus::Failed
+        };
+        self.store.update_goal_status(goal.id, final_status)?;
+        self.store.append_message(
+            goal.id,
+            Some(verifier_task.id),
+            MessageRole::Conductor,
+            Some(conductor_id),
+            if report.passed {
+                format!(
+                    "Goal ready for review! {} (+{} / -{} across {} file(s)). Open Review Queue to inspect diff and Merge.",
+                    report.summary,
+                    diff_summary.insertions,
+                    diff_summary.deletions,
+                    diff_summary.changed_files.len()
+                )
+            } else {
+                format!(
+                    "Verification checks did not pass ({}). Inspect the Test Report & Diff in Review Queue to Request Revision or Discard.",
+                    report.summary
+                )
+            },
+        )?;
+
+        self.publish_bundle(goal.id).await;
+        Ok(())
+    }
+
+    /// Runs a multi-turn ReAct tool/skill loop for a `TaskNode` while preserving `<500ms` preemption
+    /// and LAN idle-worker scheduling on every inference turn.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_agentic_task(
+        &self,
+        goal: &Goal,
+        task: &TaskNode,
+        workspace: &RegisteredWorkspace,
+        worktree_path: &str,
+        system_prompt: String,
+        user_prompt: String,
+        max_turns: usize,
+        read_only: bool,
+    ) -> Result<crate::agent_loop::AgentLoopResult> {
+        struct ScheduledTaskLlmAdapter<'a> {
+            engine: &'a OrchestratorEngine,
+            goal: &'a Goal,
+            task: &'a TaskNode,
+        }
+
+        impl<'a> AgentLlmPort for ScheduledTaskLlmAdapter<'a> {
+            fn complete_turn<'b>(
+                &'b self,
+                messages: Vec<AgentChatMessage>,
+                openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'b, Result<ToolChatCompletionOutput>> {
+                Box::pin(async move {
+                    let payload = self
+                        .engine
+                        .execute_scheduled_inference_turn(
+                            self.goal,
+                            self.task,
+                            messages,
+                            openai_tools,
+                        )
+                        .await?;
+                    let tool_calls = if !payload.tool_calls.is_empty() {
+                        payload.tool_calls
+                    } else {
+                        parse_xml_tool_calls(&payload.content)
+                    };
+                    Ok(ToolChatCompletionOutput {
+                        content: payload.content,
+                        tool_calls,
+                        tokens_generated: payload.tokens_generated,
+                        tok_per_sec: payload.tok_per_sec,
+                        model_id: payload.model_id,
+                    })
+                })
+            }
+        }
+
+        let catalog = SkillCatalog::discover(
+            self.global_skills_dir.as_deref(),
+            Some(std::path::Path::new(&workspace.root_path)),
+        );
+        let mut registry = ToolRegistry::with_builtins();
+        if let Some(ref mcp) = self.mcp_manager {
+            mcp.sync_into_registry(&mut registry);
+        }
+        let cfg = AgentLoopConfig {
+            role: task.role,
+            max_turns,
+            read_only,
+            goal_id: goal.id,
+            task_id: Some(task.id),
+            workspace: workspace.clone(),
+            worktree_path: worktree_path.to_string(),
+            include_xml_tool_guide: true,
+        };
+        let llm = ScheduledTaskLlmAdapter {
+            engine: self,
+            goal,
+            task,
+        };
+
+        run_agent_loop(
+            &cfg,
+            &system_prompt,
+            &user_prompt,
+            vec![],
+            &self.store,
+            &self.exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            self.mcp_manager.as_ref(),
+            |_| {},
+        )
+        .await
+    }
+
+    /// Atomically selects the highest-ranked available remote worker for `role` that still has free
+    /// concurrency capacity (`< max_slots_per_worker`) and reserves a slot via an RAII `WorkerSlotGuard`.
+    fn try_reserve_best_worker(
+        &self,
+        role: AgentRole,
+        remote_candidates: &[ElectionCandidate],
+        excluded: &[NodeId],
+        preferred_worker: Option<&NodeId>,
+    ) -> Option<(NodeId, WorkerSlotGuard)> {
+        let mut slots = self.in_flight_slots.lock().ok()?;
+        let ranked = rank_workers_for_role_with_load(
+            role,
+            remote_candidates,
+            excluded,
+            &slots,
+            self.max_slots_per_worker,
+            preferred_worker,
+        );
+        let worker_id = ranked.into_iter().next()?;
+        *slots.entry(worker_id.clone()).or_insert(0) += 1;
+        let guard = WorkerSlotGuard {
+            slots: self.in_flight_slots.clone(),
+            worker_id: worker_id.clone(),
+        };
+        Some((worker_id, guard))
+    }
+
+    /// Executes an ad-hoc subagent inference subtask (e.g. from Workspace Chat's `delegate_subtasks`
+    /// tool) across idle connected devices using the same per-worker slot reservation, role-aware
+    /// ranking, and `<500ms` preemption handoff as Autonomous Coding Goals.
+    pub async fn execute_ad_hoc_subtask(
+        &self,
+        role: AgentRole,
+        title: &str,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> Result<WorkerCompletionPayload> {
+        let (local_conductor_id, _local_conductor_name) = self.mesh_port.local_node_identity()?;
+        let mut excluded: Vec<NodeId> = Vec::new();
+        let task_id = Uuid::new_v4();
+
+        if role != AgentRole::Conductor {
+            for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                let remote_candidates: Vec<ElectionCandidate> = candidates
+                    .into_iter()
+                    .filter(|c| c.manifest.node_id != local_conductor_id)
+                    .collect();
+
+                let Some((worker_id, _slot_guard)) =
+                    self.try_reserve_best_worker(role, &remote_candidates, &excluded, None)
+                else {
+                    break;
+                };
+
+                let lease_id = Uuid::new_v4();
+                let step_res = self
+                    .mesh_port
+                    .execute_on_remote_worker(
+                        worker_id.clone(),
+                        task_id,
+                        lease_id,
+                        system_prompt.clone(),
+                        user_prompt.clone(),
+                    )
+                    .await;
+
+                match step_res {
+                    Ok(WorkerSubtaskStep::Completed(done)) => return Ok(done),
+                    Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                        info!(
+                            task = %title,
+                            worker = %worker_id,
+                            reason = ?ev.reason,
+                            "ad-hoc subagent yielded; failing over to next eligible device"
+                        );
+                        excluded.push(worker_id);
+                    }
+                    Err(err) => {
+                        warn!(
+                            task = %title,
+                            worker = %worker_id,
+                            error = %err,
+                            "ad-hoc subagent failed; failing over"
+                        );
+                        excluded.push(worker_id);
+                    }
+                }
+            }
+        }
+
+        self.mesh_port
+            .execute_on_local_conductor(system_prompt, user_prompt)
+            .await
+    }
+
+    /// Schedules a single-turn inference `TaskNode` across eligible idle LAN workers.
+    async fn execute_scheduled_inference_task(
+        &self,
+        goal: &Goal,
+        task: &TaskNode,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> Result<WorkerCompletionPayload> {
+        let messages = vec![
+            AgentChatMessage::system(system_prompt),
+            AgentChatMessage::user(user_prompt),
+        ];
+        self.execute_scheduled_inference_turn(goal, task, messages, Vec::new())
+            .await
+    }
+
+    /// Schedules a structured multi-turn, tool-aware inference turn for `task` across eligible idle
+    /// LAN workers with per-worker slot reservation, sticky KV-cache affinity, SQLite `TaskLease` +
+    /// `TaskRun` tracking, and `<500ms` fast-yield preemption handoff (`PLAN.md` §5 & §6.2).
+    async fn execute_scheduled_inference_turn(
+        &self,
+        goal: &Goal,
+        task: &TaskNode,
+        messages: Vec<AgentChatMessage>,
+        openai_tools: Vec<serde_json::Value>,
+    ) -> Result<WorkerCompletionPayload> {
+        let (local_conductor_id, local_conductor_name) = self.mesh_port.local_node_identity()?;
+        let mut excluded: Vec<NodeId> = Vec::new();
+        let mut yield_handoffs = 0u32;
+        let use_structured = !openai_tools.is_empty() || messages.len() > 2;
+        let (flat_sys, flat_user) = flatten_agent_messages(&messages);
+
+        // Conductor planning tasks prefer running directly on the Conductor; Coder & Researcher tasks offload to idle workers first!
+        if task.role != AgentRole::Conductor {
+            for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                let remote_candidates: Vec<ElectionCandidate> = candidates
+                    .into_iter()
+                    .filter(|c| c.manifest.node_id != local_conductor_id)
+                    .collect();
+
+                let preferred_worker = self
+                    .task_worker_affinity
+                    .read()
+                    .ok()
+                    .and_then(|m| m.get(&task.id).cloned());
+
+                let Some((worker_id, _slot_guard)) = self.try_reserve_best_worker(
+                    task.role,
+                    &remote_candidates,
+                    &excluded,
+                    preferred_worker.as_ref(),
+                ) else {
+                    break;
+                };
+
+                let worker_name = remote_candidates
+                    .iter()
+                    .find(|c| c.manifest.node_id == worker_id)
+                    .map(|c| c.manifest.display_name.clone())
+                    .unwrap_or_else(|| worker_id.to_string());
+                let worker_model = remote_candidates
+                    .iter()
+                    .find(|c| c.manifest.node_id == worker_id)
+                    .and_then(|c| c.manifest.compute.loaded_model.clone())
+                    .unwrap_or_else(|| "remote-gguf".to_string());
+
+                let lease = self.store.acquire_task_lease(
+                    task.id,
+                    &worker_id,
+                    DEFAULT_LEASE_TTL_SECS,
+                )?;
+                let run = self
+                    .store
+                    .record_run_start(task.id, lease.id, &worker_id, &worker_model)?;
+
+                self.register_active_delegation(ActiveDelegationView {
+                    goal_id: goal.id,
+                    goal_title: goal.title.clone(),
+                    task_id: task.id,
+                    task_title: task.title.clone(),
+                    role: task.role,
+                    worker_node_id: worker_id.to_string(),
+                    worker_display_name: worker_name.clone(),
+                    is_remote_worker: true,
+                    yield_handoffs,
+                    started_at: Utc::now(),
+                });
+                self.publish_bundle(goal.id).await;
+
+                let step_res = if use_structured {
+                    self.mesh_port
+                        .execute_on_remote_worker_with_tools(
+                            worker_id.clone(),
+                            task.id,
+                            lease.id,
+                            messages.clone(),
+                            openai_tools.clone(),
+                        )
+                        .await
+                } else {
+                    self.mesh_port
+                        .execute_on_remote_worker(
+                            worker_id.clone(),
+                            task.id,
+                            lease.id,
+                            flat_sys.clone(),
+                            flat_user.clone(),
+                        )
+                        .await
+                };
+
+                self.clear_active_delegation(task.id);
+
+                match step_res {
+                    Ok(WorkerSubtaskStep::Completed(done)) => {
+                        if let Ok(mut aff) = self.task_worker_affinity.write() {
+                            aff.insert(task.id, worker_id.clone());
+                        }
+                        let has_more_turns = !done.tool_calls.is_empty()
+                            || !parse_xml_tool_calls(&done.content).is_empty();
+                        if has_more_turns {
+                            let _ = self.store.complete_turn_lease_keep_ready(
+                                lease.id,
+                                run.id,
+                                done.tokens_generated,
+                                done.tok_per_sec,
+                                &done.content,
+                            )?;
+                        } else {
+                            let _ = self.store.complete_task_lease(
+                                lease.id,
+                                run.id,
+                                done.tokens_generated,
+                                done.tok_per_sec,
+                                &done.content,
+                            )?;
+                        }
+                        self.store.append_message(
+                            goal.id,
+                            Some(task.id),
+                            MessageRole::Worker,
+                            Some(worker_id),
+                            format!(
+                                "[{:?}] `{}` completed on **{}** (`{}`, {:.1} tok/s).",
+                                task.role,
+                                task.title,
+                                done.responder_display_name,
+                                done.model_id,
+                                done.tok_per_sec
+                            ),
+                        )?;
+                        self.publish_bundle(goal.id).await;
+                        return Ok(done);
+                    }
+                    Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                        yield_handoffs += 1;
+                        if let Ok(mut aff) = self.task_worker_affinity.write() {
+                            aff.remove(&task.id);
+                        }
+                        info!(
+                            goal_id = %goal.id,
+                            task_id = %task.id,
+                            worker = %worker_id,
+                            reason = ?ev.reason,
+                            abort_latency_ms = ev.abort_latency_ms,
+                            "worker preempted active DAG task; re-queuing to next eligible node"
+                        );
+                        let _ = self.store.record_run_yield(
+                            run.id,
+                            ev.generated_tokens,
+                            ev.partial_output.as_deref(),
+                            ev.reason,
+                        );
+                        let _ = self.store.yield_task_lease(lease.id, ev.reason);
+                        self.store.append_message(
+                            goal.id,
+                            Some(task.id),
+                            MessageRole::System,
+                            Some(worker_id.clone()),
+                            format!(
+                                "Worker **{worker_name}** yielded `{}` in {}ms (`{:?}`). Seamlessly re-queuing subtask...",
+                                task.title, ev.abort_latency_ms, ev.reason
+                            ),
+                        )?;
+                        excluded.push(worker_id);
+                        self.publish_bundle(goal.id).await;
+                    }
+                    Err(err) => {
+                        if let Ok(mut aff) = self.task_worker_affinity.write() {
+                            aff.remove(&task.id);
+                        }
+                        warn!(
+                            goal_id = %goal.id,
+                            task_id = %task.id,
+                            worker = %worker_id,
+                            error = %err,
+                            "remote worker task attempt failed; failing over"
+                        );
+                        let _ = self
+                            .store
+                            .fail_task_lease(lease.id, Some(run.id), &err.to_string(), true);
+                        excluded.push(worker_id);
+                        self.publish_bundle(goal.id).await;
+                    }
+                }
+            }
+        }
+
+        // Fallback (or primary for Conductor role): execute on the Conductor node!
+        let lease = self.store.acquire_task_lease(
+            task.id,
+            &local_conductor_id,
+            DEFAULT_LEASE_TTL_SECS,
+        )?;
+        let run = self.store.record_run_start(
+            task.id,
+            lease.id,
+            &local_conductor_id,
+            "conductor-gguf",
+        )?;
+
+        self.register_active_delegation(ActiveDelegationView {
+            goal_id: goal.id,
+            goal_title: goal.title.clone(),
+            task_id: task.id,
+            task_title: task.title.clone(),
+            role: task.role,
+            worker_node_id: local_conductor_id.to_string(),
+            worker_display_name: local_conductor_name,
+            is_remote_worker: false,
+            yield_handoffs,
+            started_at: Utc::now(),
+        });
+        self.publish_bundle(goal.id).await;
+
+        let local_res = if use_structured {
+            self.mesh_port
+                .execute_on_local_conductor_with_tools(messages, openai_tools)
+                .await
+        } else {
+            self.mesh_port
+                .execute_on_local_conductor(flat_sys, flat_user)
+                .await
+        };
+
+        self.clear_active_delegation(task.id);
+
+        match local_res {
+            Ok(done) => {
+                let has_more_turns = !done.tool_calls.is_empty()
+                    || !parse_xml_tool_calls(&done.content).is_empty();
+                if has_more_turns {
+                    let _ = self.store.complete_turn_lease_keep_ready(
+                        lease.id,
+                        run.id,
+                        done.tokens_generated,
+                        done.tok_per_sec,
+                        &done.content,
+                    )?;
+                } else {
+                    let _ = self.store.complete_task_lease(
+                        lease.id,
+                        run.id,
+                        done.tokens_generated,
+                        done.tok_per_sec,
+                        &done.content,
+                    )?;
+                }
+                self.store.append_message(
+                    goal.id,
+                    Some(task.id),
+                    if task.role == AgentRole::Conductor {
+                        MessageRole::Conductor
+                    } else {
+                        MessageRole::Worker
+                    },
+                    Some(local_conductor_id),
+                    format!(
+                        "[{:?}] `{}` completed on **{}** (`{}`, {:.1} tok/s).",
+                        task.role,
+                        task.title,
+                        done.responder_display_name,
+                        done.model_id,
+                        done.tok_per_sec
+                    ),
+                )?;
+                self.publish_bundle(goal.id).await;
+                Ok(done)
+            }
+            Err(err) => {
+                let _ =
+                    self.store
+                        .fail_task_lease(lease.id, Some(run.id), &err.to_string(), false);
+                self.publish_bundle(goal.id).await;
+                Err(err)
+            }
+        }
+    }
+
+    fn register_active_delegation(&self, view: ActiveDelegationView) {
+        if let Ok(mut guard) = self.active_delegations.write() {
+            guard.insert(view.task_id, view);
+        }
+    }
+
+    fn clear_active_delegation(&self, task_id: Uuid) {
+        if let Ok(mut guard) = self.active_delegations.write() {
+            guard.remove(&task_id);
+        }
+    }
+}
+
+impl SubagentDelegationPort for OrchestratorEngine {
+    fn delegate_subtasks(
+        &self,
+        subtasks: Vec<SubagentTaskSpec>,
+    ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+        Box::pin(async move {
+            let mut futs = Vec::with_capacity(subtasks.len().min(6));
+            for spec in subtasks.into_iter().take(6) {
+                let engine = self.clone();
+                futs.push(async move {
+                    let payload = engine
+                        .execute_ad_hoc_subtask(
+                            spec.role,
+                            &spec.title,
+                            spec.system_prompt,
+                            spec.user_prompt,
+                        )
+                        .await?;
+                    Ok::<SubagentTaskResult, SymphonyError>(SubagentTaskResult {
+                        title: spec.title,
+                        role: spec.role,
+                        content: payload.content,
+                        responder_display_name: payload.responder_display_name,
+                        model_id: payload.model_id,
+                        tok_per_sec: payload.tok_per_sec,
+                    })
+                });
+            }
+
+            let raw_results = join_all(futs).await;
+            let mut completed = Vec::with_capacity(raw_results.len());
+            for res in raw_results {
+                completed.push(res?);
+            }
+            Ok(completed)
+        })
+    }
+
+    fn escalate_to_coding_goal(
+        &self,
+        req: SubmitCodingGoalRequest,
+    ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+        Box::pin(async move { self.submit_coding_goal(req).await })
+    }
+}

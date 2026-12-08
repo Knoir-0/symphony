@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.knoir.symphony</id>
+  <name>Symphony</name>
+  <summary>Privacy-preserving local LAN AI compute mesh and code harness</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>
+      Symphony turns idle personal hardware across macOS, Linux (x86_64, arm64), and Android
+      into a mutual-TLS local LLM compute mesh with sub-500ms user-wake and game-launch preemption.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.knoir.symphony.desktop</launchable>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-04" />
+  </releases>
+</component>

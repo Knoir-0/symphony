@@ -1,0 +1,28 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+apps/symphony-app/dist/
+apps/symphony-app/dist-ssr/
+*.local
+
+# Tauri
+apps/symphony-app/src-tauri/target/
+apps/symphony-app/src-tauri/gen/schemas/
+
+# Symphony local runtime & scratch state
+.symphony/
+*.db
+*.db-shm
+*.db-wal
+*.gguf
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

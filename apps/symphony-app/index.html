@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>Symphony — Orchestrate</title>
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("symphony.theme") || "dark";
+          var resolved =
+            pref === "auto"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : pref === "light"
+                ? "light"
+                : "dark";
+          var root = document.documentElement;
+          root.classList.toggle("dark", resolved === "dark");
+          root.classList.toggle("light", resolved === "light");
+          root.dataset.theme = resolved;
+          root.dataset.themePreference = pref;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-violet-500/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

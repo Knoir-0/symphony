@@ -1,0 +1,132 @@
+package dev.knoir.symphony
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
+import androidx.core.content.ContextCompat
+
+/**
+ * Bidirectional JNI bridge between Kotlin (`MainActivity` & `SymphonyMeshForegroundService`)
+ * and Rust (`libsymphony_app_lib.so` -> `android_bridge.rs`).
+ */
+object SymphonyNativeBridge {
+    private const val TAG = "SymphonyNativeBridge"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var rustAttached: Boolean = false
+
+    @JvmStatic
+    private external fun nativeRegisterAppContext(
+        filesDir: String,
+        keystoreStore: SymphonyKeystoreStore,
+    )
+
+    @JvmStatic
+    private external fun nativePushTelemetryJson(telemetryJson: String)
+
+    @JvmStatic
+    private external fun nativeSetShareEnabledFromNotification(enabled: Boolean)
+
+    @JvmStatic
+    private external fun nativeTriggerEmergencyYield()
+
+    @Synchronized
+    fun initialize(context: Context) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        // Ensure NDK llama.cpp library is resident before `symphony_app_lib` probes `RTLD_DEFAULT`.
+        val _probe = LlamaJniBridge.probeBackendTag()
+
+        if (!rustAttached) {
+            try {
+                System.loadLibrary("symphony_app_lib")
+                val keystore = SymphonyKeystoreStore(appCtx)
+                nativeRegisterAppContext(appCtx.filesDir.absolutePath, keystore)
+                rustAttached = true
+            } catch (err: Throwable) {
+                Log.w(TAG, "Rust native bridge attach deferred: ${err.message}")
+            }
+        }
+    }
+
+    fun pushTelemetryJson(json: String) {
+        if (!rustAttached) return
+        try {
+            nativePushTelemetryJson(json)
+        } catch (err: Throwable) {
+            Log.w(TAG, "pushTelemetryJson failed: ${err.message}")
+        }
+    }
+
+    fun notifyShareToggleFromNotification(enabled: Boolean) {
+        if (!rustAttached) return
+        try {
+            nativeSetShareEnabledFromNotification(enabled)
+        } catch (err: Throwable) {
+            Log.w(TAG, "notifyShareToggleFromNotification failed: ${err.message}")
+        }
+    }
+
+    fun notifyEmergencyYield() {
+        LlamaJniBridge.emergencyAbortAndUnload()
+        if (!rustAttached) return
+        try {
+            nativeTriggerEmergencyYield()
+        } catch (err: Throwable) {
+            Log.w(TAG, "notifyEmergencyYield failed: ${err.message}")
+        }
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`sync_kotlin_foreground_service`)
+    fun onRustSyncServicePolicy(
+        serviceEnabled: Boolean,
+        shareEnabled: Boolean,
+        maxBatteryTempC: Float,
+        statusLine: String,
+    ) {
+        val ctx = appContext ?: return
+        if (serviceEnabled) {
+            val intent = Intent(ctx, SymphonyMeshForegroundService::class.java).apply {
+                action = SymphonyMeshForegroundService.ACTION_SYNC_POLICY
+                putExtra(SymphonyMeshForegroundService.EXTRA_SHARE_ENABLED, shareEnabled)
+                putExtra(SymphonyMeshForegroundService.EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
+                putExtra(SymphonyMeshForegroundService.EXTRA_STATUS_LINE, statusLine)
+            }
+            try {
+                ContextCompat.startForegroundService(ctx, intent)
+            } catch (err: Throwable) {
+                Log.w(TAG, "startForegroundService rejected by OS state: ${err.message}")
+            }
+        } else {
+            ctx.stopService(Intent(ctx, SymphonyMeshForegroundService::class.java))
+        }
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`launch_android_battery_exemption_prompt`)
+    fun requestBatteryOptimizationExemption(): Boolean {
+        val ctx = appContext ?: return false
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(ctx.packageName)) {
+            return true
+        }
+        return try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${ctx.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true
+        } catch (err: Throwable) {
+            Log.w(TAG, "Battery optimization exemption intent failed: ${err.message}")
+            false
+        }
+    }
+}

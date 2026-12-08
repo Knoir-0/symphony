@@ -1,0 +1,386 @@
+package dev.knoir.symphony
+
+import android.Manifest
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.util.Locale
+
+/**
+ * Symphony Android Foreground Service (`PLAN.md` §2, §5, §10 & Phase 5 item 2):
+ *
+ * - Maintains a persistent, non-intrusive foreground status notification with instant
+ *   **"Pause Sharing" / "Resume Sharing"** and **"Yield Now"** controls.
+ * - Monitors `ACTION_SCREEN_OFF`, `ACTION_SCREEN_ON`, `BatteryManager` (AC/USB/Wireless charging,
+ *   level, tenths-of-°C battery temperature), `PowerManager.isInteractive`, `ThermalStatus`, and
+ *   `onTrimMemory`.
+ * - Enforces strict lock discipline: holds `WakeLock` + `WifiLock` + `MulticastLock` ONLY while
+ *   `shareEnabled && onAcCharging && !screenInteractive && batteryTempC <= 40.0°C`.
+ * - Fires sub-500ms preemption interrupts (`LlamaJniBridge.emergencyAbortAndUnload()` + JNI push)
+ *   the instant the user wakes the screen, unplugs the charger, or battery crosses `40.0°C`.
+ */
+class SymphonyMeshForegroundService : Service() {
+    companion object {
+        const val CHANNEL_ID = "symphony_mesh_fgs"
+        const val NOTIFICATION_ID = 4741
+
+        const val ACTION_START_DEFAULT = "dev.knoir.symphony.action.START_DEFAULT"
+        const val ACTION_SYNC_POLICY = "dev.knoir.symphony.action.SYNC_POLICY"
+        const val ACTION_TOGGLE_SHARE = "dev.knoir.symphony.action.TOGGLE_SHARE"
+        const val ACTION_YIELD_NOW = "dev.knoir.symphony.action.YIELD_NOW"
+
+        const val EXTRA_SHARE_ENABLED = "extra_share_enabled"
+        const val EXTRA_MAX_BATTERY_TEMP_C = "extra_max_battery_temp_c"
+        const val EXTRA_STATUS_LINE = "extra_status_line"
+    }
+
+    private lateinit var powerManager: PowerManager
+    private lateinit var activityManager: ActivityManager
+    private lateinit var notificationManager: NotificationManager
+    private lateinit var lockController: IdleLockController
+
+    private var shareEnabled: Boolean = true
+    private var maxBatteryTempC: Float = 40.0f
+    private var customStatusLine: String? = null
+
+    private var screenInteractive: Boolean = true
+    private var screenOffSinceEpochMs: Long? = null
+    private var onAcCharging: Boolean = false
+    private var batteryPct: Int = 85
+    private var batteryTempC: Float = 31.0f
+    private var osThermalStatus: Int = PowerManager.THERMAL_STATUS_NONE
+    private var memoryPressure: Boolean = false
+    private var serviceRunning: Boolean = false
+
+    private val systemEventsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
+                    if (screenOffSinceEpochMs == null) {
+                        screenOffSinceEpochMs = System.currentTimeMillis()
+                    }
+                    evaluateGuardsAndPublish(emergencyWake = false)
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    screenOffSinceEpochMs = null
+                    evaluateGuardsAndPublish(emergencyWake = true)
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    onAcCharging = false
+                    evaluateGuardsAndPublish(emergencyWake = true)
+                }
+                Intent.ACTION_POWER_CONNECTED -> {
+                    onAcCharging = true
+                    evaluateGuardsAndPublish(emergencyWake = false)
+                }
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    applyBatteryIntent(intent)
+                    val overTemp = batteryTempC > maxBatteryTempC || !onAcCharging
+                    evaluateGuardsAndPublish(emergencyWake = overTemp)
+                }
+            }
+        }
+    }
+
+    private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
+        osThermalStatus = status
+        val severe = status >= PowerManager.THERMAL_STATUS_SEVERE
+        evaluateGuardsAndPublish(emergencyWake = severe)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        SymphonyNativeBridge.initialize(applicationContext)
+        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        lockController = IdleLockController(applicationContext)
+
+        ensureNotificationChannel()
+
+        screenInteractive = powerManager.isInteractive
+        if (!screenInteractive) {
+            screenOffSinceEpochMs = System.currentTimeMillis()
+        }
+        osThermalStatus = powerManager.currentThermalStatus
+
+        // Read sticky battery state immediately on service creation.
+        val stickyBat = registerReceiver(
+            systemEventsReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+            }
+        )
+        if (stickyBat != null) {
+            applyBatteryIntent(stickyBat)
+        }
+
+        powerManager.addThermalStatusListener(mainExecutor, thermalListener)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        serviceRunning = true
+        when (intent?.action) {
+            ACTION_SYNC_POLICY -> {
+                shareEnabled = intent.getBooleanExtra(EXTRA_SHARE_ENABLED, shareEnabled)
+                maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
+                customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
+                if (!shareEnabled) {
+                    LlamaJniBridge.emergencyAbortAndUnload()
+                }
+            }
+            ACTION_TOGGLE_SHARE -> {
+                shareEnabled = !shareEnabled
+                SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
+                if (!shareEnabled) {
+                    LlamaJniBridge.emergencyAbortAndUnload()
+                }
+            }
+            ACTION_YIELD_NOW -> {
+                SymphonyNativeBridge.notifyEmergencyYield()
+            }
+        }
+
+        val notif = buildStatusNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notif)
+        }
+
+        evaluateGuardsAndPublish(emergencyWake = false)
+        return START_STICKY
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            memoryPressure = true
+            evaluateGuardsAndPublish(emergencyWake = true)
+        }
+    }
+
+    override fun onDestroy() {
+        serviceRunning = false
+        try {
+            unregisterReceiver(systemEventsReceiver)
+        } catch (_: Throwable) {
+        }
+        try {
+            powerManager.removeThermalStatusListener(thermalListener)
+        } catch (_: Throwable) {
+        }
+        lockController.releaseAll()
+        LlamaJniBridge.emergencyAbortAndUnload()
+        publishBridgeSnapshot()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun applyBatteryIntent(intent: Intent) {
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        onAcCharging = plugged != 0 ||
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        if (level >= 0 && scale > 0) {
+            batteryPct = ((level * 100) / scale).coerceIn(0, 100)
+        }
+
+        val rawTenthsC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 310)
+        if (rawTenthsC > 0) {
+            batteryTempC = rawTenthsC / 10.0f
+        }
+    }
+
+    private fun evaluateGuardsAndPublish(emergencyWake: Boolean) {
+        val memInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memInfo)
+        val freeMemMb = (memInfo.availMem / (1024L * 1024L)).coerceAtLeast(256L)
+        if (!memInfo.lowMemory && freeMemMb > 1024L) {
+            memoryPressure = false
+        } else if (memInfo.lowMemory) {
+            memoryPressure = true
+        }
+
+        val shouldHold = IdleLockPolicy.shouldHoldIdleLocks(
+            shareEnabled = shareEnabled,
+            onAcCharging = onAcCharging,
+            screenInteractive = screenInteractive,
+            memoryPressure = memoryPressure,
+            batteryTempC = batteryTempC,
+            maxBatteryTempC = maxBatteryTempC,
+            osThermalStatus = osThermalStatus,
+        )
+        lockController.reconcileLocks(shouldHold)
+
+        if (emergencyWake || !shouldHold) {
+            if (LlamaJniBridge.isModelLoaded()) {
+                LlamaJniBridge.emergencyAbortAndUnload()
+            }
+        }
+
+        if (serviceRunning) {
+            notificationManager.notify(NOTIFICATION_ID, buildStatusNotification())
+        }
+        publishBridgeSnapshot(freeMemMb)
+    }
+
+    private fun publishBridgeSnapshot(cachedFreeMemMb: Long? = null) {
+        val freeMemMb = cachedFreeMemMb ?: run {
+            val mi = ActivityManager.MemoryInfo()
+            activityManager.getMemoryInfo(mi)
+            (mi.availMem / (1024L * 1024L)).coerceAtLeast(256L)
+        }
+
+        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+        val payload = JSONObject().apply {
+            put("bridge_connected", true)
+            put("service_running", serviceRunning)
+            put("notification_visible", serviceRunning)
+            put("wake_lock_held", lockController.isWakeLockHeld)
+            put("wifi_lock_held", lockController.isWifiLockHeld)
+            put("multicast_lock_held", lockController.isMulticastLockHeld)
+            put(
+                "ignoring_battery_optimizations",
+                powerManager.isIgnoringBatteryOptimizations(packageName)
+            )
+            put("notifications_permission_granted", notifGranted)
+            put("screen_interactive", screenInteractive)
+            if (screenOffSinceEpochMs != null && !screenInteractive) {
+                put("screen_off_since_epoch_ms", screenOffSinceEpochMs)
+            } else {
+                put("screen_off_since_epoch_ms", JSONObject.NULL)
+            }
+            put("on_ac_charging", onAcCharging)
+            put("battery_pct", batteryPct)
+            put("battery_temp_c", batteryTempC.toDouble())
+            put("os_thermal_status", osThermalStatus)
+            put("free_mem_mb", freeMemMb)
+            put("memory_pressure", memoryPressure)
+            put("jni_llama_backend", LlamaJniBridge.probeBackendTag())
+            put("updated_at_epoch_ms", System.currentTimeMillis())
+        }
+        SymphonyNativeBridge.pushTelemetryJson(payload.toString())
+    }
+
+    private fun ensureNotificationChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Symphony Idle Compute Mesh",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description =
+                "Shows Symphony local LAN mesh status and plugged-in screen-off idle worker guardrails"
+            setShowBadge(false)
+        }
+        notificationManager.createNotificationChannel(channel)
+    }
+
+    private fun buildStatusNotification(): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            this,
+            100,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val toggleIntent = Intent(this, SymphonyMeshForegroundService::class.java).apply {
+            action = ACTION_TOGGLE_SHARE
+        }
+        val togglePending = PendingIntent.getService(
+            this,
+            101,
+            toggleIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val yieldIntent = Intent(this, SymphonyMeshForegroundService::class.java).apply {
+            action = ACTION_YIELD_NOW
+        }
+        val yieldPending = PendingIntent.getService(
+            this,
+            102,
+            yieldIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val tempFmt = String.format(Locale.US, "%.1f°C", batteryTempC)
+        val stateHeadline = when {
+            !shareEnabled -> "Sharing Paused · Mobile Review Client"
+            batteryTempC > maxBatteryTempC || osThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ->
+                "Thermal Cooldown · Locks Released ($tempFmt)"
+            lockController.isWakeLockHeld ->
+                "Idle Worker Ready · Charging + Screen Off ($tempFmt)"
+            onAcCharging && screenInteractive ->
+                "Active Screen · Standby ($batteryPct% AC · $tempFmt)"
+            else ->
+                "Unplugged · Zero-Drain Standby ($batteryPct% · $tempFmt)"
+        }
+
+        val bodyText = customStatusLine?.takeIf { it.isNotBlank() }
+            ?: "mTLS 1.3 LAN Mesh · WakeLock/WifiLock ${if (lockController.isWakeLockHeld) "HELD" else "RELEASED"}"
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle("Symphony · $stateHeadline")
+            .setContentText(bodyText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(contentPending)
+            .addAction(
+                0,
+                if (shareEnabled) "Pause Sharing" else "Resume Sharing",
+                togglePending
+            )
+            .addAction(0, "Yield Now", yieldPending)
+            .build()
+    }
+}

@@ -1,0 +1,109 @@
+[tools]
+rust = "latest"
+node = "26"
+java = "21"
+
+[tasks.build]
+description = "Build the Rust workspace"
+run = "cargo build --workspace"
+
+[tasks.test]
+description = "Run all Rust workspace tests"
+run = "cargo test --workspace"
+
+[tasks.check]
+description = "Type-check the Rust workspace"
+run = "cargo check --workspace"
+
+[tasks.clippy]
+description = "Run Clippy lints across the Rust workspace"
+run = "cargo clippy --workspace --all-targets"
+
+[tasks.fmt]
+description = "Check Rust formatting across the workspace"
+run = "cargo fmt --all -- --check"
+
+[tasks.daemon]
+description = "Run the Symphony background daemon with code execution enabled"
+run = "cargo run -p symphony-daemon -- --enable-code-exec"
+
+[tasks."app:install"]
+description = "Install frontend dependencies for apps/symphony-app"
+dir = "apps/symphony-app"
+run = "npm install"
+
+[tasks."app:dev"]
+description = "Run the Tauri desktop app in development mode"
+dir = "apps/symphony-app"
+run = "npm run tauri dev"
+
+[tasks."app:build"]
+description = "Type-check and build the frontend assets"
+dir = "apps/symphony-app"
+run = "npm run build"
+
+[tasks."build:macos"]
+description = "Build macOS arm64 desktop app and daemon"
+run = "./scripts/build-macos-arm64.sh"
+
+[tasks."build:macos:release"]
+description = "Build macOS arm64 release binaries"
+run = "./scripts/build-macos-arm64.sh --release"
+
+[tasks."build:macos:bundle"]
+description = "Build macOS arm64 release binaries and .app/.dmg bundle"
+run = "./scripts/build-macos-arm64.sh --release --bundle-app"
+
+[tasks."build:linux-x86_64"]
+description = "Build Linux x86_64 binaries"
+run = "./scripts/build-linux-x86_64.sh"
+
+[tasks."build:linux-x86_64:release"]
+description = "Build Linux x86_64 release binaries"
+run = "./scripts/build-linux-x86_64.sh --release"
+
+[tasks."build:linux-arm64"]
+description = "Build Linux arm64 binaries"
+run = "./scripts/build-linux-arm64.sh"
+
+[tasks."build:linux-arm64:release"]
+description = "Build Linux arm64 release binaries"
+run = "./scripts/build-linux-arm64.sh --release"
+
+[tasks."build:android"]
+description = "Build Android arm64-v8a APK and native libraries"
+run = "./scripts/build-android-arm64.sh"
+
+[tasks."build:android:release"]
+description = "Build Android arm64-v8a release APK and native libraries"
+run = "./scripts/build-android-arm64.sh --release"
+
+[tasks."build:all"]
+description = "Build all platform targets (macOS, Linux x86_64, Linux arm64, Android)"
+run = [
+  { task = "build:macos" },
+  { task = "build:linux-x86_64" },
+  { task = "build:linux-arm64" },
+  { task = "build:android" },
+]
+
+[tasks."build:all:release"]
+description = "Build all platform targets in release mode (macOS, Linux x86_64, Linux arm64, Android)"
+run = [
+  { task = "build:macos:release" },
+  { task = "build:linux-x86_64:release" },
+  { task = "build:linux-arm64:release" },
+  { task = "build:android:release" },
+]
+
+[tasks."package:linux:validate"]
+description = "Validate Linux Flatpak, AppImage, and systemd packaging assets"
+run = "./scripts/package-linux.sh --validate"
+
+[tasks."package:linux:flatpak"]
+description = "Build Linux Flatpak bundle"
+run = "./scripts/package-linux.sh --flatpak"
+
+[tasks."package:linux:appimage"]
+description = "Build Linux x86_64 AppImage bundle"
+run = "./scripts/package-linux.sh --appimage"
