@@ -519,13 +519,21 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
         Some(std::path::Path::new(&workspace.root_path)),
     );
 
+    let active_context_length = runtime
+        .supervisor()
+        .status()
+        .await
+        .context_length
+        .unwrap_or(8_192);
+
     let loop_cfg = AgentLoopConfig {
         role: if read_only {
             AgentRole::Researcher
         } else {
             AgentRole::Coder
         },
-        max_turns: if read_only { 8 } else { 12 },
+        max_turns: None,
+        context_length: Some(active_context_length),
         read_only,
         goal_id,
         task_id: None,

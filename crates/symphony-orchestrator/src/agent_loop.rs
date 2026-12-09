@@ -44,11 +44,17 @@ pub enum AgentLoopEvent {
     },
 }
 
-/// Configuration for a single bounded multi-turn ReAct agent loop execution.
+/// Configuration for a multi-turn ReAct agent loop execution.
 #[derive(Debug, Clone)]
 pub struct AgentLoopConfig {
     pub role: AgentRole,
-    pub max_turns: usize,
+    /// Optional upper bound on ReAct turns. `None` runs uncapped (bounded instead by model
+    /// completion, duplicate-call loop detection, and context-window wrap-up).
+    pub max_turns: Option<usize>,
+    /// Active model's context window size in tokens. When set, the loop tracks estimated token
+    /// usage, nudges the model to call `compact_context` when context fills up, and runs a
+    /// graceful wrap-up summary turn before overflowing the window.
+    pub context_length: Option<u32>,
     pub read_only: bool,
     pub goal_id: Uuid,
     pub task_id: Option<Uuid>,
@@ -65,6 +71,11 @@ pub struct AgentLoopConfig {
     /// to reduce prompt tokens for smaller local GGUFs.
     pub trim_tools_to_skills: bool,
 }
+
+const CONTEXT_WARN_RATIO: f64 = 0.78;
+const CONTEXT_HARD_WRAP_UP_RATIO: f64 = 0.90;
+const WRAP_UP_TRIM_RATIO: f64 = 0.78;
+const MAX_CONSECUTIVE_DUPLICATE_TURNS: usize = 3;
 
 /// Final summary returned when the multi-turn ReAct agent loop completes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,21 +252,34 @@ where
         enriched_system.push_str(&ToolRegistry::to_xml_tool_instructions(&role_tools));
     }
 
+    if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+        if allowed_tool_names.contains("compact_context") {
+            enriched_system.push_str(&format!(
+                "\n\nContext Window Management: The active model has a {ctx_len}-token context window. During long multi-step tasks, call `compact_context` with a concise working summary whenever older tool outputs accumulate so you can free context space and continue without hitting the limit."
+            ));
+        }
+    }
+
     let mut messages = Vec::with_capacity(history_messages.len() + 2);
     messages.push(AgentChatMessage::system(enriched_system));
     messages.extend(history_messages);
     messages.push(AgentChatMessage::user(initial_user_prompt));
 
-    let max_turns = config.max_turns.max(1);
+    let max_turns = config.max_turns.map(|m| m.max(1));
     let mut total_tokens = 0u32;
     let mut last_tps = 0.0f32;
     let mut last_model_id = "local-model".to_string();
     let mut tool_calls_executed = 0usize;
+    let mut turns_used = 0usize;
     let mut modified_files: Vec<String> = Vec::new();
     let mut recent_call_signatures: HashSet<String> = HashSet::new();
-    let mut final_content = String::new();
+    let mut consecutive_duplicate_turns = 0usize;
+    let mut context_warned = false;
+    let final_content;
 
-    for turn in 1..=max_turns {
+    loop {
+        turns_used += 1;
+        let turn = turns_used;
         let out = llm_port
             .complete_turn(messages.clone(), openai_tools.clone())
             .await?;
@@ -287,6 +311,8 @@ where
         ));
 
         let mut all_duplicates = true;
+        let mut pending_compaction: Option<(String, usize)> = None;
+
         for call in &out.tool_calls {
             let sig = format!(
                 "{}:{}",
@@ -304,19 +330,57 @@ where
                 arguments: call.arguments.clone(),
             });
 
-            let exec_out = dispatch_single_tool(
-                config,
-                call,
-                &allowed_tool_names,
-                store,
-                exec_port,
-                skill_catalog,
-                mcp_manager,
-                delegation_port,
-                &mut loaded_skills,
-                &mut on_event,
-            )
-            .await;
+            let exec_out = if call.name == "compact_context" {
+                let started = Instant::now();
+                if !allowed_tool_names.contains("compact_context") {
+                    ToolExecutionOutput::err(
+                        "compact_context",
+                        "tool 'compact_context' is not permitted in this session",
+                        0,
+                    )
+                } else {
+                    let summary = call
+                        .arguments
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if summary.is_empty() {
+                        ToolExecutionOutput::err(
+                            "compact_context",
+                            "compact_context requires a non-empty 'summary'",
+                            0,
+                        )
+                    } else {
+                        let keep_recent = call
+                            .arguments
+                            .get("keep_recent_messages")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0)
+                            .min(4) as usize;
+                        pending_compaction = Some((summary.to_string(), keep_recent));
+                        ToolExecutionOutput::ok(
+                            "compact_context",
+                            "Context compaction accepted; older turns will be replaced with your working summary.",
+                            started.elapsed().as_millis() as u64,
+                        )
+                    }
+                }
+            } else {
+                dispatch_single_tool(
+                    config,
+                    call,
+                    &allowed_tool_names,
+                    store,
+                    exec_port,
+                    skill_catalog,
+                    mcp_manager,
+                    delegation_port,
+                    &mut loaded_skills,
+                    &mut on_event,
+                )
+                .await
+            };
 
             tool_calls_executed += 1;
             for f in &exec_out.modified_files {
@@ -354,24 +418,110 @@ where
             messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_msg));
         }
 
-        if all_duplicates {
+        let compacted_this_turn = if let Some((summary, keep_recent)) = pending_compaction.take() {
+            let before_tokens = estimate_messages_tokens(&messages, &openai_tools);
+            compact_conversation_messages(
+                &mut messages,
+                initial_user_prompt,
+                &summary,
+                keep_recent,
+                &modified_files,
+                before_tokens,
+                &openai_tools,
+            );
+            recent_call_signatures.clear();
+            consecutive_duplicate_turns = 0;
+            context_warned = false;
+            true
+        } else {
+            false
+        };
+
+        if !compacted_this_turn {
+            if all_duplicates {
+                consecutive_duplicate_turns += 1;
+            } else {
+                consecutive_duplicate_turns = 0;
+            }
+        }
+
+        // Check whether we should run a graceful wrap-up summary turn (with tools disabled).
+        let mut wrap_up_reason: Option<String> = None;
+
+        if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+            let est_tokens = estimate_messages_tokens(&messages, &openai_tools);
+            let ratio = est_tokens as f64 / ctx_len as f64;
+            let pct = (ratio * 100.0).round() as u32;
+            if ratio >= CONTEXT_HARD_WRAP_UP_RATIO {
+                wrap_up_reason = Some(format!(
+                    "The model's context window is critically full (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens)."
+                ));
+            } else if ratio >= CONTEXT_WARN_RATIO && !context_warned {
+                context_warned = true;
+                messages.push(AgentChatMessage::user(format!(
+                    "[System Notice] Context usage is nearing the model's limit (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens). On your next turn, choose one of two options:\n1. Call `compact_context` with a thorough working summary to free space and continue working, OR\n2. Stop calling tools and provide a clear wrap-up summary of what you completed, key findings, and any remaining steps."
+                )));
+            }
+        }
+
+        if wrap_up_reason.is_none() {
+            if let Some(limit) = max_turns {
+                if turn >= limit {
+                    wrap_up_reason = Some(format!("Reached configured turn limit ({limit})."));
+                }
+            }
+        }
+
+        if wrap_up_reason.is_none() && consecutive_duplicate_turns >= MAX_CONSECUTIVE_DUPLICATE_TURNS
+        {
+            wrap_up_reason = Some(
+                "Detected repeated identical tool calls across consecutive turns.".to_string(),
+            );
+        }
+
+        if let Some(reason) = wrap_up_reason {
+            if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+                let target_tokens = ((ctx_len as f64) * WRAP_UP_TRIM_RATIO) as usize;
+                trim_messages_for_wrap_up(&mut messages, initial_user_prompt, target_tokens);
+            }
+            messages.push(AgentChatMessage::user(format!(
+                "[System Notice] {reason} Tools are now disabled for this final wrap-up turn. Provide a clear, concise summary of: (1) what you completed and any files modified, (2) key findings so far, and (3) any remaining steps to continue in a follow-up."
+            )));
+
+            let wrap_out = llm_port.complete_turn(messages.clone(), vec![]).await?;
+            turns_used += 1;
+            total_tokens = total_tokens.saturating_add(wrap_out.tokens_generated);
+            if wrap_out.tok_per_sec > 0.0 {
+                last_tps = wrap_out.tok_per_sec;
+            }
+            if !wrap_out.model_id.is_empty() {
+                last_model_id = wrap_out.model_id.clone();
+            }
+
+            let cleaned = strip_xml_tool_calls(&wrap_out.content);
+            final_content = if !cleaned.trim().is_empty() {
+                cleaned
+            } else if !wrap_out.content.trim().is_empty() {
+                wrap_out.content
+            } else {
+                format!(
+                    "Completed {} tool call(s) across {} turn(s). {}",
+                    tool_calls_executed, turns_used, reason
+                )
+            };
+            break;
+        }
+
+        if !compacted_this_turn && all_duplicates {
             messages.push(AgentChatMessage::user(
                 "You repeated identical tool calls. Stop repeating and summarize your final answer or changes now.",
             ));
-        } else if turn == max_turns {
-            final_content = strip_xml_tool_calls(&out.content);
-            if final_content.is_empty() {
-                final_content = format!(
-                    "Completed {} tool call(s) across {} turn(s) (reached max turn limit).",
-                    tool_calls_executed, turn
-                );
-            }
         }
     }
 
     Ok(AgentLoopResult {
         final_content,
-        turns_used: max_turns.min(tool_calls_executed + 1),
+        turns_used,
         tokens_generated: total_tokens,
         tok_per_sec: last_tps,
         model_id: last_model_id,
@@ -379,6 +529,152 @@ where
         loaded_skills,
         modified_files,
     })
+}
+
+/// Conservative character-to-token estimate (~3.5 chars/token for code + JSON).
+fn estimate_text_tokens(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let chars = text.chars().count();
+    (chars * 2 + 6) / 7
+}
+
+/// Estimates total prompt tokens across all messages and OpenAI tool definitions.
+pub(crate) fn estimate_messages_tokens(
+    messages: &[AgentChatMessage],
+    openai_tools: &[Value],
+) -> usize {
+    let mut total = 0usize;
+    for msg in messages {
+        total += 6; // role + framing overhead
+        if let Some(ref c) = msg.content {
+            total += estimate_text_tokens(c);
+        }
+        if let Some(ref id) = msg.tool_call_id {
+            total += estimate_text_tokens(id);
+        }
+        if let Some(ref calls) = msg.tool_calls {
+            if let Ok(raw) = serde_json::to_string(calls) {
+                total += estimate_text_tokens(&raw);
+            }
+        }
+    }
+    if !openai_tools.is_empty() {
+        if let Ok(raw) = serde_json::to_string(openai_tools) {
+            total += estimate_text_tokens(&raw);
+        }
+    }
+    total
+}
+
+/// Replaces older conversation history with a concise compacted working summary while keeping
+/// the system prompt intact and guaranteeing valid chat-template alternation.
+fn compact_conversation_messages(
+    messages: &mut Vec<AgentChatMessage>,
+    initial_user_prompt: &str,
+    summary: &str,
+    keep_recent_messages: usize,
+    modified_files: &[String],
+    before_tokens: usize,
+    openai_tools: &[Value],
+) {
+    let system_msg = messages.first().cloned();
+
+    let kept_tail: Vec<AgentChatMessage> = if keep_recent_messages > 0 && messages.len() > 1 {
+        messages[1..]
+            .iter()
+            .rev()
+            .filter(|m| {
+                (m.role == "user" || m.role == "assistant")
+                    && m.tool_calls.is_none()
+                    && m.content.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+            })
+            .take(keep_recent_messages.min(4))
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let files_section = if modified_files.is_empty() {
+        String::new()
+    } else {
+        format!("\nModified files so far: {}\n", modified_files.join(", "))
+    };
+
+    let mut rebuilt = Vec::with_capacity(kept_tail.len() + 3);
+    if let Some(sys) = system_msg {
+        rebuilt.push(sys);
+    }
+    rebuilt.push(AgentChatMessage::user(format!(
+        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
+    )));
+    let ends_with_assistant = kept_tail
+        .last()
+        .map(|m| m.role == "assistant")
+        .unwrap_or(false);
+    rebuilt.extend(kept_tail);
+    if ends_with_assistant {
+        rebuilt.push(AgentChatMessage::user(
+            "Continue the task from the compacted state above.",
+        ));
+    }
+
+    let after_tokens = estimate_messages_tokens(&rebuilt, openai_tools);
+    if let Some(compact_msg) = rebuilt.get_mut(1) {
+        if let Some(ref mut content) = compact_msg.content {
+            content.push_str(&format!(
+                "\n(Compacted estimated prompt size: ~{before_tokens} -> ~{after_tokens} tokens.)"
+            ));
+        }
+    }
+    *messages = rebuilt;
+}
+
+/// Trims oldest middle messages before a final wrap-up turn so the model always has headroom
+/// to generate a complete wrap-up summary without overflowing `context_length`.
+fn trim_messages_for_wrap_up(
+    messages: &mut Vec<AgentChatMessage>,
+    initial_user_prompt: &str,
+    target_max_tokens: usize,
+) {
+    if estimate_messages_tokens(messages, &[]) <= target_max_tokens || messages.len() <= 2 {
+        return;
+    }
+
+    let system_msg = messages[0].clone();
+    let mut kept_tail: Vec<AgentChatMessage> = Vec::new();
+    let header_msg = AgentChatMessage::user(format!(
+        "[Earlier turns were trimmed to reserve space for your final wrap-up summary.]\nOriginal task:\n{initial_user_prompt}"
+    ));
+    let base_tokens = estimate_messages_tokens(&[system_msg.clone(), header_msg.clone()], &[]);
+    let mut budget_remaining = target_max_tokens.saturating_sub(base_tokens);
+
+    for msg in messages[1..].iter().rev() {
+        let msg_tokens = estimate_messages_tokens(std::slice::from_ref(msg), &[]);
+        if msg_tokens <= budget_remaining {
+            budget_remaining -= msg_tokens;
+            kept_tail.push(msg.clone());
+        } else {
+            break;
+        }
+    }
+    kept_tail.reverse();
+
+    // Never start the kept tail with an orphaned `tool` message whose parent `assistant` was dropped.
+    while kept_tail.first().map(|m| m.role.as_str()) == Some("tool") {
+        kept_tail.remove(0);
+    }
+
+    let mut rebuilt = Vec::with_capacity(kept_tail.len() + 2);
+    rebuilt.push(system_msg);
+    rebuilt.push(header_msg);
+    rebuilt.extend(kept_tail);
+    *messages = rebuilt;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -978,7 +1274,8 @@ mod tests {
 
         let cfg = AgentLoopConfig {
             role: AgentRole::Coder,
-            max_turns: 6,
+            max_turns: None,
+            context_length: Some(16_384),
             read_only: false,
             goal_id: goal.id,
             task_id: None,
@@ -1029,5 +1326,329 @@ mod tests {
         assert_eq!(memories.len(), 1);
         assert_eq!(memories[0].key, "math-module");
         let _ = Utc::now();
+    }
+
+    #[tokio::test]
+    async fn compact_context_tool_compacts_history_and_continues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("notes.txt"), "hello world\n".repeat(400)).unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", repo.display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Compact test", "Inspect notes.txt", None)
+            .unwrap();
+
+        struct CompactingLlm {
+            step: AtomicUsize,
+            seen_compacted_msg: std::sync::atomic::AtomicBool,
+            seen_notice: std::sync::atomic::AtomicBool,
+        }
+
+        impl AgentLlmPort for CompactingLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                let turn = self.step.fetch_add(1, Ordering::SeqCst);
+                if messages
+                    .iter()
+                    .any(|m| m.content.as_deref().unwrap_or("").contains("choose one of two options"))
+                {
+                    self.seen_notice.store(true, Ordering::SeqCst);
+                }
+                if messages
+                    .iter()
+                    .any(|m| m.content.as_deref().unwrap_or("").contains("[Context Compacted]"))
+                {
+                    self.seen_compacted_msg.store(true, Ordering::SeqCst);
+                }
+                Box::pin(async move {
+                    match turn {
+                        0 => Ok(ToolChatCompletionOutput {
+                            content: "Reading notes.txt".into(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "r1".into(),
+                                name: "read_file".into(),
+                                arguments: json!({"path": "notes.txt"}),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 30.0,
+                            model_id: "mock".into(),
+                        }),
+                        1 => Ok(ToolChatCompletionOutput {
+                            content: "Compacting context to free space.".into(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "c1".into(),
+                                name: "compact_context".into(),
+                                arguments: json!({
+                                    "summary": "Read notes.txt containing repeated hello world lines. Ready to finish."
+                                }),
+                            }],
+                            tokens_generated: 15,
+                            tok_per_sec: 30.0,
+                            model_id: "mock".into(),
+                        }),
+                        _ => Ok(ToolChatCompletionOutput {
+                            content: "Finished cleanly after compacting context.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 12,
+                            tok_per_sec: 30.0,
+                            model_id: "mock".into(),
+                        }),
+                    }
+                })
+            }
+        }
+
+        // Choose a context_length such that reading notes.txt pushes usage into the 78%-90% nudge band
+        // without triggering the 90% hard wrap-up ceiling.
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Researcher,
+            max_turns: None,
+            context_length: Some(4_000),
+            read_only: true,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+        };
+
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let llm = CompactingLlm {
+            step: AtomicUsize::new(0),
+            seen_compacted_msg: std::sync::atomic::AtomicBool::new(false),
+            seen_notice: std::sync::atomic::AtomicBool::new(false),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        let res = run_agent_loop(
+            &cfg,
+            "You are a researcher.",
+            "Inspect notes.txt",
+            vec![],
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(llm.seen_notice.load(Ordering::SeqCst));
+        assert!(llm.seen_compacted_msg.load(Ordering::SeqCst));
+        assert!(res.final_content.contains("Finished cleanly after compacting"));
+        assert_eq!(res.turns_used, 3);
+    }
+
+    #[tokio::test]
+    async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("huge.txt"), "abcdefghij".repeat(800)).unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", repo.display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Wrap up test", "Read huge.txt", None)
+            .unwrap();
+
+        struct WrapUpLlm {
+            step: AtomicUsize,
+            saw_tools_disabled_on_wrap_up: std::sync::atomic::AtomicBool,
+        }
+
+        impl AgentLlmPort for WrapUpLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                _messages: Vec<AgentChatMessage>,
+                openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                let turn = self.step.fetch_add(1, Ordering::SeqCst);
+                if turn == 1 && openai_tools.is_empty() {
+                    self.saw_tools_disabled_on_wrap_up
+                        .store(true, Ordering::SeqCst);
+                }
+                Box::pin(async move {
+                    if turn == 0 {
+                        Ok(ToolChatCompletionOutput {
+                            content: "Reading huge.txt".into(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "h1".into(),
+                                name: "read_file".into(),
+                                arguments: json!({"path": "huge.txt"}),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 30.0,
+                            model_id: "mock".into(),
+                        })
+                    } else {
+                        Ok(ToolChatCompletionOutput {
+                            content: "Graceful wrap-up summary: read huge.txt and summarized progress.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 20,
+                            tok_per_sec: 30.0,
+                            model_id: "mock".into(),
+                        })
+                    }
+                })
+            }
+        }
+
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Researcher,
+            max_turns: None,
+            context_length: Some(1_500),
+            read_only: true,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+        };
+
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let llm = WrapUpLlm {
+            step: AtomicUsize::new(0),
+            saw_tools_disabled_on_wrap_up: std::sync::atomic::AtomicBool::new(false),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        let res = run_agent_loop(
+            &cfg,
+            "You are a researcher.",
+            "Read huge.txt",
+            vec![],
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(llm.saw_tools_disabled_on_wrap_up.load(Ordering::SeqCst));
+        assert!(res.final_content.contains("Graceful wrap-up summary"));
+        assert_eq!(res.turns_used, 2);
+    }
+
+    #[tokio::test]
+    async fn uncapped_loop_runs_past_former_12_turn_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for i in 0..15 {
+            std::fs::write(repo.join(format!("f{i}.txt")), format!("content {i}")).unwrap();
+        }
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", repo.display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Long task", "Read 15 files", None)
+            .unwrap();
+
+        struct FifteenTurnLlm {
+            step: AtomicUsize,
+        }
+
+        impl AgentLlmPort for FifteenTurnLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                _messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                let turn = self.step.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if turn < 15 {
+                        Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: format!("c{turn}"),
+                                name: "read_file".into(),
+                                arguments: json!({"path": format!("f{turn}.txt")}),
+                            }],
+                            tokens_generated: 5,
+                            tok_per_sec: 50.0,
+                            model_id: "mock".into(),
+                        })
+                    } else {
+                        Ok(ToolChatCompletionOutput {
+                            content: "Read all 15 files successfully.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "mock".into(),
+                        })
+                    }
+                })
+            }
+        }
+
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Coder,
+            max_turns: None,
+            context_length: Some(32_768),
+            read_only: false,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+        };
+
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let llm = FifteenTurnLlm {
+            step: AtomicUsize::new(0),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        let res = run_agent_loop(
+            &cfg,
+            "You are a coder.",
+            "Read 15 files",
+            vec![],
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.tool_calls_executed, 15);
+        assert_eq!(res.turns_used, 16);
+        assert!(res.final_content.contains("Read all 15 files"));
     }
 }

@@ -690,7 +690,7 @@ impl OrchestratorEngine {
                 &wt_path,
                 res_sys,
                 res_user,
-                6,
+                None,
                 true,
             )
             .await?;
@@ -842,7 +842,7 @@ impl OrchestratorEngine {
                             &wt_clone,
                             sys_p,
                             usr_p,
-                            12,
+                            None,
                             false,
                         )
                         .await?;
@@ -1105,7 +1105,7 @@ impl OrchestratorEngine {
         worktree_path: &str,
         system_prompt: String,
         user_prompt: String,
-        max_turns: usize,
+        max_turns: Option<usize>,
         read_only: bool,
     ) -> Result<crate::agent_loop::AgentLoopResult> {
         struct ScheduledTaskLlmAdapter<'a> {
@@ -1154,9 +1154,24 @@ impl OrchestratorEngine {
         if let Some(ref mcp) = self.mcp_manager {
             mcp.sync_into_registry(&mut registry);
         }
+        let active_context_length = self
+            .mesh_port
+            .list_worker_candidates()
+            .await
+            .ok()
+            .and_then(|candidates| {
+                candidates
+                    .into_iter()
+                    .map(|c| c.manifest.compute.context_length)
+                    .filter(|&ctx| ctx > 0)
+                    .min()
+            })
+            .unwrap_or(8_192);
+
         let cfg = AgentLoopConfig {
             role: task.role,
             max_turns,
+            context_length: Some(active_context_length),
             read_only,
             goal_id: goal.id,
             task_id: Some(task.id),
