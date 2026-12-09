@@ -132,6 +132,14 @@ pub struct NodeConfig {
     #[serde(default)]
     pub preferred_model_id: Option<String>,
     pub static_peers: Vec<String>,
+    /// Opt-in flag to expose outbound internet tools (`web_search`, `fetch_url`, `lookup_package_docs`).
+    /// Disabled by default to preserve strict local-only privacy.
+    #[serde(default)]
+    pub allow_web_tools: bool,
+    /// Opt-in flag to allow agents to push branches (`git_push`) and open PRs (`create_pull_request`).
+    /// Disabled by default so human approval happens in the Review Queue.
+    #[serde(default)]
+    pub allow_git_push: bool,
 }
 
 impl NodeConfig {
@@ -149,6 +157,8 @@ impl NodeConfig {
             llama_server_source: LlamaServerSource::default(),
             preferred_model_id: None,
             static_peers: Vec::new(),
+            allow_web_tools: false,
+            allow_git_push: false,
         }
     }
 

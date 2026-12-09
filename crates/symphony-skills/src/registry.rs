@@ -49,6 +49,22 @@ impl ToolDefinition {
     }
 }
 
+/// Policy filter used to scope tools exposed to a specific agent turn.
+#[derive(Debug, Clone, Default)]
+pub struct ToolFilter {
+    pub role: Option<AgentRole>,
+    pub read_only: bool,
+    /// When `false`, outbound web tools (`web_search`, `fetch_url`, `lookup_package_docs`) are hidden.
+    pub allow_web_tools: bool,
+    /// When `false`, remote-mutating git tools (`git_push`, `create_pull_request`) are hidden.
+    pub allow_git_push: bool,
+    /// When `false`, orchestration tools (`delegate_subtasks`, `escalate_to_coding_goal`) are hidden.
+    pub allow_delegation: bool,
+    /// Optional preferred tool names (e.g. from active skills' `recommended_tools`) used to trim
+    /// non-essential tools on small local models.
+    pub preferred_tools: Option<Vec<String>>,
+}
+
 /// Central registry of all built-in Symphony tools and dynamically connected MCP tools.
 #[derive(Debug, Clone, Default)]
 pub struct ToolRegistry {
@@ -85,11 +101,67 @@ impl ToolRegistry {
     /// Returns tools permitted for a specific `AgentRole`, optionally restricted to read-only tools
     /// (used by Mission Control's `Plan` read-only mode or Researcher agents).
     pub fn tools_for_role(&self, role: AgentRole, read_only_only: bool) -> Vec<ToolDefinition> {
-        self.tools
+        self.tools_for_filter(&ToolFilter {
+            role: Some(role),
+            read_only: read_only_only,
+            allow_web_tools: false,
+            allow_git_push: false,
+            allow_delegation: true,
+            preferred_tools: None,
+        })
+    }
+
+    /// Returns tools permitted under a full [`ToolFilter`] policy (role, read-only, web opt-in,
+    /// git push opt-in, delegation availability, and optional small-model tool trimming).
+    pub fn tools_for_filter(&self, filter: &ToolFilter) -> Vec<ToolDefinition> {
+        let mut selected: Vec<ToolDefinition> = self
+            .tools
             .values()
-            .filter(|t| t.allowed_roles.contains(&role) && (!read_only_only || t.read_only))
+            .filter(|t| {
+                if let Some(role) = filter.role {
+                    if !t.allowed_roles.contains(&role) {
+                        return false;
+                    }
+                }
+                if filter.read_only && !t.read_only {
+                    return false;
+                }
+                if !filter.allow_web_tools && t.category == ToolCategory::Web {
+                    return false;
+                }
+                if !filter.allow_git_push
+                    && matches!(t.name.as_str(), "git_push" | "create_pull_request")
+                {
+                    return false;
+                }
+                if !filter.allow_delegation && t.category == ToolCategory::Orchestration {
+                    return false;
+                }
+                true
+            })
             .cloned()
-            .collect()
+            .collect();
+
+        if let Some(preferred) = &filter.preferred_tools {
+            if !preferred.is_empty() {
+                const ALWAYS_KEEP: &[&str] = &[
+                    "list_dir",
+                    "find_files",
+                    "read_file",
+                    "grep_search",
+                    "edit_file",
+                    "write_file",
+                    "load_skill",
+                ];
+                selected.retain(|t| {
+                    ALWAYS_KEEP.contains(&t.name.as_str())
+                        || preferred.iter().any(|p| p == &t.name)
+                        || t.category == ToolCategory::Mcp
+                        || t.category == ToolCategory::Orchestration
+                });
+            }
+        }
+        selected
     }
 
     /// Serializes a subset of tools into OpenAI `/v1/chat/completions` `tools` array format.
@@ -199,8 +271,10 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "query": { "type": "string", "description": "Search pattern or literal string." },
                     "path": { "type": "string", "description": "Optional relative file or directory to scope the search." },
+                    "file_glob": { "type": "string", "description": "Optional filename glob filter (e.g. '*.rs', '*.tsx')." },
+                    "context_lines": { "type": "integer", "description": "Optional lines of surrounding context (0-5, default 0)." },
                     "case_sensitive": { "type": "boolean", "description": "Case-sensitive search (default false)." },
-                    "max_matches": { "type": "integer", "description": "Max matches to return (default 50)." }
+                    "max_matches": { "type": "integer", "description": "Max matches to return globally (default 50)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -288,14 +362,15 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "apply_patch".into(),
-            description: "Apply a unified git diff patch strictly inside the workspace.".into(),
+            name: "move_file".into(),
+            description: "Move or rename a file inside the isolated workspace without rewriting its contents.".into(),
             category: ToolCategory::Edit,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["diff"],
+                "required": ["from", "to"],
                 "properties": {
-                    "diff": { "type": "string", "description": "Unified diff text." }
+                    "from": { "type": "string", "description": "Existing relative file path." },
+                    "to": { "type": "string", "description": "Destination relative file path." }
                 }
             }),
             allowed_roles: writer_roles(),
@@ -331,8 +406,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120)." }
                 }
             }),
-            allowed_roles: all_roles(),
-            read_only: true,
+            allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
+            read_only: false,
             requires_code_exec: true,
             mcp_server: None,
         },
@@ -347,8 +422,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 90)." }
                 }
             }),
-            allowed_roles: all_roles(),
-            read_only: true,
+            allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
+            read_only: false,
             requires_code_exec: true,
             mcp_server: None,
         },
@@ -364,13 +439,31 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "git_diff".into(),
-            description: "Inspect uncommitted git diff for the worktree or a specific file.".into(),
+            description: "Inspect git diff for the worktree, staged changes, a specific file, or against a base ref.".into(),
             category: ToolCategory::Git,
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Optional relative path filter." },
-                    "staged": { "type": "boolean", "description": "Show staged diff (default false)." }
+                    "staged": { "type": "boolean", "description": "Show staged diff (default false)." },
+                    "base_ref": { "type": "string", "description": "Optional git ref to diff against (e.g. 'HEAD~1', 'main')." }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: true,
+            requires_code_exec: true,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "git_show".into(),
+            description: "Inspect commit metadata and patch diff for a specific git commit or ref (e.g. 'HEAD', a commit SHA).".into(),
+            category: ToolCategory::Git,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["rev"],
+                "properties": {
+                    "rev": { "type": "string", "description": "Commit hash or git ref (e.g. 'HEAD', 'abc1234')." },
+                    "stat_only": { "type": "boolean", "description": "If true, return only commit message and --stat summary (default false)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -561,6 +654,22 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
             allowed_roles: all_roles(),
             read_only: true,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "delete_memory".into(),
+            description: "Delete an outdated or incorrect workspace memory note by its key.".into(),
+            category: ToolCategory::Memory,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["key"],
+                "properties": {
+                    "key": { "type": "string", "description": "Exact memory key to delete." }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: false,
             requires_code_exec: false,
             mcp_server: None,
         },

@@ -88,7 +88,7 @@ export interface OrchestrateViewProps {
   chatEndRef: RefObject<HTMLDivElement | null>;
   composerControlsRef: RefObject<HTMLDivElement | null>;
 
-  onSetSection: (section: "orchestrate" | "skills" | "models" | "network" | "device") => void;
+  onSetSection: (section: "orchestrate" | "skills" | "models" | "network" | "sharing") => void;
   onSetProjectAddMode: (mode: ProjectAddMode) => void;
   onSetCloneRepoUrl: (v: string) => void;
   onSetCloneDestDir: (v: string) => void;

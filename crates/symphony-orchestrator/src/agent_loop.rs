@@ -10,7 +10,7 @@ use symphony_exec::ToolExecutionOutput;
 use symphony_inference::{
     strip_xml_tool_calls, AgentChatMessage, ToolCallRequest, ToolChatCompletionOutput,
 };
-use symphony_skills::{McpClientManager, SkillCatalog, ToolRegistry};
+use symphony_skills::{McpClientManager, SkillCatalog, ToolFilter, ToolRegistry};
 use uuid::Uuid;
 
 use crate::engine::{BoxFuture, SubmitCodingGoalRequest, WorkspaceExecPort};
@@ -57,6 +57,13 @@ pub struct AgentLoopConfig {
     /// When `true`, injects XML `<tool_call>` instructions into the system prompt alongside
     /// OpenAI `tools` JSON so both 14B–70B `--jinja` models and 3B–8B local models can invoke tools.
     pub include_xml_tool_guide: bool,
+    /// Opt-in flag to expose outbound web tools (`web_search`, `fetch_url`, `lookup_package_docs`).
+    pub allow_web_tools: bool,
+    /// Opt-in flag to expose `git_push` and `create_pull_request`.
+    pub allow_git_push: bool,
+    /// When `true` and auto-matched skills declare `recommended_tools`, trim non-essential tools
+    /// to reduce prompt tokens for smaller local GGUFs.
+    pub trim_tools_to_skills: bool,
 }
 
 /// Final summary returned when the multi-turn ReAct agent loop completes.
@@ -176,10 +183,6 @@ pub async fn run_agent_loop_with_delegation<F>(
 where
     F: FnMut(AgentLoopEvent) + Send,
 {
-    let role_tools = tool_registry.tools_for_role(config.role, config.read_only);
-    let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
-    let allowed_tool_names: HashSet<String> = role_tools.iter().map(|t| t.name.clone()).collect();
-
     // Progressive disclosure: compact skill index + auto-matched skills + recalled workspace memories.
     let mut enriched_system = base_system_prompt.to_string();
 
@@ -191,8 +194,14 @@ where
 
     let auto_skills = skill_catalog.auto_match(initial_user_prompt, config.role, 2);
     let mut loaded_skills = Vec::new();
+    let mut preferred_tools: Vec<String> = Vec::new();
     for sk in &auto_skills {
         loaded_skills.push(sk.name.clone());
+        for t in &sk.recommended_tools {
+            if !preferred_tools.contains(t) {
+                preferred_tools.push(t.clone());
+            }
+        }
         on_event(AgentLoopEvent::SkillLoaded {
             skill_name: sk.name.clone(),
             scope: format!("{:?}", sk.scope).to_lowercase(),
@@ -202,6 +211,21 @@ where
             sk.name, sk.instructions
         ));
     }
+
+    let role_tools = tool_registry.tools_for_filter(&ToolFilter {
+        role: Some(config.role),
+        read_only: config.read_only,
+        allow_web_tools: config.allow_web_tools,
+        allow_git_push: config.allow_git_push,
+        allow_delegation: delegation_port.is_some(),
+        preferred_tools: if config.trim_tools_to_skills && !preferred_tools.is_empty() {
+            Some(preferred_tools)
+        } else {
+            None
+        },
+    });
+    let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
+    let allowed_tool_names: HashSet<String> = role_tools.iter().map(|t| t.name.clone()).collect();
 
     if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
         if !memories.is_empty() {
@@ -374,7 +398,7 @@ where
     F: FnMut(AgentLoopEvent) + Send,
 {
     let started = Instant::now();
-    if !allowed_tool_names.contains(&call.name) && !call.name.starts_with("mcp__") {
+    if !allowed_tool_names.contains(&call.name) {
         return ToolExecutionOutput::err(
             &call.name,
             format!(
@@ -479,6 +503,38 @@ where
                 }
                 Err(e) => ToolExecutionOutput::err(
                     "recall_memory",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "delete_memory" => {
+            let key = call
+                .arguments
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if key.is_empty() {
+                return ToolExecutionOutput::err(
+                    "delete_memory",
+                    "delete_memory requires a non-empty 'key'",
+                    0,
+                );
+            }
+            match store.delete_workspace_memory_by_key(config.workspace.id, key) {
+                Ok(true) => ToolExecutionOutput::ok(
+                    "delete_memory",
+                    format!("Deleted workspace memory `{key}`."),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(false) => ToolExecutionOutput::ok(
+                    "delete_memory",
+                    format!("No workspace memory found with key `{key}`."),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "delete_memory",
                     e.to_string(),
                     started.elapsed().as_millis() as u64,
                 ),
@@ -929,6 +985,9 @@ mod tests {
             workspace: ws.clone(),
             worktree_path: repo.display().to_string(),
             include_xml_tool_guide: true,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
         };
 
         let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);

@@ -11,8 +11,7 @@ use tokio::process::Command;
 
 use crate::runner::{detect_default_test_command, run_sandboxed_verification};
 use crate::tools::{
-    apply_file_changes, apply_unified_diff_patch, resolve_confined_relative_path,
-    should_skip_repo_path, FileChangeSpec,
+    apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
 };
 use crate::worktree::run_git_sync;
 use crate::authorize_workspace_access;
@@ -78,9 +77,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 /// Dispatches a named built-in agent tool (`list_dir`, `find_files`, `read_file`, `grep_search`,
-/// `symbol_outline`, `edit_file`, `write_file`, `delete_file`, `apply_patch`, `run_shell`,
-/// `run_tests`, `run_linter`, `git_status`, `git_diff`, `git_log`, `git_blame`, `git_commit`,
-/// `git_push`, `create_pull_request`, `web_search`, `fetch_url`, `lookup_package_docs`)
+/// `symbol_outline`, `edit_file`, `write_file`, `delete_file`, `move_file`, `run_shell`,
+/// `run_tests`, `run_linter`, `git_status`, `git_diff`, `git_show`, `git_log`, `git_blame`,
+/// `git_commit`, `git_push`, `create_pull_request`, `web_search`, `fetch_url`, `lookup_package_docs`)
 /// strictly confined to `worktree_root` on an authorized `code_exec` host.
 pub async fn execute_exec_tool(
     host_manifest: &CapabilityManifest,
@@ -149,14 +148,24 @@ pub async fn execute_exec_tool(
         "grep_search" => {
             let query = req_str(arguments, "query")?;
             let path_filter = opt_str(arguments, "path");
+            let file_glob = opt_str(arguments, "file_glob");
+            let context_lines = opt_usize(arguments, "context_lines").unwrap_or(0).clamp(0, 5);
             let case_sensitive = arguments
                 .get("case_sensitive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let max_matches = opt_usize(arguments, "max_matches").unwrap_or(50).clamp(1, 200);
-            tool_grep_search(&canon_wt, query, path_filter, case_sensitive, max_matches)
-                .await
-                .map(|s| (s, vec![]))
+            tool_grep_search(
+                &canon_wt,
+                query,
+                path_filter,
+                file_glob,
+                context_lines,
+                case_sensitive,
+                max_matches,
+            )
+            .await
+            .map(|s| (s, vec![]))
         }
         "symbol_outline" => {
             let path = req_str(arguments, "path")?;
@@ -190,17 +199,10 @@ pub async fn execute_exec_tool(
             )?;
             Ok((format!("Deleted `{}`.", path), applied.modified_files))
         }
-        "apply_patch" => {
-            let diff = req_str(arguments, "diff")?;
-            let applied = apply_unified_diff_patch(host_manifest, &canon_wt, diff)?;
-            Ok((
-                format!(
-                    "Applied unified diff to {} file(s): {}",
-                    applied.modified_files.len(),
-                    applied.modified_files.join(", ")
-                ),
-                applied.modified_files,
-            ))
+        "move_file" => {
+            let from = req_str(arguments, "from")?;
+            let to = req_str(arguments, "to")?;
+            tool_move_file(&canon_wt, from, to)
         }
         "run_shell" => {
             let command = req_str(arguments, "command")?;
@@ -273,9 +275,20 @@ pub async fn execute_exec_tool(
         "git_diff" => {
             let staged = arguments.get("staged").and_then(Value::as_bool).unwrap_or(false);
             let path = opt_str(arguments, "path");
+            let base_ref = opt_str(arguments, "base_ref");
             let mut args: Vec<&str> = vec!["diff", "--no-color"];
             if staged {
                 args.push("--cached");
+            }
+            if let Some(r) = base_ref {
+                if r.starts_with('-') {
+                    return Ok(ToolExecutionOutput::err(
+                        tool_name,
+                        "base_ref cannot start with '-'",
+                        started.elapsed().as_millis() as u64,
+                    ));
+                }
+                args.push(r);
             }
             if let Some(p) = path {
                 let _ = resolve_confined_relative_path(&canon_wt, p)?;
@@ -284,6 +297,27 @@ pub async fn execute_exec_tool(
             }
             let out = run_git_sync(&canon_wt, &args)?;
             Ok((if out.trim().is_empty() { "(no diff)".to_string() } else { out }, vec![]))
+        }
+        "git_show" => {
+            let rev = req_str(arguments, "rev")?;
+            if rev.starts_with('-') {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    "rev cannot start with '-'",
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
+            let stat_only = arguments
+                .get("stat_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let args: Vec<&str> = if stat_only {
+                vec!["show", "--no-color", "--stat", rev]
+            } else {
+                vec!["show", "--no-color", "--stat", "--patch", rev]
+            };
+            let out = run_git_sync(&canon_wt, &args)?;
+            Ok((out, vec![]))
         }
         "git_log" => {
             let limit = opt_usize(arguments, "limit").unwrap_or(15).clamp(1, 50);
@@ -592,6 +626,8 @@ async fn tool_grep_search(
     canon_wt: &Path,
     query: &str,
     path_filter: Option<&str>,
+    file_glob: Option<&str>,
+    context_lines: usize,
     case_sensitive: bool,
     max_matches: usize,
 ) -> Result<String> {
@@ -601,9 +637,13 @@ async fn tool_grep_search(
         .current_dir(canon_wt)
         .arg("--line-number")
         .arg("--no-heading")
-        .arg("--color=never")
-        .arg("--max-count")
-        .arg(max_matches.to_string());
+        .arg("--color=never");
+    if context_lines > 0 {
+        rg_cmd.arg("-C").arg(context_lines.to_string());
+    }
+    if let Some(glob) = file_glob {
+        rg_cmd.arg("--glob").arg(glob);
+    }
     if !case_sensitive {
         rg_cmd.arg("-i");
     }
@@ -620,7 +660,9 @@ async fn tool_grep_search(
     if let Ok(output) = rg_cmd.output().await {
         if output.status.success() || output.status.code() == Some(1) {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let lines: Vec<&str> = stdout.lines().take(max_matches).collect();
+            // Cap output lines globally (allowing extra lines when context_lines > 0).
+            let line_cap = max_matches.saturating_mul(context_lines.saturating_mul(2).saturating_add(1));
+            let lines: Vec<&str> = stdout.lines().take(line_cap).collect();
             return Ok(if lines.is_empty() {
                 format!("No matches for '{query}'.")
             } else {
@@ -640,12 +682,24 @@ async fn tool_grep_search(
         query.to_ascii_lowercase()
     };
     let mut results = Vec::new();
+    let mut match_count = 0usize;
     for rel in tracked.lines().map(str::trim) {
         if rel.is_empty() || should_skip_repo_path(rel) {
             continue;
         }
         if let Some(pf) = path_filter {
             if !rel.starts_with(pf) && !simple_glob_match(pf, rel) {
+                continue;
+            }
+        }
+        if let Some(glob) = file_glob {
+            let file_name = Path::new(rel)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(rel);
+            if !simple_glob_match(&glob.to_ascii_lowercase(), &rel.to_ascii_lowercase())
+                && !simple_glob_match(&glob.to_ascii_lowercase(), &file_name.to_ascii_lowercase())
+            {
                 continue;
             }
         }
@@ -659,15 +713,22 @@ async fn tool_grep_search(
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        for (idx, line) in text.lines().enumerate() {
+        let all_lines: Vec<&str> = text.lines().collect();
+        for (idx, line) in all_lines.iter().enumerate() {
             let matched = if case_sensitive {
                 line.contains(&needle)
             } else {
                 line.to_ascii_lowercase().contains(&needle)
             };
             if matched {
-                results.push(format!("{}:{}:{}", rel, idx + 1, line.trim()));
-                if results.len() >= max_matches {
+                let start = idx.saturating_sub(context_lines);
+                let end = (idx + context_lines + 1).min(all_lines.len());
+                for (c_idx, ctx_line) in all_lines.iter().enumerate().take(end).skip(start) {
+                    let sep = if c_idx == idx { ':' } else { '-' };
+                    results.push(format!("{rel}{sep}{}{sep}{}", c_idx + 1, ctx_line.trim()));
+                }
+                match_count += 1;
+                if match_count >= max_matches {
                     return Ok(results.join("\n"));
                 }
             }
@@ -680,6 +741,24 @@ async fn tool_grep_search(
     }
 }
 
+fn tool_move_file(canon_wt: &Path, from: &str, to: &str) -> Result<(String, Vec<String>)> {
+    let src = resolve_confined_relative_path(canon_wt, from)?;
+    let dst = resolve_confined_relative_path(canon_wt, to)?;
+    if !src.is_file() {
+        return Err(SymphonyError::NotFound(format!(
+            "source file '{from}' does not exist"
+        )));
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(&src, &dst)?;
+    Ok((
+        format!("Moved `{from}` -> `{to}`."),
+        vec![from.to_string(), to.to_string()],
+    ))
+}
+
 fn tool_symbol_outline(canon_wt: &Path, path: &str) -> Result<String> {
     let full = resolve_confined_relative_path(canon_wt, path)?;
     if !full.is_file() {
@@ -689,21 +768,43 @@ fn tool_symbol_outline(canon_wt: &Path, path: &str) -> Result<String> {
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
-        let is_sig = trimmed.starts_with("pub fn ")
-            || trimmed.starts_with("pub async fn ")
-            || trimmed.starts_with("fn ")
-            || trimmed.starts_with("async fn ")
-            || trimmed.starts_with("pub struct ")
-            || trimmed.starts_with("struct ")
-            || trimmed.starts_with("pub enum ")
-            || trimmed.starts_with("enum ")
-            || trimmed.starts_with("pub trait ")
-            || trimmed.starts_with("impl ")
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
+            continue;
+        }
+        // Strip Rust visibility prefixes like `pub `, `pub(crate) `, `pub(super) `.
+        let rest = if let Some(after_pub) = trimmed.strip_prefix("pub(") {
+            after_pub
+                .split_once(')')
+                .map(|(_, r)| r.trim_start())
+                .unwrap_or(trimmed)
+        } else if let Some(after_pub) = trimmed.strip_prefix("pub ") {
+            after_pub.trim_start()
+        } else {
+            trimmed
+        };
+        let is_sig = rest.starts_with("fn ")
+            || rest.starts_with("async fn ")
+            || rest.starts_with("unsafe fn ")
+            || rest.starts_with("const fn ")
+            || rest.starts_with("struct ")
+            || rest.starts_with("enum ")
+            || rest.starts_with("trait ")
+            || rest.starts_with("mod ")
+            || rest.starts_with("type ")
+            || rest.starts_with("const ")
+            || rest.starts_with("impl ")
+            || rest.starts_with("impl<")
             || trimmed.starts_with("export function ")
             || trimmed.starts_with("export async function ")
+            || trimmed.starts_with("export default function ")
             || trimmed.starts_with("export interface ")
             || trimmed.starts_with("export type ")
             || trimmed.starts_with("export class ")
+            || trimmed.starts_with("export const ")
+            || trimmed.starts_with("export enum ")
+            || trimmed.starts_with("function ")
+            || trimmed.starts_with("async function ")
+            || trimmed.starts_with("interface ")
             || trimmed.starts_with("def ")
             || trimmed.starts_with("async def ")
             || trimmed.starts_with("class ")
@@ -858,6 +959,87 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
         .build()
         .map_err(|e| SymphonyError::Network(e.to_string()))?;
 
+    // 1. Prefer user-configured self-hosted SearXNG JSON API if set.
+    if let Ok(base) = std::env::var("SYMPHONY_SEARXNG_URL") {
+        let base = base.trim().trim_end_matches('/');
+        if !base.is_empty() {
+            let resp = client
+                .get(format!("{base}/search"))
+                .query(&[("q", query), ("format", "json")])
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("SearXNG search failed: {e}")))?;
+            if resp.status().is_success() {
+                let v: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| SymphonyError::Network(e.to_string()))?;
+                if let Some(arr) = v.get("results").and_then(Value::as_array) {
+                    let mut out = Vec::new();
+                    for item in arr.iter().take(max_results) {
+                        let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+                        let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+                        let content = item.get("content").and_then(Value::as_str).unwrap_or("");
+                        if !title.is_empty() {
+                            out.push(format!(
+                                "{}. {}\n   URL: {}\n   {}",
+                                out.len() + 1,
+                                title,
+                                url,
+                                content
+                            ));
+                        }
+                    }
+                    if !out.is_empty() {
+                        return Ok(out.join("\n\n"));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Next prefer Brave Search API if an API key is configured.
+    if let Ok(api_key) = std::env::var("SYMPHONY_BRAVE_API_KEY") {
+        let api_key = api_key.trim();
+        if !api_key.is_empty() {
+            let resp = client
+                .get("https://api.search.brave.com/res/v1/web/search")
+                .header("X-Subscription-Token", api_key)
+                .header("Accept", "application/json")
+                .query(&[("q", query), ("count", &max_results.to_string())])
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("Brave search failed: {e}")))?;
+            if resp.status().is_success() {
+                let v: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| SymphonyError::Network(e.to_string()))?;
+                if let Some(arr) = v.pointer("/web/results").and_then(Value::as_array) {
+                    let mut out = Vec::new();
+                    for item in arr.iter().take(max_results) {
+                        let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+                        let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+                        let desc = item.get("description").and_then(Value::as_str).unwrap_or("");
+                        if !title.is_empty() {
+                            out.push(format!(
+                                "{}. {}\n   URL: {}\n   {}",
+                                out.len() + 1,
+                                title,
+                                url,
+                                desc
+                            ));
+                        }
+                    }
+                    if !out.is_empty() {
+                        return Ok(out.join("\n\n"));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: DuckDuckGo HTML endpoint.
     let resp = client
         .get("https://html.duckduckgo.com/html/")
         .query(&[("q", query)])
@@ -867,7 +1049,7 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
 
     if !resp.status().is_success() {
         return Err(SymphonyError::Network(format!(
-            "web_search returned HTTP {}",
+            "web_search returned HTTP {} (tip: configure SYMPHONY_SEARXNG_URL or SYMPHONY_BRAVE_API_KEY for reliable search)",
             resp.status()
         )));
     }
@@ -908,26 +1090,91 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
     }
 
     if results.is_empty() {
-        Ok(format!("No web search results extracted for '{query}'."))
+        Ok(format!(
+            "No web search results extracted for '{query}' (DuckDuckGo may have rate-limited this request; set SYMPHONY_SEARXNG_URL or SYMPHONY_BRAVE_API_KEY for reliable search)."
+        ))
     } else {
         Ok(results.join("\n\n"))
     }
 }
 
-async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+fn is_forbidden_ssrf_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10 (Tailscale / carrier-grade NAT)
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || ((v6.segments()[0] & 0xfe00) == 0xfc00) // Unique local fc00::/7
+                || ((v6.segments()[0] & 0xffc0) == 0xfe80) // Link-local fe80::/10
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_forbidden_ssrf_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
+async fn validate_public_http_url(url: &str) -> Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| SymphonyError::Validation(format!("invalid URL '{url}': {e}")))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(SymphonyError::Validation(
             "fetch_url only accepts http:// or https:// URLs".into(),
         ));
     }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| SymphonyError::Validation("URL is missing a host".into()))?;
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+    {
+        return Err(SymphonyError::Validation(format!(
+            "fetch_url blocked private/local host '{host}'"
+        )));
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        if is_forbidden_ssrf_ip(ip) {
+            return Err(SymphonyError::Validation(format!(
+                "fetch_url blocked private/loopback IP '{ip}'"
+            )));
+        }
+    } else {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+            for addr in addrs {
+                if is_forbidden_ssrf_ip(addr.ip()) {
+                    return Err(SymphonyError::Validation(format!(
+                        "fetch_url blocked host '{host}' resolving to private/loopback IP '{}'",
+                        addr.ip()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
+    let parsed = validate_public_http_url(url).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("SymphonyAgent/0.1")
         .build()
         .map_err(|e| SymphonyError::Network(e.to_string()))?;
 
     let resp = client
-        .get(url)
+        .get(parsed)
         .send()
         .await
         .map_err(|e| SymphonyError::Network(format!("fetch_url failed: {e}")))?;
@@ -1176,5 +1423,16 @@ mod tests {
 
         let outline = execute_exec_tool(&m, &repo, &repo, "symbol_outline", &json!({"path": "src/lib.rs"})).await.unwrap();
         assert!(outline.success && outline.output.contains("L1: pub fn greet"));
+
+        let show = execute_exec_tool(&m, &repo, &repo, "git_show", &json!({"rev": "HEAD", "stat_only": true})).await.unwrap();
+        assert!(show.success && show.output.contains("init"));
+
+        let moved = execute_exec_tool(&m, &repo, &repo, "move_file", &json!({"from": "src/lib.rs", "to": "src/greet.rs"})).await.unwrap();
+        assert!(moved.success);
+        assert!(repo.join("src/greet.rs").is_file());
+        assert!(!repo.join("src/lib.rs").exists());
+
+        let ssrf = execute_exec_tool(&m, &repo, &repo, "fetch_url", &json!({"url": "http://127.0.0.1:7331/api/v1/health"})).await.unwrap();
+        assert!(!ssrf.success && ssrf.output.contains("blocked"));
     }
 }

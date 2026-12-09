@@ -27,7 +27,7 @@ import java.util.Locale
  * Symphony Android Foreground Service (`PLAN.md` §2, §5, §10 & Phase 5 item 2):
  *
  * - Maintains a persistent, non-intrusive foreground status notification with instant
- *   **"Pause Sharing" / "Resume Sharing"** and **"Yield Now"** controls.
+ *   **"Pause Sharing" / "Resume Sharing"** and **"Stop Task"** controls.
  * - Monitors `ACTION_SCREEN_OFF`, `ACTION_SCREEN_ON`, `BatteryManager` (AC/USB/Wireless charging,
  *   level, tenths-of-°C battery temperature), `PowerManager.isInteractive`, `ThermalStatus`, and
  *   `onTrimMemory`.
@@ -380,7 +380,7 @@ class SymphonyMeshForegroundService : Service() {
                 if (shareEnabled) "Pause Sharing" else "Resume Sharing",
                 togglePending
             )
-            .addAction(0, "Yield Now", yieldPending)
+            .addAction(0, "Stop Task", yieldPending)
             .build()
     }
 }

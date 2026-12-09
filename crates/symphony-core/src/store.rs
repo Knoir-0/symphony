@@ -2257,6 +2257,15 @@ impl SymphonyStore {
         Ok(affected > 0)
     }
 
+    pub fn delete_workspace_memory_by_key(&self, workspace_id: Uuid, key: &str) -> Result<bool> {
+        let guard = self.lock()?;
+        let affected = guard.execute(
+            "DELETE FROM workspace_memories WHERE workspace_id = ?1 AND key = ?2",
+            params![workspace_id.to_string(), key.trim()],
+        )?;
+        Ok(affected > 0)
+    }
+
     /// Upserts an MCP server configuration in SQLite.
     pub fn upsert_mcp_server(
         &self,

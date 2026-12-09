@@ -31,7 +31,7 @@ fn runtime_hook_cell() -> &'static RwLock<Option<LocalInferenceRuntime>> {
     EMBEDDED_RUNTIME_HOOK.get_or_init(|| RwLock::new(None))
 }
 
-/// Registers the active `LocalInferenceRuntime` so notification action buttons ("Pause Sharing" / "Yield Now")
+/// Registers the active `LocalInferenceRuntime` so notification action buttons ("Pause Sharing" / "Stop Task")
 /// and emergency `ACTION_SCREEN_ON` / `onTrimMemory` broadcasts can preempt immediately.
 pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
     if let Ok(mut guard) = runtime_hook_cell().write() {

@@ -30,6 +30,11 @@ pub struct SkillDocument {
     pub recommended_tools: Vec<String>,
     #[serde(default)]
     pub auto_match: Vec<String>,
+    /// Optional workspace manifest files (e.g. `Cargo.toml`, `package.json`, `go.mod`).
+    /// When non-empty and a workspace root is known, this skill is only active if at least one
+    /// listed file exists at the workspace root (or inside `apps/`/`crates/`).
+    #[serde(default)]
+    pub detect_files: Vec<String>,
     #[serde(default)]
     pub min_model_tier: Option<ModelTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,13 +72,17 @@ impl From<&SkillDocument> for SkillSummary {
 #[derive(Debug, Clone, Default)]
 pub struct SkillCatalog {
     skills: BTreeMap<String, SkillDocument>,
+    workspace_root: Option<PathBuf>,
 }
 
 impl SkillCatalog {
     /// Loads built-in skills, then overlays global (`<global_dir>/<name>/SKILL.md`) and
     /// optional workspace (`<workspace_root>/.symphony/skills/<name>/SKILL.md`) skills.
     pub fn discover(global_skills_dir: Option<&Path>, workspace_root: Option<&Path>) -> Self {
-        let mut catalog = Self::default();
+        let mut catalog = Self {
+            skills: BTreeMap::new(),
+            workspace_root: workspace_root.map(Path::to_path_buf),
+        };
 
         // 1. Built-in embedded skills
         for (name, raw) in embedded_builtin_skills() {
@@ -138,19 +147,54 @@ impl SkillCatalog {
         self.skills.get(name.trim())
     }
 
+    /// Returns `true` if `skill` is applicable to the current workspace (honoring `detect_files`
+    /// manifest detection when a workspace root is known).
+    pub fn matches_workspace(&self, skill: &SkillDocument) -> bool {
+        if skill.detect_files.is_empty() {
+            return true;
+        }
+        let Some(ws_root) = &self.workspace_root else {
+            return true;
+        };
+        if !ws_root.is_dir() {
+            return true;
+        }
+        skill.detect_files.iter().any(|rel| {
+            if ws_root.join(rel).exists() {
+                return true;
+            }
+            // Also check one level down inside common monorepo subdirs (`apps/*`, `packages/*`).
+            for sub in ["apps", "packages"] {
+                let sub_dir = ws_root.join(sub);
+                if let Ok(entries) = std::fs::read_dir(sub_dir) {
+                    for entry in entries.flatten() {
+                        if entry.path().join(rel).exists() {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        })
+    }
+
     /// Automatically selects up to `limit` high-confidence skills whose `auto_match` keywords
-    /// appear in `goal_text` and match `role`.
+    /// appear at word boundaries in `goal_text` and match `role` + workspace manifests.
     pub fn auto_match(&self, goal_text: &str, role: AgentRole, limit: usize) -> Vec<SkillDocument> {
         let lower = goal_text.to_ascii_lowercase();
         let mut scored: Vec<(&SkillDocument, usize)> = self
             .skills
             .values()
             .filter(|s| s.roles.is_empty() || s.roles.contains(&role))
+            .filter(|s| self.matches_workspace(s))
             .filter_map(|s| {
                 let hits = s
                     .auto_match
                     .iter()
-                    .filter(|kw| !kw.is_empty() && lower.contains(&kw.to_ascii_lowercase()))
+                    .filter(|kw| {
+                        let k = kw.trim().to_ascii_lowercase();
+                        !k.is_empty() && contains_word_phrase(&lower, &k)
+                    })
                     .count();
                 if hits > 0 {
                     Some((s, hits))
@@ -167,11 +211,12 @@ impl SkillCatalog {
             .collect()
     }
 
-    /// Formats a compact, progressive-disclosure skill index for an agent's system prompt.
+    /// Formats a compact, progressive-disclosure skill index for an agent's system prompt,
+    /// filtering out language/stack skills that do not match the workspace's detected manifests.
     pub fn format_skill_index_for_role(&self, role: AgentRole) -> String {
         let mut lines = Vec::new();
         for s in self.skills.values() {
-            if s.roles.is_empty() || s.roles.contains(&role) {
+            if (s.roles.is_empty() || s.roles.contains(&role)) && self.matches_workspace(s) {
                 lines.push(format!("- `{}`: {}", s.name, s.description));
             }
         }
@@ -260,6 +305,7 @@ pub fn parse_skill_markdown(
     let mut roles = Vec::new();
     let mut recommended_tools = Vec::new();
     let mut auto_match = Vec::new();
+    let mut detect_files = Vec::new();
     let mut min_model_tier = None;
 
     for line in frontmatter.lines() {
@@ -293,6 +339,9 @@ pub fn parse_skill_markdown(
             }
             "auto_match" => {
                 auto_match = parse_inline_list(val);
+            }
+            "detect_files" => {
+                detect_files = parse_inline_list(val);
             }
             "min_model_tier" => {
                 min_model_tier = match val.to_ascii_lowercase().as_str() {
@@ -331,6 +380,7 @@ pub fn parse_skill_markdown(
         roles,
         recommended_tools,
         auto_match,
+        detect_files,
         min_model_tier,
         source_path,
         instructions: body,
@@ -345,4 +395,25 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
         .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// Checks whether `needle` appears in `haystack` bounded by non-alphanumeric characters
+/// (so short keywords like `"ui"` or `"ci"` do not match `"build"` or `"specific"`).
+fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut offset = 0usize;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
 }

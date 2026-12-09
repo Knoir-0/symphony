@@ -1163,6 +1163,9 @@ impl OrchestratorEngine {
             workspace: workspace.clone(),
             worktree_path: worktree_path.to_string(),
             include_xml_tool_guide: true,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
         };
         let llm = ScheduledTaskLlmAdapter {
             engine: self,

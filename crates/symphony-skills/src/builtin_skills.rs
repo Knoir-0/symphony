@@ -1,7 +1,7 @@
-/// Returns all 16 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
+/// Returns all 18 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
 pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
     vec![
-        // --- Core Engineering (5) ---
+        // --- Core Engineering & Planning (7) ---
         (
             "codebase-explorer",
             r#"---
@@ -23,20 +23,61 @@ min_model_tier: small
 "#,
         ),
         (
+            "implementation-planner",
+            r#"---
+name: implementation-planner
+description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
+domain: core_engineering
+roles: [researcher, conductor]
+tools: [list_dir, find_files, grep_search, symbol_outline, read_file, git_log, git_diff, git_show]
+auto_match: [plan, design, architect, proposal, spec, approach, breakdown]
+min_model_tier: small
+---
+# Implementation Planner Playbook
+
+1. **Inspect Before Proposing**: Use `list_dir`, `find_files`, `grep_search`, and `read_file` to verify every file path, type, and function signature you reference.
+2. **Scope the Change**: Identify the minimal set of files to create, modify, or delete, and note any backwards-compatibility or cross-crate impacts.
+3. **Structure the Plan**:
+   - **Goal & Constraints**: 2-sentence summary of what changes and what stays untouched.
+   - **File-by-File Changes**: Exact paths, symbols, and concrete behavior changes.
+   - **Risks & Edge Cases**: Concurrency, error handling, platform differences, or schema migrations.
+   - **Verification Plan**: Exact test and lint commands to run once implemented.
+"#,
+        ),
+        (
+            "mesh-delegation",
+            r#"---
+name: mesh-delegation
+description: Fan out independent research or analysis subtasks across connected Symphony LAN devices or escalate multi-file work to an Autonomous Coding Goal.
+domain: core_engineering
+roles: [conductor, researcher, coder]
+tools: [delegate_subtasks, escalate_to_coding_goal, find_files, grep_search, read_file]
+auto_match: [parallel, delegate, subagent, multi-file, across devices, mesh, fan out]
+min_model_tier: small
+---
+# Mesh Delegation Playbook
+
+1. **When to Use `delegate_subtasks`**: Use when a question splits into 2–6 independent read/analysis slices (e.g., auditing separate crates, comparing modules, reviewing multiple files). Always attach relevant `target_files` so remote LAN workers have full context.
+2. **Keep Subtasks Self-Contained**: Each subtask prompt must state the exact question, scope, and expected output format.
+3. **When to Use `escalate_to_coding_goal`**: Escalate when the user asks for a multi-file implementation that benefits from an isolated git worktree, Task DAG scheduling across devices, automated verification tests, and Review Queue approval.
+4. **Synthesize Cleanly**: Combine subagent outputs into one concise, deduplicated answer without repeating raw boilerplate.
+"#,
+        ),
+        (
             "bug-hunter-debugger",
             r#"---
 name: bug-hunter-debugger
-description: Systematically reproduce, root-cause, fix, and add regression tests for software bugs.
+description: Systematically reproduce, root-cause, and fix software bugs, CI build/compile failures, lint errors, and regressions.
 domain: core_engineering
 roles: [researcher, coder, conductor, verifier]
-tools: [grep_search, read_file, git_log, git_blame, run_tests, run_shell, edit_file]
-auto_match: [bug, fix, crash, panic, error, failing, broken, regression, debug]
+tools: [grep_search, read_file, git_log, git_show, git_blame, run_tests, run_linter, run_shell, edit_file]
+auto_match: [bug, fix, crash, panic, error, failing, broken, regression, debug, compile error, lint error, build failed, clippy error, typecheck failed]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
 
-1. **Reproduce First**: Run `run_tests` or a targeted `run_shell` command to observe the exact failure, stack trace, or panic.
-2. **Trace Root Cause**: Use `grep_search` and `read_file` (with line ranges) around the failing symbol. Use `git_log` / `git_blame` if a recent commit introduced the regression.
+1. **Reproduce First**: Run `run_tests`, `run_linter`, or a targeted `run_shell` command to observe the exact failure, compiler diagnostic, or stack trace.
+2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `grep_search`, `read_file`, and `git_log` / `git_show` / `git_blame` if a recent commit introduced the regression.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
 4. **Apply Surgical Fix**: Use `edit_file` to fix the root cause (avoid masking errors or broad rewrites).
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
@@ -70,7 +111,7 @@ name: safe-refactor
 description: Refactor code structure without changing external behavior, verified at every step by tests and diffs.
 domain: core_engineering
 roles: [conductor, coder, verifier]
-tools: [grep_search, symbol_outline, read_file, edit_file, run_tests, run_linter, git_diff]
+tools: [grep_search, symbol_outline, read_file, edit_file, move_file, run_tests, run_linter, git_diff]
 auto_match: [refactor, clean up, simplify, extract, rename, deduplicate, modularize]
 min_model_tier: small
 ---
@@ -78,7 +119,7 @@ min_model_tier: small
 
 1. **Establish a Green Baseline**: Run `run_tests` before making any edits so you know tests pass initially.
 2. **Audit All Callers**: Use `grep_search` to find every reference to symbols you plan to move or rename.
-3. **Refactor in Small Steps**: Prefer `edit_file` over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
+3. **Refactor in Small Steps**: Prefer `edit_file` and `move_file` over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
 4. **Re-Verify Continuously**: Run `run_tests` and `run_linter`, then inspect `git_diff` to confirm no unintended behavioral drift.
 "#,
         ),
@@ -101,7 +142,7 @@ min_model_tier: small
 4. **Run & Confirm**: Execute `run_tests` and confirm all new and existing tests pass quickly.
 "#,
         ),
-        // --- Language & Stack Specialists (4) ---
+        // --- Language & Stack Specialists (5) ---
         (
             "rust-systems-engineer",
             r#"---
@@ -110,6 +151,7 @@ description: Idiomatic Rust development covering ownership, async Tokio, error h
 domain: language_stack
 roles: [coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, run_tests, run_linter, lookup_package_docs]
+detect_files: [Cargo.toml]
 auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde]
 min_model_tier: small
 ---
@@ -131,7 +173,8 @@ description: Modern TypeScript, React 19, Vite, and Tailwind CSS engineering wit
 domain: language_stack
 roles: [coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_linter, run_tests, lookup_package_docs]
-auto_match: [react, typescript, tsx, vite, tailwind, frontend, component, ui, css]
+detect_files: [package.json, tsconfig.json]
+auto_match: [react, typescript, tsx, vite, tailwind, frontend, component, css]
 min_model_tier: small
 ---
 # TypeScript & React Engineer Playbook
@@ -150,6 +193,7 @@ description: Clean Python 3.10+ engineering with type hints, pytest/unittest, ru
 domain: language_stack
 roles: [coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, run_tests, run_linter, lookup_package_docs]
+detect_files: [pyproject.toml, requirements.txt, setup.py]
 auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip]
 min_model_tier: small
 ---
@@ -158,6 +202,27 @@ min_model_tier: small
 1. **Inspect Environment**: Check `pyproject.toml`, `requirements.txt`, or `pytest.ini` to see tooling and Python version.
 2. **Write Typed, Idiomatic Python**: Use type annotations, context managers, dataclasses/Pydantic models, and explicit exception handling.
 3. **Verify**: Run `pytest` or `python3 -m unittest` via `run_tests`, and `ruff check .` via `run_linter` if available.
+"#,
+        ),
+        (
+            "go-backend-engineer",
+            r#"---
+name: go-backend-engineer
+description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
+domain: language_stack
+roles: [coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, run_tests, run_linter]
+detect_files: [go.mod]
+auto_match: [golang, go.mod, goroutine, channel, go test, go vet]
+min_model_tier: small
+---
+# Go Backend Engineer Playbook
+
+1. **Inspect Module & Packages**: Read `go.mod` to respect Go version and module dependencies.
+2. **Idiomatic Practices**:
+   - Always check and wrap errors (`fmt.Errorf("...: %w", err)`), propagate `context.Context`, and avoid goroutine leaks.
+   - Keep interfaces small and defined by the consumer.
+3. **Verify**: Run `go test ./...` via `run_tests` and `go vet ./...` via `run_linter`.
 "#,
         ),
         (
@@ -235,24 +300,24 @@ min_model_tier: small
 3. **Optimize Surgically**: Apply the highest-leverage fix with `edit_file` and re-measure to prove improvement without breaking correctness.
 "#,
         ),
-        // --- Git, Docs & Maintenance (4) ---
+        // --- Git, Docs & Maintenance (3) ---
         (
             "git-pr-author",
             r#"---
 name: git-pr-author
-description: Prepare clean commits, push branches, and author clear, well-structured Pull Requests.
+description: Prepare clean, review-ready diffs, commit messages, and structured Pull Request descriptions.
 domain: git_docs_ops
 roles: [conductor, coder]
-tools: [git_status, git_diff, git_log, git_commit, git_push, create_pull_request, run_tests]
-auto_match: [pull request, open pr, create pr, commit, push branch, ship]
+tools: [git_status, git_diff, git_log, git_show, git_commit, run_tests]
+auto_match: [pull request, open pr, create pr, commit, ship, prepare pr]
 min_model_tier: small
 ---
 # Git & PR Author Playbook
 
 1. **Verify Readiness**: Run `git_status`, `git_diff`, and `run_tests` to confirm all changes are intentional, clean, and passing.
 2. **Match Repo Commit Style**: Check `git_log` (limit 5) to match existing commit message conventions.
-3. **Commit & Push**: Use `git_commit` with a clear, concise summary, then `git_push` to the remote branch.
-4. **Open Pull Request**: Call `create_pull_request` with a structured body containing Summary, Key Changes, and Verification Results.
+3. **Commit Cleanly**: Use `git_commit` with a clear, concise summary when working inside an isolated worktree (never push or open a remote PR unless `git_push` / `create_pull_request` are explicitly enabled by the user).
+4. **Draft PR Description**: Provide a structured summary containing Goal, Key Changes, and Verification Results for the Review Queue or PR body.
 "#,
         ),
         (
@@ -290,24 +355,6 @@ min_model_tier: small
 1. **Read the Source of Truth**: Never invent flags, endpoints, or signatures. Inspect the real code using `symbol_outline`, `grep_search`, and `read_file`.
 2. **Structure for Clarity**: Lead with a 2-sentence overview, concrete quick-start examples, parameter tables, and error cases.
 3. **Verify Examples**: Confirm every file path, CLI flag, and API route matches the codebase verbatim.
-"#,
-        ),
-        (
-            "ci-failure-fixer",
-            r#"---
-name: ci-failure-fixer
-description: Diagnose and fix failing CI builds, lint errors, formatting issues, and cross-platform compile breaks.
-domain: git_docs_ops
-roles: [coder, verifier]
-tools: [read_file, grep_search, run_tests, run_linter, run_shell, edit_file, git_diff]
-auto_match: [ci, build failed, compile error, lint error, clippy error, typecheck failed]
-min_model_tier: small
----
-# CI Failure Fixer Playbook
-
-1. **Reproduce Locally**: Run the exact failing build, test, or lint command via `run_tests`, `run_linter`, or `run_shell`.
-2. **Fix Root Errors Top-Down**: Address the first compiler/type error first, as downstream errors are often cascades.
-3. **Re-Run Full Check Suite**: Confirm tests, linter, and formatting all succeed cleanly before finishing.
 "#,
         ),
     ]

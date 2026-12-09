@@ -1270,8 +1270,14 @@ fn setup_desktop_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
+    let tray_icon = tauri::include_image!("icons/tray-icon.png");
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.icon_templated(tray_icon);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.icon(tray_icon);
     }
 
     builder.build(app)?;

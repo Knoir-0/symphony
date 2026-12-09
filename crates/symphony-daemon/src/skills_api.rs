@@ -532,6 +532,9 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
         workspace: workspace.clone(),
         worktree_path: workspace.root_path.clone(),
         include_xml_tool_guide: true,
+        allow_web_tools: cfg.allow_web_tools,
+        allow_git_push: cfg.allow_git_push,
+        trim_tools_to_skills: false,
     };
 
     let sys_prompt = if read_only {

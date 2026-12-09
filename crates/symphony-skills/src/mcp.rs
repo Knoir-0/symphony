@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::domain::AgentRole;
 use symphony_core::{Result, SymphonyError};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::registry::{ToolCategory, ToolDefinition, ToolRegistry};
 
@@ -60,12 +61,135 @@ struct McpServerRuntimeState {
     last_error: Option<String>,
 }
 
+struct PersistentStdioSession {
+    _child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+}
+
+impl PersistentStdioSession {
+    async fn spawn(
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let mut cmd = Command::new(command);
+        cmd.args(args)
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            SymphonyError::Exec(format!("failed spawning MCP server '{command}': {e}"))
+        })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SymphonyError::Exec("MCP server stdin unavailable".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SymphonyError::Exec("MCP server stdout unavailable".into()))?;
+        let lines = BufReader::new(stdout).lines();
+
+        let mut session = Self {
+            _child: child,
+            stdin,
+            lines,
+            next_id: 1,
+        };
+
+        // Run MCP initialize handshake once per persistent session.
+        let _ = session
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "symphony", "version": "0.1.0"}
+                }),
+            )
+            .await?;
+        session
+            .notify("notifications/initialized", None)
+            .await?;
+
+        Ok(session)
+    }
+
+    async fn notify(&mut self, method: &str, params: Option<Value>) -> Result<()> {
+        let mut payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+        });
+        if let Some(p) = params {
+            payload["params"] = p;
+        }
+        let serialized = format!("{}\n", serde_json::to_string(&payload)?);
+        self.stdin.write_all(serialized.as_bytes()).await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let serialized = format!("{}\n", serde_json::to_string(&req)?);
+        self.stdin.write_all(serialized.as_bytes()).await?;
+        self.stdin.flush().await?;
+
+        let target_id = json!(id);
+        let resp = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Ok(Some(line)) = self.lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                    if val.get("id") == Some(&target_id) {
+                        return Ok(val);
+                    }
+                }
+            }
+            Err(SymphonyError::Exec(
+                "MCP stdio server closed stdout before responding".into(),
+            ))
+        })
+        .await
+        .map_err(|_| SymphonyError::Exec("MCP stdio request timed out".into()))??;
+        Ok(resp)
+    }
+}
+
+type StdioSessionSlot = Arc<AsyncMutex<Option<PersistentStdioSession>>>;
+type StdioSessionMap = Arc<RwLock<BTreeMap<String, StdioSessionSlot>>>;
+
 /// Manages MCP server configurations, tool discovery (`tools/list`), and `tools/call` execution
-/// across both Stdio subprocesses and Streamable HTTP endpoints.
-#[derive(Debug, Clone, Default)]
+/// across both persistent Stdio subprocess sessions and Streamable HTTP endpoints.
+#[derive(Clone, Default)]
 pub struct McpClientManager {
     configs: Arc<RwLock<BTreeMap<String, McpServerConfig>>>,
     states: Arc<RwLock<BTreeMap<String, McpServerRuntimeState>>>,
+    stdio_sessions: StdioSessionMap,
+}
+
+impl std::fmt::Debug for McpClientManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpClientManager")
+            .field("configs", &self.configs)
+            .field("states", &self.states)
+            .finish()
+    }
 }
 
 impl McpClientManager {
@@ -98,8 +222,13 @@ impl McpClientManager {
     }
 
     pub fn upsert_config(&self, cfg: McpServerConfig) {
+        let name = cfg.name.clone();
         if let Ok(mut g) = self.configs.write() {
-            g.insert(cfg.name.clone(), cfg);
+            g.insert(name.clone(), cfg);
+        }
+        // Drop any cached stdio session so config changes take effect cleanly.
+        if let Ok(mut sessions) = self.stdio_sessions.write() {
+            sessions.remove(&name);
         }
     }
 
@@ -112,7 +241,51 @@ impl McpClientManager {
         if let Ok(mut st) = self.states.write() {
             st.remove(name);
         }
+        if let Ok(mut sessions) = self.stdio_sessions.write() {
+            sessions.remove(name);
+        }
         removed
+    }
+
+    fn session_slot(&self, server: &str) -> StdioSessionSlot {
+        if let Ok(g) = self.stdio_sessions.read() {
+            if let Some(slot) = g.get(server) {
+                return Arc::clone(slot);
+            }
+        }
+        let slot = Arc::new(AsyncMutex::new(None));
+        if let Ok(mut g) = self.stdio_sessions.write() {
+            return Arc::clone(g.entry(server.to_string()).or_insert(slot));
+        }
+        slot
+    }
+
+    async fn stdio_request(
+        &self,
+        server: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let slot = self.session_slot(server);
+        let mut guard = slot.lock().await;
+
+        if let Some(sess) = guard.as_mut() {
+            match sess.request(method, params.clone()).await {
+                Ok(resp) => return Ok(resp),
+                Err(_) => {
+                    // Session died or timed out; drop and respawn once.
+                    *guard = None;
+                }
+            }
+        }
+
+        let mut fresh = PersistentStdioSession::spawn(command, args, env).await?;
+        let resp = fresh.request(method, params).await?;
+        *guard = Some(fresh);
+        Ok(resp)
     }
 
     /// Connects to a named MCP server, runs `initialize` + `tools/list`, and caches its discovered tools.
@@ -125,6 +298,9 @@ impl McpClientManager {
             .ok_or_else(|| SymphonyError::NotFound(format!("MCP server '{name}' not configured")))?;
 
         if !cfg.enabled {
+            if let Ok(mut sessions) = self.stdio_sessions.write() {
+                sessions.remove(&cfg.name);
+            }
             if let Ok(mut st) = self.states.write() {
                 st.insert(
                     cfg.name.clone(),
@@ -146,7 +322,9 @@ impl McpClientManager {
 
         let res = match &cfg.transport {
             McpTransport::Stdio { command, args, env } => {
-                discover_stdio_tools(&cfg.name, command, args, env).await
+                self.stdio_request(&cfg.name, command, args, env, "tools/list", json!({}))
+                    .await
+                    .map(|resp| map_mcp_tools(&cfg.name, &resp))
             }
             McpTransport::Http { url, headers } => {
                 discover_http_tools(&cfg.name, url, headers).await
@@ -236,7 +414,19 @@ impl McpClientManager {
                 command,
                 args: cmd_args,
                 env,
-            } => call_stdio_tool(command, cmd_args, env, tool, args).await,
+            } => {
+                let resp = self
+                    .stdio_request(
+                        server,
+                        command,
+                        cmd_args,
+                        env,
+                        "tools/call",
+                        json!({"name": tool, "arguments": args}),
+                    )
+                    .await?;
+                extract_mcp_tool_output(&resp)
+            }
             McpTransport::Http { url, headers } => call_http_tool(url, headers, tool, args).await,
         }
     }
@@ -302,124 +492,6 @@ fn extract_mcp_tool_output(resp: &Value) -> Result<String> {
         .get("result")
         .map(ToString::to_string)
         .unwrap_or_else(|| resp.to_string()))
-}
-
-async fn run_stdio_exchange(
-    command: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
-    requests: &[Value],
-) -> Result<Value> {
-    let mut cmd = Command::new(command);
-    cmd.args(args)
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| SymphonyError::Exec(format!("failed spawning MCP server '{command}': {e}")))?;
-
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| SymphonyError::Exec("MCP server stdin unavailable".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| SymphonyError::Exec("MCP server stdout unavailable".into()))?;
-    let mut lines = BufReader::new(stdout).lines();
-
-    let mut last_response = Value::Null;
-    for req in requests {
-        let serialized = format!("{}\n", serde_json::to_string(req)?);
-        stdin.write_all(serialized.as_bytes()).await?;
-        stdin.flush().await?;
-
-        // Notifications have no `id` and expect no response.
-        if req.get("id").is_none() {
-            continue;
-        }
-        let target_id = req.get("id").cloned().unwrap_or(Value::Null);
-        let resp = tokio::time::timeout(Duration::from_secs(15), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                    if val.get("id") == Some(&target_id) {
-                        return Ok(val);
-                    }
-                }
-            }
-            Err(SymphonyError::Exec(
-                "MCP stdio server closed stdout before responding".into(),
-            ))
-        })
-        .await
-        .map_err(|_| SymphonyError::Exec("MCP stdio request timed out".into()))??;
-        last_response = resp;
-    }
-
-    let _ = child.kill().await;
-    Ok(last_response)
-}
-
-async fn discover_stdio_tools(
-    server_name: &str,
-    command: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
-) -> Result<Vec<ToolDefinition>> {
-    let reqs = vec![
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "symphony", "version": "0.1.0"}
-            }
-        }),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-    ];
-    let resp = run_stdio_exchange(command, args, env, &reqs).await?;
-    Ok(map_mcp_tools(server_name, &resp))
-}
-
-async fn call_stdio_tool(
-    command: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
-    tool: &str,
-    tool_args: &Value,
-) -> Result<String> {
-    let reqs = vec![
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "symphony", "version": "0.1.0"}
-            }
-        }),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": tool, "arguments": tool_args}
-        }),
-    ];
-    let resp = run_stdio_exchange(command, args, env, &reqs).await?;
-    extract_mcp_tool_output(&resp)
 }
 
 async fn post_http_jsonrpc(
