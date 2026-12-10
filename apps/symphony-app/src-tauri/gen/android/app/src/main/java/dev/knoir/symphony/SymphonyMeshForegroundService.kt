@@ -50,6 +50,7 @@ class SymphonyMeshForegroundService : Service() {
 
         const val EXTRA_SHARE_ENABLED = "extra_share_enabled"
         const val EXTRA_MAX_BATTERY_TEMP_C = "extra_max_battery_temp_c"
+        const val EXTRA_SCREEN_GUARD = "extra_screen_guard"
         const val EXTRA_STATUS_LINE = "extra_status_line"
 
         /** Brief grace window so Rust can flush `YieldEvent` over Wi-Fi before locks drop. */
@@ -71,6 +72,7 @@ class SymphonyMeshForegroundService : Service() {
 
     private var shareEnabled: Boolean = true
     private var maxBatteryTempC: Float = 40.0f
+    private var screenGuard: Boolean = true
     private var customStatusLine: String? = null
 
     private var screenInteractive: Boolean = true
@@ -95,7 +97,7 @@ class SymphonyMeshForegroundService : Service() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenInteractive = true
                     screenOffSinceEpochMs = null
-                    evaluateGuardsAndPublish(emergencyWake = true)
+                    evaluateGuardsAndPublish(emergencyWake = screenGuard)
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
                     onAcCharging = false
@@ -161,6 +163,7 @@ class SymphonyMeshForegroundService : Service() {
             ACTION_SYNC_POLICY -> {
                 shareEnabled = intent.getBooleanExtra(EXTRA_SHARE_ENABLED, shareEnabled)
                 maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
+                screenGuard = intent.getBooleanExtra(EXTRA_SCREEN_GUARD, screenGuard)
                 customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
                 if (!shareEnabled) {
                     SymphonyNativeBridge.notifyShareToggleFromNotification(false)
@@ -260,6 +263,7 @@ class SymphonyMeshForegroundService : Service() {
             batteryTempC = batteryTempC,
             maxBatteryTempC = maxBatteryTempC,
             osThermalStatus = osThermalStatus,
+            screenGuard = screenGuard,
         )
 
         val wasHoldingLocks = lockController.isWakeLockHeld || lockController.isWifiLockHeld
@@ -397,8 +401,12 @@ class SymphonyMeshForegroundService : Service() {
             batteryTempC > maxBatteryTempC || osThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ->
                 "Thermal Cooldown · Locks Released ($tempFmt)"
             lockController.isWakeLockHeld ->
-                "Idle Worker Ready · Charging + Screen Off ($tempFmt)"
-            onAcCharging && screenInteractive ->
+                if (screenInteractive) {
+                    "Worker Ready · Charging · Screen Guard Off ($tempFmt)"
+                } else {
+                    "Idle Worker Ready · Charging + Screen Off ($tempFmt)"
+                }
+            onAcCharging && screenInteractive && screenGuard ->
                 "Active Screen · Standby ($batteryPct% AC · $tempFmt)"
             else ->
                 "Unplugged · Zero-Drain Standby ($batteryPct% · $tempFmt)"

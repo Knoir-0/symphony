@@ -562,11 +562,41 @@ impl LlamaServerSupervisor {
             .await
     }
 
+    /// Streams chat completion tokens with an explicit `max_tokens` cap (e.g. for short title summaries).
+    pub async fn stream_chat_completion_bounded<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        max_tokens: Option<u32>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_inner(messages, temperature, max_tokens, None, on_delta)
+            .await
+    }
+
     /// Streams chat completion tokens while honoring an optional `<500ms` preemption `CancellationToken`.
     pub async fn stream_chat_completion_cancellable<F>(
         &self,
         messages: &[ChatMessageInput],
         temperature: Option<f32>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_inner(messages, temperature, None, external_cancel, on_delta)
+            .await
+    }
+
+    async fn stream_chat_completion_inner<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        max_tokens: Option<u32>,
         external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatCompletionOutput>
@@ -623,12 +653,17 @@ impl LlamaServerSupervisor {
         }
 
         let url = format!("{endpoint}/v1/chat/completions");
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": model_id,
             "messages": messages,
             "stream": true,
             "temperature": temperature.unwrap_or(0.3),
         });
+        if let Some(limit) = max_tokens {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("max_tokens".to_string(), serde_json::json!(limit));
+            }
+        }
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();

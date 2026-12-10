@@ -90,6 +90,7 @@ object SymphonyNativeBridge {
         serviceEnabled: Boolean,
         shareEnabled: Boolean,
         maxBatteryTempC: Float,
+        screenGuard: Boolean,
         statusLine: String,
     ) {
         val ctx = appContext ?: return
@@ -98,6 +99,7 @@ object SymphonyNativeBridge {
                 action = SymphonyMeshForegroundService.ACTION_SYNC_POLICY
                 putExtra(SymphonyMeshForegroundService.EXTRA_SHARE_ENABLED, shareEnabled)
                 putExtra(SymphonyMeshForegroundService.EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
+                putExtra(SymphonyMeshForegroundService.EXTRA_SCREEN_GUARD, screenGuard)
                 putExtra(SymphonyMeshForegroundService.EXTRA_STATUS_LINE, statusLine)
             }
             try {

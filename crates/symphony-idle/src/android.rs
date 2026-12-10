@@ -100,13 +100,27 @@ pub fn map_android_thermal_status(code: i32) -> ThermalStatus {
 
 /// Evaluates whether the Kotlin Foreground Service is permitted to hold `PARTIAL_WAKE_LOCK`,
 /// `WIFI_MODE_FULL_LOW_LATENCY`, and `MulticastLock` (`PLAN.md` Phase 5 item 2:
-/// *"only when charging + screen off"* and within thermal/memory safety limits).
+/// *"only when charging + screen off"* when Screen Guard is enabled, and within thermal/memory safety limits).
 pub fn should_hold_android_idle_locks(
     share_enabled: bool,
     state: &AndroidForegroundServiceState,
     max_battery_temp_c: f32,
 ) -> bool {
-    if !share_enabled || !state.on_ac_charging || state.screen_interactive || state.memory_pressure {
+    should_hold_android_idle_locks_with_guard(share_enabled, state, max_battery_temp_c, true)
+}
+
+/// Variant of [`should_hold_android_idle_locks`] that respects the user's `screen_guard` setting.
+pub fn should_hold_android_idle_locks_with_guard(
+    share_enabled: bool,
+    state: &AndroidForegroundServiceState,
+    max_battery_temp_c: f32,
+    screen_guard: bool,
+) -> bool {
+    if !share_enabled
+        || !state.on_ac_charging
+        || (screen_guard && state.screen_interactive)
+        || state.memory_pressure
+    {
         return false;
     }
     if state.battery_temp_c > max_battery_temp_c {

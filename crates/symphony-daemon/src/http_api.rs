@@ -993,6 +993,30 @@ async fn handle_chat_completions(
     State(st): State<Arc<SkillsRouterState>>,
     Json(req): Json<ChatCompletionRequest>,
 ) -> Response {
+    let needs_title_summary = st
+        .daemon
+        .runtime
+        .store()
+        .get_goal(req.goal_id)
+        .ok()
+        .flatten()
+        .is_some_and(|g| symphony_inference::is_default_chat_title(&g.title));
+    if needs_title_summary {
+        if let Err(err) = st
+            .daemon
+            .mesh
+            .summarize_chat_session_title(
+                req.goal_id,
+                &req.content,
+                req.model_id.clone(),
+                req.target_node_id.clone(),
+            )
+            .await
+        {
+            tracing::warn!(goal_id = %req.goal_id, "chat title summarization failed: {err}");
+        }
+    }
+
     let mode = req
         .agent_mode
         .as_deref()

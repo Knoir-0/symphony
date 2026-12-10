@@ -65,6 +65,7 @@ import {
   startCatalogDownload,
   startCustomDownload,
   subscribeChatDeltas,
+  subscribeChatTitleUpdates,
   syncMeshPeers,
   triggerFastYield,
   unloadLocalModel,
@@ -297,10 +298,11 @@ export default function App() {
       .catch((err) => console.error("Failed loading messages:", err));
   }, [activeGoalId]);
 
-  // Subscribe to live streaming deltas from Tauri IPC
+  // Subscribe to live streaming deltas and LLM-generated chat titles from Tauri IPC
   useEffect(() => {
     let cancelled = false;
-    let unlisten: (() => void) | null = null;
+    let unlistenDelta: (() => void) | null = null;
+    let unlistenTitle: (() => void) | null = null;
     subscribeChatDeltas((payload) => {
       if (!cancelled && payload.goal_id === activeGoalRef.current) {
         setStreamingContent((prev) => prev + payload.delta);
@@ -309,12 +311,28 @@ export default function App() {
       if (cancelled) {
         fn();
       } else {
-        unlisten = fn;
+        unlistenDelta = fn;
+      }
+    });
+    subscribeChatTitleUpdates((payload) => {
+      if (!cancelled && payload.title.trim()) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === payload.goal_id ? { ...s, title: payload.title } : s,
+          ),
+        );
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenTitle = fn;
       }
     });
     return () => {
       cancelled = true;
-      if (unlisten) unlisten();
+      if (unlistenDelta) unlistenDelta();
+      if (unlistenTitle) unlistenTitle();
     };
   }, []);
 
@@ -767,9 +785,13 @@ export default function App() {
     try {
       let targetGoalId = activeGoalId;
       if (!targetGoalId) {
-        const title = text.length > 44 ? `${text.slice(0, 44)}…` : text;
+        const initialTitle = isTauriRuntime()
+          ? "New Chat"
+          : text.length > 44
+            ? `${text.slice(0, 44)}…`
+            : text;
         const targetProjectId = activeProjectId ?? projects[0]?.id ?? null;
-        const created = await createChatSession(title, targetProjectId);
+        const created = await createChatSession(initialTitle, targetProjectId);
         setSessions((prev) => [created, ...prev]);
         setActiveGoalId(created.id);
         if (targetProjectId) {

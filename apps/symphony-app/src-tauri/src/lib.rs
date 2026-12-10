@@ -56,6 +56,7 @@ use crate::android_bridge::{
 };
 
 pub const CHAT_DELTA_EVENT: &str = "symphony://chat-delta";
+pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +68,12 @@ pub enum RuntimeConnectionMode {
 pub struct ChatDeltaEventPayload {
     pub goal_id: String,
     pub delta: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatTitleUpdatedEventPayload {
+    pub goal_id: String,
+    pub title: String,
 }
 
 struct AppCoreState {
@@ -330,7 +337,13 @@ async fn set_share_idle_compute(
         } else {
             "Idle compute sharing paused — mobile client only"
         };
-        let _ = sync_kotlin_foreground_service(res, res, policy.max_battery_temp_celsius, line);
+        let _ = sync_kotlin_foreground_service(
+            res,
+            res,
+            policy.max_battery_temp_celsius,
+            policy.screen_guard,
+            line,
+        );
     }
     Ok(res)
 }
@@ -392,6 +405,7 @@ async fn set_idle_share_preset(
             policy.share_enabled,
             policy.share_enabled,
             policy.max_battery_temp_celsius,
+            policy.screen_guard,
             "Updated Android idle compute preset",
         );
     }
@@ -409,10 +423,29 @@ async fn update_idle_policy(
     policy.max_silicon_temp_celsius = policy.max_silicon_temp_celsius.clamp(65.0, 100.0);
 
     let mesh = state.ensure_embedded_mesh().await?;
-    state
+    let updated_policy = state
         .embedded_runtime
         .update_idle_policy(policy)
         .map_err(|e| e.to_string())?;
+    if cfg!(target_os = "android") {
+        let fgs = get_android_bridge_state();
+        if fgs.service_running {
+            let line = if !updated_policy.share_enabled {
+                "Idle compute sharing paused — mobile client only"
+            } else if updated_policy.screen_guard {
+                "Idle compute sharing enabled (Charging + Screen Off)"
+            } else {
+                "Idle compute sharing enabled (Screen Guard Off)"
+            };
+            let _ = sync_kotlin_foreground_service(
+                true,
+                updated_policy.share_enabled,
+                updated_policy.max_battery_temp_celsius,
+                updated_policy.screen_guard,
+                line,
+            );
+        }
+    }
     let status = state.embedded_runtime.ensure_idle_engine().refresh_now().await;
     let _ = mesh.sync_peers_now().await;
     Ok(status)
@@ -608,6 +641,43 @@ async fn send_chat_message(
     state: State<'_, AppCoreState>,
 ) -> Result<ChatTurnResponse, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+
+    // If this session still has the default "New Chat" label, use the LLM to replace it
+    // with a concise summary of the prompt and immediately notify the UI.
+    let needs_title_summary = state
+        .embedded_runtime
+        .store()
+        .get_goal(parsed)
+        .ok()
+        .flatten()
+        .is_some_and(|g| symphony_inference::is_default_chat_title(&g.title));
+    if needs_title_summary {
+        if let Ok(mesh) = state.ensure_embedded_mesh().await {
+            match mesh
+                .summarize_chat_session_title(
+                    parsed,
+                    &content,
+                    model_id.clone(),
+                    target_node_id.clone(),
+                )
+                .await
+            {
+                Ok(Some(new_title)) => {
+                    let _ = app.emit(
+                        CHAT_TITLE_UPDATED_EVENT,
+                        ChatTitleUpdatedEventPayload {
+                            goal_id: goal_id.clone(),
+                            title: new_title,
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("[symphony-app] chat title summarization failed for {parsed}: {err}");
+                }
+            }
+        }
+    }
 
     // Support `"plan"` (read-only) and `"agent"` (full autonomous) ReAct loops
     // when the session is attached to a registered workspace.
@@ -962,6 +1032,7 @@ async fn set_android_foreground_service_enabled(
         enabled,
         cfg.idle_policy.share_enabled,
         cfg.idle_policy.max_battery_temp_celsius,
+        cfg.idle_policy.screen_guard,
         summary,
     ))
 }

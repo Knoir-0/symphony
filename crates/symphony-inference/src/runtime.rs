@@ -28,6 +28,118 @@ use crate::{resolve_llama_server_binary, ResolvedLlamaBinary};
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Symphony, a fast, privacy-preserving local software engineering assistant running 100% locally on the user's hardware. Provide clear, accurate, concise answers and clean code.";
 
+pub const DEFAULT_CHAT_TITLE: &str = "New Chat";
+
+pub const CHAT_TITLE_SYSTEM_PROMPT: &str = "Generate a concise 3 to 6 word title summarizing the user's message. Respond with ONLY the title in plain text — no quotation marks, no markdown, no prefixes, and no trailing punctuation.";
+
+/// Returns `true` when `title` is empty or the default placeholder `"New Chat"` (case-insensitive).
+pub fn is_default_chat_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_CHAT_TITLE)
+}
+
+/// Builds a compact LLM prompt asking for a short chat title summarizing `user_prompt`.
+pub fn build_chat_title_messages(user_prompt: &str) -> Vec<ChatMessageInput> {
+    let trimmed = user_prompt.trim();
+    let clipped: String = if trimmed.chars().count() > 1_200 {
+        let mut s: String = trimmed.chars().take(1_200).collect();
+        s.push('…');
+        s
+    } else {
+        trimmed.to_string()
+    };
+    vec![
+        ChatMessageInput {
+            role: "system".to_string(),
+            content: CHAT_TITLE_SYSTEM_PROMPT.to_string(),
+        },
+        ChatMessageInput {
+            role: "user".to_string(),
+            content: clipped,
+        },
+    ]
+}
+
+/// Strips `<think>...</think>` reasoning blocks, markdown/quote wrappers, prefixes, and excess length
+/// from an LLM-generated chat title, returning `None` if nothing usable remains.
+pub fn sanitize_chat_title(raw: &str) -> Option<String> {
+    // Remove `<think>...</think>` blocks (and any unclosed trailing `<think>...`).
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<think>") {
+        cleaned.push_str(&rest[..start]);
+        let after = &rest[start + "<think>".len()..];
+        if let Some(end) = after.find("</think>") {
+            rest = &after[end + "</think>".len()..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    cleaned.push_str(rest);
+
+    // Take the first non-empty line.
+    let first_line = cleaned
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+
+    let mut title = first_line.to_string();
+
+    // Strip leading markdown heading / list markers.
+    title = title
+        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '•' | '>' | ' '))
+        .trim()
+        .to_string();
+
+    // Strip common LLM prefixes like "Title: " or "Summary: ".
+    for prefix in ["title:", "summary:", "chat title:"] {
+        if title.len() >= prefix.len() && title[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            title = title[prefix.len()..].trim().to_string();
+        }
+    }
+
+    // Strip wrapping markdown bold, quote characters, and trailing sentence punctuation.
+    loop {
+        let before = title.clone();
+        title = title
+            .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | ','))
+            .trim()
+            .to_string();
+        if title.starts_with("**") && title.ends_with("**") && title.len() > 4 {
+            title = title[2..title.len() - 2].trim().to_string();
+        }
+        title = title
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’'))
+            .trim()
+            .to_string();
+        if title == before {
+            break;
+        }
+    }
+
+    // Collapse consecutive whitespace.
+    let collapsed: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if is_default_chat_title(&collapsed) {
+        return None;
+    }
+
+    // Cap length at 64 chars cleanly.
+    const MAX_CHARS: usize = 64;
+    if collapsed.chars().count() > MAX_CHARS {
+        let mut truncated: String = collapsed.chars().take(MAX_CHARS - 1).collect();
+        if let Some(last_space) = truncated.rfind(' ') {
+            if last_space > MAX_CHARS / 2 {
+                truncated.truncate(last_space);
+            }
+        }
+        truncated.push('…');
+        Some(truncated)
+    } else {
+        Some(collapsed)
+    }
+}
+
 /// Computes the effective `--ctx-size` for a model on the local host when no explicit override
 /// was supplied, capping context on `LinuxArm64` and `<= 4 GiB` discrete GPUs to prevent KV-cache OOMs.
 pub fn effective_context_for_hardware(
@@ -673,6 +785,26 @@ impl LocalInferenceRuntime {
             routed_node_id: Some(cfg.node_id.to_string()),
             routed_display_name: Some(cfg.display_name),
         })
+    }
+
+    /// Uses the local LLM to generate a concise 3–6 word chat title summarizing `prompt`.
+    pub async fn summarize_chat_title(
+        &self,
+        prompt: &str,
+        model_id_hint: Option<String>,
+    ) -> Result<Option<String>> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        let messages = build_chat_title_messages(trimmed);
+        self.sync_thermal_throttle();
+        let completion = self
+            .supervisor
+            .stream_chat_completion_bounded(&messages, Some(0.2), Some(64), |_| {})
+            .await?;
+        Ok(sanitize_chat_title(&completion.content))
     }
 
     /// Ensures a GGUF model is warm in the supervised `llama-server`, auto-loading the requested,

@@ -917,6 +917,27 @@ impl SymphonyStore {
         Ok(())
     }
 
+    pub fn update_goal_title(&self, goal_id: Uuid, title: &str) -> Result<()> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let changed = tx.execute(
+            "UPDATE goals SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, now.to_rfc3339(), goal_id.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(SymphonyError::NotFound(format!("goal {goal_id}")));
+        }
+        append_event_tx(
+            &tx,
+            "goal.title_updated",
+            &goal_id.to_string(),
+            &serde_json::json!({ "goal_id": goal_id, "title": title }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_goal(&self, goal_id: Uuid) -> Result<bool> {
         let mut guard = self.lock()?;
         let tx = guard.transaction()?;
@@ -2490,5 +2511,20 @@ mod workspace_sync_tests {
         let remaining = store.list_workspaces().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, local_ws.id);
+    }
+
+    #[test]
+    fn update_goal_title_replaces_default_title() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let goal = store
+            .create_goal(None, "New Chat", "New Chat", None)
+            .unwrap();
+        assert_eq!(goal.title, "New Chat");
+
+        store
+            .update_goal_title(goal.id, "Fix Rust Lifetime Error")
+            .unwrap();
+        let reloaded = store.get_goal(goal.id).unwrap().unwrap();
+        assert_eq!(reloaded.title, "Fix Rust Lifetime Error");
     }
 }

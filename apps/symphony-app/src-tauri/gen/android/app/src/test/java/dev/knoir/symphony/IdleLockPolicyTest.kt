@@ -20,7 +20,7 @@ class IdleLockPolicyTest {
             )
         )
 
-        // Screen turns ON -> must release locks immediately!
+        // Screen turns ON with Screen Guard enabled -> must release locks immediately!
         assertFalse(
             IdleLockPolicy.shouldHoldIdleLocks(
                 shareEnabled = true,
@@ -30,6 +30,20 @@ class IdleLockPolicyTest {
                 batteryTempC = 34.5f,
                 maxBatteryTempC = 40.0f,
                 osThermalStatus = 0,
+            )
+        )
+
+        // Screen turns ON with Screen Guard disabled -> locks remain held while charging & cool!
+        assertTrue(
+            IdleLockPolicy.shouldHoldIdleLocks(
+                shareEnabled = true,
+                onAcCharging = true,
+                screenInteractive = true,
+                memoryPressure = false,
+                batteryTempC = 34.5f,
+                maxBatteryTempC = 40.0f,
+                osThermalStatus = 0,
+                screenGuard = false,
             )
         )
 

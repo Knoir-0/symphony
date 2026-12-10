@@ -216,6 +216,7 @@ export interface IdlePolicyConfig {
   max_battery_temp_celsius: number;
   max_silicon_temp_celsius?: number;
   game_guard: boolean;
+  screen_guard?: boolean;
   keep_model_warm: boolean;
   share_while_active?: boolean;
   paused_until_epoch_secs?: number | null;
@@ -410,6 +411,11 @@ export interface ChatTurnResponse {
 export interface ChatDeltaEventPayload {
   goal_id: string;
   delta: string;
+}
+
+export interface ChatTitleUpdatedEventPayload {
+  goal_id: string;
+  title: string;
 }
 
 export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";

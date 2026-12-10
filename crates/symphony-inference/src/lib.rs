@@ -32,9 +32,10 @@ pub use profiler::{
     size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
-    effective_context_for_hardware, ChatTurnResponse, LocalInferenceRuntime,
-    ModelsInventorySnapshot, PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome,
-    DEFAULT_SYSTEM_PROMPT,
+    build_chat_title_messages, effective_context_for_hardware, is_default_chat_title,
+    sanitize_chat_title, ChatTurnResponse, LocalInferenceRuntime, ModelsInventorySnapshot,
+    PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome, CHAT_TITLE_SYSTEM_PROMPT,
+    DEFAULT_CHAT_TITLE, DEFAULT_SYSTEM_PROMPT,
 };
 pub use supervisor::{
     ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor, SupervisorState,
@@ -958,5 +959,28 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             matches!(outcome, PreemptibleCompletionOutcome::Yielded(_)),
             "expected PreemptibleCompletionOutcome::Yielded, got {outcome:?}"
         );
+    }
+
+    #[test]
+    fn sanitize_chat_title_handles_think_blocks_quotes_and_prefixes() {
+        assert!(is_default_chat_title("New Chat"));
+        assert!(is_default_chat_title("  new chat  "));
+        assert!(is_default_chat_title(""));
+        assert!(!is_default_chat_title("Fix mTLS Handshake"));
+
+        assert_eq!(
+            sanitize_chat_title("<think>Let me summarize this.</think>\n\"Fix mTLS Handshake.\""),
+            Some("Fix mTLS Handshake".to_string())
+        );
+        assert_eq!(
+            sanitize_chat_title("Title: **Optimize SQLite WAL Queries**:"),
+            Some("Optimize SQLite WAL Queries".to_string())
+        );
+        assert_eq!(
+            sanitize_chat_title("- # Refactor React Sidebar\nExtra explanation line"),
+            Some("Refactor React Sidebar".to_string())
+        );
+        assert_eq!(sanitize_chat_title("<think>unclosed reasoning"), None);
+        assert_eq!(sanitize_chat_title("New Chat"), None);
     }
 }

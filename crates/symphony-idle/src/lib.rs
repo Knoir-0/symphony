@@ -18,7 +18,8 @@ use symphony_core::Result;
 
 pub use android::{
     current_epoch_ms, get_android_bridge_state, map_android_thermal_status,
-    push_android_bridge_state, should_hold_android_idle_locks, snapshot_from_android_bridge,
+    push_android_bridge_state, should_hold_android_idle_locks,
+    should_hold_android_idle_locks_with_guard, snapshot_from_android_bridge,
     subscribe_android_sensor_interrupts, update_android_bridge_state,
     AndroidForegroundServiceState, AndroidIdleMonitor, ANDROID_THERMAL_STATUS_CRITICAL,
     ANDROID_THERMAL_STATUS_EMERGENCY, ANDROID_THERMAL_STATUS_LIGHT,
@@ -244,7 +245,10 @@ pub fn evaluate_active_preemption_with_debounce(
     match evaluate_idle_guardrails_with_debounce(policy, current, silicon_spike_debounced) {
         Err(hard_reason) => return Some(hard_reason),
         Ok(false) => {
-            if previous.is_some_and(|prev| !prev.screen_interactive) && current.screen_interactive {
+            if policy.screen_guard
+                && previous.is_some_and(|prev| !prev.screen_interactive)
+                && current.screen_interactive
+            {
                 return Some(YieldReason::ScreenOn);
             }
             return Some(YieldReason::UserInput);
@@ -261,10 +265,14 @@ pub fn evaluate_active_preemption_with_debounce(
     // Even if `idle_delay_secs == 0`, detect fresh user wake events (`screen_interactive` turning on
     // or `user_idle_secs` resetting downward due to keyboard/mouse/controller input).
     if let Some(prev) = previous {
-        if !prev.screen_interactive && current.screen_interactive {
+        let screen_just_woke = !prev.screen_interactive && current.screen_interactive;
+        if policy.screen_guard && screen_just_woke {
             return Some(YieldReason::ScreenOn);
         }
-        if prev.user_idle_secs >= 5 && current.user_idle_secs + 2 < prev.user_idle_secs {
+        if !(screen_just_woke && !policy.screen_guard)
+            && prev.user_idle_secs >= 5
+            && current.user_idle_secs + 2 < prev.user_idle_secs
+        {
             return Some(YieldReason::UserInput);
         }
     }
@@ -827,10 +835,14 @@ mod tests {
             updated_at_epoch_ms: now_ms,
         };
 
-        // 1. Verify strict WakeLock/WifiLock rule: ONLY charging + screen off + safe temp!
+        // 1. Verify strict WakeLock/WifiLock rule: ONLY charging + screen off + safe temp when Screen Guard is enabled!
         assert!(should_hold_android_idle_locks(true, &fgs, 40.0));
         fgs.screen_interactive = true;
         assert!(!should_hold_android_idle_locks(true, &fgs, 40.0));
+        // When Screen Guard is turned off, charging + safe temp can still hold locks while screen is on.
+        assert!(should_hold_android_idle_locks_with_guard(
+            true, &fgs, 40.0, false
+        ));
         fgs.screen_interactive = false;
         fgs.on_ac_charging = false;
         assert!(!should_hold_android_idle_locks(true, &fgs, 40.0));

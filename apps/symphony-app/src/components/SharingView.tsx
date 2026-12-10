@@ -193,8 +193,9 @@ export function SharingView({
     snap.power.thermal !== "critical" &&
     (batteryTempC == null ||
       batteryTempC <= idlePolicy.max_battery_temp_celsius);
+  const screenGuardEnabled = idlePolicy.screen_guard ?? true;
   const activityPass = isAndroidHost
-    ? !snap.screen_interactive
+    ? !screenGuardEnabled || !snap.screen_interactive
     : !idlePolicy.game_guard || !snap.active_game_detected;
 
   const thermalDetail =
@@ -236,9 +237,11 @@ export function SharingView({
           ? `${formatHour(scheduleStart)}–${formatHour(scheduleEnd)}`
           : `Next ${formatHour(scheduleStart)}`
         : isAndroidHost
-          ? snap.screen_interactive
-            ? "Screen On"
-            : "Screen Off"
+          ? !screenGuardEnabled
+            ? "Off"
+            : snap.screen_interactive
+              ? "Screen On"
+              : "Screen Off"
           : snap.active_game_detected
             ? (snap.active_game_label ?? "Game Active")
             : "Clear",
@@ -864,16 +867,29 @@ export function SharingView({
               />
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-zinc-800/70 text-xs">
+            <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-zinc-800/70">
               <div>
-                <div className="font-medium text-zinc-100">Screen Guard</div>
+                <div className="flex items-center gap-2">
+                  <div className="text-xs font-medium text-zinc-100">
+                    Screen Guard
+                  </div>
+                  <span className="font-mono text-[11px] text-zinc-400">
+                    ({snap.screen_interactive ? "Screen On" : "Screen Off"})
+                  </span>
+                </div>
                 <div className="text-[11px] text-zinc-400">
-                  Automatically stops tasks when screen wakes
+                  {screenGuardEnabled
+                    ? "Automatically stops tasks when screen wakes"
+                    : "Allow tasks to continue while screen is on"}
                 </div>
               </div>
-              <span className="font-mono text-[11px] text-zinc-300">
-                {snap.screen_interactive ? "Screen On" : "Screen Off"}
-              </span>
+              <InlineToggle
+                checked={screenGuardEnabled}
+                onChange={(next) =>
+                  void onPatchIdlePolicy({ screen_guard: next })
+                }
+                label="Screen Guard"
+              />
             </div>
           )}
         </div>
@@ -906,7 +922,9 @@ export function SharingView({
                   Locks:{" "}
                   <span className="font-mono text-zinc-300">
                     {status.android_runtime?.wake_lock_held
-                      ? "HELD (Charging + Screen Off)"
+                      ? screenGuardEnabled
+                        ? "HELD (Charging + Screen Off)"
+                        : "HELD (Charging)"
                       : "RELEASED (Zero Drain)"}
                   </span>{" "}
                   · Doze:{" "}

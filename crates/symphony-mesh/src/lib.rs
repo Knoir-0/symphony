@@ -33,8 +33,9 @@ use symphony_core::store::PairedPeerRecord;
 use symphony_core::{Result, SymphonyError};
 use symphony_idle::{IdleRuntimeStatus, IdleTransitionEvent};
 use symphony_inference::{
-    ChatMessageInput, ChatTurnResponse, LanBlobCandidate, LanBlobSource, LocalInferenceRuntime,
-    SupervisorState, DEFAULT_SYSTEM_PROMPT,
+    build_chat_title_messages, is_default_chat_title, sanitize_chat_title, ChatMessageInput,
+    ChatTurnResponse, LanBlobCandidate, LanBlobSource, LocalInferenceRuntime, SupervisorState,
+    DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_exec::inspect_git_repository;
 use symphony_orchestrator::{
@@ -1750,6 +1751,173 @@ impl MeshManager {
             self.inner.broadcast_goal_deleted(goal_id).await;
         }
         Ok(deleted)
+    }
+
+    /// If `goal_id` still has the default `"New Chat"` title, uses the routed LLM (local or remote mesh peer)
+    /// to summarize `prompt` into a concise title, persists it in SQLite, and broadcasts the updated bundle.
+    ///
+    /// Returns `Ok(Some(new_title))` when the title was updated, or `Ok(None)` when the session already
+    /// had a custom title or the LLM produced no usable title.
+    pub async fn summarize_chat_session_title(
+        &self,
+        goal_id: Uuid,
+        prompt: &str,
+        model_id_hint: Option<String>,
+        target_node_id: Option<String>,
+    ) -> Result<Option<String>> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+
+        let Some(goal) = self.inner.runtime.store().get_goal(goal_id)? else {
+            return Err(SymphonyError::NotFound(format!("chat session {goal_id}")));
+        };
+        if !is_default_chat_title(&goal.title) {
+            return Ok(None);
+        }
+
+        let local_cfg = self.inner.runtime.node_config()?;
+        let sup = self.inner.runtime.supervisor().status().await;
+        let local_installed = self.inner.runtime.store().list_installed_models()?;
+        let local_can_run = sup.state == SupervisorState::Ready
+            || (!local_installed.is_empty() && self.inner.runtime.resolve_llama_binary().is_some());
+
+        let clean_target = target_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto");
+
+        let maybe_title = if clean_target == Some("local")
+            || clean_target == Some(local_cfg.node_id.as_str())
+        {
+            self.inner
+                .runtime
+                .summarize_chat_title(trimmed, model_id_hint)
+                .await?
+        } else if let Some(explicit_peer_str) = clean_target {
+            let peer_id = NodeId::new(explicit_peer_str)?;
+            self.summarize_title_from_remote_peer(trimmed, model_id_hint, &peer_id)
+                .await?
+        } else {
+            let local_warm_matches = sup.state == SupervisorState::Ready
+                && model_id_hint
+                    .as_deref()
+                    .map(|hint| sup.loaded_model_id.as_deref() == Some(hint))
+                    .unwrap_or(true);
+
+            if local_warm_matches {
+                self.inner
+                    .runtime
+                    .summarize_chat_title(trimmed, model_id_hint)
+                    .await?
+            } else {
+                if !local_can_run {
+                    let _ = self.sync_peers_now().await;
+                }
+                let overview = self.fleet_overview().await?;
+                if let Some(ref elected) = overview.elected_conductor {
+                    if !elected.is_local {
+                        let remote_id = NodeId::new(&elected.node_id)?;
+                        self.summarize_title_from_remote_peer(trimmed, model_id_hint, &remote_id)
+                            .await?
+                    } else if local_can_run {
+                        self.inner
+                            .runtime
+                            .summarize_chat_title(trimmed, model_id_hint)
+                            .await?
+                    } else {
+                        None
+                    }
+                } else if local_can_run {
+                    self.inner
+                        .runtime
+                        .summarize_chat_title(trimmed, model_id_hint)
+                        .await?
+                } else {
+                    let fallback_peer = {
+                        let guard = self.inner.live_peers.read().ok();
+                        guard.and_then(|g| {
+                            g.values()
+                                .find(|p| {
+                                    p.online
+                                        && p.manifest.compute.share_enabled
+                                        && p.manifest.has_capability(NodeCapability::Inference)
+                                })
+                                .map(|p| p.node_id.clone())
+                        })
+                    };
+                    if let Some(peer_id) = fallback_peer {
+                        self.summarize_title_from_remote_peer(trimmed, model_id_hint, &peer_id)
+                            .await?
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+
+        if let Some(ref title) = maybe_title {
+            self.inner.runtime.store().update_goal_title(goal_id, title)?;
+            self.inner.broadcast_goal_bundle(goal_id).await;
+        }
+        Ok(maybe_title)
+    }
+
+    async fn summarize_title_from_remote_peer(
+        &self,
+        prompt: &str,
+        model_id_hint: Option<String>,
+        peer_id: &NodeId,
+    ) -> Result<Option<String>> {
+        let peer_entry = {
+            let guard = self
+                .inner
+                .live_peers
+                .read()
+                .map_err(|_| SymphonyError::Network("peer table lock poisoned".into()))?;
+            guard.get(peer_id).cloned()
+        }
+        .ok_or_else(|| {
+            SymphonyError::NotFound(format!("paired peer '{peer_id}' is not online"))
+        })?;
+
+        if !peer_entry.online {
+            return Err(SymphonyError::Network(format!(
+                "paired peer '{}' ({}) is currently offline",
+                peer_entry.manifest.display_name, peer_id
+            )));
+        }
+
+        let local_identity = self.inner.current_identity()?;
+        let (client, base_url) =
+            build_mtls_http_client(&local_identity, Some(peer_id), peer_entry.endpoint)?;
+
+        let resp = client
+            .post(format!("{base_url}/mesh/v1/chat/completions"))
+            .json(&RemoteChatRequest {
+                messages: build_chat_title_messages(prompt),
+                model_id: model_id_hint,
+                temperature: Some(0.2),
+                stream: false,
+            })
+            .send()
+            .await
+            .map_err(|e| SymphonyError::Network(format!("remote title summary request failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let raw = resp.text().await.unwrap_or_default();
+            return Err(SymphonyError::Network(format!(
+                "remote peer title summary returned HTTP {status}: {raw}"
+            )));
+        }
+
+        let done: RemoteChatDonePayload = resp
+            .json()
+            .await
+            .map_err(|e| SymphonyError::Network(format!("invalid remote title summary payload: {e}")))?;
+        Ok(sanitize_chat_title(&done.content))
     }
 
     /// Routes a chat prompt either locally or across the LAN over mutual TLS 1.3 SSE (`PLAN.md` §9 Phase 2).

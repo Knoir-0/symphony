@@ -7,6 +7,7 @@ import type {
   ChatAgentMode,
   ChatDeltaEventPayload,
   ChatSession,
+  ChatTitleUpdatedEventPayload,
   ChatTurnResponse,
   CodingGoal,
   CustomModelDownloadRequest,
@@ -36,6 +37,7 @@ import type {
 } from "./types";
 
 export const CHAT_DELTA_EVENT = "symphony://chat-delta";
+export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -74,6 +76,7 @@ export const FALLBACK_STATUS: FoundationStatus = {
       max_battery_temp_celsius: 45,
       max_silicon_temp_celsius: 95,
       game_guard: false,
+      screen_guard: true,
       keep_model_warm: true,
     },
     idle_eligible_now: true,
@@ -149,6 +152,7 @@ export const FALLBACK_FLEET: FleetOverviewSnapshot = {
       max_battery_temp_celsius: 45,
       max_silicon_temp_celsius: 95,
       game_guard: false,
+      screen_guard: true,
       keep_model_warm: true,
       share_while_active: false,
       paused_until_epoch_secs: null,
@@ -596,6 +600,20 @@ export async function subscribeChatDeltas(
   return listen<ChatDeltaEventPayload>(CHAT_DELTA_EVENT, (evt) => {
     handler(evt.payload);
   });
+}
+
+export async function subscribeChatTitleUpdates(
+  handler: (payload: ChatTitleUpdatedEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ChatTitleUpdatedEventPayload>(
+    CHAT_TITLE_UPDATED_EVENT,
+    (evt) => {
+      handler(evt.payload);
+    },
+  );
 }
 
 export function formatBytes(bytes: number): string {

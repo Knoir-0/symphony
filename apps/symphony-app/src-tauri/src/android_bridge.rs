@@ -147,6 +147,7 @@ pub fn sync_kotlin_foreground_service(
     service_enabled: bool,
     share_enabled: bool,
     max_battery_temp_c: f32,
+    screen_guard: bool,
     status_line: &str,
 ) -> AndroidForegroundServiceState {
     if let Some(handles) = JVM_HANDLES.get() {
@@ -156,11 +157,12 @@ pub fn sync_kotlin_foreground_service(
                 let _ = env.call_static_method(
                     cls,
                     "onRustSyncServicePolicy",
-                    "(ZZFLjava/lang/String;)V",
+                    "(ZZFZLjava/lang/String;)V",
                     &[
                         JValue::Bool(jboolean::from(service_enabled)),
                         JValue::Bool(jboolean::from(share_enabled)),
                         JValue::Float(max_battery_temp_c),
+                        JValue::Bool(jboolean::from(screen_guard)),
                         JValue::Object(&j_line),
                     ],
                 );
@@ -241,13 +243,31 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         return;
     };
 
+    let policy = runtime_hook_cell()
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|rt| rt.node_config().ok()))
+        .map(|cfg| cfg.idle_policy);
+    let screen_guard = policy.as_ref().map(|p| p.screen_guard).unwrap_or(true);
+    let max_battery_temp_c = policy
+        .as_ref()
+        .map(|p| p.max_battery_temp_celsius)
+        .unwrap_or(40.0);
+    let require_ac_power = policy.as_ref().map(|p| p.require_ac_power).unwrap_or(true);
+    let min_battery_pct = policy
+        .as_ref()
+        .map(|p| p.min_battery_pct_when_unplugged)
+        .unwrap_or(80);
+
     let emergency_reason = if parsed.memory_pressure {
         Some(YieldReason::MemoryPressure)
-    } else if parsed.battery_temp_c > 40.0 || parsed.os_thermal_status >= 3 {
+    } else if parsed.battery_temp_c > max_battery_temp_c || parsed.os_thermal_status >= 3 {
         Some(YieldReason::ThermalSpike)
-    } else if !parsed.on_ac_charging {
+    } else if !parsed.on_ac_charging
+        && (require_ac_power || parsed.battery_pct < min_battery_pct)
+    {
         Some(YieldReason::Unplugged)
-    } else if parsed.screen_interactive {
+    } else if parsed.screen_interactive && screen_guard {
         Some(YieldReason::ScreenOn)
     } else {
         None

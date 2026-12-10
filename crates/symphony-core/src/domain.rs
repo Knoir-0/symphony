@@ -282,6 +282,10 @@ fn default_max_silicon_temp_celsius() -> f32 {
     95.0
 }
 
+fn default_screen_guard() -> bool {
+    true
+}
+
 /// Per-node configurable guardrails for contributing idle compute (PLAN.md §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IdlePolicyConfig {
@@ -294,6 +298,9 @@ pub struct IdlePolicyConfig {
     #[serde(default = "default_max_silicon_temp_celsius")]
     pub max_silicon_temp_celsius: f32,
     pub game_guard: bool,
+    /// Automatically stop/pause tasks when the device screen wakes (mobile Screen Guard).
+    #[serde(default = "default_screen_guard")]
+    pub screen_guard: bool,
     pub keep_model_warm: bool,
     /// Allow sharing compute even while the user is actively using this device (dedicated node mode).
     #[serde(default)]
@@ -345,6 +352,7 @@ impl IdlePolicyConfig {
                 max_battery_temp_celsius: 40.0,
                 max_silicon_temp_celsius: 80.0,
                 game_guard: false,
+                screen_guard: true,
                 keep_model_warm: false,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
@@ -361,6 +369,7 @@ impl IdlePolicyConfig {
                 max_battery_temp_celsius: 45.0,
                 max_silicon_temp_celsius: 82.0,
                 game_guard: false,
+                screen_guard: true,
                 keep_model_warm: true,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
@@ -377,6 +386,7 @@ impl IdlePolicyConfig {
                 max_battery_temp_celsius: 45.0,
                 max_silicon_temp_celsius: 95.0,
                 game_guard: true,
+                screen_guard: true,
                 keep_model_warm: true,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
@@ -393,6 +403,7 @@ impl IdlePolicyConfig {
                 max_battery_temp_celsius: 45.0,
                 max_silicon_temp_celsius: 95.0,
                 game_guard: false,
+                screen_guard: true,
                 keep_model_warm: true,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
