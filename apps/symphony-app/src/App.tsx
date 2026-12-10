@@ -1750,11 +1750,11 @@ export default function App() {
                 {/* 3. Installed Local Models (Grouped Quiet Card) */}
                 <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
                   <div className="px-4 py-3 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-zinc-200">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs font-semibold text-zinc-200 truncate">
                         Installed Models
                       </span>
-                      <span className="text-[11px] font-mono text-zinc-400">
+                      <span className="text-[11px] font-mono text-zinc-400 shrink-0">
                         {inventory.installed.length} local ·{" "}
                         {formatBytes(totalDiskBytes)}
                       </span>
@@ -1763,7 +1763,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setSection("orchestrate")}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition shrink-0"
                       >
                         <TerminalSquare className="h-3 w-3 text-violet-400" />
                         Open Chat
@@ -1797,66 +1797,138 @@ export default function App() {
                         confirmDeleteModelId === m.model_id;
                       const isDeleting =
                         isModelBusy === `__delete__:${m.model_id}`;
+                      const activeTokPerSec =
+                        m.bench_tok_per_sec ?? sup.last_tok_per_sec;
 
                       return (
                         <div key={m.model_id}>
-                          <div className="p-4 flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0 flex-1">
-                              <div
-                                className={`h-8 w-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
-                                  isLoaded
-                                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                                    : "border-zinc-800 bg-zinc-950/70 text-zinc-400"
-                                }`}
-                              >
-                                <Cpu className="h-4 w-4" />
-                              </div>
-
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-xs font-semibold text-zinc-100 truncate">
-                                    {m.display_name}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-300">
-                                    {m.quantization}
-                                  </span>
-                                  {isLoaded && (
-                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
-                                      Loaded
-                                    </span>
-                                  )}
-                                  {fromLan && (
-                                    <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10px] font-medium">
-                                      LAN Cached
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11px] text-zinc-400 font-mono truncate mt-0.5">
-                                  {m.param_billions}B ·{" "}
-                                  {formatBytes(m.size_bytes)} ·{" "}
-                                  {Math.round(m.recommended_context / 1024)}k
-                                  ctx
-                                  {m.bench_tok_per_sec
-                                    ? ` · ${m.bench_tok_per_sec.toFixed(1)} tok/s`
+                          {isLoaded ? (
+                            <div className="p-4 bg-emerald-500/[0.04] space-y-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-medium text-emerald-300">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                                  LOADED
+                                  {activeTokPerSec != null
+                                    ? ` · ${activeTokPerSec.toFixed(1)} tok/s`
                                     : ""}
-                                </div>
-                              </div>
-                            </div>
+                                </span>
 
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              {isLoaded ? (
                                 <button
                                   type="button"
                                   disabled={
                                     isModelBusy === "__unload__" || isDeleting
                                   }
                                   onClick={handleUnloadModel}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 disabled:opacity-50 text-emerald-200 text-xs font-medium transition"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 disabled:opacity-50 text-emerald-200 text-xs font-medium transition shrink-0"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
                                   Unload
                                 </button>
-                              ) : (
+                              </div>
+
+                              <div className="flex items-start gap-3 min-w-0">
+                                <div className="hidden sm:flex h-8 w-8 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 items-center justify-center shrink-0 mt-0.5">
+                                  <Cpu className="h-4 w-4" />
+                                </div>
+
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <div className="text-sm font-semibold leading-snug text-zinc-100 break-words">
+                                    {m.display_name}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-zinc-400">
+                                    <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] text-zinc-300">
+                                      {m.quantization}
+                                    </span>
+                                    <span>
+                                      {m.param_billions}B ·{" "}
+                                      {formatBytes(m.size_bytes)} ·{" "}
+                                      {Math.round(m.recommended_context / 1024)}
+                                      k ctx
+                                    </span>
+                                    {fromLan && (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10px] font-sans font-medium">
+                                        LAN Cached
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800/70">
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() =>
+                                    setConfirmDeleteModelId(
+                                      isConfirmingDelete ? null : m.model_id,
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-1 -ml-2 rounded-lg text-xs transition disabled:opacity-50 ${
+                                    isConfirmingDelete
+                                      ? "bg-rose-500/15 text-rose-300 border border-rose-500/35"
+                                      : "text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10"
+                                  }`}
+                                  title="Remove installed model"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Remove
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    toggleModelExpanded(m.model_id)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 -mr-2 rounded-lg text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                                >
+                                  {isExpanded
+                                    ? "Hide details"
+                                    : "Model details"}
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="p-4 flex items-center justify-between gap-3">
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <div className="hidden sm:flex h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/70 text-zinc-400 items-center justify-center shrink-0 mt-0.5">
+                                  <Cpu className="h-4 w-4" />
+                                </div>
+
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-semibold leading-snug text-zinc-100 break-words">
+                                      {m.display_name}
+                                    </span>
+                                    <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-300">
+                                      {m.quantization}
+                                    </span>
+                                    {fromLan && (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10px] font-medium">
+                                        LAN Cached
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400 font-mono">
+                                    <span className="sm:hidden">
+                                      {m.quantization} ·{" "}
+                                    </span>
+                                    {m.param_billions}B ·{" "}
+                                    {formatBytes(m.size_bytes)} ·{" "}
+                                    {Math.round(m.recommended_context / 1024)}k
+                                    ctx
+                                    {m.bench_tok_per_sec
+                                      ? ` · ${m.bench_tok_per_sec.toFixed(1)} tok/s`
+                                      : ""}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                                 <button
                                   type="button"
                                   disabled={
@@ -1872,41 +1944,58 @@ export default function App() {
                                   )}
                                   Load
                                 </button>
-                              )}
 
-                              <button
-                                type="button"
-                                disabled={isDeleting}
-                                onClick={() =>
-                                  setConfirmDeleteModelId(
-                                    isConfirmingDelete ? null : m.model_id,
-                                  )
-                                }
-                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs transition disabled:opacity-50 ${
-                                  isConfirmingDelete
-                                    ? "bg-rose-500/15 text-rose-300 border border-rose-500/35"
-                                    : "text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10"
-                                }`}
-                                title="Remove installed model"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Remove
-                              </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() =>
+                                    setConfirmDeleteModelId(
+                                      isConfirmingDelete ? null : m.model_id,
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1 p-1.5 sm:px-2 sm:py-1 rounded-lg text-xs transition disabled:opacity-50 ${
+                                    isConfirmingDelete
+                                      ? "bg-rose-500/15 text-rose-300 border border-rose-500/35"
+                                      : "text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10"
+                                  }`}
+                                  title="Remove installed model"
+                                  aria-label="Remove installed model"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">
+                                    Remove
+                                  </span>
+                                </button>
 
-                              <button
-                                type="button"
-                                onClick={() => toggleModelExpanded(m.model_id)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
-                              >
-                                {isExpanded ? "Hide" : "Details"}
-                                {isExpanded ? (
-                                  <ChevronDown className="h-3.5 w-3.5" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5" />
-                                )}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    toggleModelExpanded(m.model_id)
+                                  }
+                                  className="inline-flex items-center gap-1 p-1.5 sm:px-2 sm:py-1 rounded-lg text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                                  title={
+                                    isExpanded
+                                      ? "Hide model details"
+                                      : "Show model details"
+                                  }
+                                  aria-label={
+                                    isExpanded
+                                      ? "Hide model details"
+                                      : "Show model details"
+                                  }
+                                >
+                                  <span className="hidden sm:inline">
+                                    {isExpanded ? "Hide" : "Details"}
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
-                          </div>
+                          )}
 
                           {isConfirmingDelete && (
                             <div className="px-4 py-2.5 border-t border-rose-500/25 bg-rose-950/20 flex flex-wrap items-center justify-between gap-2 text-xs">
