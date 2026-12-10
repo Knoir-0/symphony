@@ -347,12 +347,11 @@ impl LlamaServerSupervisor {
             .arg("q8_0")
             .arg("--jinja");
 
-        // Qwen4 MoE models pair a ~35B backbone with a ~20.5B Per-Layer N-gram Embedding (PLE/engram)
-        // lookup table. Keep the lookup table CPU/mmap-mapped and lazy-streamed from SSD so
-        // 24–48 GB Macs & desktops don't pin the 11.5+ GB engram table in VRAM/RAM.
-        let is_qwen4 = model.model_id.to_ascii_lowercase().contains("qwen4")
-            || model.file_path.to_ascii_lowercase().contains("qwen4");
-        if is_qwen4 {
+        // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
+        // (Qwen4 MoE ~20.5B engram shard; Gemma 4 E2B/E4B ~1.3–1.6 GB PLE table) keep
+        // `per_layer_token_embd` CPU/mmap-mapped and lazy-streamed from SSD so
+        // memory-constrained GPUs, Macs, and laptops don't pin lookup tables in VRAM/RAM.
+        if supports_ssd_ple_offload(&model.model_id, &model.file_path) {
             cmd.arg("--load-mode")
                 .arg("mmap")
                 .arg("--lazy-mode")
@@ -1047,6 +1046,19 @@ impl LlamaServerSupervisor {
             f(&mut guard);
         }
     }
+}
+
+/// Returns `true` for architectures with large Per-Layer Embeddings (PLE) or N-gram Engram
+/// lookup tables (`per_layer_token_embd`) that can be lazily mmap-streamed from SSD via CPU.
+pub(crate) fn supports_ssd_ple_offload(model_id: &str, file_path: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    let path = file_path.to_ascii_lowercase();
+    let matches_any = |needle: &str| id.contains(needle) || path.contains(needle);
+    matches_any("qwen4")
+        || matches_any("gemma-4-e2b")
+        || matches_any("gemma4-e2b")
+        || matches_any("gemma-4-e4b")
+        || matches_any("gemma4-e4b")
 }
 
 fn allocate_loopback_port() -> Result<u16> {

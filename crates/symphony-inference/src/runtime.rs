@@ -45,7 +45,10 @@ pub fn effective_context_for_hardware(
         .discrete_vram_mb
         .is_some_and(|vram_mb| vram_mb <= 4_096)
     {
-        let model_mb = model.size_bytes / (1024 * 1024);
+        let resident_bytes = crate::catalog::find_catalog_entry(&model.model_id)
+            .map(|entry| entry.effective_resident_bytes())
+            .unwrap_or(model.size_bytes);
+        let model_mb = resident_bytes / (1024 * 1024);
         let cap = if model_mb >= 2_048 { 8_192 } else { 16_384 };
         return Some(model.recommended_context.min(cap));
     }

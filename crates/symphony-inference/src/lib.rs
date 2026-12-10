@@ -253,7 +253,7 @@ CPU revision\t: 1
         assert_eq!(fit_for("qwen3.5-4b-ud-q4_k_xl"), HardwareFitBadge::Fast);
         assert_eq!(
             fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
-            HardwareFitBadge::Balanced
+            HardwareFitBadge::Fast
         );
         assert_eq!(
             fit_for("qwen3.5-9b-ud-q4_k_xl"),
@@ -280,6 +280,25 @@ CPU revision\t: 1
             HardwareFitBadge::TooLarge
         );
 
+        // Compact Qwen4-35B-A3B (UD-IQ2_XXS, ~11.1 GiB resident + 11.5 GB SSD engram shard)
+        // brings Qwen4 down to 16–24 GB nodes; Balanced (UD-IQ3_XXS, ~16.0 GiB resident)
+        // fits 24 GB unified Macs (~18 GB usable RAM) as Balanced.
+        let qwen4_iq2 = catalog
+            .iter()
+            .find(|m| m.model_id == "qwen4-35b-a3b-ud-iq2_xxs")
+            .expect("Qwen4 UD-IQ2_XXS catalog entry present");
+        assert_eq!(qwen4_iq2.extra_shards.len(), 1);
+        assert_eq!(qwen4_iq2.evaluate_fit(16_000), HardwareFitBadge::Balanced);
+        assert_eq!(qwen4_iq2.evaluate_fit(24_000), HardwareFitBadge::Fast);
+
+        let qwen4_iq3 = catalog
+            .iter()
+            .find(|m| m.model_id == "qwen4-35b-a3b-ud-iq3_xxs")
+            .expect("Qwen4 UD-IQ3_XXS catalog entry present");
+        assert_eq!(qwen4_iq3.extra_shards.len(), 1);
+        assert_eq!(qwen4_iq3.evaluate_fit(18_000), HardwareFitBadge::Balanced);
+        assert_eq!(qwen4_iq3.evaluate_fit(36_000), HardwareFitBadge::Fast);
+
         // On a 48 GB Mac (~36 GB usable RAM), Qwen4's ~24.7 GB backbone fits as Balanced
         // while the 11.5 GB engram shard streams lazily from SSD.
         let qwen4 = catalog
@@ -289,6 +308,28 @@ CPU revision\t: 1
         assert_eq!(qwen4.extra_shards.len(), 1);
         assert_eq!(qwen4.evaluate_fit(36_000), HardwareFitBadge::Balanced);
         assert_eq!(qwen4.evaluate_fit(50_000), HardwareFitBadge::Fast);
+
+        // Verify PLE/engram SSD offload detection targets Qwen4 and Gemma 4 E2B/E4B only.
+        assert!(crate::supervisor::supports_ssd_ple_offload(
+            "qwen4-35b-a3b-ud-iq2_xxs",
+            "/models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf"
+        ));
+        assert!(crate::supervisor::supports_ssd_ple_offload(
+            "gemma-4-e2b-it-qat-ud-q4_k_xl",
+            "/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+        ));
+        assert!(crate::supervisor::supports_ssd_ple_offload(
+            "gemma-4-e4b-it-qat-ud-q4_k_xl",
+            "/models/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf"
+        ));
+        assert!(!crate::supervisor::supports_ssd_ple_offload(
+            "gemma-4-12b-it-qat-ud-q4_k_xl",
+            "/models/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
+        ));
+        assert!(!crate::supervisor::supports_ssd_ple_offload(
+            "qwen3.5-4b-ud-q4_k_xl",
+            "/models/Qwen3.5-4B-UD-Q4_K_XL.gguf"
+        ));
 
         // On a 96 GB workstation (~72 GB usable RAM), Qwen 3 Coder Next (~49.6 GB) fits as Balanced.
         let coder_next = catalog
@@ -321,12 +362,12 @@ CPU revision\t: 1
         assert_eq!(fit_for("qwen3.5-4b-ud-q3_k_xl"), HardwareFitBadge::Balanced);
         assert_eq!(
             fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
-            HardwareFitBadge::Balanced
+            HardwareFitBadge::Fast
         );
         assert_eq!(fit_for("qwen3.5-4b-ud-q4_k_xl"), HardwareFitBadge::Balanced);
         assert_eq!(
             fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
-            HardwareFitBadge::TooLarge
+            HardwareFitBadge::Balanced
         );
         assert_eq!(
             fit_for("qwen3.5-9b-ud-q4_k_xl"),
