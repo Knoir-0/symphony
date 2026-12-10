@@ -49,6 +49,7 @@ class SymphonyMeshForegroundService : Service() {
         const val ACTION_YIELD_NOW = "dev.knoir.symphony.action.YIELD_NOW"
 
         const val EXTRA_SHARE_ENABLED = "extra_share_enabled"
+        const val EXTRA_IS_COMPUTING = "extra_is_computing"
         const val EXTRA_MAX_BATTERY_TEMP_C = "extra_max_battery_temp_c"
         const val EXTRA_SCREEN_GUARD = "extra_screen_guard"
         const val EXTRA_STATUS_LINE = "extra_status_line"
@@ -71,6 +72,7 @@ class SymphonyMeshForegroundService : Service() {
     }
 
     private var shareEnabled: Boolean = true
+    private var isComputing: Boolean = false
     private var maxBatteryTempC: Float = 40.0f
     private var screenGuard: Boolean = true
     private var customStatusLine: String? = null
@@ -162,22 +164,28 @@ class SymphonyMeshForegroundService : Service() {
         when (intent?.action) {
             ACTION_SYNC_POLICY -> {
                 shareEnabled = intent.getBooleanExtra(EXTRA_SHARE_ENABLED, shareEnabled)
+                isComputing = intent.getBooleanExtra(EXTRA_IS_COMPUTING, isComputing)
                 maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
                 screenGuard = intent.getBooleanExtra(EXTRA_SCREEN_GUARD, screenGuard)
                 customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
                 if (!shareEnabled) {
+                    isComputing = false
                     SymphonyNativeBridge.notifyShareToggleFromNotification(false)
                     LlamaJniBridge.emergencyAbortAndUnload()
                 }
             }
             ACTION_TOGGLE_SHARE -> {
                 shareEnabled = !shareEnabled
+                if (!shareEnabled) {
+                    isComputing = false
+                }
                 SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
                 if (!shareEnabled) {
                     LlamaJniBridge.emergencyAbortAndUnload()
                 }
             }
             ACTION_YIELD_NOW -> {
+                isComputing = false
                 SymphonyNativeBridge.notifyEmergencyYield()
             }
         }
@@ -354,11 +362,11 @@ class SymphonyMeshForegroundService : Service() {
     private fun ensureNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Symphony Idle Compute Mesh",
+            "Symphony Background Sharing",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description =
-                "Shows Symphony local LAN mesh status and plugged-in screen-off idle worker guardrails"
+                "Shows whether this device is sharing computing power with your other Symphony devices."
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
@@ -396,26 +404,36 @@ class SymphonyMeshForegroundService : Service() {
         )
 
         val tempFmt = String.format(Locale.US, "%.1f°C", batteryTempC)
+        val isCoolingDown =
+            batteryTempC > maxBatteryTempC || osThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+
         val stateHeadline = when {
-            !shareEnabled -> "Sharing Paused · Mobile Review Client"
-            batteryTempC > maxBatteryTempC || osThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ->
-                "Thermal Cooldown · Locks Released ($tempFmt)"
-            lockController.isWakeLockHeld ->
-                if (screenInteractive) {
-                    "Worker Ready · Charging · Screen Guard Off ($tempFmt)"
-                } else {
-                    "Idle Worker Ready · Charging + Screen Off ($tempFmt)"
-                }
-            onAcCharging && screenInteractive && screenGuard ->
-                "Active Screen · Standby ($batteryPct% AC · $tempFmt)"
-            else ->
-                "Unplugged · Zero-Drain Standby ($batteryPct% · $tempFmt)"
+            isComputing && shareEnabled -> "Sharing Compute Now"
+            !shareEnabled -> "Sharing Paused"
+            isCoolingDown -> "Cooling Down ($tempFmt)"
+            lockController.isWakeLockHeld -> "Ready to Share"
+            onAcCharging && screenInteractive && screenGuard -> "Waiting for Screen Off"
+            else -> "Standby (Unplugged)"
         }
 
-        val bodyText = customStatusLine?.takeIf { it.isNotBlank() }
-            ?: "mTLS 1.3 LAN Mesh · WakeLock/WifiLock ${if (lockController.isWakeLockHeld) "HELD" else "RELEASED"}"
+        val defaultBodyText = when {
+            isComputing && shareEnabled ->
+                "Helping another Symphony device run a task ($batteryPct% · $tempFmt)."
+            !shareEnabled ->
+                "Compute sharing is paused. Tap Resume Sharing to help your other devices."
+            isCoolingDown ->
+                "Paused temporarily to keep your device cool ($tempFmt)."
+            lockController.isWakeLockHeld ->
+                "Connected and ready to help your other devices ($batteryPct% · $tempFmt)."
+            onAcCharging && screenInteractive && screenGuard ->
+                "Sharing starts automatically when your screen turns off ($batteryPct%)."
+            else ->
+                "Plug in your device to share compute with your other devices ($batteryPct%)."
+        }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val bodyText = customStatusLine?.takeIf { it.isNotBlank() } ?: defaultBodyText
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setContentTitle("Symphony · $stateHeadline")
             .setContentText(bodyText)
@@ -429,7 +447,11 @@ class SymphonyMeshForegroundService : Service() {
                 if (shareEnabled) "Pause Sharing" else "Resume Sharing",
                 togglePending
             )
-            .addAction(0, "Stop Task", yieldPending)
-            .build()
+
+        if (isComputing) {
+            builder.addAction(0, "Stop Task", yieldPending)
+        }
+
+        return builder.build()
     }
 }

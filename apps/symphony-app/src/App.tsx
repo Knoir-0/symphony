@@ -51,6 +51,7 @@ import {
   joinMeshPeer,
   listChatMessages,
   listChatSessions,
+  listGoalToolInvocations,
   listWorkspaces,
   loadLocalModel,
   pickProjectFolder,
@@ -66,6 +67,7 @@ import {
   startCustomDownload,
   subscribeChatDeltas,
   subscribeChatTitleUpdates,
+  subscribeChatToolEvents,
   syncMeshPeers,
   triggerFastYield,
   unloadLocalModel,
@@ -78,9 +80,11 @@ import type {
   FoundationStatus,
   HardwareFitBadge,
   IdlePolicyConfig,
+  LiveToolCallItem,
   ModelsInventorySnapshot,
   PairingPreview,
   RegisteredWorkspace,
+  ToolInvocationRecord,
 } from "./types";
 import {
   OrchestrateView,
@@ -159,6 +163,10 @@ export default function App() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [toolInvocations, setToolInvocations] = useState<
+    ToolInvocationRecord[]
+  >([]);
+  const [liveToolCalls, setLiveToolCalls] = useState<LiveToolCallItem[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [targetNodeId, setTargetNodeId] = useState<string>("auto");
   const [promptInput, setPromptInput] = useState("");
@@ -281,6 +289,7 @@ export default function App() {
         setActiveGoalId(next?.id ?? null);
         if (!next) {
           setMessages([]);
+          setToolInvocations([]);
         } else if (next.workspace_id) {
           setActiveProjectId(next.workspace_id);
         }
@@ -305,22 +314,33 @@ export default function App() {
     void refreshSessions();
   }, [refreshAll, refreshProjects, refreshSessions]);
 
-  // Load messages whenever activeGoalId changes
+  // Load messages and synced tool invocations whenever activeGoalId changes
   useEffect(() => {
     if (!activeGoalId) {
       setMessages([]);
+      setToolInvocations([]);
+      setLiveToolCalls([]);
       return;
     }
+    setLiveToolCalls([]);
     listChatMessages(activeGoalId)
       .then(setMessages)
       .catch((err) => console.error("Failed loading messages:", err));
-  }, [activeGoalId]);
+    if (isTauriRuntime()) {
+      listGoalToolInvocations(status.daemon_port, activeGoalId)
+        .then(setToolInvocations)
+        .catch((err) => console.error("Failed loading tool invocations:", err));
+    } else {
+      setToolInvocations([]);
+    }
+  }, [activeGoalId, status.daemon_port]);
 
-  // Subscribe to live streaming deltas and LLM-generated chat titles from Tauri IPC
+  // Subscribe to live streaming deltas, tool events, and LLM-generated chat titles from Tauri IPC
   useEffect(() => {
     let cancelled = false;
     let unlistenDelta: (() => void) | null = null;
     let unlistenTitle: (() => void) | null = null;
+    let unlistenTool: (() => void) | null = null;
     subscribeChatDeltas((payload) => {
       if (!cancelled && payload.goal_id === activeGoalRef.current) {
         setStreamingContent((prev) => prev + payload.delta);
@@ -347,10 +367,78 @@ export default function App() {
         unlistenTitle = fn;
       }
     });
+    subscribeChatToolEvents((payload) => {
+      if (cancelled || payload.goal_id !== activeGoalRef.current) return;
+      if (payload.kind === "skill_loaded") {
+        setLiveToolCalls((prev) => [
+          ...prev,
+          {
+            id: `skill-${payload.skill_name}-${prev.length}`,
+            tool_name: payload.skill_name,
+            arguments_json: JSON.stringify({ scope: payload.scope }),
+            output_preview: `Loaded skill (${payload.scope})`,
+            status: "succeeded",
+            duration_ms: 0,
+            is_skill: true,
+          },
+        ]);
+      } else if (payload.kind === "tool_start") {
+        const argsJson = JSON.stringify(payload.arguments ?? {});
+        setLiveToolCalls((prev) => {
+          const exists = prev.some((item) => item.id === payload.call_id);
+          if (exists) return prev;
+          return [
+            ...prev,
+            {
+              id: payload.call_id,
+              tool_name: payload.tool_name,
+              arguments_json: argsJson,
+              output_preview: "",
+              status: "running",
+              duration_ms: null,
+            },
+          ];
+        });
+      } else if (payload.kind === "tool_end") {
+        setLiveToolCalls((prev) => {
+          const idx = prev.findIndex((item) => item.id === payload.call_id);
+          if (idx === -1) {
+            return [
+              ...prev,
+              {
+                id: payload.call_id,
+                tool_name: payload.tool_name,
+                arguments_json: "{}",
+                output_preview: payload.output_preview,
+                status: payload.success ? "succeeded" : "failed",
+                duration_ms: payload.duration_ms,
+                modified_files: payload.modified_files,
+              },
+            ];
+          }
+          const next = [...prev];
+          next[idx] = {
+            ...next[idx],
+            output_preview: payload.output_preview,
+            status: payload.success ? "succeeded" : "failed",
+            duration_ms: payload.duration_ms,
+            modified_files: payload.modified_files,
+          };
+          return next;
+        });
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenTool = fn;
+      }
+    });
     return () => {
       cancelled = true;
       if (unlistenDelta) unlistenDelta();
       if (unlistenTitle) unlistenTitle();
+      if (unlistenTool) unlistenTool();
     };
   }, []);
 
@@ -376,14 +464,17 @@ export default function App() {
         listChatMessages(activeGoalRef.current)
           .then(setMessages)
           .catch(() => {});
+        listGoalToolInvocations(status.daemon_port, activeGoalRef.current)
+          .then(setToolInvocations)
+          .catch(() => {});
       }
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [hasActiveDownloads, refreshAll, refreshProjects, refreshSessions]);
+  }, [hasActiveDownloads, refreshAll, refreshProjects, refreshSessions, status.daemon_port]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingContent]);
+  }, [messages, streamingContent, liveToolCalls, toolInvocations]);
 
   useEffect(() => {
     if (!routePopoverOpen && !modelPopoverOpen) return;
@@ -773,6 +864,8 @@ export default function App() {
         }));
       }
       setMessages([]);
+      setToolInvocations([]);
+      setLiveToolCalls([]);
       setMobileProjectsOpen(false);
     } catch (err) {
       setBannerError(String(err));
@@ -805,6 +898,8 @@ export default function App() {
       setActiveGoalId(nextGoalId);
       if (nextGoalId === null) {
         setMessages([]);
+        setToolInvocations([]);
+        setLiveToolCalls([]);
       } else if (nextProjectId) {
         setActiveProjectId(nextProjectId);
       }
@@ -868,6 +963,7 @@ export default function App() {
       setMessages((prev) => [...prev, optimisticUser]);
       setPromptInput("");
       setStreamingContent("");
+      setLiveToolCalls([]);
       setIsGenerating(true);
 
       if (!isTauriRuntime()) {
@@ -908,15 +1004,23 @@ export default function App() {
       if (turn.routed_display_name) {
         setLastRoutedLabel(`${turn.routed_display_name} · ${turn.model_id}`);
       }
-      const freshMessages = await listChatMessages(targetGoalId);
+      const [freshMessages, freshTools] = await Promise.all([
+        listChatMessages(targetGoalId),
+        listGoalToolInvocations(status.daemon_port, targetGoalId).catch(
+          () => [] as ToolInvocationRecord[],
+        ),
+      ]);
       setMessages(freshMessages);
+      setToolInvocations(freshTools);
       setStreamingContent("");
+      setLiveToolCalls([]);
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
     } finally {
       setIsGenerating(false);
       setStreamingContent("");
+      setLiveToolCalls([]);
     }
   }
 
@@ -1075,8 +1179,23 @@ export default function App() {
   const sup = inventory.supervisor;
   const activeTps = lastTurnTps ?? sup.last_tok_per_sec;
   const sharingMode = resolveSharingMode(fleet.local_node.idle_policy);
-  const sharingBadge =
-    sharingMode === "on" ? "ON" : sharingMode === "idle" ? "IDLE" : "OFF";
+  const isServingRemoteCompute =
+    status.lifecycle_state === "COMPUTING" ||
+    status.idle.state === "COMPUTING" ||
+    status.idle.active_lease_id != null;
+  const isComputingLocally =
+    isGenerating &&
+    (targetNodeId === "local" ||
+      (targetNodeId === "auto" &&
+        (!electedConductor || electedConductor.is_local)));
+  const isDeviceComputing = isServingRemoteCompute || isComputingLocally;
+  const sharingBadge = isServingRemoteCompute
+    ? "BUSY"
+    : sharingMode === "on"
+      ? "ON"
+      : sharingMode === "idle"
+        ? "IDLE"
+        : "OFF";
   const isAndroidHost =
     status.os === "android" ||
     status.platform === "android" ||
@@ -1193,7 +1312,48 @@ export default function App() {
         </div>
 
         {/* Engine, Mesh & Runtime Status Indicator */}
-        <div className="hidden md:block mt-6 rounded-xl border border-zinc-800 bg-zinc-900/80 p-3.5 text-xs space-y-2.5">
+        <div
+          className={`hidden md:block mt-6 rounded-xl border p-3.5 text-xs space-y-2.5 transition ${
+            isServingRemoteCompute
+              ? "border-violet-500/50 bg-violet-950/20"
+              : isComputingLocally
+                ? "border-emerald-500/40 bg-emerald-950/15"
+                : "border-zinc-800 bg-zinc-900/80"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
+            <span className="text-zinc-400">Compute</span>
+            {isServingRemoteCompute ? (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
+                  <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                  Serving peer
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleTriggerFastYield()}
+                  className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-medium transition"
+                  title="Stop serving remote compute on this device"
+                >
+                  Stop
+                </button>
+              </div>
+            ) : isComputingLocally ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                Active local
+              </span>
+            ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+              status.lifecycle_state === "MODEL_WARM" ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                Ready to share
+              </span>
+            ) : (
+              <span className="text-zinc-500 font-medium">Idle</span>
+            )}
+          </div>
+
           <div className="flex items-center justify-between gap-2">
             <span className="text-zinc-400">Engine</span>
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
@@ -1268,18 +1428,40 @@ export default function App() {
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setSection("settings")}
-            aria-label="Open settings"
-            className={`p-2 rounded-xl border transition shrink-0 ${
-              section === "settings"
-                ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
-                : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
-            }`}
-          >
-            <Settings className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isDeviceComputing && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSection(isServingRemoteCompute ? "sharing" : "orchestrate")
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
+                  isServingRemoteCompute
+                    ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
+                    : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                    isServingRemoteCompute ? "bg-violet-400" : "bg-emerald-400"
+                  }`}
+                />
+                {isServingRemoteCompute ? "Serving" : "Computing"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSection("settings")}
+              aria-label="Open settings"
+              className={`p-2 rounded-xl border transition shrink-0 ${
+                section === "settings"
+                  ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
+                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1380,6 +1562,7 @@ export default function App() {
             canServeRemotely={canServeRemotely}
             canCreateProjects={canCreateProjects}
             isTauri={isTauriRuntime()}
+            isServingRemoteCompute={isServingRemoteCompute}
             activeTps={activeTps}
             lastRoutedLabel={lastRoutedLabel}
             projects={projects}
@@ -1392,6 +1575,8 @@ export default function App() {
             activeGoalId={activeGoalId}
             activeSession={activeSession}
             messages={messages}
+            toolInvocations={toolInvocations}
+            liveToolCalls={liveToolCalls}
             nodeDisplayLookup={nodeDisplayLookup}
             projectAddMode={projectAddMode}
             cloneRepoUrl={cloneRepoUrl}
@@ -1439,6 +1624,7 @@ export default function App() {
             onLoadModel={(mid) => void handleLoadModel(mid)}
             onSendPrompt={() => void handleSendPrompt()}
             onStopGeneration={() => void handleStopGeneration()}
+            onTriggerFastYield={() => void handleTriggerFastYield()}
           />
         )}
 
@@ -3600,7 +3786,11 @@ export default function App() {
           onClick={() => setSection("sharing")}
           icon={<Share2 className="h-4 w-4" />}
           label="Sharing"
-          badge={sharingMode !== "off" ? sharingBadge : undefined}
+          badge={
+            isServingRemoteCompute || sharingMode !== "off"
+              ? sharingBadge
+              : undefined
+          }
         />
         <MobileTabButton
           active={section === "network"}

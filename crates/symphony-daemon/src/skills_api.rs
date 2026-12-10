@@ -543,6 +543,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
         allow_web_tools: cfg.allow_web_tools,
         allow_git_push: cfg.allow_git_push,
         trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
     };
 
     let sys_prompt = if read_only {
@@ -569,7 +570,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
         &registry,
         &catalog,
         Some(&mcp),
-        delegation_port.as_deref(),
+        delegation_port,
         move |ev| {
             if let Some(ref sender) = tx_ev {
                 match ev {
@@ -604,6 +605,36 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
                         let _ = sender.send(DaemonChatSseEvent::ToolEnd {
                             turn,
                             call_id,
+                            tool_name,
+                            success,
+                            duration_ms,
+                            output_preview,
+                            modified_files,
+                        });
+                    }
+                    AgentLoopEvent::ToolBackgrounded {
+                        turn,
+                        call_id,
+                        job_id,
+                        tool_name,
+                    } => {
+                        let _ = sender.send(DaemonChatSseEvent::ToolBackgrounded {
+                            turn,
+                            call_id,
+                            job_id,
+                            tool_name,
+                        });
+                    }
+                    AgentLoopEvent::BackgroundJobCompleted {
+                        job_id,
+                        tool_name,
+                        success,
+                        duration_ms,
+                        output_preview,
+                        modified_files,
+                    } => {
+                        let _ = sender.send(DaemonChatSseEvent::BackgroundJobCompleted {
+                            job_id,
                             tool_name,
                             success,
                             duration_ms,

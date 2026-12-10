@@ -2007,6 +2007,7 @@ impl SymphonyStore {
         let runs = self.list_runs_for_goal(goal_id)?;
         let messages = self.list_messages_for_goal(goal_id)?;
         let artifacts = self.list_artifacts_for_goal(goal_id)?;
+        let tool_invocations = self.list_tool_invocations_for_goal(goal_id)?;
         Ok(Some(GoalDetailBundle {
             goal,
             workspace,
@@ -2015,6 +2016,7 @@ impl SymphonyStore {
             runs,
             messages,
             artifacts,
+            tool_invocations,
         }))
     }
 
@@ -2196,6 +2198,26 @@ impl SymphonyStore {
             )?;
         }
 
+        for t in &bundle.tool_invocations {
+            tx.execute(
+                "INSERT OR IGNORE INTO tool_invocations (
+                    id, goal_id, task_id, tool_name, arguments_json, output_preview,
+                    success, duration_ms, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    t.id.to_string(),
+                    t.goal_id.to_string(),
+                    t.task_id.map(|u| u.to_string()),
+                    &t.tool_name,
+                    &t.arguments_json,
+                    &t.output_preview,
+                    if t.success { 1i64 } else { 0i64 },
+                    t.duration_ms as i64,
+                    t.created_at.to_rfc3339(),
+                ],
+            )?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -2241,6 +2263,10 @@ impl SymphonyStore {
                 rec.created_at.to_rfc3339(),
             ],
         )?;
+        let _ = guard.execute(
+            "UPDATE goals SET updated_at = ?2 WHERE id = ?1",
+            params![rec.goal_id.to_string(), rec.created_at.to_rfc3339()],
+        );
         Ok(rec)
     }
 

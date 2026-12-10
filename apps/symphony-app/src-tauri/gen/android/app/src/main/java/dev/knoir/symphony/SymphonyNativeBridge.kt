@@ -89,6 +89,7 @@ object SymphonyNativeBridge {
     fun onRustSyncServicePolicy(
         serviceEnabled: Boolean,
         shareEnabled: Boolean,
+        isComputing: Boolean,
         maxBatteryTempC: Float,
         screenGuard: Boolean,
         statusLine: String,
@@ -98,6 +99,7 @@ object SymphonyNativeBridge {
             val intent = Intent(ctx, SymphonyMeshForegroundService::class.java).apply {
                 action = SymphonyMeshForegroundService.ACTION_SYNC_POLICY
                 putExtra(SymphonyMeshForegroundService.EXTRA_SHARE_ENABLED, shareEnabled)
+                putExtra(SymphonyMeshForegroundService.EXTRA_IS_COMPUTING, isComputing)
                 putExtra(SymphonyMeshForegroundService.EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
                 putExtra(SymphonyMeshForegroundService.EXTRA_SCREEN_GUARD, screenGuard)
                 putExtra(SymphonyMeshForegroundService.EXTRA_STATUS_LINE, statusLine)

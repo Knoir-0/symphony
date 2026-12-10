@@ -774,7 +774,7 @@ pub struct RegisteredWorkspace {
     pub created_at: DateTime<Utc>,
 }
 
-/// Complete hydrated state of an autonomous coding goal (Task DAG, leases, runs, messages, and review artifacts).
+/// Complete hydrated state of an autonomous coding goal (Task DAG, leases, runs, messages, tool invocations, and review artifacts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalDetailBundle {
     pub goal: Goal,
@@ -784,6 +784,8 @@ pub struct GoalDetailBundle {
     pub runs: Vec<TaskRun>,
     pub messages: Vec<AgentMessage>,
     pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub tool_invocations: Vec<ToolInvocationRecord>,
 }
 
 /// Hardware compatibility badge displayed in the Models Library (PLAN.md §8.3).

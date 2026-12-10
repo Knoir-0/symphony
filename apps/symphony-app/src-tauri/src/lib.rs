@@ -57,6 +57,7 @@ use crate::android_bridge::{
 
 pub const CHAT_DELTA_EVENT: &str = "symphony://chat-delta";
 pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
+pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +75,49 @@ pub struct ChatDeltaEventPayload {
 pub struct ChatTitleUpdatedEventPayload {
     pub goal_id: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatToolEventPayload {
+    SkillLoaded {
+        goal_id: String,
+        skill_name: String,
+        scope: String,
+    },
+    ToolStart {
+        goal_id: String,
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolEnd {
+        goal_id: String,
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        modified_files: Vec<String>,
+    },
+    ToolBackgrounded {
+        goal_id: String,
+        turn: usize,
+        call_id: String,
+        job_id: String,
+        tool_name: String,
+    },
+    BackgroundJobCompleted {
+        goal_id: String,
+        job_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        modified_files: Vec<String>,
+    },
 }
 
 struct AppCoreState {
@@ -332,17 +376,15 @@ async fn set_share_idle_compute(
             .node_config()
             .map(|c| c.idle_policy)
             .unwrap_or_else(|_| IdlePolicyConfig::default_for_platform(PlatformTarget::Android));
-        let line = if res {
-            "Idle compute sharing enabled (Charging + Screen Off)"
-        } else {
-            "Idle compute sharing paused — mobile client only"
-        };
+        let is_computing =
+            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
         let _ = sync_kotlin_foreground_service(
             res,
             res,
+            res && is_computing,
             policy.max_battery_temp_celsius,
             policy.screen_guard,
-            line,
+            "",
         );
     }
     Ok(res)
@@ -401,12 +443,15 @@ async fn set_idle_share_preset(
     let mesh = state.ensure_embedded_mesh().await?;
     let policy = mesh.set_share_preset(preset).map_err(|e| e.to_string())?;
     if cfg!(target_os = "android") {
+        let is_computing =
+            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
         let _ = sync_kotlin_foreground_service(
             policy.share_enabled,
             policy.share_enabled,
+            policy.share_enabled && is_computing,
             policy.max_battery_temp_celsius,
             policy.screen_guard,
-            "Updated Android idle compute preset",
+            "",
         );
     }
     Ok(policy)
@@ -430,19 +475,15 @@ async fn update_idle_policy(
     if cfg!(target_os = "android") {
         let fgs = get_android_bridge_state();
         if fgs.service_running {
-            let line = if !updated_policy.share_enabled {
-                "Idle compute sharing paused — mobile client only"
-            } else if updated_policy.screen_guard {
-                "Idle compute sharing enabled (Charging + Screen Off)"
-            } else {
-                "Idle compute sharing enabled (Screen Guard Off)"
-            };
+            let is_computing =
+                state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
             let _ = sync_kotlin_foreground_service(
                 true,
                 updated_policy.share_enabled,
+                updated_policy.share_enabled && is_computing,
                 updated_policy.max_battery_temp_celsius,
                 updated_policy.screen_guard,
-                line,
+                "",
             );
         }
     }
@@ -710,45 +751,123 @@ async fn send_chat_message(
             });
         if let Some(workspace) = maybe_workspace {
             let read_only = normalized_mode == "plan";
+            let mesh_opt = state.ensure_embedded_mesh().await.ok();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DaemonChatSseEvent>();
             let app_clone = app.clone();
             let goal_str = goal_id.clone();
+            let mesh_for_forwarder = mesh_opt.clone();
             let forwarder = tokio::spawn(async move {
                 while let Some(evt) = rx.recv().await {
-                    let delta = match evt {
-                        DaemonChatSseEvent::Delta { delta } => Some(delta),
-                        DaemonChatSseEvent::SkillLoaded { skill_name, .. } => {
-                            Some(format!("\n> *Loaded skill `{skill_name}`*\n"))
+                    match evt {
+                        DaemonChatSseEvent::Delta { delta } => {
+                            let _ = app_clone.emit(
+                                CHAT_DELTA_EVENT,
+                                ChatDeltaEventPayload {
+                                    goal_id: goal_str.clone(),
+                                    delta,
+                                },
+                            );
                         }
-                        DaemonChatSseEvent::ToolStart { tool_name, .. } => {
-                            Some(format!("\n> *Running tool `{tool_name}`...*\n"))
+                        DaemonChatSseEvent::SkillLoaded { skill_name, scope } => {
+                            let _ = app_clone.emit(
+                                CHAT_TOOL_EVENT,
+                                ChatToolEventPayload::SkillLoaded {
+                                    goal_id: goal_str.clone(),
+                                    skill_name,
+                                    scope,
+                                },
+                            );
+                        }
+                        DaemonChatSseEvent::ToolStart {
+                            turn,
+                            call_id,
+                            tool_name,
+                            arguments,
+                        } => {
+                            let _ = app_clone.emit(
+                                CHAT_TOOL_EVENT,
+                                ChatToolEventPayload::ToolStart {
+                                    goal_id: goal_str.clone(),
+                                    turn,
+                                    call_id,
+                                    tool_name,
+                                    arguments,
+                                },
+                            );
                         }
                         DaemonChatSseEvent::ToolEnd {
+                            turn,
+                            call_id,
                             tool_name,
                             success,
                             duration_ms,
-                            ..
+                            output_preview,
+                            modified_files,
                         } => {
-                            let badge = if success { "ok" } else { "failed" };
-                            Some(format!(
-                                "> *Tool `{tool_name}` {badge} ({duration_ms}ms)*\n"
-                            ))
+                            let _ = app_clone.emit(
+                                CHAT_TOOL_EVENT,
+                                ChatToolEventPayload::ToolEnd {
+                                    goal_id: goal_str.clone(),
+                                    turn,
+                                    call_id,
+                                    tool_name,
+                                    success,
+                                    duration_ms,
+                                    output_preview,
+                                    modified_files,
+                                },
+                            );
+                            if let Some(ref mesh) = mesh_for_forwarder {
+                                mesh.broadcast_goal_bundle(parsed).await;
+                            }
                         }
-                        DaemonChatSseEvent::Done { .. } | DaemonChatSseEvent::Error { .. } => None,
-                    };
-                    if let Some(delta) = delta {
-                        let _ = app_clone.emit(
-                            CHAT_DELTA_EVENT,
-                            ChatDeltaEventPayload {
-                                goal_id: goal_str.clone(),
-                                delta,
-                            },
-                        );
+                        DaemonChatSseEvent::ToolBackgrounded {
+                            turn,
+                            call_id,
+                            job_id,
+                            tool_name,
+                        } => {
+                            let _ = app_clone.emit(
+                                CHAT_TOOL_EVENT,
+                                ChatToolEventPayload::ToolBackgrounded {
+                                    goal_id: goal_str.clone(),
+                                    turn,
+                                    call_id,
+                                    job_id,
+                                    tool_name,
+                                },
+                            );
+                        }
+                        DaemonChatSseEvent::BackgroundJobCompleted {
+                            job_id,
+                            tool_name,
+                            success,
+                            duration_ms,
+                            output_preview,
+                            modified_files,
+                        } => {
+                            let _ = app_clone.emit(
+                                CHAT_TOOL_EVENT,
+                                ChatToolEventPayload::BackgroundJobCompleted {
+                                    goal_id: goal_str.clone(),
+                                    job_id,
+                                    tool_name,
+                                    success,
+                                    duration_ms,
+                                    output_preview,
+                                    modified_files,
+                                },
+                            );
+                            if let Some(ref mesh) = mesh_for_forwarder {
+                                mesh.broadcast_goal_bundle(parsed).await;
+                            }
+                        }
+                        DaemonChatSseEvent::Done { .. } | DaemonChatSseEvent::Error { .. } => {}
                     }
                 }
             });
 
-            let delegation_port = state.ensure_embedded_mesh().await.ok().map(|m| {
+            let delegation_port = mesh_opt.as_ref().map(|m| {
                 std::sync::Arc::new(m.orchestrator())
                     as std::sync::Arc<dyn symphony_orchestrator::SubagentDelegationPort>
             });
@@ -766,6 +885,11 @@ async fn send_chat_message(
             .await
             .map_err(|e| e.to_string());
             let _ = forwarder.await;
+            if res.is_ok() {
+                if let Some(ref mesh) = mesh_opt {
+                    mesh.broadcast_goal_bundle(parsed).await;
+                }
+            }
             return res;
         }
     }
@@ -1034,17 +1158,15 @@ async fn set_android_foreground_service_enabled(
         .embedded_runtime
         .node_config()
         .map_err(|e| e.to_string())?;
-    let summary = if enabled {
-        "Symphony LAN Mesh Foreground Service Active"
-    } else {
-        "Foreground Service Stopped"
-    };
+    let is_computing =
+        state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
     Ok(sync_kotlin_foreground_service(
         enabled,
         cfg.idle_policy.share_enabled,
+        enabled && cfg.idle_policy.share_enabled && is_computing,
         cfg.idle_policy.max_battery_temp_celsius,
         cfg.idle_policy.screen_guard,
-        summary,
+        "",
     ))
 }
 

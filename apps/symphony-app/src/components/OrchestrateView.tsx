@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type RefObject } from "react";
 import {
   Check,
   CheckCircle2,
@@ -33,12 +33,15 @@ import type {
   ElectedConductorView,
   FleetOverviewSnapshot,
   FoundationStatus,
+  LiveToolCallItem,
   ModelsInventorySnapshot,
   PairedPeerStatusView,
   RegisteredWorkspace,
   SupervisorStatus,
+  ToolInvocationRecord,
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
+import { ToolCallsPanel, toLiveToolCallItem } from "./ToolCallsPanel";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
@@ -53,6 +56,7 @@ export interface OrchestrateViewProps {
   canServeRemotely: boolean;
   canCreateProjects: boolean;
   isTauri: boolean;
+  isServingRemoteCompute: boolean;
   activeTps: number | null;
   lastRoutedLabel: string | null;
 
@@ -66,6 +70,8 @@ export interface OrchestrateViewProps {
   activeGoalId: string | null;
   activeSession: ChatSession | null;
   messages: AgentMessage[];
+  toolInvocations: ToolInvocationRecord[];
+  liveToolCalls: LiveToolCallItem[];
   nodeDisplayLookup: Map<string, string>;
 
   projectAddMode: ProjectAddMode;
@@ -126,6 +132,7 @@ export interface OrchestrateViewProps {
   onLoadModel: (modelId: string) => void;
   onSendPrompt: () => void;
   onStopGeneration: () => void;
+  onTriggerFastYield: () => void;
 }
 
 function sessionStatusDot(status: string): string | null {
@@ -180,6 +187,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     canServeRemotely,
     canCreateProjects,
     isTauri,
+    isServingRemoteCompute,
     activeTps,
     lastRoutedLabel,
     projects,
@@ -192,6 +200,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     activeGoalId,
     activeSession,
     messages,
+    toolInvocations,
+    liveToolCalls,
     nodeDisplayLookup,
     projectAddMode,
     cloneRepoUrl,
@@ -239,9 +249,38 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onLoadModel,
     onSendPrompt,
     onStopGeneration,
+    onTriggerFastYield,
   } = props;
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+
+  const { toolsByMessageId, trailingSyncedTools } = useMemo(() => {
+    const byMsg = new Map<string, LiveToolCallItem[]>();
+    const trailing: LiveToolCallItem[] = [];
+    if (toolInvocations.length === 0) {
+      return { toolsByMessageId: byMsg, trailingSyncedTools: trailing };
+    }
+    const assistantTimeline = messages
+      .filter((m) => m.sender_role !== "user")
+      .map((m) => ({ id: m.id, ts: Date.parse(m.created_at) || 0 }));
+
+    for (const rec of toolInvocations) {
+      const recTs = Date.parse(rec.created_at) || 0;
+      const item = toLiveToolCallItem(rec);
+      const target = assistantTimeline.find((m) => m.ts >= recTs);
+      if (target) {
+        const list = byMsg.get(target.id);
+        if (list) {
+          list.push(item);
+        } else {
+          byMsg.set(target.id, [item]);
+        }
+      } else {
+        trailing.push(item);
+      }
+    }
+    return { toolsByMessageId: byMsg, trailingSyncedTools: trailing };
+  }, [messages, toolInvocations]);
 
   useEffect(() => {
     if (!mobileProjectsOpen && !mobileRuntimeSheetOpen) return;
@@ -674,6 +713,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   const mobileStatusSubtitle = (() => {
     const parts: string[] = [];
+    if (isServingRemoteCompute) parts.push("Serving compute");
     if (activeProject) parts.push(activeProject.name);
     if (activeTps != null) {
       parts.push(`${activeTps.toFixed(1)} tok/s`);
@@ -846,6 +886,21 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {isServingRemoteCompute && (
+                <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border border-violet-400/40 bg-violet-500/15 text-violet-200 text-xs font-medium">
+                  <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                  Serving compute
+                  <button
+                    type="button"
+                    onClick={onTriggerFastYield}
+                    className="ml-1 px-1.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[10px] font-medium transition"
+                    title="Stop serving remote compute on this device"
+                  >
+                    Stop
+                  </button>
+                </span>
+              )}
+
               {activeTps != null ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-300 text-xs font-mono">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -878,7 +933,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           {/* Airy, Centered Messages Stream */}
           <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
             <div className="max-w-3xl mx-auto h-full flex flex-col">
-              {messages.length === 0 && !streamingContent ? (
+              {messages.length === 0 &&
+              !streamingContent &&
+              liveToolCalls.length === 0 &&
+              trailingSyncedTools.length === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-10 space-y-4">
                   <div className="h-11 w-11 rounded-2xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
                     {projects.length === 0 ? (
@@ -977,6 +1035,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       );
                     }
 
+                    const turnTools = toolsByMessageId.get(m.id);
+
                     return (
                       <div key={m.id} className="space-y-1.5">
                         <div className="flex items-center gap-2 px-1 text-xs text-zinc-400">
@@ -995,6 +1055,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             </span>
                           )}
                         </div>
+                        {turnTools && turnTools.length > 0 && (
+                          <ToolCallsPanel items={turnTools} />
+                        )}
                         <div className="rounded-2xl border border-zinc-800/90 bg-zinc-950/85 px-4 py-3.5 text-zinc-100">
                           <MarkdownContent content={m.content} />
                         </div>
@@ -1002,18 +1065,35 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     );
                   })}
 
+                  {!isGenerating && trailingSyncedTools.length > 0 && (
+                    <div className="space-y-1.5">
+                      <ToolCallsPanel
+                        items={trailingSyncedTools}
+                        isRunning={
+                          activeSession?.status === "running" ||
+                          activeSession?.status === "planning"
+                        }
+                      />
+                    </div>
+                  )}
+
                   {isGenerating && (
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2 px-1 text-xs text-violet-300">
                         <Loader2 className="h-3 w-3 animate-spin" />
                         <span>Streaming over Symphony runtime…</span>
                       </div>
+                      {liveToolCalls.length > 0 && (
+                        <ToolCallsPanel items={liveToolCalls} isRunning />
+                      )}
                       <div className="rounded-2xl border border-violet-500/35 bg-zinc-950/90 px-4 py-3.5 text-zinc-100">
                         {streamingContent ? (
                           <MarkdownContent content={streamingContent} />
                         ) : (
                           <span className="text-sm text-zinc-400">
-                            Thinking…
+                            {liveToolCalls.some((t) => t.status === "running")
+                              ? "Executing tools…"
+                              : "Thinking…"}
                           </span>
                         )}
                       </div>

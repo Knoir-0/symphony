@@ -418,6 +418,44 @@ export interface ChatTitleUpdatedEventPayload {
   title: string;
 }
 
+export type ChatToolEventPayload =
+  | {
+      kind: "skill_loaded";
+      goal_id: string;
+      skill_name: string;
+      scope: string;
+    }
+  | {
+      kind: "tool_start";
+      goal_id: string;
+      turn: number;
+      call_id: string;
+      tool_name: string;
+      arguments: Record<string, unknown>;
+    }
+  | {
+      kind: "tool_end";
+      goal_id: string;
+      turn: number;
+      call_id: string;
+      tool_name: string;
+      success: boolean;
+      duration_ms: number;
+      output_preview: string;
+      modified_files: string[];
+    };
+
+export interface LiveToolCallItem {
+  id: string;
+  tool_name: string;
+  arguments_json: string;
+  output_preview: string;
+  status: "running" | "succeeded" | "failed";
+  duration_ms: number | null;
+  modified_files?: string[];
+  is_skill?: boolean;
+}
+
 export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";
 
 export type GoalStatus =
@@ -545,6 +583,7 @@ export interface GoalDetailBundle {
   runs: TaskRun[];
   messages: AgentMessage[];
   artifacts: Artifact[];
+  tool_invocations?: ToolInvocationRecord[];
 }
 
 export interface ActiveDelegationView {

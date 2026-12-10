@@ -8,6 +8,7 @@ import type {
   ChatDeltaEventPayload,
   ChatSession,
   ChatTitleUpdatedEventPayload,
+  ChatToolEventPayload,
   ChatTurnResponse,
   CodingGoal,
   CustomModelDownloadRequest,
@@ -38,6 +39,7 @@ import type {
 
 export const CHAT_DELTA_EVENT = "symphony://chat-delta";
 export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
+export const CHAT_TOOL_EVENT = "symphony://chat-tool";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -614,6 +616,17 @@ export async function subscribeChatTitleUpdates(
       handler(evt.payload);
     },
   );
+}
+
+export async function subscribeChatToolEvents(
+  handler: (payload: ChatToolEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ChatToolEventPayload>(CHAT_TOOL_EVENT, (evt) => {
+    handler(evt.payload);
+  });
 }
 
 export function formatBytes(bytes: number): string {

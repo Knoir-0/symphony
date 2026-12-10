@@ -153,6 +153,7 @@ impl ToolRegistry {
                     "write_file",
                     "load_skill",
                     "compact_context",
+                    "manage_job",
                 ];
                 selected.retain(|t| {
                     ALWAYS_KEEP.contains(&t.name.as_str())
@@ -381,14 +382,15 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "run_shell".into(),
-            description: "Execute a bounded non-interactive shell command inside the workspace (e.g. build, scripts, tooling).".into(),
+            description: "Execute a bounded non-interactive shell command inside the workspace (e.g. build, scripts, tooling). Long commands may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Shell,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["command"],
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 60, max 300)." }
+                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 60, max 300)." },
+                    "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id so you can continue working." }
                 }
             }),
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
@@ -398,13 +400,14 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "run_tests".into(),
-            description: "Run the repository's test suite (auto-detected or explicit command) and return structured diagnostics.".into(),
+            description: "Run the repository's test suite (auto-detected or explicit command) and return structured diagnostics. Long test runs may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Shell,
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Optional explicit test command." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120)." }
+                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120)." },
+                    "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id." }
                 }
             }),
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
@@ -414,18 +417,47 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "run_linter".into(),
-            description: "Run the repository's linter or typechecker (clippy, tsc/eslint, ruff, go vet) and return diagnostics.".into(),
+            description: "Run the repository's linter or typechecker (clippy, tsc/eslint, ruff, go vet) and return diagnostics. Long lint runs may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Shell,
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Optional explicit linter command." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 90)." }
+                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 90)." },
+                    "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id." }
                 }
             }),
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
             read_only: false,
             requires_code_exec: true,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "manage_job".into(),
+            description: "Inspect, wait on, or cancel background tool jobs started during this session.".into(),
+            category: ToolCategory::Shell,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "status", "wait", "cancel"],
+                        "description": "Operation to perform: 'list' all jobs, check 'status' of a job, 'wait' for a job (or next completing job) to finish, or 'cancel' a running job."
+                    },
+                    "job_id": {
+                        "type": "string",
+                        "description": "Background job ID (e.g. 'job-1'). Required for 'status' and 'cancel'; optional for 'wait'."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Max seconds to wait for 'wait' action (default 30, max 600)."
+                    }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: true,
+            requires_code_exec: false,
             mcp_server: None,
         },
         ToolDefinition {
@@ -699,12 +731,16 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 6 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers) and return their combined outputs.".into(),
+            description: "Fan out 1 to 6 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers) and return their combined outputs. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["subtasks"],
                 "properties": {
+                    "background": {
+                        "type": "boolean",
+                        "description": "If true, immediately start subagents in the background and return a job_id so you can continue working."
+                    },
                     "subtasks": {
                         "type": "array",
                         "description": "1 to 6 independent subtasks to run concurrently across connected mesh devices.",

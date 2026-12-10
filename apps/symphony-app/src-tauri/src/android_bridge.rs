@@ -10,6 +10,8 @@ use jni::sys::jboolean;
 use jni::{JNIEnv, JavaVM};
 use symphony_core::config::set_platform_data_root;
 use symphony_core::crypto::{register_platform_secret_store, SecretStore};
+#[cfg(target_os = "android")]
+use symphony_core::domain::NodeLifecycleState;
 use symphony_core::domain::YieldReason;
 use symphony_core::{Result, SymphonyError};
 use symphony_idle::{
@@ -33,9 +35,35 @@ fn runtime_hook_cell() -> &'static RwLock<Option<LocalInferenceRuntime>> {
 
 /// Registers the active `LocalInferenceRuntime` so notification action buttons ("Pause Sharing" / "Stop Task")
 /// and emergency `ACTION_SCREEN_ON` / `onTrimMemory` broadcasts can preempt immediately.
+/// On Android, also observes `IdleEngine` lifecycle transitions so the foreground notification
+/// reflects active compute sharing in real time.
 pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
     if let Ok(mut guard) = runtime_hook_cell().write() {
-        *guard = Some(runtime);
+        *guard = Some(runtime.clone());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let rt_for_listener = runtime;
+        tauri::async_runtime::spawn(async move {
+            let mut rx = rt_for_listener.ensure_idle_engine().subscribe();
+            while let Ok(evt) = rx.recv().await {
+                let fgs = get_android_bridge_state();
+                if !fgs.service_running {
+                    continue;
+                }
+                if let Ok(cfg) = rt_for_listener.node_config() {
+                    let is_computing = evt.to == NodeLifecycleState::Computing;
+                    let _ = sync_kotlin_foreground_service(
+                        true,
+                        cfg.idle_policy.share_enabled,
+                        is_computing,
+                        cfg.idle_policy.max_battery_temp_celsius,
+                        cfg.idle_policy.screen_guard,
+                        "",
+                    );
+                }
+            }
+        });
     }
 }
 
@@ -146,6 +174,7 @@ impl SecretStore for AndroidKeystoreSecretStore {
 pub fn sync_kotlin_foreground_service(
     service_enabled: bool,
     share_enabled: bool,
+    is_computing: bool,
     max_battery_temp_c: f32,
     screen_guard: bool,
     status_line: &str,
@@ -157,10 +186,11 @@ pub fn sync_kotlin_foreground_service(
                 let _ = env.call_static_method(
                     cls,
                     "onRustSyncServicePolicy",
-                    "(ZZFZLjava/lang/String;)V",
+                    "(ZZZFZLjava/lang/String;)V",
                     &[
                         JValue::Bool(jboolean::from(service_enabled)),
                         JValue::Bool(jboolean::from(share_enabled)),
+                        JValue::Bool(jboolean::from(is_computing)),
                         JValue::Float(max_battery_temp_c),
                         JValue::Bool(jboolean::from(screen_guard)),
                         JValue::Object(&j_line),

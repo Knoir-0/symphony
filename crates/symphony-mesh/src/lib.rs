@@ -1790,6 +1790,12 @@ impl MeshManager {
         Ok(deleted)
     }
 
+    /// Broadcasts the current `GoalDetailBundle` (messages, tool invocations, tasks, artifacts)
+    /// for `goal_id` to all online paired peers.
+    pub async fn broadcast_goal_bundle(&self, goal_id: Uuid) {
+        self.inner.broadcast_goal_bundle(goal_id).await;
+    }
+
     /// If `goal_id` still has the default `"New Chat"` title, uses the routed LLM (local or remote mesh peer)
     /// to summarize `prompt` into a concise title, persists it in SQLite, and broadcasts the updated bundle.
     ///

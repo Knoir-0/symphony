@@ -1185,6 +1185,7 @@ impl OrchestratorEngine {
             allow_web_tools: false,
             allow_git_push: false,
             trim_tools_to_skills: false,
+            background_tool_grace_ms: None,
         };
         let llm = ScheduledTaskLlmAdapter {
             engine: self,

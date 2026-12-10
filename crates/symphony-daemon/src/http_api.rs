@@ -312,6 +312,21 @@ pub enum DaemonChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    ToolBackgrounded {
+        turn: usize,
+        call_id: String,
+        job_id: String,
+        tool_name: String,
+    },
+    BackgroundJobCompleted {
+        job_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
     Done {
         response: ChatTurnResponse,
     },
@@ -1043,7 +1058,7 @@ async fn handle_chat_completions(
         let read_only = mode == "plan";
         if !req.stream {
             return match run_workspace_chat_agent_turn(
-                st,
+                st.clone(),
                 req.goal_id,
                 workspace,
                 req.content,
@@ -1053,7 +1068,10 @@ async fn handle_chat_completions(
             )
             .await
             {
-                Ok(resp) => Json(resp).into_response(),
+                Ok(resp) => {
+                    st.daemon.mesh.broadcast_goal_bundle(req.goal_id).await;
+                    Json(resp).into_response()
+                }
                 Err(e) => api_err(StatusCode::BAD_REQUEST, e).into_response(),
             };
         }
@@ -1062,7 +1080,7 @@ async fn handle_chat_completions(
         let st_clone = st.clone();
         tokio::spawn(async move {
             let res = run_workspace_chat_agent_turn(
-                st_clone,
+                st_clone.clone(),
                 req.goal_id,
                 workspace,
                 req.content,
@@ -1073,6 +1091,7 @@ async fn handle_chat_completions(
             .await;
             match res {
                 Ok(response) => {
+                    st_clone.daemon.mesh.broadcast_goal_bundle(req.goal_id).await;
                     let _ = tx.send(DaemonChatSseEvent::Done { response });
                 }
                 Err(err) => {
