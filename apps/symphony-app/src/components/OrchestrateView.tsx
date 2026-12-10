@@ -1,15 +1,15 @@
-import type { FormEvent, RefObject } from "react";
+import { useEffect, useState, type FormEvent, type RefObject } from "react";
 import {
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
-  Folder,
   FolderGit2,
   FolderOpen,
   GitBranch,
   Loader2,
+  Menu,
   MessageSquare,
   MessageSquarePlus,
   PanelLeftClose,
@@ -17,8 +17,10 @@ import {
   Play,
   Plus,
   QrCode,
+  Radio,
   RefreshCw,
   Send,
+  Settings,
   Square,
   TerminalSquare,
   Trash2,
@@ -88,7 +90,15 @@ export interface OrchestrateViewProps {
   chatEndRef: RefObject<HTMLDivElement | null>;
   composerControlsRef: RefObject<HTMLDivElement | null>;
 
-  onSetSection: (section: "orchestrate" | "skills" | "models" | "network" | "sharing") => void;
+  onSetSection: (
+    section:
+      | "orchestrate"
+      | "skills"
+      | "models"
+      | "network"
+      | "sharing"
+      | "settings",
+  ) => void;
   onSetProjectAddMode: (mode: ProjectAddMode) => void;
   onSetCloneRepoUrl: (v: string) => void;
   onSetCloneDestDir: (v: string) => void;
@@ -230,6 +240,20 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onSendPrompt,
     onStopGeneration,
   } = props;
+
+  const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileProjectsOpen && !mobileRuntimeSheetOpen) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        onSetMobileProjectsOpen(false);
+        setMobileRuntimeSheetOpen(false);
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [mobileProjectsOpen, mobileRuntimeSheetOpen, onSetMobileProjectsOpen]);
 
   const selectedPeer = onlineInferencePeers.find(
     (p) => p.node_id === targetNodeId,
@@ -632,66 +656,50 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     );
   };
 
+  const modeDisplayLabel =
+    composeMode === "agent"
+      ? "Agent"
+      : composeMode === "plan"
+        ? "Plan"
+        : "Chat";
+
+  const modeAccentTextClass =
+    composeMode === "agent"
+      ? "text-emerald-400"
+      : composeMode === "plan"
+        ? "text-violet-300"
+        : "text-zinc-300";
+
+  const mobileStatusSubtitle = (() => {
+    const parts: string[] = [];
+    if (activeProject) parts.push(activeProject.name);
+    if (activeTps != null) {
+      parts.push(`${activeTps.toFixed(1)} tok/s`);
+    } else if (sup.state === "ready") {
+      parts.push(`Warm · ${sup.backend}`);
+    } else if (canServeRemotely) {
+      parts.push(
+        `${onlineInferencePeers.length} LAN peer${onlineInferencePeers.length > 1 ? "s" : ""}`,
+      );
+    } else if (electedConductor) {
+      parts.push(electedConductor.display_name);
+    } else {
+      parts.push("mTLS 1.3");
+    }
+    return parts.join(" · ");
+  })();
+
+  const activeSessionDotClass = activeSession
+    ? sessionStatusDot(activeSession.status)
+    : null;
+
   return (
-    <section className="mt-5 flex-1 flex flex-col min-h-[540px]">
-      {/* Calm Studio Unified Frame */}
-      <div className="flex-1 flex flex-col lg:flex-row rounded-2xl border border-zinc-800/90 bg-zinc-900/35 overflow-hidden min-h-[520px]">
-        {/* Mobile Compact Switcher Header */}
-        <div className="lg:hidden border-b border-zinc-800/80 bg-zinc-900/60 p-3 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => onSetMobileProjectsOpen(!mobileProjectsOpen)}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-medium text-zinc-200 min-w-0 truncate"
-            >
-              <Folder className="h-3.5 w-3.5 text-violet-400 shrink-0" />
-              <span className="truncate">
-                {activeProject
-                  ? `${activeProject.name}${activeSession ? ` / ${activeSession.title}` : ""}`
-                  : `Projects (${projects.length})`}
-              </span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 text-zinc-400 shrink-0 transition-transform ${mobileProjectsOpen ? "rotate-180" : ""}`}
-              />
-            </button>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {canCreateProjects && (
-                <button
-                  type="button"
-                  disabled={isProjectBusy}
-                  onClick={onSelectProjectFolder}
-                  className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-zinc-50"
-                  title="Select folder"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                </button>
-              )}
-              {activeProject && (
-                <button
-                  type="button"
-                  onClick={() => onCreateSession(activeProject.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium"
-                >
-                  <MessageSquarePlus className="h-3.5 w-3.5" />
-                  New
-                </button>
-              )}
-            </div>
-          </div>
-
-          {renderAddProjectForms()}
-
-          {mobileProjectsOpen && (
-            <div className="pt-2 border-t border-zinc-800/80 max-h-72 overflow-y-auto">
-              {renderProjectsTree(true)}
-            </div>
-          )}
-        </div>
-
+    <section className="flex-1 flex flex-col min-h-0">
+      {/* Option A: Edge-to-Edge Unified Canvas */}
+      <div className="flex-1 flex min-h-0 overflow-hidden bg-zinc-950">
         {/* Desktop Collapsible Quiet Project Rail */}
         {orchestrateRailOpen && (
-          <aside className="hidden lg:flex lg:w-64 shrink-0 border-r border-zinc-800/80 bg-zinc-950/35 p-3 flex-col justify-between">
+          <aside className="hidden lg:flex lg:w-64 shrink-0 border-r border-zinc-800/80 bg-zinc-900/35 p-3 flex-col justify-between">
             <div className="flex flex-col min-h-0 flex-1">
               <div className="flex items-center justify-between gap-2 px-1.5 mb-3">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -753,9 +761,52 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         )}
 
         {/* Main Studio Conversation Column */}
-        <div className="flex-1 flex flex-col min-w-0 bg-zinc-950/20">
-          {/* Quiet Breadcrumb Header (Zero Native Selects) */}
-          <div className="hidden lg:flex items-center justify-between gap-3 px-4 py-3 border-b border-zinc-800/80 bg-zinc-900/40">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
+          {/* Mobile / Tablet Compact Single-Row Top Bar (replaces 3 stacked headers) */}
+          <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSetMobileProjectsOpen(true)}
+              aria-label="Open projects and chats"
+              className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSetMobileProjectsOpen(true)}
+              className="flex-1 min-w-0 text-left px-1 py-0.5 rounded-lg hover:bg-zinc-900/60 transition"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-sm font-semibold text-zinc-100 truncate leading-tight">
+                  {activeSession?.title ??
+                    (activeProject ? activeProject.name : "Symphony")}
+                </span>
+                {activeSessionDotClass && (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${activeSessionDotClass}`}
+                  />
+                )}
+              </div>
+              <div className="text-[11px] font-mono text-zinc-400 truncate leading-tight mt-0.5">
+                {mobileStatusSubtitle}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onCreateSession(activeProject?.id ?? null)}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+              title="New chat"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>New</span>
+            </button>
+          </header>
+
+          {/* Desktop Unified Breadcrumb Header */}
+          <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-900/35 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
@@ -820,10 +871,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 New
               </button>
             </div>
-          </div>
+          </header>
 
           {/* Airy, Centered Messages Stream */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 sm:py-6">
+          <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
             <div className="max-w-3xl mx-auto h-full flex flex-col">
               {messages.length === 0 && !streamingContent ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-10 space-y-4">
@@ -972,15 +1023,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </div>
           </div>
 
-          {/* Floating Unified Composer */}
-          <div className="px-4 sm:px-6 pb-4 pt-2">
+          {/* Unified Adaptive Composer (Flush on Mobile, Floating on Desktop) */}
+          <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-2 shrink-0">
             <div
               ref={composerControlsRef}
-              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-950/95 p-2.5 shadow-lg shadow-black/25 focus-within:border-violet-500/70 transition"
+              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-900/60 sm:bg-zinc-950/95 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 transition"
             >
-              {/* Route Target Popover */}
+              {/* Desktop Route Target Popover */}
               {routePopoverOpen && (
-                <div className="absolute bottom-full left-2 mb-2 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-0.5">
+                <div className="hidden sm:block absolute bottom-full left-2 mb-2 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-0.5">
                   <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                     Route Execution To
                   </div>
@@ -1083,9 +1134,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               )}
 
-              {/* Local Model Popover */}
+              {/* Desktop Local Model Popover */}
               {modelPopoverOpen && showLocalModelControl && (
-                <div className="absolute bottom-full left-2 sm:left-44 mb-2 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-1">
+                <div className="hidden sm:block absolute bottom-full left-2 sm:left-44 mb-2 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-1">
                   <div className="flex items-center justify-between px-2.5 py-1">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                       Local Model
@@ -1187,8 +1238,82 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 className="w-full resize-none bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
-              {/* Unified Composer Controls Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
+              {/* Mobile Single-Row Compact Controls (< sm) */}
+              <div className="flex sm:hidden items-center justify-between gap-2 pt-1.5 mt-1 border-t border-zinc-800/70">
+                {inventory.installed.length === 0 && !canServeRemotely ? (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onSetSection("models")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium"
+                    >
+                      <Download className="h-3 w-3" />
+                      Get Model
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetSection("network")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium"
+                    >
+                      <QrCode className="h-3 w-3" />
+                      Pair
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setMobileRuntimeSheetOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/90 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-3.25rem)]"
+                  >
+                    {canCreateProjects && projects.length > 0 && (
+                      <>
+                        <span
+                          className={`font-semibold shrink-0 ${modeAccentTextClass}`}
+                        >
+                          {modeDisplayLabel}
+                        </span>
+                        <span className="text-zinc-600 shrink-0">·</span>
+                      </>
+                    )}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
+                    />
+                    <span className="truncate">
+                      {routeShortLabel.replace(/^Auto · /, "")}
+                    </span>
+                    {showLocalModelControl && selectedLocalModel && (
+                      <span className="text-zinc-400 font-mono truncate max-w-[85px] shrink-0">
+                        · {selectedLocalModel.display_name}
+                      </span>
+                    )}
+                    <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
+                  </button>
+                )}
+
+                {isGenerating ? (
+                  <button
+                    type="button"
+                    onClick={onStopGeneration}
+                    aria-label="Stop generation"
+                    className="h-8 w-8 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!promptInput.trim()}
+                    onClick={onSendPrompt}
+                    aria-label="Send message"
+                    className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Desktop Unified Composer Controls Row (>= sm) */}
+              <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {/* Chat / Plan / Agent Mode Toggle */}
                   {canCreateProjects && projects.length > 0 && (
@@ -1338,6 +1463,339 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </div>
         </div>
       </div>
+
+      {/* Mobile / Tablet Left Slide-Over Projects Drawer */}
+      {mobileProjectsOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex"
+          onClick={() => onSetMobileProjectsOpen(false)}
+        >
+          <aside
+            className="w-[84%] max-w-[320px] h-full bg-zinc-950 border-r border-zinc-800 flex flex-col justify-between p-4 safe-top safe-bottom shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-col min-h-0 flex-1 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                    <Radio className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+                      Projects &amp; Chats
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate">
+                      mTLS Sync · {sessions.length} thread
+                      {sessions.length === 1 ? "" : "s"}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSetMobileProjectsOpen(false)}
+                  aria-label="Close projects drawer"
+                  className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {canCreateProjects && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isProjectBusy}
+                    onClick={onSelectProjectFolder}
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-xs font-medium text-zinc-200 disabled:opacity-50 transition"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-violet-300" />
+                    Folder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProjectBusy}
+                    onClick={() =>
+                      onSetProjectAddMode(
+                        projectAddMode === "clone" ? "none" : "clone",
+                      )
+                    }
+                    className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium disabled:opacity-50 transition ${
+                      projectAddMode === "clone"
+                        ? "bg-violet-600 border-violet-500 text-white"
+                        : "border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-zinc-200"
+                    }`}
+                  >
+                    <GitBranch className="h-3.5 w-3.5 text-violet-300" />
+                    Clone Repo
+                  </button>
+                </div>
+              )}
+
+              {renderAddProjectForms()}
+
+              <div className="overflow-y-auto flex-1 pr-0.5">
+                {renderProjectsTree(true)}
+              </div>
+            </div>
+
+            <div className="pt-3 mt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
+              {status.online_peers_count > 0 ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-[11px] font-mono">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  {status.online_peers_count} LAN peer
+                  {status.online_peers_count > 1 ? "s" : ""}
+                </span>
+              ) : (
+                <span className="text-[11px] font-mono text-zinc-500">
+                  Local Mesh
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSetMobileProjectsOpen(false);
+                  onSetSection("settings");
+                }}
+                className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-zinc-300 hover:text-zinc-100 transition"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Settings
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Mobile Unified Runtime Bottom Sheet (< sm) */}
+      {mobileRuntimeSheetOpen && (
+        <div
+          className="sm:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex flex-col justify-end"
+          onClick={() => setMobileRuntimeSheetOpen(false)}
+        >
+          <div
+            className="rounded-t-3xl border-t border-zinc-800 bg-zinc-950 px-4 pt-3 pb-6 safe-bottom shadow-2xl space-y-4 max-h-[82dvh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
+
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-zinc-100">
+                Runtime &amp; Routing
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileRuntimeSheetOpen(false)}
+                className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-medium text-zinc-300"
+              >
+                Done
+              </button>
+            </div>
+
+            {canCreateProjects && projects.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Execution Mode
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "chat", label: "Chat" },
+                      { id: "plan", label: "Plan" },
+                      { id: "agent", label: "Agent" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onSetComposeMode(m.id)}
+                      className={`py-2 rounded-xl border text-xs font-medium transition ${
+                        composeMode === m.id
+                          ? m.id === "agent"
+                            ? "bg-emerald-600/20 border-emerald-500/50 text-emerald-200"
+                            : "bg-violet-500/20 border-violet-500/50 text-violet-100"
+                          : "border-zinc-800 bg-zinc-900/70 text-zinc-400"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Route Execution To
+              </div>
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => onSetTargetNodeId("auto")}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
+                    targetNodeId === "auto"
+                      ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
+                      : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                      <span>Auto (Best Node)</span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate">
+                      {electedConductor
+                        ? `Conductor: ${electedConductor.display_name}`
+                        : "Local or fastest idle LAN peer"}
+                    </div>
+                  </div>
+                  {targetNodeId === "auto" && (
+                    <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSetTargetNodeId("local")}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
+                    targetNodeId === "local"
+                      ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
+                      : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium flex items-center gap-1.5">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                          sup.state === "ready"
+                            ? "bg-emerald-400"
+                            : "bg-zinc-500"
+                        }`}
+                      />
+                      <span className="truncate">
+                        {status.display_name} (Local)
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate">
+                      {sup.loaded_model_name ||
+                        selectedLocalModel?.display_name ||
+                        "No local model loaded"}
+                    </div>
+                  </div>
+                  {targetNodeId === "local" && (
+                    <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                  )}
+                </button>
+
+                {onlineInferencePeers.map((peer) => (
+                  <button
+                    key={peer.node_id}
+                    type="button"
+                    onClick={() => onSetTargetNodeId(peer.node_id)}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
+                      targetNodeId === peer.node_id
+                        ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
+                        : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium flex items-center gap-1.5">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span className="truncate">{peer.display_name}</span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate font-mono">
+                        {peer.manifest?.compute.loaded_model || "LAN Peer"}
+                        {peer.manifest?.compute.bench_tok_per_sec
+                          ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
+                          : ""}
+                      </div>
+                    </div>
+                    {targetNodeId === peer.node_id && (
+                      <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {showLocalModelControl && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Local Model
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileRuntimeSheetOpen(false);
+                      onSetSection("models");
+                    }}
+                    className="text-xs text-violet-300 hover:text-violet-200"
+                  >
+                    Manage →
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  {inventory.installed.map((m) => {
+                    const isSelected =
+                      m.model_id === selectedLocalModel?.model_id;
+                    const isWarm =
+                      sup.state === "ready" &&
+                      sup.loaded_model_id === m.model_id;
+                    return (
+                      <button
+                        key={m.model_id}
+                        type="button"
+                        onClick={() => onSetSelectedModelId(m.model_id)}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
+                          isSelected
+                            ? "bg-violet-500/15 border-violet-500/40 text-violet-100"
+                            : "border-zinc-800/80 bg-zinc-900/50 text-zinc-200"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">
+                            {m.display_name}
+                          </div>
+                          <div className="text-[11px] text-zinc-400 font-mono">
+                            {m.quantization}
+                            {isWarm ? ` · Warm (${sup.backend})` : ""}
+                          </div>
+                        </div>
+                        {isWarm ? (
+                          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                        ) : isSelected ? (
+                          <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedLocalModel && !isLocalModelWarm && (
+                  <button
+                    type="button"
+                    disabled={isModelBusy === selectedLocalModel.model_id}
+                    onClick={() => {
+                      onLoadModel(selectedLocalModel.model_id);
+                      setMobileRuntimeSheetOpen(false);
+                    }}
+                    className="w-full mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                  >
+                    {isModelBusy === selectedLocalModel.model_id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                    Load {selectedLocalModel.display_name} Locally
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

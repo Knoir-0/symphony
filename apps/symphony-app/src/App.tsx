@@ -1039,8 +1039,14 @@ export default function App() {
     return projects.find((p) => p.id === pid) ?? null;
   }, [projects, activeSession, activeProjectId]);
 
+  const isOrchestrate = section === "orchestrate";
+
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-zinc-950 text-zinc-100">
+    <div
+      className={`${
+        isOrchestrate ? "h-[100dvh] overflow-hidden" : "min-h-screen"
+      } flex flex-col md:flex-row bg-zinc-950 text-zinc-100`}
+    >
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-68 md:border-r border-zinc-800/80 bg-zinc-900/50 p-4 flex-col justify-between shrink-0">
         <div>
@@ -1170,77 +1176,90 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Mobile Safe-Area Top Header */}
-      <div className="md:hidden sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-4 pb-2.5 safe-top flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-            <Radio className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
-              Symphony
+      {/* Mobile Safe-Area Top Header (hidden on Orchestrate, which renders its own unified top bar) */}
+      {!isOrchestrate && (
+        <div className="md:hidden sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-4 pb-2.5 safe-top flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+              <Radio className="h-4 w-4" />
             </div>
-            <div className="text-[11px] text-violet-300 truncate">
-              {electedConductor
-                ? `Conductor: ${electedConductor.display_name}`
-                : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`}
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+                Symphony
+              </div>
+              <div className="text-[11px] text-violet-300 truncate">
+                {electedConductor
+                  ? `Conductor: ${electedConductor.display_name}`
+                  : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`}
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setSection("settings")}
+            aria-label="Open settings"
+            className={`p-2 rounded-xl border transition shrink-0 ${
+              section === "settings"
+                ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
+                : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setSection("settings")}
-          aria-label="Open settings"
-          className={`p-2 rounded-xl border transition shrink-0 ${
-            section === "settings"
-              ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
-              : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
-          }`}
-        >
-          <Settings className="h-4 w-4" />
-        </button>
-      </div>
+      )}
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 md:max-h-screen md:overflow-y-auto px-4 pt-4 pb-24 md:p-7">
-        <header className="flex flex-wrap items-center justify-between gap-3 pb-4 md:pb-5 border-b border-zinc-800/80 shrink-0">
-          <div>
-            <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
-              <ShieldCheck className="h-4 w-4" />
-              <span>
-                {electedConductor
-                  ? `Conductor: ${electedConductor.display_name}${electedConductor.loaded_model ? ` · ${electedConductor.loaded_model}` : ""} (mTLS 1.3)`
-                  : `In-Process Engine · :${status.daemon_port} · Zero-Cloud LAN Mesh`}
-              </span>
+      <main
+        className={
+          isOrchestrate
+            ? "flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden pb-[calc(60px+env(safe-area-inset-bottom))] md:pb-0"
+            : "flex-1 flex flex-col min-w-0 md:max-h-screen md:overflow-y-auto px-4 pt-4 pb-24 md:p-7"
+        }
+      >
+        {!isOrchestrate && (
+          <header className="flex flex-wrap items-center justify-between gap-3 pb-4 md:pb-5 border-b border-zinc-800/80 shrink-0">
+            <div>
+              <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
+                <ShieldCheck className="h-4 w-4" />
+                <span>
+                  {electedConductor
+                    ? `Conductor: ${electedConductor.display_name}${electedConductor.loaded_model ? ` · ${electedConductor.loaded_model}` : ""} (mTLS 1.3)`
+                    : `In-Process Engine · :${status.daemon_port} · Zero-Cloud LAN Mesh`}
+                </span>
+              </div>
+              <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
+                {section === "models" && "Models"}
+                {section === "skills" && "Intelligence"}
+                {section === "sharing" && "Sharing"}
+                {section === "network" && "Network"}
+                {section === "settings" && "Settings"}
+              </h2>
             </div>
-            <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
-              {section === "orchestrate" && "Orchestrate"}
-              {section === "models" && "Models"}
-              {section === "skills" && "Intelligence"}
-              {section === "sharing" && "Sharing"}
-              {section === "network" && "Network"}
-              {section === "settings" && "Settings"}
-            </h2>
-          </div>
 
-          <div className="hidden md:flex items-center gap-2.5">
-            {sup.state === "ready" && (
-              <button
-                type="button"
-                onClick={handleUnloadModel}
-                disabled={isModelBusy === "__unload__"}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 transition"
-                title="Stop llama-server and free RAM/VRAM"
-              >
-                <Power className="h-3.5 w-3.5 text-rose-400" />
-                Unload Model
-              </button>
-            )}
-          </div>
-        </header>
+            <div className="hidden md:flex items-center gap-2.5">
+              {sup.state === "ready" && (
+                <button
+                  type="button"
+                  onClick={handleUnloadModel}
+                  disabled={isModelBusy === "__unload__"}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 transition"
+                  title="Stop llama-server and free RAM/VRAM"
+                >
+                  <Power className="h-3.5 w-3.5 text-rose-400" />
+                  Unload Model
+                </button>
+              )}
+            </div>
+          </header>
+        )}
 
         {bannerError && (
-          <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200 flex items-start justify-between gap-3">
+          <div
+            className={`${
+              isOrchestrate ? "mx-3 sm:mx-4 mt-3 shrink-0" : "mt-4"
+            } rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200 flex items-start justify-between gap-3`}
+          >
             <div className="flex items-start gap-2">
               <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
               <span className="leading-relaxed">{bannerError}</span>
@@ -1256,7 +1275,11 @@ export default function App() {
         )}
 
         {bannerSuccess && (
-          <div className="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-3 text-xs text-emerald-200 flex items-start justify-between gap-3">
+          <div
+            className={`${
+              isOrchestrate ? "mx-3 sm:mx-4 mt-3 shrink-0" : "mt-4"
+            } rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-3 text-xs text-emerald-200 flex items-start justify-between gap-3`}
+          >
             <div className="flex items-start gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
               <span className="leading-relaxed">{bannerSuccess}</span>
