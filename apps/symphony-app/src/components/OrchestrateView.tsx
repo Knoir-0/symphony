@@ -595,8 +595,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             className={`${
                               compactMobile
                                 ? "text-zinc-500"
-                                : "opacity-0 group-hover/chat:opacity-100 text-zinc-500"
-                            } hover:text-rose-400 transition p-0.5 shrink-0`}
+                                : "opacity-0 group-hover/chat:opacity-100 focus-visible:opacity-100 text-zinc-500"
+                            } hover:text-rose-400 transition p-1 rounded shrink-0`}
+                            aria-label={`Delete chat ${sess.title}`}
                             title="Delete chat"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -642,8 +643,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   className={`${
                     compactMobile
                       ? "text-zinc-500"
-                      : "opacity-0 group-hover:opacity-100 text-zinc-500"
-                  } hover:text-rose-400 transition p-0.5`}
+                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500"
+                  } hover:text-rose-400 transition p-1 rounded shrink-0`}
+                  aria-label={`Delete chat ${sess.title}`}
                   title="Delete chat"
                 >
                   <Trash2 className="h-3 w-3" />

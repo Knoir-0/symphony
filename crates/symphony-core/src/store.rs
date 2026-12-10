@@ -212,6 +212,19 @@ ALTER TABLE workspaces_v6 RENAME TO workspaces;
 COMMIT;
 "#;
 
+const MIGRATION_0007_DELETED_GOAL_TOMBSTONES: &str = r#"
+CREATE TABLE IF NOT EXISTS deleted_goals (
+    goal_id TEXT PRIMARY KEY,
+    deleted_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO deleted_goals (goal_id, deleted_at)
+SELECT aggregate_id, MAX(created_at)
+FROM domain_events
+WHERE event_type = 'goal.deleted'
+  AND aggregate_id NOT IN (SELECT id FROM goals)
+GROUP BY aggregate_id;
+"#;
+
 /// Append-only domain event entry used to sync Task DAG state across Conductor failovers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainEventRecord {
@@ -365,6 +378,22 @@ impl SymphonyStore {
             mig_res?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+        }
+
+        let applied_v7: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 7",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if applied_v7.is_none() {
+            conn.execute_batch(MIGRATION_0007_DELETED_GOAL_TOMBSTONES)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
                 params![Utc::now().to_rfc3339()],
             )?;
         }
@@ -941,9 +970,16 @@ impl SymphonyStore {
     pub fn delete_goal(&self, goal_id: Uuid) -> Result<bool> {
         let mut guard = self.lock()?;
         let tx = guard.transaction()?;
+        let now = Utc::now().to_rfc3339();
         let deleted = tx.execute(
             "DELETE FROM goals WHERE id = ?1",
             params![goal_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO deleted_goals (goal_id, deleted_at)
+             VALUES (?1, ?2)
+             ON CONFLICT(goal_id) DO UPDATE SET deleted_at = excluded.deleted_at",
+            params![goal_id.to_string(), &now],
         )?;
         if deleted > 0 {
             append_event_tx(
@@ -955,6 +991,34 @@ impl SymphonyStore {
         }
         tx.commit()?;
         Ok(deleted > 0)
+    }
+
+    pub fn is_goal_deleted(&self, goal_id: Uuid) -> Result<bool> {
+        let guard = self.lock()?;
+        let exists: Option<i64> = guard
+            .query_row(
+                "SELECT 1 FROM deleted_goals WHERE goal_id = ?1",
+                params![goal_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn list_deleted_goal_ids(&self) -> Result<Vec<Uuid>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT goal_id FROM deleted_goals ORDER BY deleted_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            if let Ok(id) = Uuid::parse_str(&raw) {
+                out.push(id);
+            }
+        }
+        Ok(out)
     }
 
     pub fn upsert_installed_model(&self, model: &InstalledModel) -> Result<()> {
@@ -1957,6 +2021,9 @@ impl SymphonyStore {
     /// Upserts a complete `GoalDetailBundle` replicated from the active Conductor so any paired device
     /// can inspect the live Task DAG, messages, test reports, and unified diffs offline or across failovers.
     pub fn sync_goal_bundle(&self, bundle: &GoalDetailBundle) -> Result<()> {
+        if self.is_goal_deleted(bundle.goal.id)? {
+            return Ok(());
+        }
         if let Some(ref ws) = bundle.workspace {
             self.upsert_workspace_record(ws)?;
         }
@@ -1964,6 +2031,16 @@ impl SymphonyStore {
         let tx = guard.transaction()?;
 
         let g = &bundle.goal;
+        let is_tombstoned: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM deleted_goals WHERE goal_id = ?1",
+                params![g.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if is_tombstoned.is_some() {
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO goals (
                 id, workspace_id, title, prompt, status,
@@ -2526,5 +2603,23 @@ mod workspace_sync_tests {
             .unwrap();
         let reloaded = store.get_goal(goal.id).unwrap().unwrap();
         assert_eq!(reloaded.title, "Fix Rust Lifetime Error");
+    }
+
+    #[test]
+    fn deleted_goal_tombstone_blocks_bundle_resurrection() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let goal = store
+            .create_goal(None, "Temporary Chat", "Temporary Chat", None)
+            .unwrap();
+        let bundle = store.get_goal_bundle(goal.id).unwrap().unwrap();
+
+        assert!(store.delete_goal(goal.id).unwrap());
+        assert!(store.get_goal(goal.id).unwrap().is_none());
+        assert!(store.is_goal_deleted(goal.id).unwrap());
+        assert!(store.list_deleted_goal_ids().unwrap().contains(&goal.id));
+
+        // Re-syncing the same bundle from a stale peer must NOT resurrect the deleted goal.
+        store.sync_goal_bundle(&bundle).unwrap();
+        assert!(store.get_goal(goal.id).unwrap().is_none());
     }
 }

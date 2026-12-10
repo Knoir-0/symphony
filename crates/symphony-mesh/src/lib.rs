@@ -560,6 +560,7 @@ impl MeshInner {
         peer_id: NodeId,
         endpoint: SocketAddr,
         remote_digests: Vec<ChatSyncDigest>,
+        remote_deleted_goal_ids: Vec<Uuid>,
     ) {
         let Ok(identity) = self.current_identity() else {
             return;
@@ -568,6 +569,19 @@ impl MeshInner {
         else {
             return;
         };
+
+        let remote_deleted_set: BTreeSet<Uuid> = remote_deleted_goal_ids.into_iter().collect();
+        for deleted_id in &remote_deleted_set {
+            let _ = self.runtime.store().delete_goal(*deleted_id);
+        }
+
+        let local_deleted_set: BTreeSet<Uuid> = self
+            .runtime
+            .store()
+            .list_deleted_goal_ids()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
 
         let local_map: BTreeMap<Uuid, (DateTime<Utc>, usize)> = self
             .runtime
@@ -580,6 +594,14 @@ impl MeshInner {
 
         let mut remote_map: BTreeMap<Uuid, (DateTime<Utc>, usize)> = BTreeMap::new();
         for d in remote_digests {
+            if local_deleted_set.contains(&d.goal_id) {
+                let _ = client
+                    .delete(format!("{base_url}/mesh/v1/goals/{}", d.goal_id))
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await;
+                continue;
+            }
             remote_map.insert(d.goal_id, (d.updated_at, d.message_count));
             let need_pull = match local_map.get(&d.goal_id) {
                 None => true,
@@ -609,6 +631,9 @@ impl MeshInner {
         }
 
         for (goal_id, (local_ts, local_cnt)) in local_map {
+            if remote_deleted_set.contains(&goal_id) || local_deleted_set.contains(&goal_id) {
+                continue;
+            }
             let need_push = match remote_map.get(&goal_id) {
                 None => true,
                 Some((remote_ts, remote_cnt)) => {
@@ -638,6 +663,11 @@ impl MeshInner {
                 .map_err(|_| SymphonyError::Crypto("credentials lock poisoned".into()))?;
             guard.manifest_signer.sign_manifest(manifest)?
         };
+        let deleted_goal_ids = self
+            .runtime
+            .store()
+            .list_deleted_goal_ids()
+            .unwrap_or_default();
         Ok(NodeAnnouncementBundle {
             signed_manifest,
             platform: cfg.platform,
@@ -646,6 +676,7 @@ impl MeshInner {
             cached_models: self.list_shareable_local_blobs(),
             workspaces: self.list_local_owned_workspaces(),
             chat_digests: self.build_local_chat_digests(),
+            deleted_goal_ids,
         })
     }
 
@@ -1492,6 +1523,7 @@ impl MeshManager {
 
         let remote_endpoint = SocketAddr::new(addr.ip(), remote_bundle.mesh_port);
         let remote_digests = remote_bundle.chat_digests;
+        let remote_deleted = remote_bundle.deleted_goal_ids;
 
         self.inner.record_authenticated_peer(
             &remote_id,
@@ -1507,7 +1539,12 @@ impl MeshManager {
         )?;
 
         self.inner
-            .reconcile_peer_chats(remote_id.clone(), remote_endpoint, remote_digests)
+            .reconcile_peer_chats(
+                remote_id.clone(),
+                remote_endpoint,
+                remote_digests,
+                remote_deleted,
+            )
             .await;
 
         Ok(remote_id)

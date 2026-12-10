@@ -612,10 +612,16 @@ async fn delete_chat_session(
     state: State<'_, AppCoreState>,
 ) -> Result<bool, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.delete_chat_session(parsed)
-        .await
-        .map_err(|e| e.to_string())
+    match state.ensure_embedded_mesh().await {
+        Ok(mesh) => mesh
+            .delete_chat_session(parsed)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(_) => state
+            .embedded_runtime
+            .delete_chat_session(parsed)
+            .map_err(|e| e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -1000,13 +1006,18 @@ async fn delete_coding_goal(
     state: State<'_, AppCoreState>,
 ) -> Result<bool, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    let _ = mesh.discard_coding_goal(parsed).await;
-    state
-        .embedded_runtime
-        .store()
-        .delete_goal(parsed)
-        .map_err(|e| e.to_string())
+    match state.ensure_embedded_mesh().await {
+        Ok(mesh) => {
+            let _ = mesh.discard_coding_goal(parsed).await;
+            mesh.delete_chat_session(parsed)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Err(_) => state
+            .embedded_runtime
+            .delete_chat_session(parsed)
+            .map_err(|e| e.to_string()),
+    }
 }
 
 #[tauri::command]

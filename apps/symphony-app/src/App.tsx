@@ -221,6 +221,8 @@ export default function App() {
   activeGoalRef.current = activeGoalId;
   const isGeneratingRef = useRef<boolean>(false);
   isGeneratingRef.current = isGenerating;
+  const sessionsEpochRef = useRef<number>(0);
+  const pendingDeleteGoalIdsRef = useRef<Set<string>>(new Set());
 
   const refreshAll = useCallback(async () => {
     try {
@@ -263,16 +265,32 @@ export default function App() {
   }, []);
 
   const refreshSessions = useCallback(async () => {
+    const reqEpoch = sessionsEpochRef.current;
     try {
       const list = await listChatSessions();
-      setSessions(list);
-      if (!activeGoalRef.current && list.length > 0) {
-        setActiveGoalId(list[0].id);
-        if (list[0].workspace_id) {
-          setActiveProjectId(list[0].workspace_id);
+      if (reqEpoch !== sessionsEpochRef.current) return;
+      const filtered = list.filter(
+        (s) => !pendingDeleteGoalIdsRef.current.has(s.id),
+      );
+      setSessions(filtered);
+      if (
+        activeGoalRef.current &&
+        !filtered.some((s) => s.id === activeGoalRef.current)
+      ) {
+        const next = filtered[0] ?? null;
+        setActiveGoalId(next?.id ?? null);
+        if (!next) {
+          setMessages([]);
+        } else if (next.workspace_id) {
+          setActiveProjectId(next.workspace_id);
+        }
+      } else if (!activeGoalRef.current && filtered.length > 0) {
+        setActiveGoalId(filtered[0].id);
+        if (filtered[0].workspace_id) {
+          setActiveProjectId(filtered[0].workspace_id);
           setExpandedProjectIds((prev) => ({
             ...prev,
-            [list[0].workspace_id!]: true,
+            [filtered[0].workspace_id!]: true,
           }));
         }
       }
@@ -762,15 +780,49 @@ export default function App() {
   }
 
   async function handleDeleteSession(goalId: string) {
+    if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
+    setBannerError(null);
+    sessionsEpochRef.current += 1;
+    pendingDeleteGoalIdsRef.current.add(goalId);
+
+    let nextGoalId: string | null | undefined;
+    let nextProjectId: string | null | undefined;
+    setSessions((prev) => {
+      const deleted = prev.find((s) => s.id === goalId) ?? null;
+      const remaining = prev.filter((s) => s.id !== goalId);
+      if (activeGoalRef.current === goalId) {
+        const sameProjectNext = deleted?.workspace_id
+          ? remaining.find((s) => s.workspace_id === deleted.workspace_id)
+          : null;
+        const fallback = sameProjectNext ?? remaining[0] ?? null;
+        nextGoalId = fallback?.id ?? null;
+        nextProjectId = fallback?.workspace_id ?? null;
+      }
+      return remaining;
+    });
+
+    if (nextGoalId !== undefined) {
+      setActiveGoalId(nextGoalId);
+      if (nextGoalId === null) {
+        setMessages([]);
+      } else if (nextProjectId) {
+        setActiveProjectId(nextProjectId);
+      }
+    }
+
     try {
       await deleteChatSession(goalId);
-      const remaining = sessions.filter((s) => s.id !== goalId);
-      setSessions(remaining);
-      if (activeGoalId === goalId) {
-        setActiveGoalId(remaining[0]?.id ?? null);
+      sessionsEpochRef.current += 1;
+      pendingDeleteGoalIdsRef.current.delete(goalId);
+      if (isTauriRuntime()) {
+        await Promise.all([refreshSessions(), refreshAll()]);
       }
     } catch (err) {
+      pendingDeleteGoalIdsRef.current.delete(goalId);
       setBannerError(String(err));
+      if (isTauriRuntime()) {
+        await refreshSessions();
+      }
     }
   }
 

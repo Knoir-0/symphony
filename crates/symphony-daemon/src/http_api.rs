@@ -701,9 +701,9 @@ async fn handle_delete_coding_goal(
 ) -> ApiResult<DeleteResponse> {
     let _ = st.mesh.discard_coding_goal(goal_id).await;
     let deleted = st
-        .runtime
-        .store()
-        .delete_goal(goal_id)
+        .mesh
+        .delete_chat_session(goal_id)
+        .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(DeleteResponse { deleted }))
 }

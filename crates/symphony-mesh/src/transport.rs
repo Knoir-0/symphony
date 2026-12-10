@@ -101,6 +101,8 @@ pub struct NodeAnnouncementBundle {
     pub workspaces: Vec<RegisteredWorkspace>,
     #[serde(default)]
     pub chat_digests: Vec<ChatSyncDigest>,
+    #[serde(default)]
+    pub deleted_goal_ids: Vec<Uuid>,
 }
 
 /// Remote chat completion payload sent over mTLS 1.3 (`POST /mesh/v1/chat/completions`).
@@ -443,6 +445,7 @@ async fn handle_post_announce(
 
     let endpoint = SocketAddr::new(peer.remote_addr.ip(), incoming.mesh_port);
     let incoming_digests = incoming.chat_digests;
+    let incoming_deleted = incoming.deleted_goal_ids;
     inner
         .record_authenticated_peer(
             &peer.node_id,
@@ -459,12 +462,17 @@ async fn handle_post_announce(
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     inner.mark_peer_inbound_seen(&peer.node_id);
 
-    if !incoming_digests.is_empty() {
+    if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
         let sync_inner = inner.clone();
         let sync_peer_id = peer.node_id.clone();
         tokio::spawn(async move {
             sync_inner
-                .reconcile_peer_chats(sync_peer_id, endpoint, incoming_digests)
+                .reconcile_peer_chats(
+                    sync_peer_id,
+                    endpoint,
+                    incoming_digests,
+                    incoming_deleted,
+                )
                 .await;
         });
     }
