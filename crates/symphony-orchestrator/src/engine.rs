@@ -17,7 +17,7 @@ use symphony_exec::{
     VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
     WorktreeProvisionResult,
 };
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -254,6 +254,7 @@ const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.
 struct WorkerSlotGuard {
     slots: Arc<StdMutex<HashMap<NodeId, usize>>>,
+    slot_released: Arc<Notify>,
     worker_id: NodeId,
 }
 
@@ -268,6 +269,7 @@ impl Drop for WorkerSlotGuard {
                 }
             }
         }
+        self.slot_released.notify_waiters();
     }
 }
 
@@ -285,6 +287,7 @@ pub struct OrchestratorEngine {
     queue_runner_lock: Arc<AsyncMutex<()>>,
     /// Per-worker in-flight concurrency counter preventing parallel DAG waves from piling onto one peer.
     in_flight_slots: Arc<StdMutex<HashMap<NodeId, usize>>>,
+    slot_released: Arc<Notify>,
     max_slots_per_worker: usize,
     /// Sticky worker affinity per `TaskNode` so multi-turn ReAct loops reuse KV cache on the same peer.
     task_worker_affinity: Arc<RwLock<HashMap<Uuid, NodeId>>>,
@@ -307,6 +310,7 @@ impl OrchestratorEngine {
             goal_overrides: Arc::new(RwLock::new(BTreeMap::new())),
             queue_runner_lock: Arc::new(AsyncMutex::new(())),
             in_flight_slots: Arc::new(StdMutex::new(HashMap::new())),
+            slot_released: Arc::new(Notify::new()),
             max_slots_per_worker: DEFAULT_MAX_SLOTS_PER_WORKER,
             task_worker_affinity: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -1226,9 +1230,43 @@ impl OrchestratorEngine {
         *slots.entry(worker_id.clone()).or_insert(0) += 1;
         let guard = WorkerSlotGuard {
             slots: self.in_flight_slots.clone(),
+            slot_released: self.slot_released.clone(),
             worker_id: worker_id.clone(),
         };
         Some((worker_id, guard))
+    }
+
+    /// Returns `true` if there is at least one non-excluded remote worker that is currently busy
+    /// computing another in-flight subtask (and therefore may soon free a slot to take over a
+    /// yielded/failed task if local Conductor fallback is unavailable).
+    fn has_busy_eligible_remote_worker(
+        &self,
+        role: AgentRole,
+        remote_candidates: &[ElectionCandidate],
+        excluded: &[NodeId],
+    ) -> bool {
+        let Ok(slots) = self.in_flight_slots.lock() else {
+            return false;
+        };
+        if slots.is_empty() {
+            return false;
+        }
+        let empty = HashMap::new();
+        let all_eligible = rank_workers_for_role_with_load(
+            role,
+            remote_candidates,
+            excluded,
+            &empty,
+            usize::MAX,
+            None,
+        );
+        all_eligible.iter().any(|wid| slots.get(wid).copied().unwrap_or(0) > 0)
+            || remote_candidates.iter().any(|c| {
+                !excluded.contains(&c.manifest.node_id)
+                    && c.manifest.compute.share_enabled
+                    && c.manifest.has_capability(symphony_core::domain::NodeCapability::Inference)
+                    && slots.get(&c.manifest.node_id).copied().unwrap_or(0) > 0
+            })
     }
 
     /// Executes an ad-hoc subagent inference subtask (e.g. from Workspace Chat's `delegate_subtasks`
@@ -1245,52 +1283,87 @@ impl OrchestratorEngine {
         let mut excluded: Vec<NodeId> = Vec::new();
         let task_id = Uuid::new_v4();
 
-        if role != AgentRole::Conductor {
-            for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
-                let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
-                let remote_candidates: Vec<ElectionCandidate> = candidates
-                    .into_iter()
-                    .filter(|c| c.manifest.node_id != local_conductor_id)
-                    .collect();
+        for _wait_round in 0..=MAX_WORKER_HANDOFFS_PER_TASK {
+            if role != AgentRole::Conductor {
+                for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                    let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                        .into_iter()
+                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .collect();
 
-                let Some((worker_id, _slot_guard)) =
-                    self.try_reserve_best_worker(role, &remote_candidates, &excluded, None)
-                else {
-                    break;
-                };
+                    let Some((worker_id, _slot_guard)) =
+                        self.try_reserve_best_worker(role, &remote_candidates, &excluded, None)
+                    else {
+                        break;
+                    };
 
-                let lease_id = Uuid::new_v4();
-                let step_res = self
-                    .mesh_port
-                    .execute_on_remote_worker(
-                        worker_id.clone(),
-                        task_id,
-                        lease_id,
-                        system_prompt.clone(),
-                        user_prompt.clone(),
-                    )
-                    .await;
+                    let lease_id = Uuid::new_v4();
+                    let step_res = self
+                        .mesh_port
+                        .execute_on_remote_worker(
+                            worker_id.clone(),
+                            task_id,
+                            lease_id,
+                            system_prompt.clone(),
+                            user_prompt.clone(),
+                        )
+                        .await;
 
-                match step_res {
-                    Ok(WorkerSubtaskStep::Completed(done)) => return Ok(done),
-                    Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                    match step_res {
+                        Ok(WorkerSubtaskStep::Completed(done)) => return Ok(done),
+                        Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                            info!(
+                                task = %title,
+                                worker = %worker_id,
+                                reason = ?ev.reason,
+                                "ad-hoc subagent yielded; failing over to next eligible device"
+                            );
+                            excluded.push(worker_id);
+                        }
+                        Err(err) => {
+                            warn!(
+                                task = %title,
+                                worker = %worker_id,
+                                error = %err,
+                                "ad-hoc subagent failed; failing over"
+                            );
+                            excluded.push(worker_id);
+                        }
+                    }
+                }
+            }
+
+            match self
+                .mesh_port
+                .execute_on_local_conductor(system_prompt.clone(), user_prompt.clone())
+                .await
+            {
+                Ok(done) => return Ok(done),
+                Err(local_err) => {
+                    // If other non-excluded remote devices are currently computing their own tasks,
+                    // wait for a slot to free up and hand off to them instead of failing the wave!
+                    let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                        .into_iter()
+                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .collect();
+                    if role != AgentRole::Conductor
+                        && self.has_busy_eligible_remote_worker(role, &remote_candidates, &excluded)
+                    {
                         info!(
                             task = %title,
-                            worker = %worker_id,
-                            reason = ?ev.reason,
-                            "ad-hoc subagent yielded; failing over to next eligible device"
+                            error = %local_err,
+                            "local conductor fallback unavailable while sibling workers are busy; waiting for next free worker slot"
                         );
-                        excluded.push(worker_id);
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(30),
+                            self.slot_released.notified(),
+                        )
+                        .await;
+                        continue;
                     }
-                    Err(err) => {
-                        warn!(
-                            task = %title,
-                            worker = %worker_id,
-                            error = %err,
-                            "ad-hoc subagent failed; failing over"
-                        );
-                        excluded.push(worker_id);
-                    }
+                    return Err(local_err);
                 }
             }
         }
@@ -1332,272 +1405,314 @@ impl OrchestratorEngine {
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let (flat_sys, flat_user) = flatten_agent_messages(&messages);
 
-        // Conductor planning tasks prefer running directly on the Conductor; Coder & Researcher tasks offload to idle workers first!
-        if task.role != AgentRole::Conductor {
-            for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
-                let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
-                let remote_candidates: Vec<ElectionCandidate> = candidates
-                    .into_iter()
-                    .filter(|c| c.manifest.node_id != local_conductor_id)
-                    .collect();
+        for _wait_round in 0..=MAX_WORKER_HANDOFFS_PER_TASK {
+            // Conductor planning tasks prefer running directly on the Conductor; Coder & Researcher tasks offload to idle workers first!
+            if task.role != AgentRole::Conductor {
+                for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                    let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                        .into_iter()
+                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .collect();
 
-                let preferred_worker = self
-                    .task_worker_affinity
-                    .read()
-                    .ok()
-                    .and_then(|m| m.get(&task.id).cloned());
+                    let preferred_worker = self
+                        .task_worker_affinity
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(&task.id).cloned());
 
-                let Some((worker_id, _slot_guard)) = self.try_reserve_best_worker(
-                    task.role,
-                    &remote_candidates,
-                    &excluded,
-                    preferred_worker.as_ref(),
-                ) else {
-                    break;
-                };
+                    let Some((worker_id, _slot_guard)) = self.try_reserve_best_worker(
+                        task.role,
+                        &remote_candidates,
+                        &excluded,
+                        preferred_worker.as_ref(),
+                    ) else {
+                        break;
+                    };
 
-                let worker_name = remote_candidates
-                    .iter()
-                    .find(|c| c.manifest.node_id == worker_id)
-                    .map(|c| c.manifest.display_name.clone())
-                    .unwrap_or_else(|| worker_id.to_string());
-                let worker_model = remote_candidates
-                    .iter()
-                    .find(|c| c.manifest.node_id == worker_id)
-                    .and_then(|c| c.manifest.compute.loaded_model.clone())
-                    .unwrap_or_else(|| "remote-gguf".to_string());
+                    let worker_name = remote_candidates
+                        .iter()
+                        .find(|c| c.manifest.node_id == worker_id)
+                        .map(|c| c.manifest.display_name.clone())
+                        .unwrap_or_else(|| worker_id.to_string());
+                    let worker_model = remote_candidates
+                        .iter()
+                        .find(|c| c.manifest.node_id == worker_id)
+                        .and_then(|c| c.manifest.compute.loaded_model.clone())
+                        .unwrap_or_else(|| "remote-gguf".to_string());
 
-                let lease = self.store.acquire_task_lease(
-                    task.id,
-                    &worker_id,
-                    DEFAULT_LEASE_TTL_SECS,
-                )?;
-                let run = self
-                    .store
-                    .record_run_start(task.id, lease.id, &worker_id, &worker_model)?;
+                    let lease = self.store.acquire_task_lease(
+                        task.id,
+                        &worker_id,
+                        DEFAULT_LEASE_TTL_SECS,
+                    )?;
+                    let run = self
+                        .store
+                        .record_run_start(task.id, lease.id, &worker_id, &worker_model)?;
 
-                self.register_active_delegation(ActiveDelegationView {
-                    goal_id: goal.id,
-                    goal_title: goal.title.clone(),
-                    task_id: task.id,
-                    task_title: task.title.clone(),
-                    role: task.role,
-                    worker_node_id: worker_id.to_string(),
-                    worker_display_name: worker_name.clone(),
-                    is_remote_worker: true,
-                    yield_handoffs,
-                    started_at: Utc::now(),
-                });
-                self.publish_bundle(goal.id).await;
+                    self.register_active_delegation(ActiveDelegationView {
+                        goal_id: goal.id,
+                        goal_title: goal.title.clone(),
+                        task_id: task.id,
+                        task_title: task.title.clone(),
+                        role: task.role,
+                        worker_node_id: worker_id.to_string(),
+                        worker_display_name: worker_name.clone(),
+                        is_remote_worker: true,
+                        yield_handoffs,
+                        started_at: Utc::now(),
+                    });
+                    self.publish_bundle(goal.id).await;
 
-                let step_res = if use_structured {
-                    self.mesh_port
-                        .execute_on_remote_worker_with_tools(
-                            worker_id.clone(),
-                            task.id,
-                            lease.id,
-                            messages.clone(),
-                            openai_tools.clone(),
-                        )
-                        .await
-                } else {
-                    self.mesh_port
-                        .execute_on_remote_worker(
-                            worker_id.clone(),
-                            task.id,
-                            lease.id,
-                            flat_sys.clone(),
-                            flat_user.clone(),
-                        )
-                        .await
-                };
-
-                self.clear_active_delegation(task.id);
-
-                match step_res {
-                    Ok(WorkerSubtaskStep::Completed(done)) => {
-                        if let Ok(mut aff) = self.task_worker_affinity.write() {
-                            aff.insert(task.id, worker_id.clone());
-                        }
-                        let has_more_turns = !done.tool_calls.is_empty()
-                            || !parse_xml_tool_calls(&done.content).is_empty();
-                        if has_more_turns {
-                            let _ = self.store.complete_turn_lease_keep_ready(
+                    let step_res = if use_structured {
+                        self.mesh_port
+                            .execute_on_remote_worker_with_tools(
+                                worker_id.clone(),
+                                task.id,
                                 lease.id,
-                                run.id,
-                                done.tokens_generated,
-                                done.tok_per_sec,
-                                &done.content,
-                            )?;
-                        } else {
-                            let _ = self.store.complete_task_lease(
+                                messages.clone(),
+                                openai_tools.clone(),
+                            )
+                            .await
+                    } else {
+                        self.mesh_port
+                            .execute_on_remote_worker(
+                                worker_id.clone(),
+                                task.id,
                                 lease.id,
-                                run.id,
-                                done.tokens_generated,
-                                done.tok_per_sec,
-                                &done.content,
+                                flat_sys.clone(),
+                                flat_user.clone(),
+                            )
+                            .await
+                    };
+
+                    self.clear_active_delegation(task.id);
+
+                    match step_res {
+                        Ok(WorkerSubtaskStep::Completed(done)) => {
+                            if let Ok(mut aff) = self.task_worker_affinity.write() {
+                                aff.insert(task.id, worker_id.clone());
+                            }
+                            let has_more_turns = !done.tool_calls.is_empty()
+                                || !parse_xml_tool_calls(&done.content).is_empty();
+                            if has_more_turns {
+                                let _ = self.store.complete_turn_lease_keep_ready(
+                                    lease.id,
+                                    run.id,
+                                    done.tokens_generated,
+                                    done.tok_per_sec,
+                                    &done.content,
+                                )?;
+                            } else {
+                                let _ = self.store.complete_task_lease(
+                                    lease.id,
+                                    run.id,
+                                    done.tokens_generated,
+                                    done.tok_per_sec,
+                                    &done.content,
+                                )?;
+                            }
+                            self.store.append_message(
+                                goal.id,
+                                Some(task.id),
+                                MessageRole::Worker,
+                                Some(worker_id),
+                                format!(
+                                    "[{:?}] `{}` completed on **{}** (`{}`, {:.1} tok/s).",
+                                    task.role,
+                                    task.title,
+                                    done.responder_display_name,
+                                    done.model_id,
+                                    done.tok_per_sec
+                                ),
                             )?;
+                            self.publish_bundle(goal.id).await;
+                            return Ok(done);
                         }
-                        self.store.append_message(
-                            goal.id,
-                            Some(task.id),
-                            MessageRole::Worker,
-                            Some(worker_id),
-                            format!(
-                                "[{:?}] `{}` completed on **{}** (`{}`, {:.1} tok/s).",
-                                task.role,
-                                task.title,
-                                done.responder_display_name,
-                                done.model_id,
-                                done.tok_per_sec
-                            ),
-                        )?;
-                        self.publish_bundle(goal.id).await;
-                        return Ok(done);
+                        Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                            yield_handoffs += 1;
+                            if let Ok(mut aff) = self.task_worker_affinity.write() {
+                                aff.remove(&task.id);
+                            }
+                            info!(
+                                goal_id = %goal.id,
+                                task_id = %task.id,
+                                worker = %worker_id,
+                                reason = ?ev.reason,
+                                abort_latency_ms = ev.abort_latency_ms,
+                                "worker preempted active DAG task; re-queuing to next eligible node"
+                            );
+                            let _ = self.store.record_run_yield(
+                                run.id,
+                                ev.generated_tokens,
+                                ev.partial_output.as_deref(),
+                                ev.reason,
+                            );
+                            let _ = self.store.yield_task_lease(lease.id, ev.reason);
+                            self.store.append_message(
+                                goal.id,
+                                Some(task.id),
+                                MessageRole::System,
+                                Some(worker_id.clone()),
+                                format!(
+                                    "Worker **{worker_name}** yielded `{}` in {}ms (`{:?}`). Seamlessly re-queuing subtask...",
+                                    task.title, ev.abort_latency_ms, ev.reason
+                                ),
+                            )?;
+                            excluded.push(worker_id);
+                            self.publish_bundle(goal.id).await;
+                        }
+                        Err(err) => {
+                            if let Ok(mut aff) = self.task_worker_affinity.write() {
+                                aff.remove(&task.id);
+                            }
+                            warn!(
+                                goal_id = %goal.id,
+                                task_id = %task.id,
+                                worker = %worker_id,
+                                error = %err,
+                                "remote worker task attempt failed; failing over"
+                            );
+                            let _ = self
+                                .store
+                                .fail_task_lease(lease.id, Some(run.id), &err.to_string(), true);
+                            excluded.push(worker_id);
+                            self.publish_bundle(goal.id).await;
+                        }
                     }
-                    Ok(WorkerSubtaskStep::Yielded(ev)) => {
-                        yield_handoffs += 1;
-                        if let Ok(mut aff) = self.task_worker_affinity.write() {
-                            aff.remove(&task.id);
-                        }
+                }
+            }
+
+            // Fallback (or primary for Conductor role): execute on the Conductor node!
+            let lease = self.store.acquire_task_lease(
+                task.id,
+                &local_conductor_id,
+                DEFAULT_LEASE_TTL_SECS,
+            )?;
+            let run = self.store.record_run_start(
+                task.id,
+                lease.id,
+                &local_conductor_id,
+                "conductor-gguf",
+            )?;
+
+            self.register_active_delegation(ActiveDelegationView {
+                goal_id: goal.id,
+                goal_title: goal.title.clone(),
+                task_id: task.id,
+                task_title: task.title.clone(),
+                role: task.role,
+                worker_node_id: local_conductor_id.to_string(),
+                worker_display_name: local_conductor_name.clone(),
+                is_remote_worker: false,
+                yield_handoffs,
+                started_at: Utc::now(),
+            });
+            self.publish_bundle(goal.id).await;
+
+            let local_res = if use_structured {
+                self.mesh_port
+                    .execute_on_local_conductor_with_tools(messages.clone(), openai_tools.clone())
+                    .await
+            } else {
+                self.mesh_port
+                    .execute_on_local_conductor(flat_sys.clone(), flat_user.clone())
+                    .await
+            };
+
+            self.clear_active_delegation(task.id);
+
+            match local_res {
+                Ok(done) => {
+                    let has_more_turns = !done.tool_calls.is_empty()
+                        || !parse_xml_tool_calls(&done.content).is_empty();
+                    if has_more_turns {
+                        let _ = self.store.complete_turn_lease_keep_ready(
+                            lease.id,
+                            run.id,
+                            done.tokens_generated,
+                            done.tok_per_sec,
+                            &done.content,
+                        )?;
+                    } else {
+                        let _ = self.store.complete_task_lease(
+                            lease.id,
+                            run.id,
+                            done.tokens_generated,
+                            done.tok_per_sec,
+                            &done.content,
+                        )?;
+                    }
+                    self.store.append_message(
+                        goal.id,
+                        Some(task.id),
+                        if task.role == AgentRole::Conductor {
+                            MessageRole::Conductor
+                        } else {
+                            MessageRole::Worker
+                        },
+                        Some(local_conductor_id),
+                        format!(
+                            "[{:?}] `{}` completed on **{}** (`{}`, {:.1} tok/s).",
+                            task.role,
+                            task.title,
+                            done.responder_display_name,
+                            done.model_id,
+                            done.tok_per_sec
+                        ),
+                    )?;
+                    self.publish_bundle(goal.id).await;
+                    return Ok(done);
+                }
+                Err(err) => {
+                    // If sibling compute devices are currently busy on other wave subtasks, requeue
+                    // and wait for one of them to release a slot instead of failing the whole goal!
+                    let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                        .into_iter()
+                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .collect();
+                    if task.role != AgentRole::Conductor
+                        && self.has_busy_eligible_remote_worker(
+                            task.role,
+                            &remote_candidates,
+                            &excluded,
+                        )
+                    {
                         info!(
                             goal_id = %goal.id,
                             task_id = %task.id,
-                            worker = %worker_id,
-                            reason = ?ev.reason,
-                            abort_latency_ms = ev.abort_latency_ms,
-                            "worker preempted active DAG task; re-queuing to next eligible node"
-                        );
-                        let _ = self.store.record_run_yield(
-                            run.id,
-                            ev.generated_tokens,
-                            ev.partial_output.as_deref(),
-                            ev.reason,
-                        );
-                        let _ = self.store.yield_task_lease(lease.id, ev.reason);
-                        self.store.append_message(
-                            goal.id,
-                            Some(task.id),
-                            MessageRole::System,
-                            Some(worker_id.clone()),
-                            format!(
-                                "Worker **{worker_name}** yielded `{}` in {}ms (`{:?}`). Seamlessly re-queuing subtask...",
-                                task.title, ev.abort_latency_ms, ev.reason
-                            ),
-                        )?;
-                        excluded.push(worker_id);
-                        self.publish_bundle(goal.id).await;
-                    }
-                    Err(err) => {
-                        if let Ok(mut aff) = self.task_worker_affinity.write() {
-                            aff.remove(&task.id);
-                        }
-                        warn!(
-                            goal_id = %goal.id,
-                            task_id = %task.id,
-                            worker = %worker_id,
                             error = %err,
-                            "remote worker task attempt failed; failing over"
+                            "local conductor fallback unavailable while sibling workers are busy; waiting for next free worker slot"
                         );
-                        let _ = self
-                            .store
-                            .fail_task_lease(lease.id, Some(run.id), &err.to_string(), true);
-                        excluded.push(worker_id);
+                        let _ = self.store.fail_task_lease(
+                            lease.id,
+                            Some(run.id),
+                            &err.to_string(),
+                            true,
+                        );
                         self.publish_bundle(goal.id).await;
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(30),
+                            self.slot_released.notified(),
+                        )
+                        .await;
+                        continue;
                     }
-                }
-            }
-        }
 
-        // Fallback (or primary for Conductor role): execute on the Conductor node!
-        let lease = self.store.acquire_task_lease(
-            task.id,
-            &local_conductor_id,
-            DEFAULT_LEASE_TTL_SECS,
-        )?;
-        let run = self.store.record_run_start(
-            task.id,
-            lease.id,
-            &local_conductor_id,
-            "conductor-gguf",
-        )?;
-
-        self.register_active_delegation(ActiveDelegationView {
-            goal_id: goal.id,
-            goal_title: goal.title.clone(),
-            task_id: task.id,
-            task_title: task.title.clone(),
-            role: task.role,
-            worker_node_id: local_conductor_id.to_string(),
-            worker_display_name: local_conductor_name,
-            is_remote_worker: false,
-            yield_handoffs,
-            started_at: Utc::now(),
-        });
-        self.publish_bundle(goal.id).await;
-
-        let local_res = if use_structured {
-            self.mesh_port
-                .execute_on_local_conductor_with_tools(messages, openai_tools)
-                .await
-        } else {
-            self.mesh_port
-                .execute_on_local_conductor(flat_sys, flat_user)
-                .await
-        };
-
-        self.clear_active_delegation(task.id);
-
-        match local_res {
-            Ok(done) => {
-                let has_more_turns = !done.tool_calls.is_empty()
-                    || !parse_xml_tool_calls(&done.content).is_empty();
-                if has_more_turns {
-                    let _ = self.store.complete_turn_lease_keep_ready(
-                        lease.id,
-                        run.id,
-                        done.tokens_generated,
-                        done.tok_per_sec,
-                        &done.content,
-                    )?;
-                } else {
-                    let _ = self.store.complete_task_lease(
-                        lease.id,
-                        run.id,
-                        done.tokens_generated,
-                        done.tok_per_sec,
-                        &done.content,
-                    )?;
-                }
-                self.store.append_message(
-                    goal.id,
-                    Some(task.id),
-                    if task.role == AgentRole::Conductor {
-                        MessageRole::Conductor
-                    } else {
-                        MessageRole::Worker
-                    },
-                    Some(local_conductor_id),
-                    format!(
-                        "[{:?}] `{}` completed on **{}** (`{}`, {:.1} tok/s).",
-                        task.role,
-                        task.title,
-                        done.responder_display_name,
-                        done.model_id,
-                        done.tok_per_sec
-                    ),
-                )?;
-                self.publish_bundle(goal.id).await;
-                Ok(done)
-            }
-            Err(err) => {
-                let _ =
-                    self.store
+                    let _ = self
+                        .store
                         .fail_task_lease(lease.id, Some(run.id), &err.to_string(), false);
-                self.publish_bundle(goal.id).await;
-                Err(err)
+                    self.publish_bundle(goal.id).await;
+                    return Err(err);
+                }
             }
         }
+
+        Err(SymphonyError::Orchestration(format!(
+            "subtask '{}' exhausted all worker handoff retries",
+            task.title
+        )))
     }
 
     fn register_active_delegation(&self, view: ActiveDelegationView) {
@@ -1623,29 +1738,57 @@ impl SubagentDelegationPort for OrchestratorEngine {
             for spec in subtasks.into_iter().take(6) {
                 let engine = self.clone();
                 futs.push(async move {
-                    let payload = engine
+                    let title = spec.title.clone();
+                    let role = spec.role;
+                    match engine
                         .execute_ad_hoc_subtask(
                             spec.role,
                             &spec.title,
                             spec.system_prompt,
                             spec.user_prompt,
                         )
-                        .await?;
-                    Ok::<SubagentTaskResult, SymphonyError>(SubagentTaskResult {
-                        title: spec.title,
-                        role: spec.role,
-                        content: payload.content,
-                        responder_display_name: payload.responder_display_name,
-                        model_id: payload.model_id,
-                        tok_per_sec: payload.tok_per_sec,
-                    })
+                        .await
+                    {
+                        Ok(payload) => Ok(SubagentTaskResult {
+                            title,
+                            role,
+                            content: payload.content,
+                            responder_display_name: payload.responder_display_name,
+                            model_id: payload.model_id,
+                            tok_per_sec: payload.tok_per_sec,
+                        }),
+                        Err(err) => Err((title, role, err)),
+                    }
                 });
             }
 
             let raw_results = join_all(futs).await;
             let mut completed = Vec::with_capacity(raw_results.len());
+            let mut failures: Vec<(String, AgentRole, SymphonyError)> = Vec::new();
             for res in raw_results {
-                completed.push(res?);
+                match res {
+                    Ok(item) => completed.push(item),
+                    Err(fail) => failures.push(fail),
+                }
+            }
+
+            if completed.is_empty() {
+                if let Some((_, _, first_err)) = failures.into_iter().next() {
+                    return Err(first_err);
+                }
+            } else {
+                for (title, role, err) in failures {
+                    completed.push(SubagentTaskResult {
+                        title,
+                        role,
+                        content: format!(
+                            "[Subagent unavailable after failover: {err}]"
+                        ),
+                        responder_display_name: "unavailable".into(),
+                        model_id: "none".into(),
+                        tok_per_sec: 0.0,
+                    });
+                }
             }
             Ok(completed)
         })

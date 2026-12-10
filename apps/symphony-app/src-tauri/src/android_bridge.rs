@@ -241,16 +241,32 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         return;
     };
 
-    let emergency_abort = parsed.screen_interactive
-        || !parsed.on_ac_charging
-        || parsed.memory_pressure
-        || parsed.battery_temp_c > 40.0;
+    let emergency_reason = if parsed.memory_pressure {
+        Some(YieldReason::MemoryPressure)
+    } else if parsed.battery_temp_c > 40.0 || parsed.os_thermal_status >= 3 {
+        Some(YieldReason::ThermalSpike)
+    } else if !parsed.on_ac_charging {
+        Some(YieldReason::Unplugged)
+    } else if parsed.screen_interactive {
+        Some(YieldReason::ScreenOn)
+    } else {
+        None
+    };
 
     push_android_bridge_state(parsed);
 
-    if emergency_abort {
+    if let Some(reason) = emergency_reason {
         if let Ok(guard) = runtime_hook_cell().read() {
             if let Some(ref rt) = *guard {
+                // 1. Synchronously mark the active PreemptionHandle cancelled BEFORE aborting
+                //    decode so `execute_preemptible_subtask` emits `Yielded` instead of racing
+                //    `finish_computing` and returning truncated `Completed` or `Error`.
+                let _ = rt.mark_active_subtask_preempted_sync();
+                let rt_clone = rt.clone();
+                tauri::async_runtime::spawn(async move {
+                    let engine = rt_clone.ensure_idle_engine();
+                    let _ = engine.trigger_immediate_yield(reason).await;
+                });
                 let _ = rt.abort_generation();
             }
         }
@@ -268,6 +284,14 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetSha
         if let Some(ref rt) = *guard {
             let _ = rt.set_share_enabled(share_on);
             if !share_on {
+                rt.mark_active_subtask_preempted_sync();
+                let rt_clone = rt.clone();
+                tauri::async_runtime::spawn(async move {
+                    let engine = rt_clone.ensure_idle_engine();
+                    let _ = engine
+                        .trigger_immediate_yield(YieldReason::ManualPause)
+                        .await;
+                });
                 let _ = rt.abort_generation();
             }
         }
@@ -281,7 +305,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTrigge
 ) {
     if let Ok(guard) = runtime_hook_cell().read() {
         if let Some(ref rt) = *guard {
-            let _ = rt.abort_generation();
+            rt.mark_active_subtask_preempted_sync();
             let rt_clone = rt.clone();
             tauri::async_runtime::spawn(async move {
                 let engine = rt_clone.ensure_idle_engine();
@@ -289,6 +313,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTrigge
                     .trigger_immediate_yield(YieldReason::ManualPause)
                     .await;
             });
+            let _ = rt.abort_generation();
         }
     }
 }

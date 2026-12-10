@@ -545,6 +545,16 @@ impl LocalInferenceRuntime {
         self.supervisor.abort_active_generation()
     }
 
+    /// Synchronously marks any active preemptible subtask lease as cancelled on `IdlePreemptionEngine`
+    /// so urgent OS interrupts (e.g. Android screen wake) never race `finish_computing` and swallow
+    /// the `YieldEvent`.
+    pub fn mark_active_subtask_preempted_sync(&self) -> bool {
+        self.idle_engine
+            .get()
+            .map(|engine| engine.cancel_active_lease_sync())
+            .unwrap_or(false)
+    }
+
     pub fn list_chat_sessions(&self) -> Result<Vec<Goal>> {
         self.store.list_goals()
     }
@@ -749,6 +759,35 @@ impl LocalInferenceRuntime {
         messages: &[ChatMessageInput],
         model_id_hint: Option<String>,
         temperature: Option<f32>,
+        on_delta: F,
+    ) -> Result<PreemptibleCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.execute_preemptible_subtask_cancellable(
+            task_id,
+            lease_id,
+            messages,
+            model_id_hint,
+            temperature,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::execute_preemptible_subtask`] accepting an external `client_cancel` token
+    /// (e.g. Conductor SSE disconnect) so orphaned remote subtasks abort immediately instead of
+    /// computing with nowhere to report back.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_preemptible_subtask_cancellable<F>(
+        &self,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        client_cancel: Option<tokio_util::sync::CancellationToken>,
         mut on_delta: F,
     ) -> Result<PreemptibleCompletionOutcome>
     where
@@ -763,23 +802,40 @@ impl LocalInferenceRuntime {
         let engine = self.ensure_idle_engine();
         let _ = engine.refresh_now().await;
         let mut handle = engine.begin_computing(task_id, lease_id)?;
-        let cancel_tok = handle.cancellation_token();
+        let preempt_tok = handle.cancellation_token();
+        let client_tok = client_cancel.unwrap_or_default();
+        let combined_tok = tokio_util::sync::CancellationToken::new();
+        {
+            let p = preempt_tok.clone();
+            let c = client_tok.clone();
+            let out_tok = combined_tok.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = p.cancelled() => out_tok.cancel(),
+                    _ = c.cancelled() => out_tok.cancel(),
+                    _ = out_tok.cancelled() => {}
+                }
+            });
+        }
 
         // Load or reuse warm model while honoring `<500ms` preemption even during cold-start!
         let ready_res = tokio::select! {
-            _ = cancel_tok.cancelled() => {
-                if let Some(ev) = handle.take_yield_event().await {
-                    return Ok(PreemptibleCompletionOutcome::Yielded(ev));
-                }
-                return Err(SymphonyError::Preempted {
-                    reason: "cancelled during model warmup".into(),
-                });
+            _ = preempt_tok.cancelled() => {
+                let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+                return Ok(PreemptibleCompletionOutcome::Yielded(ev));
+            }
+            _ = client_tok.cancelled() => {
+                combined_tok.cancel();
+                engine.finish_computing(lease_id).await;
+                return Err(SymphonyError::Network("conductor disconnected during model warmup".into()));
             }
             r = self.ensure_model_ready(model_id_hint.as_deref()) => r,
         };
 
         if let Err(err) = ready_res {
-            if let Some(ev) = handle.take_yield_event().await {
+            combined_tok.cancel();
+            if handle.is_preempted() {
+                let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
                 return Ok(PreemptibleCompletionOutcome::Yielded(ev));
             }
             engine.finish_computing(lease_id).await;
@@ -792,18 +848,22 @@ impl LocalInferenceRuntime {
             .stream_chat_completion_cancellable(
                 messages,
                 temperature.or(Some(0.3)),
-                Some(cancel_tok),
+                Some(combined_tok.clone()),
                 |delta| {
                     handle.record_delta(delta);
                     on_delta(delta);
                 },
             )
             .await;
+        combined_tok.cancel();
 
         if handle.is_preempted() {
-            if let Some(ev) = handle.take_yield_event().await {
-                return Ok(PreemptibleCompletionOutcome::Yielded(ev));
-            }
+            let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+            return Ok(PreemptibleCompletionOutcome::Yielded(ev));
+        }
+        if client_tok.is_cancelled() {
+            engine.finish_computing(lease_id).await;
+            return Err(SymphonyError::Network("conductor disconnected during subtask decode".into()));
         }
 
         match stream_res {
@@ -835,6 +895,36 @@ impl LocalInferenceRuntime {
         tools: Option<&[serde_json::Value]>,
         model_id_hint: Option<String>,
         temperature: Option<f32>,
+        on_delta: F,
+    ) -> Result<PreemptibleToolCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.execute_preemptible_subtask_with_tools_cancellable(
+            task_id,
+            lease_id,
+            messages,
+            tools,
+            model_id_hint,
+            temperature,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::execute_preemptible_subtask_with_tools`] accepting an external `client_cancel`
+    /// token (e.g. Conductor SSE disconnect) so orphaned remote subtasks abort immediately.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_preemptible_subtask_with_tools_cancellable<F>(
+        &self,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        client_cancel: Option<tokio_util::sync::CancellationToken>,
         mut on_delta: F,
     ) -> Result<PreemptibleToolCompletionOutcome>
     where
@@ -849,22 +939,39 @@ impl LocalInferenceRuntime {
         let engine = self.ensure_idle_engine();
         let _ = engine.refresh_now().await;
         let mut handle = engine.begin_computing(task_id, lease_id)?;
-        let cancel_tok = handle.cancellation_token();
+        let preempt_tok = handle.cancellation_token();
+        let client_tok = client_cancel.unwrap_or_default();
+        let combined_tok = tokio_util::sync::CancellationToken::new();
+        {
+            let p = preempt_tok.clone();
+            let c = client_tok.clone();
+            let out_tok = combined_tok.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = p.cancelled() => out_tok.cancel(),
+                    _ = c.cancelled() => out_tok.cancel(),
+                    _ = out_tok.cancelled() => {}
+                }
+            });
+        }
 
         let ready_res = tokio::select! {
-            _ = cancel_tok.cancelled() => {
-                if let Some(ev) = handle.take_yield_event().await {
-                    return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
-                }
-                return Err(SymphonyError::Preempted {
-                    reason: "cancelled during model warmup".into(),
-                });
+            _ = preempt_tok.cancelled() => {
+                let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+                return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
+            }
+            _ = client_tok.cancelled() => {
+                combined_tok.cancel();
+                engine.finish_computing(lease_id).await;
+                return Err(SymphonyError::Network("conductor disconnected during model warmup".into()));
             }
             r = self.ensure_model_ready(model_id_hint.as_deref()) => r,
         };
 
         if let Err(err) = ready_res {
-            if let Some(ev) = handle.take_yield_event().await {
+            combined_tok.cancel();
+            if handle.is_preempted() {
+                let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
                 return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
             }
             engine.finish_computing(lease_id).await;
@@ -878,18 +985,22 @@ impl LocalInferenceRuntime {
                 messages,
                 tools,
                 temperature.or(Some(0.2)),
-                Some(cancel_tok),
+                Some(combined_tok.clone()),
                 |delta| {
                     handle.record_delta(delta);
                     on_delta(delta);
                 },
             )
             .await;
+        combined_tok.cancel();
 
         if handle.is_preempted() {
-            if let Some(ev) = handle.take_yield_event().await {
-                return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
-            }
+            let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+            return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
+        }
+        if client_tok.is_cancelled() {
+            engine.finish_computing(lease_id).await;
+            return Err(SymphonyError::Network("conductor disconnected during subtask decode".into()));
         }
 
         match stream_res {
@@ -907,6 +1018,40 @@ impl LocalInferenceRuntime {
                 engine.finish_computing(lease_id).await;
                 Err(err)
             }
+        }
+    }
+
+    async fn resolve_yield_event(
+        &self,
+        handle: &mut symphony_idle::PreemptionHandle,
+        engine: &IdlePreemptionEngine,
+        task_id: Uuid,
+        lease_id: Uuid,
+    ) -> YieldEvent {
+        if let Some(ev) = handle.take_yield_event().await {
+            return ev;
+        }
+        // Fallback: if `cancel_token` fired synchronously before `execute_preemption` finished,
+        // synthesize a canonical `YieldEvent` so the caller always receives `Yielded` (never `Completed`).
+        let (generated_tokens, partial_output) = handle.progress_snapshot();
+        let status = engine.status();
+        let reason = status
+            .blocking_reason
+            .unwrap_or(symphony_core::domain::YieldReason::ScreenOn);
+        let worker_node_id = self
+            .node_config()
+            .map(|c| c.node_id)
+            .unwrap_or_else(|_| symphony_core::domain::NodeId::new("node_local").unwrap());
+        engine.finish_computing(lease_id).await;
+        YieldEvent {
+            task_id,
+            lease_id,
+            worker_node_id,
+            reason,
+            generated_tokens,
+            partial_output,
+            abort_latency_ms: 0,
+            occurred_at: chrono::Utc::now(),
         }
     }
 

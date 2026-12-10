@@ -892,4 +892,153 @@ if __name__ == "__main__":
             "expected parallel subtasks to spread across both distinct workers, got {used:?}"
         );
     }
+
+    #[tokio::test]
+    async fn phone_yield_while_sibling_worker_busy_hands_off_without_erroring_conductor() {
+        use std::sync::Mutex as StdMutex;
+        use std::time::Duration;
+        use symphony_core::domain::YieldReason;
+        use symphony_core::SymphonyError;
+
+        // Reproduces the exact reported failure:
+        // - Phone (`node_phone`) and Desktop (`node_desktop`) run parallel subtasks
+        // - Conductor has NO local model (local fallback returns Err)
+        // - Phone is unlocked and yields/errors while Desktop is still busy computing its task
+        // - Conductor must wait for Desktop's slot to free up and hand off the phone's task cleanly
+        //   instead of entering an errored state while Desktop is computing.
+        struct PhoneYieldBusySiblingMesh {
+            conductor_id: NodeId,
+            phone_id: NodeId,
+            desktop_id: NodeId,
+            completions_by_node: StdMutex<Vec<String>>,
+        }
+
+        impl InferenceMeshPort for PhoneYieldBusySiblingMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.conductor_id.clone(), "Conductor".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let phone = make_manifest(
+                    self.phone_id.as_str(),
+                    "Android Phone",
+                    3,
+                    NodeLifecycleState::ModelWarm,
+                    true,
+                );
+                let desktop = make_manifest(
+                    self.desktop_id.as_str(),
+                    "Desktop GPU",
+                    14,
+                    NodeLifecycleState::ModelWarm,
+                    true,
+                );
+                Box::pin(async move {
+                    Ok(vec![
+                        ElectionCandidate::new(phone, PlatformTarget::Android),
+                        ElectionCandidate::new(desktop, PlatformTarget::LinuxX86_64),
+                    ])
+                })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                worker_id: NodeId,
+                task_id: Uuid,
+                lease_id: Uuid,
+                _system_prompt: String,
+                user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                let phone_id = self.phone_id.clone();
+                let completions = &self.completions_by_node;
+                if worker_id == phone_id {
+                    return Box::pin(async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok(WorkerSubtaskStep::Yielded(YieldEvent {
+                            task_id,
+                            lease_id,
+                            worker_node_id: phone_id,
+                            reason: YieldReason::ScreenOn,
+                            generated_tokens: 4,
+                            partial_output: Some("partial".into()),
+                            abort_latency_ms: 15,
+                            occurred_at: Utc::now(),
+                        }))
+                    });
+                }
+                completions.lock().unwrap().push(worker_id.to_string());
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: format!("desktop completed: {user_prompt}"),
+                        tokens_generated: 24,
+                        tok_per_sec: 42.0,
+                        model_id: "qwen-14b".into(),
+                        responder_node_id: worker_id.clone(),
+                        responder_display_name: "Desktop GPU".into(),
+                        tool_calls: Vec::new(),
+                    }))
+                })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async move {
+                    Err(SymphonyError::Validation(
+                        "No local GGUF model installed on Conductor".into(),
+                    ))
+                })
+            }
+
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async move {})
+            }
+        }
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let conductor_id = NodeId::new("node_conductor").unwrap();
+        let mesh = Arc::new(PhoneYieldBusySiblingMesh {
+            conductor_id: conductor_id.clone(),
+            phone_id: NodeId::new("node_phone").unwrap(),
+            desktop_id: NodeId::new("node_desktop").unwrap(),
+            completions_by_node: StdMutex::new(Vec::new()),
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                conductor_id.as_str(),
+                "Conductor",
+                32,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        let results = engine
+            .delegate_subtasks(vec![
+                SubagentTaskSpec {
+                    title: "Research Slice 1".into(),
+                    role: AgentRole::Researcher,
+                    system_prompt: "sys".into(),
+                    user_prompt: "slice-1".into(),
+                },
+                SubagentTaskSpec {
+                    title: "Research Slice 2".into(),
+                    role: AgentRole::Researcher,
+                    system_prompt: "sys".into(),
+                    user_prompt: "slice-2".into(),
+                },
+            ])
+            .await
+            .expect("yielded phone subtask should hand off to sibling desktop once its slot frees");
+
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .all(|r| r.responder_display_name == "Desktop GPU"));
+        assert_eq!(mesh.completions_by_node.lock().unwrap().len(), 2);
+    }
 }

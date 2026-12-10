@@ -74,13 +74,14 @@ object SymphonyNativeBridge {
     }
 
     fun notifyEmergencyYield() {
-        LlamaJniBridge.emergencyAbortAndUnload()
-        if (!rustAttached) return
-        try {
-            nativeTriggerEmergencyYield()
-        } catch (err: Throwable) {
-            Log.w(TAG, "notifyEmergencyYield failed: ${err.message}")
+        if (rustAttached) {
+            try {
+                nativeTriggerEmergencyYield()
+            } catch (err: Throwable) {
+                Log.w(TAG, "notifyEmergencyYield failed: ${err.message}")
+            }
         }
+        LlamaJniBridge.emergencyAbortAndUnload()
     }
 
     @JvmStatic

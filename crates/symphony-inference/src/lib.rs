@@ -840,4 +840,123 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let unloaded = engine.unload_model().await.expect("unload weights");
         assert_eq!(unloaded.state, SupervisorState::Stopped);
     }
+
+    #[tokio::test]
+    async fn android_out_of_band_unload_reconciles_status_and_sync_preempt_emits_yield() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use symphony_core::config::NodeConfig;
+        use symphony_core::domain::{CpuArch, InstalledModel, ModelTier, OsFamily, PlatformTarget};
+        use symphony_idle::{HostActivitySnapshot, OverridableIdleMonitor, PlatformIdleMonitor};
+        use uuid::Uuid;
+
+        struct StaticMonitor;
+        impl PlatformIdleMonitor for StaticMonitor {
+            fn sample(&self) -> symphony_core::Result<HostActivitySnapshot> {
+                let mut snap = HostActivitySnapshot::default();
+                snap.screen_interactive = false;
+                snap.user_idle_secs = 600;
+                snap.power.on_ac = true;
+                snap.power.battery_pct = 95;
+                snap.power.battery_temp_c = Some(33.0);
+                Ok(snap)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let gguf_path = tmp.path().join("small-1.5b.gguf");
+        std::fs::write(&gguf_path, b"GGUF\x03\x00\x00\x00").unwrap();
+
+        let driver = Arc::new(FallbackEmbeddedLlamaDriver::new(
+            InferenceBackend::Vulkan,
+            Duration::from_millis(20),
+        ));
+        let android_hw = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "ARM64".into(),
+            cpu_cores: 8,
+            gpu_name: "Adreno".into(),
+            total_ram_mb: 12_288,
+            usable_mem_mb: 3_584,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Vulkan,
+            recommended_tier: ModelTier::Small,
+        };
+        let engine = InProcessLlamaEngine::new(driver.clone(), &android_hw);
+        let model = InstalledModel {
+            model_id: "qwen-1.5b".into(),
+            display_name: "Qwen 1.5B".into(),
+            file_path: gguf_path.display().to_string(),
+            size_bytes: 1_000_000_000,
+            sha256: "ab".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 2,
+            recommended_context: 4_096,
+            source_url: None,
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        let ready = engine.load_model(&model, None).await.unwrap();
+        assert_eq!(ready.state, SupervisorState::Ready);
+
+        // Simulate Kotlin calling `LlamaJniBridge.emergencyAbortAndUnload()` directly in C++:
+        // `InProcessLlamaEngine::status()` must reconcile to `Stopped` instead of reporting stale `Ready`.
+        driver.unload_model().unwrap();
+        assert_eq!(engine.status().state, SupervisorState::Stopped);
+
+        // Verify `mark_active_subtask_preempted_sync` + `abort_generation` always produces `Yielded`
+        // (never `Completed` with truncated output or an `Error`).
+        let paths = SymphonyPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let store = SymphonyStore::open(&paths.db_path).unwrap();
+        store.upsert_installed_model(&model).unwrap();
+        let mut cfg = NodeConfig::default_for_local_host("Android Phone", PlatformTarget::Android);
+        cfg.idle_policy.idle_delay_secs = 0;
+        cfg.idle_policy.share_enabled = true;
+        cfg.save(&paths).unwrap();
+
+        let monitor = Arc::new(OverridableIdleMonitor::new(Arc::new(StaticMonitor)));
+        std::env::set_var("SYMPHONY_ANDROID_JNI_MOCK", "1");
+        std::env::set_var("SYMPHONY_ANDROID_JNI_TOKEN_DELAY_MS", "25");
+        let rt = LocalInferenceRuntime::with_idle_monitor(
+            paths,
+            store,
+            cfg,
+            monitor,
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        std::env::remove_var("SYMPHONY_ANDROID_JNI_MOCK");
+        std::env::remove_var("SYMPHONY_ANDROID_JNI_TOKEN_DELAY_MS");
+
+        let rt_trigger = rt.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            assert!(rt_trigger.mark_active_subtask_preempted_sync());
+            let _ = rt_trigger.abort_generation();
+        });
+
+        let outcome = rt
+            .execute_preemptible_subtask(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[ChatMessageInput {
+                    role: "user".into(),
+                    content: "Role: Researcher\nSummarize module".into(),
+                }],
+                Some("qwen-1.5b".into()),
+                Some(0.2),
+                |_| {},
+            )
+            .await
+            .expect("preempted subtask must return Yielded outcome, not Err");
+
+        assert!(
+            matches!(outcome, PreemptibleCompletionOutcome::Yielded(_)),
+            "expected PreemptibleCompletionOutcome::Yielded, got {outcome:?}"
+        );
+    }
 }

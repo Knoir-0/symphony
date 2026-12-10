@@ -16,7 +16,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -49,12 +51,23 @@ class SymphonyMeshForegroundService : Service() {
         const val EXTRA_SHARE_ENABLED = "extra_share_enabled"
         const val EXTRA_MAX_BATTERY_TEMP_C = "extra_max_battery_temp_c"
         const val EXTRA_STATUS_LINE = "extra_status_line"
+
+        /** Brief grace window so Rust can flush `YieldEvent` over Wi-Fi before locks drop. */
+        private const val LOCK_RELEASE_GRACE_MS = 300L
     }
 
     private lateinit var powerManager: PowerManager
     private lateinit var activityManager: ActivityManager
     private lateinit var notificationManager: NotificationManager
     private lateinit var lockController: IdleLockController
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val deferredLockRelease = Runnable {
+        lockController.releaseAll()
+        if (serviceRunning) {
+            notificationManager.notify(NOTIFICATION_ID, buildStatusNotification())
+        }
+        publishBridgeSnapshot()
+    }
 
     private var shareEnabled: Boolean = true
     private var maxBatteryTempC: Float = 40.0f
@@ -150,6 +163,7 @@ class SymphonyMeshForegroundService : Service() {
                 maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
                 customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
                 if (!shareEnabled) {
+                    SymphonyNativeBridge.notifyShareToggleFromNotification(false)
                     LlamaJniBridge.emergencyAbortAndUnload()
                 }
             }
@@ -192,6 +206,7 @@ class SymphonyMeshForegroundService : Service() {
 
     override fun onDestroy() {
         serviceRunning = false
+        mainHandler.removeCallbacks(deferredLockRelease)
         try {
             unregisterReceiver(systemEventsReceiver)
         } catch (_: Throwable) {
@@ -200,9 +215,9 @@ class SymphonyMeshForegroundService : Service() {
             powerManager.removeThermalStatusListener(thermalListener)
         } catch (_: Throwable) {
         }
-        lockController.releaseAll()
-        LlamaJniBridge.emergencyAbortAndUnload()
         publishBridgeSnapshot()
+        LlamaJniBridge.emergencyAbortAndUnload()
+        lockController.releaseAll()
         super.onDestroy()
     }
 
@@ -246,18 +261,44 @@ class SymphonyMeshForegroundService : Service() {
             maxBatteryTempC = maxBatteryTempC,
             osThermalStatus = osThermalStatus,
         )
-        lockController.reconcileLocks(shouldHold)
 
+        val wasHoldingLocks = lockController.isWakeLockHeld || lockController.isWifiLockHeld
+
+        if (shouldHold) {
+            mainHandler.removeCallbacks(deferredLockRelease)
+            lockController.reconcileLocks(true)
+            if (serviceRunning) {
+                notificationManager.notify(NOTIFICATION_ID, buildStatusNotification())
+            }
+            publishBridgeSnapshot(freeMemMb)
+            return
+        }
+
+        // 1. Notify Rust FIRST while WakeLock/WifiLock are still held and BEFORE unloading C++
+        //    weights so `IdlePreemptionEngine` synchronously cancels the active PreemptionHandle
+        //    and flushes a graceful `YieldEvent` back to the Conductor.
+        publishBridgeSnapshot(freeMemMb)
+
+        // 2. Enforce `<500ms` mobile RAM reclamation as a hard safety net now that Rust has
+        //    recorded preemption on the active lease.
         if (emergencyWake || !shouldHold) {
             if (LlamaJniBridge.isModelLoaded()) {
                 LlamaJniBridge.emergencyAbortAndUnload()
             }
         }
 
+        // 3. Release idle locks after a brief grace window when transitioning out of active idle
+        //    compute so the outgoing `YieldEvent` SSE/mTLS frame finishes flushing over Wi-Fi.
+        mainHandler.removeCallbacks(deferredLockRelease)
+        if (emergencyWake && wasHoldingLocks) {
+            mainHandler.postDelayed(deferredLockRelease, LOCK_RELEASE_GRACE_MS)
+        } else {
+            lockController.reconcileLocks(false)
+        }
+
         if (serviceRunning) {
             notificationManager.notify(NOTIFICATION_ID, buildStatusNotification())
         }
-        publishBridgeSnapshot(freeMemMb)
     }
 
     private fun publishBridgeSnapshot(cachedFreeMemMb: Long? = null) {

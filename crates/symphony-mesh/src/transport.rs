@@ -683,6 +683,8 @@ async fn handle_remote_subtask(
     }
 
     let (tx, rx) = mpsc::unbounded_channel::<RemoteSubtaskSseEvent>();
+    let client_cancel = CancellationToken::new();
+    let worker_client_cancel = client_cancel.clone();
     let runtime = inner.runtime.clone();
     let responder_node_id = cfg.node_id.to_string();
     let responder_display_name = cfg.display_name;
@@ -705,13 +707,14 @@ async fn handle_remote_subtask(
         tokio::spawn(async move {
             let tx_delta = tx.clone();
             let res = runtime
-                .execute_preemptible_subtask_with_tools(
+                .execute_preemptible_subtask_with_tools_cancellable(
                     req.task_id,
                     req.lease_id,
                     &agent_messages,
                     tools_opt.as_deref(),
                     req.model_id,
                     req.temperature,
+                    Some(worker_client_cancel),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
                             delta: delta.to_string(),
@@ -762,12 +765,13 @@ async fn handle_remote_subtask(
         tokio::spawn(async move {
             let tx_delta = tx.clone();
             let res = runtime
-                .execute_preemptible_subtask(
+                .execute_preemptible_subtask_cancellable(
                     req.task_id,
                     req.lease_id,
                     &messages,
                     req.model_id,
                     req.temperature,
+                    Some(worker_client_cancel),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
                             delta: delta.to_string(),
@@ -802,10 +806,22 @@ async fn handle_remote_subtask(
         });
     }
 
-    let stream = futures_util::stream::unfold(rx, |mut receiver| async move {
+    struct SseDisconnectGuard {
+        cancel: CancellationToken,
+    }
+    impl Drop for SseDisconnectGuard {
+        fn drop(&mut self) {
+            self.cancel.cancel();
+        }
+    }
+
+    let guard = SseDisconnectGuard {
+        cancel: client_cancel,
+    };
+    let stream = futures_util::stream::unfold((rx, guard), |(mut receiver, guard)| async move {
         let evt = receiver.recv().await?;
         let json = serde_json::to_string(&evt).unwrap_or_default();
-        Some((Ok::<Event, Infallible>(Event::default().data(json)), receiver))
+        Some((Ok::<Event, Infallible>(Event::default().data(json)), (receiver, guard)))
     });
     Sse::new(stream).into_response()
 }

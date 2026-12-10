@@ -450,7 +450,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 });
             }
 
-            // Fallback: route over mTLS to an online paired inference peer if Conductor itself has no model loaded.
+            // Fallback: route over mTLS to an online, idle-available paired inference peer if Conductor itself has no model loaded.
             let fallback_peer = self
                 .inner
                 .live_peers
@@ -462,12 +462,18 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                             p.online
                                 && p.manifest.compute.share_enabled
                                 && p.manifest.has_capability(NodeCapability::Inference)
+                                && p.manifest.state.is_available_for_work()
+                                && !matches!(
+                                    p.manifest.power.thermal,
+                                    symphony_core::domain::ThermalStatus::Serious
+                                        | symphony_core::domain::ThermalStatus::Critical
+                                )
                         })
                         .cloned()
                 })
                 .ok_or_else(|| {
                     SymphonyError::Validation(
-                        "No local GGUF model is installed on the Conductor and no online paired peer has a shared model.".into(),
+                        "No local GGUF model is installed on the Conductor and no online paired peer is currently available for idle inference.".into(),
                     )
                 })?;
 

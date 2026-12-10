@@ -440,6 +440,29 @@ impl IdlePreemptionEngine {
         self.inner.wakeup.notify_one();
     }
 
+    /// Synchronously cancels the active subtask's `PreemptionHandle` without clearing `active_lease`.
+    ///
+    /// Called by urgent OS interrupt hooks (such as Android `ACTION_SCREEN_ON` / `onTrimMemory`)
+    /// *before* aborting the inference backend so the active subtask is guaranteed to observe
+    /// `handle.is_preempted() == true`, wait for the finalized `YieldEvent`, and avoid racing
+    /// `finish_computing` against `execute_preemption`.
+    pub fn cancel_active_lease_sync(&self) -> bool {
+        let cancelled = if let Ok(guard) = self.inner.state.read() {
+            if let Some(ref slot) = guard.active_lease {
+                slot.cancel_token.cancel();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if cancelled {
+            self.inner.wakeup.notify_one();
+        }
+        cancelled
+    }
+
     /// Forces an immediate sensor sample and state-machine tick.
     pub async fn refresh_now(&self) -> IdleRuntimeStatus {
         self.evaluate_tick().await;

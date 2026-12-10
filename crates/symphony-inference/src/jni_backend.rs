@@ -584,10 +584,27 @@ impl InProcessLlamaEngine {
     }
 
     pub fn status(&self) -> SupervisorStatus {
-        self.status_snapshot
+        let mut snap = self
+            .status_snapshot
             .lock()
             .map(|s| s.clone())
-            .unwrap_or_else(|_| SupervisorStatus::stopped(self.driver.backend_kind()))
+            .unwrap_or_else(|_| SupervisorStatus::stopped(self.driver.backend_kind()));
+        // Reconcile out-of-band native C++ weight unloads (e.g. Kotlin `LlamaJniBridge.emergencyAbortAndUnload()`)
+        // so Rust never reports stale `Ready` state when no GGUF weights are actually loaded.
+        if snap.state == SupervisorState::Ready && !self.driver.is_loaded() {
+            snap.state = SupervisorState::Stopped;
+            snap.loaded_model_id = None;
+            snap.loaded_model_name = None;
+            snap.endpoint = None;
+            snap.pid = None;
+            snap.context_length = None;
+            if let Ok(mut guard) = self.status_snapshot.lock() {
+                if guard.state == SupervisorState::Ready {
+                    *guard = snap.clone();
+                }
+            }
+        }
+        snap
     }
 
     pub fn abort_active_generation(&self) -> bool {
