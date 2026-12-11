@@ -188,6 +188,80 @@ pub enum InferenceBackend {
     CpuNeon,
 }
 
+/// Controls the reasoning/thinking depth for thinking-capable local models
+/// (e.g. Qwen 3.5 / Qwen 4 / Gemma 4 via `llama-server --jinja`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    /// Let the loaded model's chat template default decide.
+    #[default]
+    Auto,
+    /// Disable thinking/reasoning blocks (`enable_thinking: false`, `reasoning_budget: 0`).
+    Off,
+    /// Light, concise reasoning (`reasoning_effort: "low"`, `reasoning_budget: 512`).
+    Low,
+    /// Balanced reasoning depth (`reasoning_effort: "medium"`, `reasoning_budget: 2048`).
+    Medium,
+    /// Deep, unrestricted reasoning (`reasoning_effort: "high"`, `reasoning_budget: -1`).
+    High,
+}
+
+impl ThinkingLevel {
+    /// Parses an optional string (`"auto"`, `"off"`/`"none"`, `"low"`, `"medium"`, `"high"`).
+    /// Unknown or missing values fall back to `ThinkingLevel::Auto`.
+    pub fn from_opt_str(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("off" | "none" | "disabled") => Self::Off,
+            Some("low" | "minimal") => Self::Low,
+            Some("medium" | "med" | "balanced") => Self::Medium,
+            Some("high" | "max" | "deep") => Self::High,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// Returns the Jinja `chat_template_kwargs.enable_thinking` override, or `None` for `Auto`.
+    pub fn enable_thinking(self) -> Option<bool> {
+        match self {
+            Self::Auto => None,
+            Self::Off => Some(false),
+            Self::Low | Self::Medium | Self::High => Some(true),
+        }
+    }
+
+    /// Returns the OpenAI / `llama-server` `reasoning_effort` value, or `None` for `Auto`.
+    pub fn reasoning_effort(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Off => Some("none"),
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+        }
+    }
+
+    /// Returns the `llama-server` `reasoning_budget` token cap (`-1` unrestricted, `0` disabled),
+    /// or `None` for `Auto`.
+    pub fn reasoning_budget(self) -> Option<i32> {
+        match self {
+            Self::Auto => None,
+            Self::Off => Some(0),
+            Self::Low => Some(512),
+            Self::Medium => Some(2048),
+            Self::High => Some(-1),
+        }
+    }
+}
+
 /// How `llama-server` binaries are resolved on macOS and Linux hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]

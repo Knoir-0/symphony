@@ -1943,6 +1943,7 @@ impl MeshManager {
                 model_id: model_id_hint,
                 temperature: Some(0.2),
                 stream: false,
+                thinking_level: Some(symphony_core::domain::ThinkingLevel::Off),
             })
             .send()
             .await
@@ -1975,6 +1976,29 @@ impl MeshManager {
         content: String,
         model_id_hint: Option<String>,
         target_node_id: Option<String>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.send_routed_chat_streaming_with_thinking(
+            goal_id,
+            content,
+            model_id_hint,
+            target_node_id,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn send_routed_chat_streaming_with_thinking<F>(
+        &self,
+        goal_id: Uuid,
+        content: String,
+        model_id_hint: Option<String>,
+        target_node_id: Option<String>,
+        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         mut on_delta: F,
     ) -> Result<ChatTurnResponse>
     where
@@ -2007,7 +2031,13 @@ impl MeshManager {
             let res = self
                 .inner
                 .runtime
-                .send_chat_message_streaming(goal_id, trimmed, model_id_hint, on_delta)
+                .send_chat_message_streaming_with_thinking(
+                    goal_id,
+                    trimmed,
+                    model_id_hint,
+                    thinking_level,
+                    on_delta,
+                )
                 .await?;
             self.inner.broadcast_goal_bundle(goal_id).await;
             return Ok(res);
@@ -2021,6 +2051,7 @@ impl MeshManager {
                     goal_id,
                     &trimmed,
                     model_id_hint,
+                    thinking_level,
                     &peer_id,
                     &mut on_delta,
                 )
@@ -2041,7 +2072,13 @@ impl MeshManager {
             let res = self
                 .inner
                 .runtime
-                .send_chat_message_streaming(goal_id, trimmed, model_id_hint, on_delta)
+                .send_chat_message_streaming_with_thinking(
+                    goal_id,
+                    trimmed,
+                    model_id_hint,
+                    thinking_level,
+                    on_delta,
+                )
                 .await?;
             self.inner.broadcast_goal_bundle(goal_id).await;
             return Ok(res);
@@ -2062,6 +2099,7 @@ impl MeshManager {
                         goal_id,
                         &trimmed,
                         model_id_hint,
+                        thinking_level,
                         &remote_id,
                         &mut on_delta,
                     )
@@ -2075,7 +2113,13 @@ impl MeshManager {
             let res = self
                 .inner
                 .runtime
-                .send_chat_message_streaming(goal_id, trimmed, model_id_hint, on_delta)
+                .send_chat_message_streaming_with_thinking(
+                    goal_id,
+                    trimmed,
+                    model_id_hint,
+                    thinking_level,
+                    on_delta,
+                )
                 .await?;
             self.inner.broadcast_goal_bundle(goal_id).await;
             return Ok(res);
@@ -2101,6 +2145,7 @@ impl MeshManager {
                     goal_id,
                     &trimmed,
                     model_id_hint,
+                    thinking_level,
                     &peer_id,
                     &mut on_delta,
                 )
@@ -2119,6 +2164,7 @@ impl MeshManager {
         goal_id: Uuid,
         prompt: &str,
         model_id_hint: Option<String>,
+        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         peer_id: &NodeId,
         on_delta: &mut F,
     ) -> Result<ChatTurnResponse>
@@ -2199,6 +2245,7 @@ impl MeshManager {
                 model_id: model_id_hint,
                 temperature: Some(0.3),
                 stream: true,
+                thinking_level,
             })
             .send()
             .await;
@@ -2540,6 +2587,7 @@ impl MeshManager {
                 temperature: Some(0.3),
                 messages: Vec::new(),
                 tools: Vec::new(),
+                thinking_level: None,
             })
             .send()
             .await

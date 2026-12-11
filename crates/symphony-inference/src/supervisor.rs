@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{InferenceBackend, InstalledModel};
+use symphony_core::domain::{InferenceBackend, InstalledModel, ThinkingLevel};
 use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -558,11 +558,27 @@ impl LlamaServerSupervisor {
     where
         F: FnMut(&str) + Send,
     {
-        self.stream_chat_completion_cancellable(messages, temperature, None, on_delta)
+        self.stream_chat_completion_with_thinking(messages, temperature, None, on_delta)
+            .await
+    }
+
+    /// Streams chat completion tokens from `llama-server` with an optional [`ThinkingLevel`] override.
+    pub async fn stream_chat_completion_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_inner(messages, temperature, None, thinking_level, None, on_delta)
             .await
     }
 
     /// Streams chat completion tokens with an explicit `max_tokens` cap (e.g. for short title summaries).
+    /// Disables model thinking so short bounded summaries do not exhaust `max_tokens` inside `<think>` blocks.
     pub async fn stream_chat_completion_bounded<F>(
         &self,
         messages: &[ChatMessageInput],
@@ -573,8 +589,15 @@ impl LlamaServerSupervisor {
     where
         F: FnMut(&str) + Send,
     {
-        self.stream_chat_completion_inner(messages, temperature, max_tokens, None, on_delta)
-            .await
+        self.stream_chat_completion_inner(
+            messages,
+            temperature,
+            max_tokens,
+            Some(ThinkingLevel::Off),
+            None,
+            on_delta,
+        )
+        .await
     }
 
     /// Streams chat completion tokens while honoring an optional `<500ms` preemption `CancellationToken`.
@@ -588,8 +611,37 @@ impl LlamaServerSupervisor {
     where
         F: FnMut(&str) + Send,
     {
-        self.stream_chat_completion_inner(messages, temperature, None, external_cancel, on_delta)
-            .await
+        self.stream_chat_completion_cancellable_with_thinking(
+            messages,
+            temperature,
+            None,
+            external_cancel,
+            on_delta,
+        )
+        .await
+    }
+
+    /// Streams chat completion tokens with an optional [`ThinkingLevel`] override and preemption token.
+    pub async fn stream_chat_completion_cancellable_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_inner(
+            messages,
+            temperature,
+            None,
+            thinking_level,
+            external_cancel,
+            on_delta,
+        )
+        .await
     }
 
     async fn stream_chat_completion_inner<F>(
@@ -597,6 +649,7 @@ impl LlamaServerSupervisor {
         messages: &[ChatMessageInput],
         temperature: Option<f32>,
         max_tokens: Option<u32>,
+        thinking_level: Option<ThinkingLevel>,
         external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatCompletionOutput>
@@ -664,6 +717,7 @@ impl LlamaServerSupervisor {
                 obj.insert("max_tokens".to_string(), serde_json::json!(limit));
             }
         }
+        apply_thinking_level(&mut body, thinking_level);
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();
@@ -816,6 +870,30 @@ impl LlamaServerSupervisor {
         tools: Option<&[serde_json::Value]>,
         temperature: Option<f32>,
         external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ToolChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_with_tools_and_thinking(
+            messages,
+            tools,
+            temperature,
+            None,
+            external_cancel,
+            on_delta,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::stream_chat_completion_with_tools`] accepting an optional [`ThinkingLevel`] override.
+    pub async fn stream_chat_completion_with_tools_and_thinking<F>(
+        &self,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ToolChatCompletionOutput>
     where
@@ -898,6 +976,7 @@ impl LlamaServerSupervisor {
                 body["tool_choice"] = serde_json::Value::String("auto".into());
             }
         }
+        apply_thinking_level(&mut body, thinking_level);
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();
@@ -1080,6 +1159,30 @@ impl LlamaServerSupervisor {
         if let Ok(mut guard) = self.status_snapshot.lock() {
             f(&mut guard);
         }
+    }
+}
+
+/// Injects `llama-server` reasoning/thinking parameters (`chat_template_kwargs.enable_thinking`,
+/// `reasoning_effort`, and `reasoning_budget`) into a `/v1/chat/completions` JSON payload.
+/// Leaves `body` unchanged when `level` is `None` or `Some(ThinkingLevel::Auto)`.
+pub fn apply_thinking_level(body: &mut serde_json::Value, level: Option<ThinkingLevel>) {
+    let Some(level) = level else {
+        return;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if let Some(enable) = level.enable_thinking() {
+        obj.insert(
+            "chat_template_kwargs".to_string(),
+            serde_json::json!({ "enable_thinking": enable }),
+        );
+    }
+    if let Some(effort) = level.reasoning_effort() {
+        obj.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+    }
+    if let Some(budget) = level.reasoning_budget() {
+        obj.insert("reasoning_budget".to_string(), serde_json::json!(budget));
     }
 }
 

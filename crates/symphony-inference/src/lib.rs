@@ -984,4 +984,46 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(sanitize_chat_title("<think>unclosed reasoning"), None);
         assert_eq!(sanitize_chat_title("New Chat"), None);
     }
+
+    #[test]
+    fn apply_thinking_level_maps_all_modes_correctly() {
+        use crate::supervisor::apply_thinking_level;
+        use symphony_core::domain::ThinkingLevel;
+
+        let base = serde_json::json!({ "model": "qwen4", "stream": true });
+
+        let mut auto_body = base.clone();
+        apply_thinking_level(&mut auto_body, Some(ThinkingLevel::Auto));
+        assert_eq!(auto_body, base);
+
+        let mut off_body = base.clone();
+        apply_thinking_level(&mut off_body, Some(ThinkingLevel::Off));
+        assert_eq!(off_body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(off_body["reasoning_effort"], "none");
+        assert_eq!(off_body["reasoning_budget"], 0);
+
+        let mut low_body = base.clone();
+        apply_thinking_level(&mut low_body, Some(ThinkingLevel::Low));
+        assert_eq!(low_body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(low_body["reasoning_effort"], "low");
+        assert_eq!(low_body["reasoning_budget"], 512);
+
+        let mut med_body = base.clone();
+        apply_thinking_level(&mut med_body, Some(ThinkingLevel::Medium));
+        assert_eq!(med_body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(med_body["reasoning_effort"], "medium");
+        assert_eq!(med_body["reasoning_budget"], 2048);
+
+        let mut high_body = base.clone();
+        apply_thinking_level(&mut high_body, Some(ThinkingLevel::High));
+        assert_eq!(high_body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(high_body["reasoning_effort"], "high");
+        assert_eq!(high_body["reasoning_budget"], -1);
+
+        assert_eq!(ThinkingLevel::from_opt_str(Some("OFF")), ThinkingLevel::Off);
+        assert_eq!(ThinkingLevel::from_opt_str(Some("low")), ThinkingLevel::Low);
+        assert_eq!(ThinkingLevel::from_opt_str(Some("Medium")), ThinkingLevel::Medium);
+        assert_eq!(ThinkingLevel::from_opt_str(Some("high")), ThinkingLevel::High);
+        assert_eq!(ThinkingLevel::from_opt_str(None), ThinkingLevel::Auto);
+    }
 }

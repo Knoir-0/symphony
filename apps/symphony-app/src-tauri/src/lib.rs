@@ -685,9 +685,13 @@ async fn send_chat_message(
     model_id: Option<String>,
     target_node_id: Option<String>,
     agent_mode: Option<String>,
+    thinking_level: Option<String>,
     state: State<'_, AppCoreState>,
 ) -> Result<ChatTurnResponse, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let parsed_thinking = thinking_level
+        .as_deref()
+        .map(|raw| symphony_core::domain::ThinkingLevel::from_opt_str(Some(raw)));
 
     // If this session still has the default "New Chat" label, use the LLM to replace it
     // with a concise summary of the prompt and immediately notify the UI.
@@ -879,6 +883,7 @@ async fn send_chat_message(
                 workspace,
                 content,
                 model_id,
+                parsed_thinking,
                 read_only,
                 Some(tx),
             )
@@ -896,7 +901,13 @@ async fn send_chat_message(
 
     let mesh = state.ensure_embedded_mesh().await?;
     let goal_str = goal_id.clone();
-    mesh.send_routed_chat_streaming(parsed, content, model_id, target_node_id, |delta| {
+    mesh.send_routed_chat_streaming_with_thinking(
+        parsed,
+        content,
+        model_id,
+        target_node_id,
+        parsed_thinking,
+        |delta| {
         let _ = app.emit(
             CHAT_DELTA_EVENT,
             ChatDeltaEventPayload {

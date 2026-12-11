@@ -333,6 +333,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     messages: Vec::new(),
                     tools: Vec::new(),
+                    thinking_level: None,
                 })
                 .send()
                 .await
@@ -490,6 +491,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     model_id: None,
                     temperature: Some(0.2),
                     stream: false,
+                    thinking_level: None,
                 })
                 .send()
                 .await
@@ -555,6 +557,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     messages,
                     tools: openai_tools,
+                    thinking_level: None,
                 })
                 .send()
                 .await

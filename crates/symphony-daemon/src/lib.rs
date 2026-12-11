@@ -306,6 +306,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 target_node_id: None,
                 stream: true,
                 agent_mode: None,
+                thinking_level: None,
             })
             .send()
             .await
@@ -1043,6 +1044,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 target_node_id: Some(rt_mac.node_config().unwrap().node_id.to_string()),
                 stream: true,
                 agent_mode: None,
+                thinking_level: None,
             })
             .send()
             .await

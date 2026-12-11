@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
     AgentMessage, Goal, GoalStatus, IdlePolicyConfig, InstalledModel, MessageRole, PlatformTarget,
+    ThinkingLevel,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
@@ -715,6 +716,21 @@ impl LocalInferenceRuntime {
     where
         F: FnMut(&str) + Send,
     {
+        self.send_chat_message_streaming_with_thinking(goal_id, content, model_id_hint, None, on_delta)
+            .await
+    }
+
+    pub async fn send_chat_message_streaming_with_thinking<F>(
+        &self,
+        goal_id: Uuid,
+        content: String,
+        model_id_hint: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             return Err(SymphonyError::Validation(
@@ -769,7 +785,7 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion(&llm_messages, Some(0.3), on_delta)
+            .stream_chat_completion_with_thinking(&llm_messages, Some(0.3), thinking_level, on_delta)
             .await?;
 
         let _ = self
@@ -864,6 +880,27 @@ impl LocalInferenceRuntime {
     where
         F: FnMut(&str) + Send,
     {
+        self.stream_ephemeral_chat_for_peer_with_thinking(
+            messages,
+            model_id_hint,
+            temperature,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn stream_ephemeral_chat_for_peer_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
         let cfg = self.node_config()?;
         if !cfg.idle_policy.share_enabled {
             return Err(SymphonyError::Validation(
@@ -880,7 +917,12 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion(messages, temperature.or(Some(0.3)), on_delta)
+            .stream_chat_completion_with_thinking(
+                messages,
+                temperature.or(Some(0.3)),
+                thinking_level,
+                on_delta,
+            )
             .await?;
         let _ = self
             .store
@@ -928,6 +970,34 @@ impl LocalInferenceRuntime {
         messages: &[ChatMessageInput],
         model_id_hint: Option<String>,
         temperature: Option<f32>,
+        client_cancel: Option<tokio_util::sync::CancellationToken>,
+        on_delta: F,
+    ) -> Result<PreemptibleCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.execute_preemptible_subtask_cancellable_with_thinking(
+            task_id,
+            lease_id,
+            messages,
+            model_id_hint,
+            temperature,
+            None,
+            client_cancel,
+            on_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_preemptible_subtask_cancellable_with_thinking<F>(
+        &self,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
         client_cancel: Option<tokio_util::sync::CancellationToken>,
         mut on_delta: F,
     ) -> Result<PreemptibleCompletionOutcome>
@@ -986,9 +1056,10 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let stream_res = self
             .supervisor
-            .stream_chat_completion_cancellable(
+            .stream_chat_completion_cancellable_with_thinking(
                 messages,
                 temperature.or(Some(0.3)),
+                thinking_level,
                 Some(combined_tok.clone()),
                 |delta| {
                     handle.record_delta(delta);
@@ -1066,6 +1137,36 @@ impl LocalInferenceRuntime {
         model_id_hint: Option<String>,
         temperature: Option<f32>,
         client_cancel: Option<tokio_util::sync::CancellationToken>,
+        on_delta: F,
+    ) -> Result<PreemptibleToolCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.execute_preemptible_subtask_with_tools_cancellable_with_thinking(
+            task_id,
+            lease_id,
+            messages,
+            tools,
+            model_id_hint,
+            temperature,
+            None,
+            client_cancel,
+            on_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_preemptible_subtask_with_tools_cancellable_with_thinking<F>(
+        &self,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        client_cancel: Option<tokio_util::sync::CancellationToken>,
         mut on_delta: F,
     ) -> Result<PreemptibleToolCompletionOutcome>
     where
@@ -1122,10 +1223,11 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let stream_res = self
             .supervisor
-            .stream_chat_completion_with_tools(
+            .stream_chat_completion_with_tools_and_thinking(
                 messages,
                 tools,
                 temperature.or(Some(0.2)),
+                thinking_level,
                 Some(combined_tok.clone()),
                 |delta| {
                     handle.record_delta(delta);
@@ -1208,6 +1310,27 @@ impl LocalInferenceRuntime {
     where
         F: FnMut(&str) + Send,
     {
+        self.stream_peer_chat_preemptible_with_thinking(
+            messages,
+            model_id_hint,
+            temperature,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn stream_peer_chat_preemptible_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<PreemptibleCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
         let cfg = self.node_config()?;
         if cfg.idle_policy.game_guard
             || matches!(
@@ -1216,19 +1339,27 @@ impl LocalInferenceRuntime {
             )
         {
             return self
-                .execute_preemptible_subtask(
+                .execute_preemptible_subtask_cancellable_with_thinking(
                     Uuid::new_v4(),
                     Uuid::new_v4(),
                     messages,
                     model_id_hint,
                     temperature,
+                    thinking_level,
+                    None,
                     on_delta,
                 )
                 .await;
         }
 
         let out = self
-            .stream_ephemeral_chat_for_peer(messages, model_id_hint, temperature, on_delta)
+            .stream_ephemeral_chat_for_peer_with_thinking(
+                messages,
+                model_id_hint,
+                temperature,
+                thinking_level,
+                on_delta,
+            )
             .await?;
         Ok(PreemptibleCompletionOutcome::Completed(out))
     }

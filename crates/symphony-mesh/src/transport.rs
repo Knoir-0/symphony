@@ -29,7 +29,7 @@ use symphony_core::crypto::{
 };
 use symphony_core::domain::{
     Goal, GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
-    RegisteredWorkspace,
+    RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
@@ -113,6 +113,8 @@ pub struct RemoteChatRequest {
     pub temperature: Option<f32>,
     #[serde(default = "default_true")]
     pub stream: bool,
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
 }
 
 fn default_true() -> bool {
@@ -162,6 +164,8 @@ pub struct RemoteSubtaskRequest {
     /// Optional OpenAI-format `tools` JSON schemas passed directly to `llama-server --jinja`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
 }
 
 /// SSE event stream emitted by `POST /mesh/v1/subtasks/execute`.
@@ -587,7 +591,13 @@ async fn handle_remote_chat(
     if !req.stream {
         return match inner
             .runtime
-            .stream_peer_chat_preemptible(&req.messages, req.model_id, req.temperature, |_| {})
+            .stream_peer_chat_preemptible_with_thinking(
+                &req.messages,
+                req.model_id,
+                req.temperature,
+                req.thinking_level,
+                |_| {},
+            )
             .await
         {
             Ok(PreemptibleCompletionOutcome::Completed(out)) => Json(RemoteChatDonePayload {
@@ -617,10 +627,11 @@ async fn handle_remote_chat(
     tokio::spawn(async move {
         let tx_delta = tx.clone();
         let res = runtime
-            .stream_peer_chat_preemptible(
+            .stream_peer_chat_preemptible_with_thinking(
                 &req.messages,
                 req.model_id,
                 req.temperature,
+                req.thinking_level,
                 move |delta| {
                     let _ = tx_delta.send(RemoteChatSseEvent::Delta {
                         delta: delta.to_string(),
@@ -715,13 +726,14 @@ async fn handle_remote_subtask(
         tokio::spawn(async move {
             let tx_delta = tx.clone();
             let res = runtime
-                .execute_preemptible_subtask_with_tools_cancellable(
+                .execute_preemptible_subtask_with_tools_cancellable_with_thinking(
                     req.task_id,
                     req.lease_id,
                     &agent_messages,
                     tools_opt.as_deref(),
                     req.model_id,
                     req.temperature,
+                    req.thinking_level,
                     Some(worker_client_cancel),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
@@ -773,12 +785,13 @@ async fn handle_remote_subtask(
         tokio::spawn(async move {
             let tx_delta = tx.clone();
             let res = runtime
-                .execute_preemptible_subtask_cancellable(
+                .execute_preemptible_subtask_cancellable_with_thinking(
                     req.task_id,
                     req.lease_id,
                     &messages,
                     req.model_id,
                     req.temperature,
+                    req.thinking_level,
                     Some(worker_client_cancel),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {

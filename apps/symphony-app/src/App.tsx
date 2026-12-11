@@ -87,6 +87,7 @@ import type {
   PairingPreview,
   RegisteredWorkspace,
   ToolInvocationRecord,
+  ThinkingLevel,
 } from "./types";
 import {
   OrchestrateView,
@@ -119,6 +120,25 @@ type NavSection =
 type PairingWizardTab = "host" | "join";
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
+const THINKING_LEVEL_STORAGE_KEY = "symphony.thinkingLevel";
+
+function loadThinkingLevel(): ThinkingLevel {
+  try {
+    const raw = window.localStorage.getItem(THINKING_LEVEL_STORAGE_KEY);
+    if (
+      raw === "auto" ||
+      raw === "off" ||
+      raw === "low" ||
+      raw === "medium" ||
+      raw === "high"
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return "auto";
+}
 
 function loadSidebarCollapsed(): boolean {
   try {
@@ -207,6 +227,16 @@ export default function App() {
   const [lastRoutedLabel, setLastRoutedLabel] = useState<string | null>(null);
   const [orchestrateRailOpen, setOrchestrateRailOpen] = useState(true);
   const [composeMode, setComposeMode] = useState<OrchestrateComposeMode>("agent");
+  const [thinkingLevel, setThinkingLevelState] =
+    useState<ThinkingLevel>(loadThinkingLevel);
+  const setThinkingLevel = useCallback((level: ThinkingLevel) => {
+    setThinkingLevelState(level);
+    try {
+      window.localStorage.setItem(THINKING_LEVEL_STORAGE_KEY, level);
+    } catch {
+      // ignore storage access errors
+    }
+  }, []);
   const [routePopoverOpen, setRoutePopoverOpen] = useState(false);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
 
@@ -974,6 +1004,7 @@ export default function App() {
         modelHint,
         targetNodeId,
         composeMode,
+        thinkingLevel,
       );
       setLastTurnTps(turn.tok_per_sec);
       if (turn.routed_display_name) {
@@ -1656,6 +1687,7 @@ export default function App() {
             mobileProjectsOpen={mobileProjectsOpen}
             orchestrateRailOpen={orchestrateRailOpen}
             composeMode={composeMode}
+            thinkingLevel={thinkingLevel}
             routePopoverOpen={routePopoverOpen}
             modelPopoverOpen={modelPopoverOpen}
             targetNodeId={targetNodeId}
@@ -1673,6 +1705,7 @@ export default function App() {
             onSetMobileProjectsOpen={setMobileProjectsOpen}
             onToggleRail={() => setOrchestrateRailOpen((v) => !v)}
             onSetComposeMode={setComposeMode}
+            onSetThinkingLevel={setThinkingLevel}
             onSetRoutePopoverOpen={setRoutePopoverOpen}
             onSetModelPopoverOpen={setModelPopoverOpen}
             onSetTargetNodeId={setTargetNodeId}

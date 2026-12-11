@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent, type RefObject } from "react";
 import {
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -38,6 +39,7 @@ import type {
   PairedPeerStatusView,
   RegisteredWorkspace,
   SupervisorStatus,
+  ThinkingLevel,
   ToolInvocationRecord,
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
@@ -85,6 +87,7 @@ export interface OrchestrateViewProps {
 
   orchestrateRailOpen: boolean;
   composeMode: OrchestrateComposeMode;
+  thinkingLevel: ThinkingLevel;
   routePopoverOpen: boolean;
   modelPopoverOpen: boolean;
   targetNodeId: string;
@@ -112,6 +115,7 @@ export interface OrchestrateViewProps {
   onSetMobileProjectsOpen: (v: boolean) => void;
   onToggleRail: () => void;
   onSetComposeMode: (mode: OrchestrateComposeMode) => void;
+  onSetThinkingLevel: (level: ThinkingLevel) => void;
   onSetRoutePopoverOpen: (v: boolean) => void;
   onSetModelPopoverOpen: (v: boolean) => void;
   onSetTargetNodeId: (id: string) => void;
@@ -212,6 +216,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     mobileProjectsOpen,
     orchestrateRailOpen,
     composeMode,
+    thinkingLevel,
     routePopoverOpen,
     modelPopoverOpen,
     targetNodeId,
@@ -229,6 +234,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onSetMobileProjectsOpen,
     onToggleRail,
     onSetComposeMode,
+    onSetThinkingLevel,
     onSetRoutePopoverOpen,
     onSetModelPopoverOpen,
     onSetTargetNodeId,
@@ -1388,6 +1394,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         · {selectedLocalModel.display_name}
                       </span>
                     )}
+                    {thinkingLevel !== "auto" && (
+                      <span className="text-violet-300 font-medium shrink-0">
+                        · {thinkingLevel === "off" ? "No Think" : thinkingLevel}
+                      </span>
+                    )}
                     <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
                   </button>
                 )}
@@ -1530,6 +1541,46 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       </button>
                     </div>
                   ) : null}
+
+                  {/* Thinking Level Selector */}
+                  <div
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-xs text-zinc-300 transition"
+                    title="Control model thinking/reasoning budget (Qwen 3.5/4, Gemma 4, etc.)"
+                  >
+                    <Brain
+                      className={`h-3 w-3 shrink-0 ${
+                        thinkingLevel === "off"
+                          ? "text-zinc-500"
+                          : thinkingLevel === "auto"
+                            ? "text-zinc-400"
+                            : "text-violet-400"
+                      }`}
+                    />
+                    <select
+                      aria-label="Thinking level"
+                      value={thinkingLevel}
+                      onChange={(e) =>
+                        onSetThinkingLevel(e.target.value as ThinkingLevel)
+                      }
+                      className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer pr-0.5"
+                    >
+                      <option value="auto" className="bg-zinc-900 text-zinc-200">
+                        Think: Auto
+                      </option>
+                      <option value="off" className="bg-zinc-900 text-zinc-200">
+                        Think: Off
+                      </option>
+                      <option value="low" className="bg-zinc-900 text-zinc-200">
+                        Think: Low
+                      </option>
+                      <option value="medium" className="bg-zinc-900 text-zinc-200">
+                        Think: Med
+                      </option>
+                      <option value="high" className="bg-zinc-900 text-zinc-200">
+                        Think: High
+                      </option>
+                    </select>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
@@ -1725,6 +1776,36 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               </div>
             )}
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Thinking Level
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {(
+                  [
+                    { id: "auto", label: "Auto" },
+                    { id: "off", label: "Off" },
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Med" },
+                    { id: "high", label: "High" },
+                  ] as const
+                ).map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => onSetThinkingLevel(lvl.id)}
+                    className={`py-2 rounded-xl border text-xs font-medium transition ${
+                      thinkingLevel === lvl.id
+                        ? "bg-violet-500/20 border-violet-500/50 text-violet-100"
+                        : "border-zinc-800 bg-zinc-900/70 text-zinc-400"
+                    }`}
+                  >
+                    {lvl.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">

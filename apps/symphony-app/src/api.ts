@@ -5,6 +5,7 @@ import type {
   AgentToolDefinition,
   AndroidForegroundServiceState,
   ChatAgentMode,
+  ThinkingLevel,
   ChatDeltaEventPayload,
   ChatSession,
   ChatTitleUpdatedEventPayload,
@@ -431,6 +432,7 @@ export async function sendChatMessage(
   modelId?: string | null,
   targetNodeId?: string | null,
   agentMode?: ChatAgentMode | null,
+  thinkingLevel?: ThinkingLevel | null,
 ): Promise<ChatTurnResponse> {
   return invoke<ChatTurnResponse>("send_chat_message", {
     goalId,
@@ -439,6 +441,7 @@ export async function sendChatMessage(
     targetNodeId:
       targetNodeId && targetNodeId !== "auto" ? targetNodeId : null,
     agentMode: agentMode || null,
+    thinkingLevel: thinkingLevel || null,
   });
 }
 

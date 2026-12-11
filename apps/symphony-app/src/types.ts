@@ -644,6 +644,7 @@ export interface VerificationReport {
 
 export type SkillScope = "builtin" | "global" | "workspace";
 export type ChatAgentMode = "chat" | "plan" | "agent";
+export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high";
 
 export interface SkillSummary {
   name: string;

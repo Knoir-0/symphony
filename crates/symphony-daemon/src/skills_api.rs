@@ -283,12 +283,14 @@ pub async fn handle_delete_workspace_memory(
 
 /// Runs a multi-turn Workspace Chat Agent turn (for `agent_mode` = `"plan"` or `"agent"`)
 /// streaming live `TextDelta`, `SkillLoaded`, `ToolStart`, and `ToolEnd` SSE events.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_workspace_chat_agent_turn(
     st: Arc<SkillsRouterState>,
     goal_id: Uuid,
     workspace: RegisteredWorkspace,
     prompt: String,
     model_id_hint: Option<String>,
+    thinking_level: Option<symphony_core::domain::ThinkingLevel>,
     read_only: bool,
     tx: Option<mpsc::UnboundedSender<DaemonChatSseEvent>>,
 ) -> Result<ChatTurnResponse> {
@@ -302,6 +304,7 @@ pub async fn run_workspace_chat_agent_turn(
         workspace,
         prompt,
         model_id_hint,
+        thinking_level,
         read_only,
         tx,
     )
@@ -317,6 +320,7 @@ pub async fn run_workspace_chat_agent_turn_with_runtime(
     workspace: RegisteredWorkspace,
     prompt: String,
     model_id_hint: Option<String>,
+    thinking_level: Option<symphony_core::domain::ThinkingLevel>,
     read_only: bool,
     tx: Option<mpsc::UnboundedSender<DaemonChatSseEvent>>,
 ) -> Result<ChatTurnResponse> {
@@ -328,6 +332,7 @@ pub async fn run_workspace_chat_agent_turn_with_runtime(
         workspace,
         prompt,
         model_id_hint,
+        thinking_level,
         read_only,
         tx,
     )
@@ -345,6 +350,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
     workspace: RegisteredWorkspace,
     prompt: String,
     model_id_hint: Option<String>,
+    thinking_level: Option<symphony_core::domain::ThinkingLevel>,
     read_only: bool,
     tx: Option<mpsc::UnboundedSender<DaemonChatSseEvent>>,
 ) -> Result<ChatTurnResponse> {
@@ -399,6 +405,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
 
     struct LocalChatLlmAdapter {
         runtime: LocalInferenceRuntime,
+        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         tx: Option<mpsc::UnboundedSender<DaemonChatSseEvent>>,
     }
 
@@ -416,10 +423,11 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
                 let out = self
                     .runtime
                     .supervisor()
-                    .stream_chat_completion_with_tools(
+                    .stream_chat_completion_with_tools_and_thinking(
                         &messages,
                         Some(&openai_tools),
                         Some(0.2),
+                        self.thinking_level,
                         None,
                         move |delta| {
                             let filtered = xml_filter_cb
@@ -545,6 +553,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalChatExecPort { manifest });
     let llm_port = LocalChatLlmAdapter {
         runtime: runtime.clone(),
+        thinking_level,
         tx: tx.clone(),
     };
     let mut registry = ToolRegistry::with_builtins();

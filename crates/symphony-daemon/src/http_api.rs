@@ -283,6 +283,9 @@ pub struct ChatCompletionRequest {
     /// Optional agent execution mode for workspace-attached chats: `"chat"` (default), `"plan"` (read-only planning tools), or `"agent"` (full autonomous tools).
     #[serde(default)]
     pub agent_mode: Option<String>,
+    /// Optional thinking/reasoning level override: `"auto"`, `"off"`, `"low"`, `"medium"`, or `"high"`.
+    #[serde(default)]
+    pub thinking_level: Option<symphony_core::domain::ThinkingLevel>,
 }
 
 /// Streaming SSE envelope emitted by `POST /v1/chat/completions` when `stream: true`.
@@ -1063,6 +1066,7 @@ async fn handle_chat_completions(
                 workspace,
                 req.content,
                 req.model_id,
+                req.thinking_level,
                 read_only,
                 None,
             )
@@ -1085,6 +1089,7 @@ async fn handle_chat_completions(
                 workspace,
                 req.content,
                 req.model_id,
+                req.thinking_level,
                 read_only,
                 Some(tx.clone()),
             )
@@ -1108,11 +1113,12 @@ async fn handle_chat_completions(
         return match st
             .daemon
             .mesh
-            .send_routed_chat_streaming(
+            .send_routed_chat_streaming_with_thinking(
                 req.goal_id,
                 req.content,
                 req.model_id,
                 req.target_node_id,
+                req.thinking_level,
                 |_| {},
             )
             .await
@@ -1127,11 +1133,12 @@ async fn handle_chat_completions(
     tokio::spawn(async move {
         let tx_delta = tx.clone();
         let res = mesh
-            .send_routed_chat_streaming(
+            .send_routed_chat_streaming_with_thinking(
                 req.goal_id,
                 req.content,
                 req.model_id,
                 req.target_node_id,
+                req.thinking_level,
                 move |delta| {
                     let _ = tx_delta.send(DaemonChatSseEvent::Delta {
                         delta: delta.to_string(),
