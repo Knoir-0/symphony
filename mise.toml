@@ -97,13 +97,21 @@ run = [
 ]
 
 [tasks."package:linux:validate"]
-description = "Validate Linux Flatpak, AppImage, and systemd packaging assets"
+description = "Validate Linux Flatpak and systemd packaging assets"
 run = "./scripts/package-linux.sh --validate"
 
 [tasks."package:linux:flatpak"]
 description = "Build Linux Flatpak bundle"
 run = "./scripts/package-linux.sh --flatpak"
 
-[tasks."package:linux:appimage"]
-description = "Build Linux x86_64 AppImage bundle"
-run = "./scripts/package-linux.sh --appimage"
+[tasks."package:linux:flatpak:docker"]
+description = "Build Linux Flatpak bundle inside Docker for host arch (works on macOS)"
+run = "./scripts/package-linux.sh --flatpak --docker"
+
+[tasks."package:linux:flatpak:x86_64:docker"]
+description = "Build Linux x86_64 Flatpak bundle inside Docker (works on macOS)"
+run = "./scripts/package-linux.sh --flatpak --arch x86_64 --docker"
+
+[tasks."package:linux:flatpak:arm64:docker"]
+description = "Build Linux aarch64 Flatpak bundle inside Docker (works on macOS)"
+run = "./scripts/package-linux.sh --flatpak --arch aarch64 --docker"

@@ -8,11 +8,11 @@
 
 id: dev.knoir.symphony
 runtime: org.gnome.Platform
-runtime-version: "47"
+runtime-version: "51"
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-  - org.freedesktop.Sdk.Extension.node20
+  - org.freedesktop.Sdk.Extension.node24
 command: symphony-entrypoint.sh
 
 finish-args:
@@ -24,48 +24,77 @@ finish-args:
   - --socket=fallback-x11
   # Direct Rendering & Vulkan GPU compute (`mesa` / `radv` / `v3dv` / `panfrost`)
   - --device=dri
-  # Idle, AC/Battery, ScreenSaver & OS Keychain D-Bus portals/services
+  # Idle, AC/Battery, ScreenSaver, System Tray (SNI) & OS Keychain D-Bus portals/services
   - --talk-name=org.freedesktop.UPower
   - --talk-name=org.freedesktop.login1
+  - --system-talk-name=org.freedesktop.UPower
+  - --system-talk-name=org.freedesktop.login1
   - --talk-name=org.freedesktop.ScreenSaver
   - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
   # Read-only Steam RunningAppID inspection for Linux Game Process Guard inside Flatpak sandbox
   - --filesystem=~/.steam/registry.vdf:ro
   - --filesystem=~/.local/share/Steam/registry.vdf:ro
 
 build-options:
-  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node20/bin
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
   append-ld-library-path: /app/lib
   env:
     CARGO_HOME: /run/build/symphony/cargo
+    npm_config_cache: /run/build/symphony/npm-cache
 
 modules:
-  # 1. Build `llama.cpp` (`llama-server`) from source with Vulkan compute enabled (portable x86_64 / aarch64)
+  # 1. Build-time SPIR-V headers required by `ggml-vulkan` in `llama.cpp` v1.1.1+
+  - name: spirv-headers
+    buildsystem: cmake-ninja
+    builddir: true
+    cleanup:
+      - "*"
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-Headers.git
+        tag: vulkan-sdk-1.4.357.0
+
+  # 2. Build `llama.cpp` (`llama-server`) from source with Vulkan compute enabled (portable x86_64 / aarch64)
   - name: llama-cpp-vulkan
     buildsystem: cmake-ninja
     builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_INSTALL_PREFIX=/app
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DCMAKE_BUILD_RPATH=/app/lib
       - -DGGML_VULKAN=ON
       - -DGGML_NATIVE=OFF
+      - -DLLAMA_BUILD_TOOLS=ON
       - -DLLAMA_BUILD_SERVER=ON
       - -DLLAMA_BUILD_TESTS=OFF
       - -DLLAMA_BUILD_EXAMPLES=OFF
+      - -DLLAMA_BUILD_APP=OFF
+      - -DLLAMA_BUILD_UI=OFF
+      - -DLLAMA_USE_PREBUILT_UI=OFF
       - -DBUILD_SHARED_LIBS=ON
+    make-args:
+      - llama-server
+    no-make-install: true
+    post-install:
+      - install -Dm755 bin/llama-server /app/bin/llama-server
+      - install -dm755 /app/lib
+      - cp -a bin/lib*.so* /app/lib/
     sources:
       - type: git
         url: https://github.com/ggml-org/llama.cpp.git
-        tag: b4762
+        tag: v1.1.1
 
-  # 2. Build Symphony daemon + Tauri v2 Mission Control app
+  # 3. Build Symphony daemon + Tauri v2 Mission Control app
   - name: symphony
     buildsystem: simple
     build-options:
-      network: true
+      build-args:
+        - --share=network
     build-commands:
       - cd apps/symphony-app && npm ci && npm run build
-      - cargo build --release -p symphony-daemon -p symphony-app
+      - cargo build --release -p symphony-daemon -p symphony-app --features symphony-app/custom-protocol
       - install -Dm755 target/release/symphony-daemon /app/bin/symphony-daemon
       - install -Dm755 target/release/symphony-app /app/bin/symphony-app
       - install -Dm755 packaging/flatpak/symphony-entrypoint.sh /app/bin/symphony-entrypoint.sh

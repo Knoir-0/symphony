@@ -6,7 +6,6 @@ set -euo pipefail
 #
 # Usage:
 #   ./packaging/linux/install-linux-user-service.sh --flatpak [bundle.flatpak]
-#   ./packaging/linux/install-linux-user-service.sh --appimage <path/to/Symphony-x86_64.AppImage>
 #   ./packaging/linux/install-linux-user-service.sh --native [path/to/symphony-daemon]
 #   ./packaging/linux/install-linux-user-service.sh --uninstall
 
@@ -28,24 +27,6 @@ case "${MODE}" in
     systemctl --user daemon-reload
     systemctl --user enable --now symphony-daemon.service
     echo "==> Enabled symphony-daemon.service (Flatpak) in user space."
-    ;;
-
-  --appimage)
-    APPIMAGE_SRC="${2:-}"
-    if [[ -z "${APPIMAGE_SRC}" || ! -f "${APPIMAGE_SRC}" ]]; then
-      echo "Usage: $0 --appimage <path/to/Symphony-x86_64.AppImage>" >&2
-      exit 1
-    fi
-    mkdir -p "${HOME}/Applications" "${SYSTEMD_USER_DIR}"
-    DEST_APPIMAGE="${HOME}/Applications/Symphony-x86_64.AppImage"
-    if [[ "$(cd "$(dirname "${APPIMAGE_SRC}")" && pwd)/$(basename "${APPIMAGE_SRC}")" != "${DEST_APPIMAGE}" ]]; then
-      cp "${APPIMAGE_SRC}" "${DEST_APPIMAGE}"
-    fi
-    chmod +x "${DEST_APPIMAGE}"
-    cp "${SCRIPT_DIR}/symphony-daemon-appimage.service" "${UNIT_DEST}"
-    systemctl --user daemon-reload
-    systemctl --user enable --now symphony-daemon.service
-    echo "==> Installed ${DEST_APPIMAGE} and enabled symphony-daemon.service."
     ;;
 
   --native)
@@ -70,7 +51,7 @@ case "${MODE}" in
 
   *)
     echo "Unknown option: ${MODE}" >&2
-    echo "Usage: $0 [--flatpak [bundle.flatpak] | --appimage <AppImage> | --native [daemon-bin] | --uninstall]" >&2
+    echo "Usage: $0 [--flatpak [bundle.flatpak] | --native [daemon-bin] | --uninstall]" >&2
     exit 1
     ;;
 esac

@@ -17,7 +17,7 @@ All model weights, prompts, repositories, and inter-device traffic stay strictly
 | OS | Architecture | Inference Backend | Runtime & Packaging |
 | :--- | :--- | :--- | :--- |
 | **macOS** | `arm64` | `llama-server` (Metal) | Tauri v2 `.app` + `launchd` user agent |
-| **Linux** | `x86_64` | `llama-server` (CUDA / Vulkan) | Flatpak (`x86_64`), AppImage, or native binary + `systemd --user` |
+| **Linux** | `x86_64` | `llama-server` (CUDA / Vulkan) | Flatpak (`x86_64`) or native binary + `systemd --user` |
 | **Linux** | `arm64` | `llama-server` (Vulkan / ARMv8.2 NEON) | Flatpak (`aarch64`) or native binary + `systemd --user` |
 | **Android** | `arm64-v8a` | `llama.cpp` (Vulkan / NEON JNI) | Tauri v2 APK + Foreground Service |
 
@@ -35,7 +35,7 @@ symphony/
 │   ├── symphony-orchestrator/   # Conductor election, Task DAG planner, scheduler & preemption handoff
 │   ├── symphony-exec/           # Git worktree isolation and sandboxed build/test execution
 │   └── symphony-daemon/         # Headless background daemon & local control API
-├── packaging/                   # Flatpak (x86_64 & aarch64), AppImage, and Linux systemd --user manifests
+├── packaging/                   # Flatpak (x86_64 & aarch64) and Linux systemd --user manifests
 ├── scripts/                     # Cross-platform build and packaging scripts
 └── mise.toml                    # mise toolchain pins (Rust, Node.js, JDK 21) & common tasks
 ```

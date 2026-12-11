@@ -151,14 +151,10 @@ pub fn render_launchd_plist(daemon_bin: &Path, logs_dir: &Path) -> String {
     )
 }
 
-/// Renders the Linux `systemd --user` service unit file (supporting native ELF, AppImage, and SteamOS/Bazzite).
+/// Renders the Linux `systemd --user` service unit file for a native `symphony-daemon` binary.
 pub fn render_systemd_unit(daemon_bin: &Path) -> String {
     let bin_str = daemon_bin.display().to_string().replace('"', "\\\"");
-    let exec_start = if bin_str.ends_with(".AppImage") {
-        format!("\"{bin_str}\" --daemon")
-    } else {
-        format!("\"{bin_str}\"")
-    };
+    let exec_start = format!("\"{bin_str}\"");
     format!(
         r#"[Unit]
 Description=Symphony Local Compute Mesh Daemon
@@ -291,9 +287,6 @@ pub fn install_user_service(
         ServiceManagerKind::SystemdUser => {
             let unit = if env::var("FLATPAK_ID").is_ok() {
                 render_flatpak_systemd_unit(FLATPAK_APP_ID)
-            } else if let Ok(appimage_path) = env::var("APPIMAGE") {
-                let p = PathBuf::from(appimage_path);
-                render_systemd_unit(if p.is_file() { &p } else { &canon_bin })
             } else {
                 render_systemd_unit(&canon_bin)
             };

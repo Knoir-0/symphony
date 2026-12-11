@@ -108,11 +108,6 @@ mod tests {
         assert!(unit.contains("Restart=on-failure"));
         assert!(unit.contains("WantedBy=default.target"));
 
-        let appimage_unit =
-            render_systemd_unit(Path::new("/home/deck/Applications/Symphony-x86_64.AppImage"));
-        assert!(appimage_unit
-            .contains("ExecStart=\"/home/deck/Applications/Symphony-x86_64.AppImage\" --daemon"));
-
         let flatpak_unit = render_flatpak_systemd_unit(FLATPAK_APP_ID);
         assert!(flatpak_unit
             .contains("ExecStart=/usr/bin/flatpak run --command=symphony-daemon dev.knoir.symphony"));

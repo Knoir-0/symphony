@@ -100,7 +100,7 @@ if [[ "${HEADLESS_ONLY}" -eq 0 ]]; then
 
   (
     cd "${ROOT_DIR}/apps/symphony-app"
-    if [[ ! -d node_modules ]]; then
+    if [[ ! -d node_modules/.bin ]]; then
       npm install
     fi
     npm run build
@@ -108,7 +108,7 @@ if [[ "${HEADLESS_ONLY}" -eq 0 ]]; then
 
   (
     cd "${ROOT_DIR}"
-    cargo build --target "${TARGET}" ${PROFILE_FLAG} -p symphony-app
+    cargo build --target "${TARGET}" ${PROFILE_FLAG} -p symphony-app --features custom-protocol
   )
 fi
 

@@ -130,6 +130,7 @@ struct AppCoreState {
     initial_secret_backend: String,
     daemon_port: u16,
     is_quitting: AtomicBool,
+    tray_available: AtomicBool,
 }
 
 impl AppCoreState {
@@ -1458,6 +1459,7 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
         initial_secret_backend: creds.secret_backend.to_string(),
         daemon_port,
         is_quitting: AtomicBool::new(false),
+        tray_available: AtomicBool::new(false),
     })
 }
 
@@ -1521,11 +1523,17 @@ pub fn run() {
         ))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let quitting = window
+                let (quitting, has_tray) = window
                     .app_handle()
                     .try_state::<AppCoreState>()
-                    .is_some_and(|s| s.is_quitting.load(Ordering::SeqCst));
-                if !quitting {
+                    .map(|s| {
+                        (
+                            s.is_quitting.load(Ordering::SeqCst),
+                            s.tray_available.load(Ordering::SeqCst),
+                        )
+                    })
+                    .unwrap_or((false, false));
+                if !quitting && has_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1544,7 +1552,16 @@ pub fn run() {
             app.manage(core_state);
 
             #[cfg(desktop)]
-            setup_desktop_tray(app)?;
+            match setup_desktop_tray(app) {
+                Ok(()) => {
+                    if let Some(state) = app.try_state::<AppCoreState>() {
+                        state.tray_available.store(true, Ordering::SeqCst);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[symphony-app] system tray unavailable, continuing without tray icon: {err}");
+                }
+            }
 
             // Always start the integrated in-process engine & loopback HTTP server on launch.
             let handle = app.handle().clone();

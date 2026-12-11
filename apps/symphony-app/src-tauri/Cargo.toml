@@ -35,6 +35,10 @@ symphony-skills.workspace = true
 symphony-daemon.workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "linux-ksni"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
+
+[features]
+# Used for production builds so Tauri embeds `frontendDist` instead of connecting to `devUrl`.
+custom-protocol = ["tauri/custom-protocol"]

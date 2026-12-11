@@ -43,7 +43,7 @@ echo "==> Building frontend assets (apps/symphony-app)..."
 echo "==> Compiling Symphony workspace binaries for ${TARGET}..."
 (
   cd "${ROOT_DIR}"
-  cargo build --target "${TARGET}" ${PROFILE_FLAG} -p symphony-core -p symphony-daemon -p symphony-app
+  cargo build --target "${TARGET}" ${PROFILE_FLAG} -p symphony-core -p symphony-daemon -p symphony-app --features symphony-app/custom-protocol
 )
 
 if [[ "${BUNDLE_APP}" -eq 1 ]]; then

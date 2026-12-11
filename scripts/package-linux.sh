@@ -1,37 +1,96 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Linux Packaging & Validation Script (x86_64 & aarch64 Flatpak, AppImage, systemd --user)
+# Linux Packaging & Validation Script (x86_64 & aarch64 Flatpak, systemd --user)
 #
 # Modes:
-#   ./scripts/package-linux.sh --validate                      # Validates Flatpak manifest, AppImage AppRun & systemd units
-#   ./scripts/package-linux.sh --flatpak [--arch x86_64|aarch64] # Builds `dev.knoir.symphony` Flatpak bundle
-#   ./scripts/package-linux.sh --appimage                      # Stages AppDir (`symphony-app` + `symphony-daemon`) and packages `Symphony-x86_64.AppImage`
+#   ./scripts/package-linux.sh --validate                                   # Validates Flatpak manifest & systemd units
+#   ./scripts/package-linux.sh --flatpak [--arch x86_64|aarch64] [--docker] # Builds `dev.knoir.symphony` Flatpak bundle
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${ROOT_DIR}/packaging/flatpak/dev.knoir.symphony.yml"
 DESKTOP_FILE="${ROOT_DIR}/packaging/flatpak/dev.knoir.symphony.desktop"
 METAINFO_FILE="${ROOT_DIR}/packaging/flatpak/dev.knoir.symphony.metainfo.xml"
 ENTRYPOINT_SH="${ROOT_DIR}/packaging/flatpak/symphony-entrypoint.sh"
-APPRUN_SH="${ROOT_DIR}/packaging/appimage/AppRun"
 FLATPAK_UNIT="${ROOT_DIR}/packaging/linux/symphony-daemon-flatpak.service"
-APPIMAGE_UNIT="${ROOT_DIR}/packaging/linux/symphony-daemon-appimage.service"
 NATIVE_UNIT="${ROOT_DIR}/packaging/linux/symphony-daemon-native.service"
 INSTALLER_SH="${ROOT_DIR}/packaging/linux/install-linux-user-service.sh"
+DOCKERFILE_DIR="${ROOT_DIR}/packaging/linux"
+DOCKERFILE_PATH="${DOCKERFILE_DIR}/Dockerfile"
 DIST_DIR="${ROOT_DIR}/target/linux-dist"
 
-MODE="${1:---validate}"
+MODE="--validate"
+USE_DOCKER=0
 ARCH_ARG="$(uname -m)"
 if [[ "${ARCH_ARG}" == "arm64" ]]; then
   ARCH_ARG="aarch64"
 fi
-if [[ "${2:-}" == "--arch" && -n "${3:-}" ]]; then
-  ARCH_ARG="$3"
+
+usage() {
+  echo "Usage: $0 [--validate | --flatpak [--arch x86_64|aarch64]] [--docker]" >&2
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --validate|--flatpak)
+      MODE="$1"
+      shift
+      ;;
+    --docker)
+      USE_DOCKER=1
+      shift
+      ;;
+    --arch)
+      if [[ -z "${2:-}" ]]; then
+        echo "Missing value for --arch (expected x86_64 or aarch64)" >&2
+        usage
+        exit 1
+      fi
+      ARCH_ARG="$2"
+      shift 2
+      ;;
+    --arch=*)
+      ARCH_ARG="${1#--arch=}"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "${ARCH_ARG}" == "arm64" ]]; then
+  ARCH_ARG="aarch64"
+fi
+if [[ "${ARCH_ARG}" != "x86_64" && "${ARCH_ARG}" != "aarch64" ]]; then
+  echo "Unsupported architecture: ${ARCH_ARG} (expected x86_64 or aarch64)" >&2
+  exit 1
 fi
 
+require_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker is required for --docker mode. Install Docker Desktop or OrbStack." >&2
+    exit 1
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "Docker daemon is not running. Start Docker Desktop or OrbStack and retry." >&2
+    exit 1
+  fi
+  if [[ ! -f "${DOCKERFILE_PATH}" ]]; then
+    echo "Missing Linux packaging Dockerfile: ${DOCKERFILE_PATH}" >&2
+    exit 1
+  fi
+}
+
 validate_assets() {
-  echo "==> Validating Linux Flatpak (x86_64/aarch64), AppImage, and systemd --user packaging..."
-  for f in "${MANIFEST}" "${DESKTOP_FILE}" "${METAINFO_FILE}" "${ENTRYPOINT_SH}" "${APPRUN_SH}" "${FLATPAK_UNIT}" "${APPIMAGE_UNIT}" "${NATIVE_UNIT}" "${INSTALLER_SH}"; do
+  echo "==> Validating Linux Flatpak (x86_64/aarch64) and systemd --user packaging..."
+  for f in "${MANIFEST}" "${DESKTOP_FILE}" "${METAINFO_FILE}" "${ENTRYPOINT_SH}" "${FLATPAK_UNIT}" "${NATIVE_UNIT}" "${INSTALLER_SH}"; do
     if [[ ! -f "${f}" ]]; then
       echo "Missing required packaging file: ${f}" >&2
       exit 1
@@ -39,14 +98,13 @@ validate_assets() {
   done
 
   bash -n "${ENTRYPOINT_SH}"
-  bash -n "${APPRUN_SH}"
   bash -n "${INSTALLER_SH}"
 
-  python3 - "${MANIFEST}" "${METAINFO_FILE}" "${DESKTOP_FILE}" "${FLATPAK_UNIT}" "${APPIMAGE_UNIT}" "${NATIVE_UNIT}" <<'PY'
+  python3 - "${MANIFEST}" "${METAINFO_FILE}" "${DESKTOP_FILE}" "${FLATPAK_UNIT}" "${NATIVE_UNIT}" <<'PY'
 import pathlib, sys, xml.etree.ElementTree as ET
 
-manifest_path, metainfo_path, desktop_path, fp_unit_path, ai_unit_path, native_unit_path = [
-    pathlib.Path(p) for p in sys.argv[1:7]
+manifest_path, metainfo_path, desktop_path, fp_unit_path, native_unit_path = [
+    pathlib.Path(p) for p in sys.argv[1:6]
 ]
 
 manifest = manifest_path.read_text()
@@ -56,13 +114,16 @@ required_manifest_tokens = [
     "buildsystem: cmake-ninja",
     "-DGGML_VULKAN=ON",
     "-DGGML_NATIVE=OFF",
+    "-DLLAMA_BUILD_TOOLS=ON",
     "-DLLAMA_BUILD_SERVER=ON",
+    "install -Dm755 bin/llama-server /app/bin/llama-server",
     "https://github.com/ggml-org/llama.cpp.git",
     "--device=dri",
     "--talk-name=org.freedesktop.UPower",
     "--talk-name=org.freedesktop.login1",
     "--talk-name=org.freedesktop.ScreenSaver",
     "--filesystem=~/.steam/registry.vdf:ro",
+    "custom-protocol",
 ]
 for tok in required_manifest_tokens:
     assert tok in manifest, f"Flatpak manifest missing required token: {tok}"
@@ -78,9 +139,6 @@ fp_unit = fp_unit_path.read_text()
 assert "ExecStart=/usr/bin/flatpak run --command=symphony-daemon dev.knoir.symphony" in fp_unit
 assert "IOSchedulingClass=idle" in fp_unit
 
-ai_unit = ai_unit_path.read_text()
-assert "Symphony-x86_64.AppImage\" --daemon" in ai_unit
-
 native_unit = native_unit_path.read_text()
 assert "ExecStart=%h/.local/bin/symphony-daemon" in native_unit
 PY
@@ -95,9 +153,29 @@ case "${MODE}" in
 
   --flatpak)
     validate_assets
+    if [[ "${USE_DOCKER}" -eq 1 ]]; then
+      require_docker
+      if [[ "${ARCH_ARG}" == "x86_64" ]]; then
+        DOCKER_PLATFORM="linux/amd64"
+      else
+        DOCKER_PLATFORM="linux/arm64"
+      fi
+      IMAGE_TAG="symphony-linux-flatpak:${ARCH_ARG}"
+      echo "==> Building Docker Flatpak builder image (${IMAGE_TAG}, ${DOCKER_PLATFORM})..."
+      docker build --platform "${DOCKER_PLATFORM}" --target flatpak -f "${DOCKERFILE_PATH}" -t "${IMAGE_TAG}" "${DOCKERFILE_DIR}"
+      echo "==> Building Linux (${ARCH_ARG}) Flatpak bundle inside Docker..."
+      docker run --rm --privileged --platform "${DOCKER_PLATFORM}" \
+        -v "${ROOT_DIR}:/workspace" \
+        -v "symphony-linux-flatpak-node-modules-${ARCH_ARG}:/workspace/apps/symphony-app/node_modules" \
+        -w /workspace \
+        "${IMAGE_TAG}" \
+        ./scripts/package-linux.sh --flatpak --arch "${ARCH_ARG}"
+      exit 0
+    fi
     if ! command -v flatpak-builder >/dev/null 2>&1; then
       echo "flatpak-builder is required to build the Flatpak bundle on Linux." >&2
-      echo "Install org.gnome.Sdk//47, org.freedesktop.Sdk.Extension.rust-stable//24.08, and org.freedesktop.Sdk.Extension.node20//24.08." >&2
+      echo "Install org.gnome.Sdk//51, org.freedesktop.Sdk.Extension.rust-stable//26.08, and org.freedesktop.Sdk.Extension.node24//26.08." >&2
+      echo "On macOS, pass --docker to build inside a Linux container." >&2
       exit 1
     fi
     mkdir -p "${DIST_DIR}"
@@ -110,39 +188,9 @@ case "${MODE}" in
     echo "==> Built Linux (${ARCH_ARG}) Flatpak bundle: ${BUNDLE_OUT}"
     ;;
 
-  --appimage)
-    validate_assets
-    if [[ "$(uname -s)" != "Linux" ]]; then
-      echo "--appimage build must be executed on a Linux x86_64 host." >&2
-      exit 1
-    fi
-    "${ROOT_DIR}/scripts/build-linux-x86_64.sh" --release
-    mkdir -p "${DIST_DIR}"
-    APPDIR="${DIST_DIR}/Symphony.AppDir"
-    rm -rf "${APPDIR}"
-    mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/128x128/apps"
-
-    cp "${ROOT_DIR}/target/x86_64-unknown-linux-gnu/release/symphony-daemon" "${APPDIR}/usr/bin/symphony-daemon"
-    cp "${ROOT_DIR}/target/x86_64-unknown-linux-gnu/release/symphony-app" "${APPDIR}/usr/bin/symphony-app"
-    cp "${APPRUN_SH}" "${APPDIR}/AppRun"
-    chmod +x "${APPDIR}/AppRun" "${APPDIR}/usr/bin/symphony-daemon" "${APPDIR}/usr/bin/symphony-app"
-
-    sed 's|Exec=symphony-entrypoint.sh %U|Exec=AppRun %U|' "${DESKTOP_FILE}" > "${APPDIR}/dev.knoir.symphony.desktop"
-    cp "${APPDIR}/dev.knoir.symphony.desktop" "${APPDIR}/usr/share/applications/dev.knoir.symphony.desktop"
-    cp "${ROOT_DIR}/apps/symphony-app/src-tauri/icons/128x128.png" "${APPDIR}/dev.knoir.symphony.png"
-    cp "${ROOT_DIR}/apps/symphony-app/src-tauri/icons/128x128.png" "${APPDIR}/usr/share/icons/hicolor/128x128/apps/dev.knoir.symphony.png"
-
-    if command -v appimagetool >/dev/null 2>&1; then
-      ARCH=x86_64 appimagetool "${APPDIR}" "${DIST_DIR}/Symphony-x86_64.AppImage"
-      echo "==> Built ${DIST_DIR}/Symphony-x86_64.AppImage"
-    else
-      echo "==> Staged AppDir at ${APPDIR} (install appimagetool to emit final .AppImage)."
-    fi
-    ;;
-
   *)
     echo "Unknown mode: ${MODE}" >&2
-    echo "Usage: $0 [--validate | --flatpak [--arch x86_64|aarch64] | --appimage]" >&2
+    echo "Usage: $0 [--validate | --flatpak [--arch x86_64|aarch64]] [--docker]" >&2
     exit 1
     ;;
 esac
