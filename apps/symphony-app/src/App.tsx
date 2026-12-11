@@ -1435,7 +1435,11 @@ export default function App() {
             </div>
           )}
 
-          <nav className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
+          <nav
+            className={`grid grid-cols-2 md:grid-cols-1 ${
+              sidebarCollapsed ? "gap-2" : "gap-1.5"
+            }`}
+          >
             <NavButton
               active={section === "orchestrate"}
               onClick={() => setSection("orchestrate")}
@@ -1449,7 +1453,7 @@ export default function App() {
               icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
               label="Models"
               collapsed={sidebarCollapsed}
-              collapsedDot={hasActiveDownloads ? "violet" : undefined}
+              badgePulse={hasActiveDownloads}
               badge={
                 hasActiveDownloads
                   ? "DL"
@@ -1472,7 +1476,7 @@ export default function App() {
               icon={<Share2 className="h-4 w-4 shrink-0" />}
               label="Sharing"
               collapsed={sidebarCollapsed}
-              collapsedDot={isServingRemoteCompute ? "violet" : undefined}
+              badgePulse={isServingRemoteCompute}
               badge={sharingBadge}
             />
             <NavButton
@@ -4087,7 +4091,7 @@ function NavButton({
   label,
   badge,
   collapsed = false,
-  collapsedDot,
+  badgePulse = false,
 }: {
   active: boolean;
   onClick: () => void;
@@ -4095,14 +4099,14 @@ function NavButton({
   label: string;
   badge?: string;
   collapsed?: boolean;
-  collapsedDot?: "violet" | "emerald";
+  badgePulse?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       title={collapsed ? (badge ? `${label} (${badge})` : label) : undefined}
-      aria-label={label}
+      aria-label={badge ? `${label} (${badge})` : label}
       className={`relative flex items-center rounded-lg text-sm font-medium transition ${
         collapsed
           ? "justify-center px-0 py-2.5 w-full"
@@ -4116,12 +4120,14 @@ function NavButton({
       {collapsed ? (
         <>
           {icon}
-          {collapsedDot && (
+          {badge && (
             <span
-              className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full animate-pulse ${
-                collapsedDot === "emerald" ? "bg-emerald-400" : "bg-violet-400"
+              className={`pointer-events-none absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-violet-950/95 border border-violet-400/40 text-[9px] leading-none font-mono text-violet-200 shadow-sm ${
+                badgePulse ? "animate-pulse" : ""
               }`}
-            />
+            >
+              {badge}
+            </span>
           )}
         </>
       ) : (
@@ -4131,7 +4137,11 @@ function NavButton({
             <span className="truncate">{label}</span>
           </span>
           {badge && (
-            <span className="px-1.5 py-0.5 rounded-md bg-violet-500/25 text-[10px] font-mono text-violet-200">
+            <span
+              className={`px-1.5 py-0.5 rounded-md bg-violet-500/25 text-[10px] font-mono text-violet-200 ${
+                badgePulse ? "animate-pulse" : ""
+              }`}
+            >
               {badge}
             </span>
           )}

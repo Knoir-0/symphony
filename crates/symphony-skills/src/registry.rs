@@ -795,7 +795,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 6 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers) and return their combined outputs. Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Fan out 1 to 6 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers) and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -832,7 +832,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "escalate_to_coding_goal".into(),
-            description: "Escalate a multi-file coding task into an Autonomous Coding Goal that plans a Task DAG across connected devices inside an isolated git worktree, runs verification tests, and prepares a reviewable diff.".into(),
+            description: "Escalate a multi-file coding task into an Autonomous Coding Goal that plans a Task DAG across connected devices inside an isolated git worktree, runs verification tests, and prepares a reviewable diff. Prefer this over long direct edit chains in chat for substantial multi-file features, cross-module refactors, or changes that need isolated verification and Review Queue approval.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",

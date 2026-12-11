@@ -374,6 +374,15 @@ where
         );
     }
 
+    if let Some(port) = delegation_port.as_deref() {
+        if let Some(orch_guidance) =
+            build_orchestration_guidance(port, &allowed_tool_names, config.read_only).await
+        {
+            enriched_system.push_str("\n\n");
+            enriched_system.push_str(&orch_guidance);
+        }
+    }
+
     let mut messages = Vec::with_capacity(history_messages.len() + 2);
     messages.push(AgentChatMessage::system(enriched_system));
     for h in history_messages {
@@ -2392,6 +2401,108 @@ impl Drop for BackgroundJobManager {
             }
         }
     }
+}
+
+/// Builds an always-on, fleet-aware Mesh Orchestration directive injected into the system prompt
+/// whenever delegation/orchestration tools are enabled for the active agent loop.
+async fn build_orchestration_guidance(
+    port: &dyn SubagentDelegationPort,
+    allowed_tool_names: &HashSet<String>,
+    read_only: bool,
+) -> Option<String> {
+    let can_delegate = allowed_tool_names.contains("delegate_subtasks");
+    let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
+    if !can_delegate && !can_escalate {
+        return None;
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut ready_remote_count: Option<usize> = None;
+    let mut online_remote_count: Option<usize> = None;
+
+    if let Ok(report) = port.mesh_status().await {
+        let remote_online: Vec<&MeshDeviceStatus> = report
+            .devices
+            .iter()
+            .filter(|d| d.node_id != report.local_node_id && d.online)
+            .collect();
+        let remote_ready: Vec<&MeshDeviceStatus> = remote_online
+            .iter()
+            .copied()
+            .filter(|d| d.available_for_work && d.in_flight_slots < d.max_slots.max(1))
+            .collect();
+
+        ready_remote_count = Some(remote_ready.len());
+        online_remote_count = Some(remote_online.len());
+
+        if !remote_ready.is_empty() {
+            let summary: Vec<String> = remote_ready
+                .iter()
+                .take(4)
+                .map(|d| match d.loaded_model.as_deref() {
+                    Some(m) if !m.is_empty() => format!("{} ({m})", d.display_name),
+                    _ => d.display_name.clone(),
+                })
+                .collect();
+            let more = if remote_ready.len() > 4 {
+                format!(" +{} more", remote_ready.len() - 4)
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "Live Mesh Fleet: {} remote peer(s) idle and ready right now ({}{}).",
+                remote_ready.len(),
+                summary.join(", "),
+                more
+            ));
+        } else if !remote_online.is_empty() {
+            lines.push(format!(
+                "Live Mesh Fleet: {} remote peer(s) online, currently busy or not sharing compute (call `get_mesh_status` to re-check).",
+                remote_online.len()
+            ));
+        } else {
+            lines.push(
+                "Live Mesh Fleet: No remote peers are currently online (local node only)."
+                    .to_string(),
+            );
+        }
+    } else if allowed_tool_names.contains("get_mesh_status") {
+        lines.push(
+            "Call `get_mesh_status` when checking live LAN peer availability before fanning out parallel work."
+                .to_string(),
+        );
+    }
+
+    if can_delegate {
+        match (ready_remote_count, online_remote_count) {
+            (Some(0), Some(0)) => {
+                lines.push(
+                    "- Parallel Subagents (`delegate_subtasks`): Because no remote peers are online right now, handle small reads locally and avoid unnecessary `delegate_subtasks` fan-out unless you specifically need isolated subagent synthesis."
+                        .to_string(),
+                );
+            }
+            _ => {
+                lines.push(
+                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out 2–6 self-contained subagents in parallel with `delegate_subtasks` (attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    if can_escalate {
+        lines.push(
+            "- Autonomous Coding Goals (`escalate_to_coding_goal` / `revise_coding_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `escalate_to_coding_goal` rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `get_goal_status` and iterate via `revise_coding_goal`."
+                .to_string(),
+        );
+    }
+
+    lines.push(
+        "- Playbook: For complex multi-step coordination, call `load_skill` with `mesh-delegation` to load the full Mesh Orchestration Playbook."
+            .to_string(),
+    );
+
+    Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
 }
 
 /// Executes the `get_mesh_status` tool, formatting connected/paired LAN devices, telemetry,
@@ -5205,5 +5316,209 @@ mod tests {
         assert_eq!(revised_calls.lock().unwrap().len(), 1);
         assert_eq!(revised_calls.lock().unwrap()[0].goal_id, coding_goal.id);
         assert_eq!(run_queued_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("orchestration-guidance-ws", repo.display().to_string(), "main")
+            .unwrap();
+        let chat_goal = store
+            .create_goal(Some(ws.id), "Chat", "Chat", None)
+            .unwrap();
+
+        struct FleetMockPort {
+            devices: Vec<MeshDeviceStatus>,
+        }
+
+        impl SubagentDelegationPort for FleetMockPort {
+            fn delegate_subtasks(
+                &self,
+                _subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+            }
+
+            fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+                let devices = self.devices.clone();
+                Box::pin(async move {
+                    Ok(MeshStatusReport {
+                        local_node_id: "node_local".into(),
+                        local_display_name: "MacBook".into(),
+                        devices,
+                        active_delegations: vec![],
+                    })
+                })
+            }
+        }
+
+        struct CaptureSystemPromptLlm {
+            captured_system: Arc<std::sync::Mutex<String>>,
+        }
+
+        impl AgentLlmPort for CaptureSystemPromptLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                let captured = Arc::clone(&self.captured_system);
+                Box::pin(async move {
+                    if let Some(sys) = messages
+                        .iter()
+                        .find(|m| m.role == "system")
+                        .and_then(|m| m.content.clone())
+                    {
+                        *captured.lock().unwrap() = sys;
+                    }
+                    Ok(ToolChatCompletionOutput {
+                        content: "done".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 4,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    })
+                })
+            }
+        }
+
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        // 1. Agent mode with an idle remote peer online -> announces live peer + pushes delegate & escalate.
+        let captured_agent = Arc::new(std::sync::Mutex::new(String::new()));
+        let llm_agent = CaptureSystemPromptLlm {
+            captured_system: Arc::clone(&captured_agent),
+        };
+        let port_ready: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort {
+            devices: vec![MeshDeviceStatus {
+                node_id: "node_gpu".into(),
+                display_name: "Linux GPU Rig".into(),
+                online: true,
+                platform: Some(PlatformTarget::LinuxX86_64),
+                state: Some(NodeLifecycleState::ModelWarm),
+                share_enabled: true,
+                available_for_work: true,
+                capabilities: vec![NodeCapability::Inference],
+                loaded_model: Some("qwen2.5-coder-32b".into()),
+                has_cached_models: true,
+                param_billions: 32,
+                context_length: 32_768,
+                bench_tok_per_sec: 55.0,
+                free_mem_mb: 24_000,
+                on_ac: Some(true),
+                battery_pct: Some(100),
+                thermal: Some(ThermalStatus::Nominal),
+                peak_silicon_temp_c: Some(58.0),
+                in_flight_slots: 0,
+                max_slots: 1,
+            }],
+        });
+        let cfg_agent = AgentLoopConfig {
+            role: AgentRole::Coder,
+            max_turns: Some(2),
+            context_length: Some(16_384),
+            read_only: false,
+            goal_id: chat_goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+            background_tool_grace_ms: None,
+        };
+        run_agent_loop_with_delegation(
+            &cfg_agent,
+            "Base prompt.",
+            "Audit this codebase.",
+            vec![],
+            &store,
+            &exec_port,
+            &llm_agent,
+            &registry,
+            &catalog,
+            None,
+            Some(port_ready.clone()),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let sys_agent = captured_agent.lock().unwrap().clone();
+        assert!(sys_agent.contains("Mesh Orchestration:"));
+        assert!(sys_agent.contains("1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b))"));
+        assert!(sys_agent.contains("Be proactive about parallelizing work"));
+        assert!(sys_agent.contains("escalate_to_coding_goal"));
+
+        // 2. Plan mode (read_only=true) -> keeps proactive delegate_subtasks, omits escalate_to_coding_goal.
+        let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
+        let llm_plan = CaptureSystemPromptLlm {
+            captured_system: Arc::clone(&captured_plan),
+        };
+        let cfg_plan = AgentLoopConfig {
+            role: AgentRole::Researcher,
+            read_only: true,
+            ..cfg_agent.clone()
+        };
+        run_agent_loop_with_delegation(
+            &cfg_plan,
+            "Base prompt.",
+            "Plan this change.",
+            vec![],
+            &store,
+            &exec_port,
+            &llm_plan,
+            &registry,
+            &catalog,
+            None,
+            Some(port_ready),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let sys_plan = captured_plan.lock().unwrap().clone();
+        assert!(sys_plan.contains("Mesh Orchestration:"));
+        assert!(sys_plan.contains("Be proactive about parallelizing work"));
+        assert!(!sys_plan.contains("- Autonomous Coding Goals ("));
+
+        // 3. No remote peers online -> warns local-only and avoids needless fan-out.
+        let captured_local = Arc::new(std::sync::Mutex::new(String::new()));
+        let llm_local = CaptureSystemPromptLlm {
+            captured_system: Arc::clone(&captured_local),
+        };
+        let port_empty: Arc<dyn SubagentDelegationPort> =
+            Arc::new(FleetMockPort { devices: vec![] });
+        run_agent_loop_with_delegation(
+            &cfg_agent,
+            "Base prompt.",
+            "Hello.",
+            vec![],
+            &store,
+            &exec_port,
+            &llm_local,
+            &registry,
+            &catalog,
+            None,
+            Some(port_empty),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let sys_local = captured_local.lock().unwrap().clone();
+        assert!(sys_local.contains("No remote peers are currently online (local node only)"));
+        assert!(sys_local.contains("avoid unnecessary `delegate_subtasks` fan-out"));
     }
 }
