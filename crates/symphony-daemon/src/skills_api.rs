@@ -406,6 +406,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
     struct LocalChatLlmAdapter {
         runtime: LocalInferenceRuntime,
         thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+        cancel_token: tokio_util::sync::CancellationToken,
         tx: Option<mpsc::UnboundedSender<DaemonChatSseEvent>>,
     }
 
@@ -428,7 +429,7 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
                         Some(&openai_tools),
                         Some(0.2),
                         self.thinking_level,
-                        None,
+                        Some(self.cancel_token.clone()),
                         move |delta| {
                             let filtered = xml_filter_cb
                                 .lock()
@@ -550,10 +551,12 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
         capabilities: caps,
     };
 
+    let (cancel_token, _cancel_guard) = runtime.begin_goal_turn(goal_id);
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalChatExecPort { manifest });
     let llm_port = LocalChatLlmAdapter {
         runtime: runtime.clone(),
         thinking_level,
+        cancel_token,
         tx: tx.clone(),
     };
     let mut registry = ToolRegistry::with_builtins();

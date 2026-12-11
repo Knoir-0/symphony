@@ -445,9 +445,11 @@ export async function sendChatMessage(
   });
 }
 
-export async function abortChatGeneration(): Promise<boolean> {
+export async function abortChatGeneration(
+  goalId?: string | null,
+): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  return invoke<boolean>("abort_chat_generation");
+  return invoke<boolean>("abort_chat_generation", { goalId: goalId ?? null });
 }
 
 export async function setCodeExecEnabled(enabled: boolean): Promise<boolean> {

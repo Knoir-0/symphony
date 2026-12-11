@@ -121,6 +121,9 @@ type PairingWizardTab = "host" | "join";
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
 const THINKING_LEVEL_STORAGE_KEY = "symphony.thinkingLevel";
+const EMPTY_MESSAGES: AgentMessage[] = [];
+const EMPTY_TOOL_INVOCATIONS: ToolInvocationRecord[] = [];
+const EMPTY_LIVE_STREAM_BLOCKS: LiveStreamBlock[] = [];
 
 function loadThinkingLevel(): ThinkingLevel {
   try {
@@ -212,17 +215,31 @@ export default function App() {
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<AgentMessage[]>([]);
-  const [toolInvocations, setToolInvocations] = useState<
-    ToolInvocationRecord[]
-  >([]);
-  const [liveStreamBlocks, setLiveStreamBlocks] = useState<LiveStreamBlock[]>(
-    [],
-  );
+  const [messagesByGoal, setMessagesByGoal] = useState<
+    Record<string, AgentMessage[]>
+  >({});
+  const [toolInvocationsByGoal, setToolInvocationsByGoal] = useState<
+    Record<string, ToolInvocationRecord[]>
+  >({});
+  const [liveStreamBlocksByGoal, setLiveStreamBlocksByGoal] = useState<
+    Record<string, LiveStreamBlock[]>
+  >({});
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [targetNodeId, setTargetNodeId] = useState<string>("auto");
   const [promptInput, setPromptInput] = useState("");
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [generatingGoalIds, setGeneratingGoalIds] = useState<
+    Record<string, boolean>
+  >({});
+  const messages =
+    (activeGoalId ? messagesByGoal[activeGoalId] : undefined) ?? EMPTY_MESSAGES;
+  const toolInvocations =
+    (activeGoalId ? toolInvocationsByGoal[activeGoalId] : undefined) ??
+    EMPTY_TOOL_INVOCATIONS;
+  const liveStreamBlocks =
+    (activeGoalId ? liveStreamBlocksByGoal[activeGoalId] : undefined) ??
+    EMPTY_LIVE_STREAM_BLOCKS;
+  const isGenerating = Boolean(activeGoalId && generatingGoalIds[activeGoalId]);
+  const isAnyGenerating = Object.keys(generatingGoalIds).length > 0;
   const [lastTurnTps, setLastTurnTps] = useState<number | null>(null);
   const [lastRoutedLabel, setLastRoutedLabel] = useState<string | null>(null);
   const [orchestrateRailOpen, setOrchestrateRailOpen] = useState(true);
@@ -288,8 +305,8 @@ export default function App() {
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
   const activeGoalRef = useRef<string | null>(null);
   activeGoalRef.current = activeGoalId;
-  const isGeneratingRef = useRef<boolean>(false);
-  isGeneratingRef.current = isGenerating;
+  const generatingGoalIdsRef = useRef<Record<string, boolean>>({});
+  generatingGoalIdsRef.current = generatingGoalIds;
   const sessionsEpochRef = useRef<number>(0);
   const pendingDeleteGoalIdsRef = useRef<Set<string>>(new Set());
 
@@ -348,10 +365,7 @@ export default function App() {
       ) {
         const next = filtered[0] ?? null;
         setActiveGoalId(next?.id ?? null);
-        if (!next) {
-          setMessages([]);
-          setToolInvocations([]);
-        } else if (next.workspace_id) {
+        if (next?.workspace_id) {
           setActiveProjectId(next.workspace_id);
         }
       } else if (!activeGoalRef.current && filtered.length > 0) {
@@ -378,22 +392,41 @@ export default function App() {
   // Load messages and synced tool invocations whenever activeGoalId changes
   useEffect(() => {
     if (!activeGoalId) {
-      setMessages([]);
-      setToolInvocations([]);
-      setLiveStreamBlocks([]);
       return;
     }
-    setLiveStreamBlocks([]);
-    listChatMessages(activeGoalId)
-      .then(setMessages)
+    // Preserve in-flight optimistic user message and pre-turn baseline while streaming;
+    // liveStreamBlocksByGoal holds the active turn's streamed text and tool calls.
+    if (generatingGoalIdsRef.current[activeGoalId]) {
+      return;
+    }
+    let cancelled = false;
+    const targetGoal = activeGoalId;
+    listChatMessages(targetGoal)
+      .then((fetched) => {
+        if (!cancelled && !generatingGoalIdsRef.current[targetGoal]) {
+          setMessagesByGoal((prev) => ({ ...prev, [targetGoal]: fetched }));
+        }
+      })
       .catch((err) => console.error("Failed loading messages:", err));
     if (isTauriRuntime()) {
-      listGoalToolInvocations(status.daemon_port, activeGoalId)
-        .then(setToolInvocations)
+      listGoalToolInvocations(status.daemon_port, targetGoal)
+        .then((fetched) => {
+          if (!cancelled && !generatingGoalIdsRef.current[targetGoal]) {
+            setToolInvocationsByGoal((prev) => ({
+              ...prev,
+              [targetGoal]: fetched,
+            }));
+          }
+        })
         .catch((err) => console.error("Failed loading tool invocations:", err));
     } else {
-      setToolInvocations([]);
+      setToolInvocationsByGoal((prev) =>
+        targetGoal in prev ? prev : { ...prev, [targetGoal]: [] },
+      );
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeGoalId, status.daemon_port]);
 
   // Subscribe to live streaming deltas, tool events, and LLM-generated chat titles from Tauri IPC
@@ -403,10 +436,14 @@ export default function App() {
     let unlistenTitle: (() => void) | null = null;
     let unlistenTool: (() => void) | null = null;
     subscribeChatDeltas((payload) => {
-      if (!cancelled && payload.goal_id === activeGoalRef.current) {
-        setLiveStreamBlocks((prev) =>
-          appendLiveTextDelta(prev, payload.delta),
-        );
+      if (!cancelled) {
+        setLiveStreamBlocksByGoal((prev) => ({
+          ...prev,
+          [payload.goal_id]: appendLiveTextDelta(
+            prev[payload.goal_id] ?? [],
+            payload.delta,
+          ),
+        }));
       }
     }).then((fn) => {
       if (cancelled) {
@@ -431,8 +468,14 @@ export default function App() {
       }
     });
     subscribeChatToolEvents((payload) => {
-      if (cancelled || payload.goal_id !== activeGoalRef.current) return;
-      setLiveStreamBlocks((prev) => applyLiveToolEvent(prev, payload));
+      if (cancelled) return;
+      setLiveStreamBlocksByGoal((prev) => ({
+        ...prev,
+        [payload.goal_id]: applyLiveToolEvent(
+          prev[payload.goal_id] ?? [],
+          payload,
+        ),
+      }));
     }).then((fn) => {
       if (cancelled) {
         fn();
@@ -466,12 +509,27 @@ export default function App() {
       void refreshAll();
       void refreshProjects();
       void refreshSessions();
-      if (activeGoalRef.current && !isGeneratingRef.current) {
-        listChatMessages(activeGoalRef.current)
-          .then(setMessages)
+      const polledGoalId = activeGoalRef.current;
+      if (polledGoalId && !generatingGoalIdsRef.current[polledGoalId]) {
+        listChatMessages(polledGoalId)
+          .then((fetched) => {
+            if (!generatingGoalIdsRef.current[polledGoalId]) {
+              setMessagesByGoal((prev) => ({
+                ...prev,
+                [polledGoalId]: fetched,
+              }));
+            }
+          })
           .catch(() => {});
-        listGoalToolInvocations(status.daemon_port, activeGoalRef.current)
-          .then(setToolInvocations)
+        listGoalToolInvocations(status.daemon_port, polledGoalId)
+          .then((fetched) => {
+            if (!generatingGoalIdsRef.current[polledGoalId]) {
+              setToolInvocationsByGoal((prev) => ({
+                ...prev,
+                [polledGoalId]: fetched,
+              }));
+            }
+          })
           .catch(() => {});
       }
     }, intervalMs);
@@ -751,6 +809,10 @@ export default function App() {
       });
       setActiveProjectId(ws.id);
       setExpandedProjectIds((prev) => ({ ...prev, [ws.id]: true }));
+      const matchingSession = sessions.find((s) => s.workspace_id === ws.id);
+      if (activeSession?.workspace_id !== ws.id) {
+        setActiveGoalId(matchingSession?.id ?? null);
+      }
       setProjectAddMode("none");
       setBannerSuccess(
         `Added project "${ws.name}" and synced it across your connected network.`,
@@ -781,6 +843,10 @@ export default function App() {
       });
       setActiveProjectId(ws.id);
       setExpandedProjectIds((prev) => ({ ...prev, [ws.id]: true }));
+      const matchingSession = sessions.find((s) => s.workspace_id === ws.id);
+      if (activeSession?.workspace_id !== ws.id) {
+        setActiveGoalId(matchingSession?.id ?? null);
+      }
       setManualFolderPath("");
       setProjectAddMode("none");
       setBannerSuccess(
@@ -823,6 +889,10 @@ export default function App() {
       });
       setActiveProjectId(ws.id);
       setExpandedProjectIds((prev) => ({ ...prev, [ws.id]: true }));
+      const matchingSession = sessions.find((s) => s.workspace_id === ws.id);
+      if (activeSession?.workspace_id !== ws.id) {
+        setActiveGoalId(matchingSession?.id ?? null);
+      }
       setCloneRepoUrl("");
       setCloneDestDir("");
       setProjectAddMode("none");
@@ -843,9 +913,19 @@ export default function App() {
     try {
       await removeWorkspace(project.id);
       const remaining = projects.filter((p) => p.id !== project.id);
+      const nextProjectId =
+        activeProjectId === project.id
+          ? (remaining[0]?.id ?? null)
+          : activeProjectId;
       setProjects(remaining);
       if (activeProjectId === project.id) {
-        setActiveProjectId(remaining[0]?.id ?? null);
+        setActiveProjectId(nextProjectId);
+      }
+      if (activeSession?.workspace_id === project.id) {
+        const nextSession = nextProjectId
+          ? (sessions.find((s) => s.workspace_id === nextProjectId) ?? null)
+          : null;
+        setActiveGoalId(nextSession?.id ?? null);
       }
       await refreshSessions();
       await refreshAll();
@@ -861,6 +941,9 @@ export default function App() {
         projectId !== undefined ? projectId : activeProjectId;
       const created = await createChatSession("New Chat", targetProjectId);
       setSessions((prev) => [created, ...prev]);
+      setMessagesByGoal((prev) => ({ ...prev, [created.id]: [] }));
+      setToolInvocationsByGoal((prev) => ({ ...prev, [created.id]: [] }));
+      setLiveStreamBlocksByGoal((prev) => ({ ...prev, [created.id]: [] }));
       setActiveGoalId(created.id);
       if (targetProjectId) {
         setActiveProjectId(targetProjectId);
@@ -869,9 +952,6 @@ export default function App() {
           [targetProjectId]: true,
         }));
       }
-      setMessages([]);
-      setToolInvocations([]);
-      setLiveStreamBlocks([]);
       setMobileProjectsOpen(false);
     } catch (err) {
       setBannerError(String(err));
@@ -883,6 +963,9 @@ export default function App() {
     setBannerError(null);
     sessionsEpochRef.current += 1;
     pendingDeleteGoalIdsRef.current.add(goalId);
+    if (generatingGoalIdsRef.current[goalId]) {
+      void abortChatGeneration(goalId);
+    }
 
     let nextGoalId: string | null | undefined;
     let nextProjectId: string | null | undefined;
@@ -900,13 +983,34 @@ export default function App() {
       return remaining;
     });
 
+    setMessagesByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setToolInvocationsByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setLiveStreamBlocksByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setGeneratingGoalIds((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+
     if (nextGoalId !== undefined) {
       setActiveGoalId(nextGoalId);
-      if (nextGoalId === null) {
-        setMessages([]);
-        setToolInvocations([]);
-        setLiveStreamBlocks([]);
-      } else if (nextProjectId) {
+      if (nextProjectId) {
         setActiveProjectId(nextProjectId);
       }
     }
@@ -929,14 +1033,15 @@ export default function App() {
 
   async function handleSendPrompt() {
     const text = promptInput.trim();
-    if (!text || isGenerating) return;
+    if (!text) return;
+    if (activeGoalId && generatingGoalIdsRef.current[activeGoalId]) return;
     setBannerError(null);
     setBannerSuccess(null);
     setRoutePopoverOpen(false);
     setModelPopoverOpen(false);
 
+    let targetGoalId: string | null = activeGoalId;
     try {
-      let targetGoalId = activeGoalId;
       if (!targetGoalId) {
         const initialTitle = isTauriRuntime()
           ? "New Chat"
@@ -946,6 +1051,8 @@ export default function App() {
         const targetProjectId = activeProjectId ?? projects[0]?.id ?? null;
         const created = await createChatSession(initialTitle, targetProjectId);
         setSessions((prev) => [created, ...prev]);
+        setMessagesByGoal((prev) => ({ ...prev, [created.id]: [] }));
+        setToolInvocationsByGoal((prev) => ({ ...prev, [created.id]: [] }));
         setActiveGoalId(created.id);
         if (targetProjectId) {
           setActiveProjectId(targetProjectId);
@@ -957,24 +1064,28 @@ export default function App() {
         targetGoalId = created.id;
       }
 
+      const goalId = targetGoalId;
       const optimisticUser: AgentMessage = {
         id: `optimistic-${Date.now()}`,
-        goal_id: targetGoalId,
+        goal_id: goalId,
         task_id: null,
         sender_role: "user",
         sender_node_id: status.node_id,
         content: text,
         created_at: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, optimisticUser]);
+      setMessagesByGoal((prev) => ({
+        ...prev,
+        [goalId]: [...(prev[goalId] ?? []), optimisticUser],
+      }));
       setPromptInput("");
-      setLiveStreamBlocks([]);
-      setIsGenerating(true);
+      setLiveStreamBlocksByGoal((prev) => ({ ...prev, [goalId]: [] }));
+      setGeneratingGoalIds((prev) => ({ ...prev, [goalId]: true }));
 
       if (!isTauriRuntime()) {
         const demoReply: AgentMessage = {
           id: `demo-${Date.now()}`,
-          goal_id: targetGoalId,
+          goal_id: goalId,
           task_id: null,
           sender_role: "conductor",
           sender_node_id: status.node_id,
@@ -982,8 +1093,10 @@ export default function App() {
             "Running in browser preview mode. Launch via Tauri (`npx tauri dev` or bundled `.app`) to stream tokens locally or across your mTLS 1.3 LAN mesh.",
           created_at: new Date().toISOString(),
         };
-        setMessages((prev) => [...prev, demoReply]);
-        setIsGenerating(false);
+        setMessagesByGoal((prev) => ({
+          ...prev,
+          [goalId]: [...(prev[goalId] ?? []), demoReply],
+        }));
         return;
       }
 
@@ -999,7 +1112,7 @@ export default function App() {
           : null;
 
       const turn = await sendChatMessage(
-        targetGoalId,
+        goalId,
         text,
         modelHint,
         targetNodeId,
@@ -1010,26 +1123,43 @@ export default function App() {
       if (turn.routed_display_name) {
         setLastRoutedLabel(`${turn.routed_display_name} · ${turn.model_id}`);
       }
-      const [freshMessages, freshTools] = await Promise.all([
-        listChatMessages(targetGoalId),
-        listGoalToolInvocations(status.daemon_port, targetGoalId).catch(
-          () => [] as ToolInvocationRecord[],
-        ),
-      ]);
-      setMessages(freshMessages);
-      setToolInvocations(freshTools);
-      setLiveStreamBlocks([]);
+      if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
+        const [freshMessages, freshTools] = await Promise.all([
+          listChatMessages(goalId),
+          listGoalToolInvocations(status.daemon_port, goalId).catch(
+            () => [] as ToolInvocationRecord[],
+          ),
+        ]);
+        if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
+          setMessagesByGoal((prev) => ({ ...prev, [goalId]: freshMessages }));
+          setToolInvocationsByGoal((prev) => ({ ...prev, [goalId]: freshTools }));
+        }
+      }
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
     } finally {
-      setIsGenerating(false);
-      setLiveStreamBlocks([]);
+      if (targetGoalId) {
+        const finishedGoalId = targetGoalId;
+        setGeneratingGoalIds((prev) => {
+          if (!(finishedGoalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[finishedGoalId];
+          return next;
+        });
+        setLiveStreamBlocksByGoal((prev) => {
+          if (!(finishedGoalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[finishedGoalId];
+          return next;
+        });
+      }
     }
   }
 
   async function handleStopGeneration() {
-    await abortChatGeneration();
+    if (!activeGoalId) return;
+    await abortChatGeneration(activeGoalId);
   }
 
   async function handleLoadModel(modelId: string) {
@@ -1188,7 +1318,7 @@ export default function App() {
     status.idle.state === "COMPUTING" ||
     status.idle.active_lease_id != null;
   const isComputingLocally =
-    isGenerating &&
+    isAnyGenerating &&
     (targetNodeId === "local" ||
       (targetNodeId === "auto" &&
         (!electedConductor || electedConductor.is_local)));
@@ -1232,8 +1362,14 @@ export default function App() {
   );
 
   const activeProject = useMemo(() => {
-    const pid = activeSession?.workspace_id ?? activeProjectId;
-    return projects.find((p) => p.id === pid) ?? null;
+    if (activeSession) {
+      return activeSession.workspace_id
+        ? (projects.find((p) => p.id === activeSession.workspace_id) ?? null)
+        : null;
+    }
+    return activeProjectId
+      ? (projects.find((p) => p.id === activeProjectId) ?? null)
+      : null;
   }, [projects, activeSession, activeProjectId]);
 
   const isOrchestrate = section === "orchestrate";
@@ -1695,6 +1831,7 @@ export default function App() {
             isModelBusy={isModelBusy}
             promptInput={promptInput}
             isGenerating={isGenerating}
+            generatingGoalIds={generatingGoalIds}
             chatEndRef={chatEndRef}
             composerControlsRef={composerControlsRef}
             onSetSection={setSection}

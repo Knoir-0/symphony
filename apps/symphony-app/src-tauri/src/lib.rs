@@ -921,9 +921,16 @@ async fn send_chat_message(
 }
 
 #[tauri::command]
-async fn abort_chat_generation(state: State<'_, AppCoreState>) -> Result<bool, String> {
+async fn abort_chat_generation(
+    goal_id: Option<String>,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let parsed = match goal_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|e| format!("invalid goal UUID: {e}"))?),
+        None => None,
+    };
     let mesh = state.ensure_embedded_mesh().await?;
-    Ok(mesh.abort_active_chat().await)
+    Ok(mesh.abort_chat_for_goal(parsed).await)
 }
 
 #[tauri::command]

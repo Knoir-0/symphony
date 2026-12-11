@@ -269,10 +269,22 @@ pub async fn execute_exec_tool(
             });
         }
         "git_status" => {
-            let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
-            Ok((if out.trim().is_empty() { "Working tree clean.".to_string() } else { out }, vec![]))
+            match ensure_git_workspace_root(&canon_wt) {
+                Err(e) => Err(e),
+                Ok(()) => {
+                    let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
+                    Ok((if out.trim().is_empty() { "Working tree clean.".to_string() } else { out }, vec![]))
+                }
+            }
         }
         "git_diff" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let staged = arguments.get("staged").and_then(Value::as_bool).unwrap_or(false);
             let path = opt_str(arguments, "path");
             let base_ref = opt_str(arguments, "base_ref");
@@ -299,6 +311,13 @@ pub async fn execute_exec_tool(
             Ok((if out.trim().is_empty() { "(no diff)".to_string() } else { out }, vec![]))
         }
         "git_show" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let rev = req_str(arguments, "rev")?;
             if rev.starts_with('-') {
                 return Ok(ToolExecutionOutput::err(
@@ -320,6 +339,13 @@ pub async fn execute_exec_tool(
             Ok((out, vec![]))
         }
         "git_log" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let limit = opt_usize(arguments, "limit").unwrap_or(15).clamp(1, 50);
             let limit_arg = format!("-n{limit}");
             let path = opt_str(arguments, "path");
@@ -338,6 +364,13 @@ pub async fn execute_exec_tool(
             Ok((out, vec![]))
         }
         "git_blame" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let path = req_str(arguments, "path")?;
             let _ = resolve_confined_relative_path(&canon_wt, path)?;
             let start = opt_usize(arguments, "start_line").unwrap_or(1).max(1);
@@ -347,6 +380,13 @@ pub async fn execute_exec_tool(
             Ok((out, vec![]))
         }
         "git_commit" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let message = req_str(arguments, "message")?;
             let _ = run_git_sync(&canon_wt, &["add", "-A"])?;
             let status = run_git_sync(&canon_wt, &["status", "--porcelain"])?;
@@ -358,6 +398,13 @@ pub async fn execute_exec_tool(
             }
         }
         "git_push" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let remote = opt_str(arguments, "remote").unwrap_or("origin");
             let branch = opt_str(arguments, "branch");
             let set_upstream = arguments
@@ -376,6 +423,13 @@ pub async fn execute_exec_tool(
             Ok((out, vec![]))
         }
         "create_pull_request" => {
+            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
             let title = req_str(arguments, "title")?;
             let body = opt_str(arguments, "body").unwrap_or("");
             let base = opt_str(arguments, "base");
@@ -533,16 +587,84 @@ fn collect_dir_entries(
     Ok(())
 }
 
+fn is_git_workspace_root(canon_wt: &Path) -> bool {
+    canon_wt.join(".git").exists()
+}
+
+fn ensure_git_workspace_root(canon_wt: &Path) -> Result<()> {
+    if is_git_workspace_root(canon_wt) {
+        Ok(())
+    } else {
+        Err(SymphonyError::Validation(
+            "this workspace is not a Git repository root; git tools are disabled to prevent accessing parent repositories".into(),
+        ))
+    }
+}
+
+fn collect_workspace_files(canon_wt: &Path) -> Result<Vec<String>> {
+    if is_git_workspace_root(canon_wt) {
+        if let Ok(tracked) = run_git_sync(
+            canon_wt,
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+        ) {
+            return Ok(tracked
+                .lines()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !should_skip_repo_path(p))
+                .map(ToString::to_string)
+                .collect());
+        }
+    }
+    let mut files = Vec::new();
+    collect_files_recursive(canon_wt, canon_wt, &mut files, 10_000)?;
+    files.sort();
+    Ok(files)
+}
+
+fn collect_files_recursive(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+    limit: usize,
+) -> Result<()> {
+    if out.len() >= limit {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str.is_empty() || should_skip_repo_path(&rel_str) {
+            continue;
+        }
+        if file_type.is_dir() {
+            collect_files_recursive(root, &path, out, limit)?;
+        } else if file_type.is_file() {
+            out.push(rel_str);
+        }
+    }
+    Ok(())
+}
+
 fn tool_find_files(canon_wt: &Path, pattern: &str, max_results: usize) -> Result<String> {
-    let tracked = run_git_sync(
-        canon_wt,
-        &["ls-files", "--cached", "--others", "--exclude-standard"],
-    )?;
+    let files = collect_workspace_files(canon_wt)?;
     let pat_lower = pattern.to_ascii_lowercase();
-    let matches: Vec<&str> = tracked
-        .lines()
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && !should_skip_repo_path(p))
+    let matches: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
         .filter(|p| {
             if pat_lower.is_empty() {
                 true
@@ -638,6 +760,9 @@ async fn tool_grep_search(
         .arg("--line-number")
         .arg("--no-heading")
         .arg("--color=never");
+    if !is_git_workspace_root(canon_wt) {
+        rg_cmd.arg("--no-ignore-parent");
+    }
     if context_lines > 0 {
         rg_cmd.arg("-C").arg(context_lines.to_string());
     }
@@ -671,11 +796,8 @@ async fn tool_grep_search(
         }
     }
 
-    // Pure-Rust fallback over git-tracked files.
-    let tracked = run_git_sync(
-        canon_wt,
-        &["ls-files", "--cached", "--others", "--exclude-standard"],
-    )?;
+    // Pure-Rust fallback over confined workspace files.
+    let files = collect_workspace_files(canon_wt)?;
     let needle = if case_sensitive {
         query.to_string()
     } else {
@@ -683,7 +805,7 @@ async fn tool_grep_search(
     };
     let mut results = Vec::new();
     let mut match_count = 0usize;
-    for rel in tracked.lines().map(str::trim) {
+    for rel in files.iter().map(String::as_str) {
         if rel.is_empty() || should_skip_repo_path(rel) {
             continue;
         }
@@ -1434,5 +1556,60 @@ mod tests {
 
         let ssrf = execute_exec_tool(&m, &repo, &repo, "fetch_url", &json!({"url": "http://127.0.0.1:7331/api/v1/health"})).await.unwrap();
         assert!(!ssrf.success && ssrf.output.contains("blocked"));
+    }
+
+    #[tokio::test]
+    async fn subfolder_inside_git_repo_cannot_access_parent_repo_via_git_or_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent_repo = dir.path().join("parent-repo");
+        let subfolder = parent_repo.join("playground");
+        std::fs::create_dir_all(&subfolder).unwrap();
+        std::fs::write(parent_repo.join("secret.txt"), "TOP_SECRET_PARENT\n").unwrap();
+        std::fs::write(subfolder.join("game.js"), "console.log('PLAYGROUND_OK');\n").unwrap();
+
+        let git = |args: &[&str]| {
+            assert!(StdCommand::new("git")
+                .args(args)
+                .current_dir(&parent_repo)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Symphony"]);
+        git(&["config", "user.email", "symphony@local"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+
+        let m = test_manifest();
+
+        // File search & grep must work inside the subfolder and never see parent files
+        let found = execute_exec_tool(&m, &subfolder, &subfolder, "find_files", &json!({"pattern": ""}))
+            .await
+            .unwrap();
+        assert!(found.success, "find_files should succeed in subfolder: {}", found.output);
+        assert!(found.output.contains("game.js"));
+        assert!(!found.output.contains("secret.txt"));
+
+        let grep = execute_exec_tool(&m, &subfolder, &subfolder, "grep_search", &json!({"query": "PLAYGROUND_OK"}))
+            .await
+            .unwrap();
+        assert!(grep.success && grep.output.contains("game.js"));
+
+        let parent_grep = execute_exec_tool(&m, &subfolder, &subfolder, "grep_search", &json!({"query": "TOP_SECRET_PARENT"}))
+            .await
+            .unwrap();
+        assert!(!parent_grep.output.contains("secret.txt"));
+
+        // Git tools must be rejected so they cannot inspect or mutate the parent repo
+        let status = execute_exec_tool(&m, &subfolder, &subfolder, "git_status", &json!({}))
+            .await
+            .unwrap();
+        assert!(!status.success && status.output.contains("not a Git repository root"));
+
+        let diff = execute_exec_tool(&m, &subfolder, &subfolder, "git_diff", &json!({}))
+            .await
+            .unwrap();
+        assert!(!diff.success && diff.output.contains("not a Git repository root"));
     }
 }

@@ -227,7 +227,7 @@ pub struct MeshInner {
     bound_addr: RwLock<SocketAddr>,
     pub(crate) live_peers: RwLock<BTreeMap<NodeId, LivePeerEntry>>,
     recent_yield_events: RwLock<VecDeque<YieldEvent>>,
-    active_remote_chat_peer: Mutex<Option<NodeId>>,
+    active_remote_chat_peers: Mutex<BTreeMap<Uuid, NodeId>>,
     mcp_manager: symphony_skills::McpClientManager,
     orchestrator: OnceLock<OrchestratorEngine>,
     shutdown: CancellationToken,
@@ -996,7 +996,7 @@ impl MeshManager {
             bound_addr: RwLock::new(endpoint_cfg.bind_addr),
             live_peers: RwLock::new(seeded_peers),
             recent_yield_events: RwLock::new(VecDeque::with_capacity(32)),
-            active_remote_chat_peer: Mutex::new(None),
+            active_remote_chat_peers: Mutex::new(BTreeMap::new()),
             mcp_manager,
             orchestrator: OnceLock::new(),
             shutdown: shutdown.clone(),
@@ -2234,8 +2234,8 @@ impl MeshManager {
         let (client, base_url) =
             build_mtls_http_client(&local_identity, Some(peer_id), peer_entry.endpoint)?;
 
-        if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-            *active = Some(peer_id.clone());
+        if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+            active.insert(goal_id, peer_id.clone());
         }
 
         let resp_res = client
@@ -2253,8 +2253,8 @@ impl MeshManager {
         let resp = match resp_res {
             Ok(r) => r,
             Err(e) => {
-                if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-                    *active = None;
+                if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+                    active.remove(&goal_id);
                 }
                 return Err(SymphonyError::Network(format!(
                     "remote peer chat request failed: {e}"
@@ -2263,8 +2263,8 @@ impl MeshManager {
         };
 
         if !resp.status().is_success() {
-            if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-                *active = None;
+            if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+                active.remove(&goal_id);
             }
             let status = resp.status().as_u16();
             let raw = resp.text().await.unwrap_or_default();
@@ -2286,8 +2286,8 @@ impl MeshManager {
             let chunk = match chunk_res {
                 Ok(c) => c,
                 Err(e) => {
-                    if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-                        *active = None;
+                    if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+                        active.remove(&goal_id);
                     }
                     return Err(SymphonyError::Network(format!(
                         "remote mTLS SSE stream error: {e}"
@@ -2310,8 +2310,8 @@ impl MeshManager {
                                 final_done = Some(payload);
                             }
                             RemoteChatSseEvent::Yielded { event } => {
-                                if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-                                    *active = None;
+                                if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+                                    active.remove(&goal_id);
                                 }
                                 self.inner.record_yield_event(event.clone());
                                 return Err(SymphonyError::Preempted {
@@ -2322,8 +2322,8 @@ impl MeshManager {
                                 });
                             }
                             RemoteChatSseEvent::Error { error } => {
-                                if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-                                    *active = None;
+                                if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+                                    active.remove(&goal_id);
                                 }
                                 return Err(SymphonyError::Inference(error));
                             }
@@ -2333,8 +2333,8 @@ impl MeshManager {
             }
         }
 
-        if let Ok(mut active) = self.inner.active_remote_chat_peer.lock() {
-            *active = None;
+        if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+            active.remove(&goal_id);
         }
 
         let done = final_done.ok_or_else(|| {
@@ -2363,41 +2363,74 @@ impl MeshManager {
         })
     }
 
-    /// Aborts active local generation or forwards an abort RPC over mTLS 1.3 to the active remote peer.
-    pub async fn abort_active_chat(&self) -> bool {
-        let local_aborted = self.inner.runtime.abort_generation();
+    /// Aborts active generation for a specific chat goal (if provided) or all active chats.
+    pub async fn abort_chat_for_goal(&self, goal_id: Option<Uuid>) -> bool {
+        let Some(gid) = goal_id else {
+            return self.abort_active_chat().await;
+        };
+        let local_aborted = self.inner.runtime.abort_goal_generation(gid);
         let remote_peer = self
             .inner
-            .active_remote_chat_peer
+            .active_remote_chat_peers
             .lock()
             .ok()
-            .and_then(|mut g| g.take());
+            .and_then(|mut g| g.remove(&gid));
 
         if let Some(peer_id) = remote_peer {
-            let entry = self
-                .inner
-                .live_peers
-                .read()
-                .ok()
-                .and_then(|g| g.get(&peer_id).cloned());
-            if let (Some(peer), Ok(ident)) = (entry, self.inner.current_identity()) {
-                if let Ok((client, base_url)) =
-                    build_mtls_http_client(&ident, Some(&peer_id), peer.endpoint)
+            let remote_aborted = self.send_remote_abort_to_peer(&peer_id).await;
+            return local_aborted || remote_aborted;
+        }
+        local_aborted
+    }
+
+    async fn send_remote_abort_to_peer(&self, peer_id: &NodeId) -> bool {
+        let entry = self
+            .inner
+            .live_peers
+            .read()
+            .ok()
+            .and_then(|g| g.get(peer_id).cloned());
+        if let (Some(peer), Ok(ident)) = (entry, self.inner.current_identity()) {
+            if let Ok((client, base_url)) =
+                build_mtls_http_client(&ident, Some(peer_id), peer.endpoint)
+            {
+                if let Ok(resp) = client
+                    .post(format!("{base_url}/mesh/v1/chat/abort"))
+                    .json(&serde_json::json!({}))
+                    .send()
+                    .await
                 {
-                    if let Ok(resp) = client
-                        .post(format!("{base_url}/mesh/v1/chat/abort"))
-                        .json(&serde_json::json!({}))
-                        .send()
-                        .await
-                    {
-                        if let Ok(ab) = resp.json::<RemoteAbortResponse>().await {
-                            return local_aborted || ab.aborted;
-                        }
+                    if let Ok(ab) = resp.json::<RemoteAbortResponse>().await {
+                        return ab.aborted;
                     }
                 }
             }
         }
-        local_aborted
+        false
+    }
+
+    /// Aborts active local generation or forwards an abort RPC over mTLS 1.3 to active remote peers.
+    pub async fn abort_active_chat(&self) -> bool {
+        let local_aborted = self.inner.runtime.abort_generation();
+        let remote_peers: Vec<NodeId> = self
+            .inner
+            .active_remote_chat_peers
+            .lock()
+            .ok()
+            .map(|mut g| {
+                let peers: Vec<NodeId> = g.values().cloned().collect();
+                g.clear();
+                peers
+            })
+            .unwrap_or_default();
+
+        let mut any_remote_aborted = false;
+        for peer_id in remote_peers {
+            if self.send_remote_abort_to_peer(&peer_id).await {
+                any_remote_aborted = true;
+            }
+        }
+        local_aborted || any_remote_aborted
     }
 
     /// Dispatches a preemptible inference subtask across eligible idle mesh workers (`IDLE_ELIGIBLE` or `MODEL_WARM`),
@@ -2687,26 +2720,31 @@ impl MeshManager {
             )));
         }
 
+        let canon = candidate.canonicalize()?;
         let (root_path, repo_name, default_branch, suggested_test) =
-            match inspect_git_repository(candidate) {
-                Ok(meta) => (
+            match inspect_git_repository(&canon) {
+                // Only treat the folder as a Git repository workspace if the user
+                // selected the repository root itself. Selecting a subdirectory
+                // inside a parent Git repo must stay confined to that subdirectory
+                // rather than silently climbing up to the parent repository root.
+                Ok(meta) if Path::new(&meta.root_path) == canon.as_path() => (
                     meta.root_path,
                     meta.repo_name,
                     meta.default_branch,
                     meta.suggested_test_command,
                 ),
-                Err(_) => {
-                    let canon = candidate.canonicalize()?;
+                _ => {
                     let dir_name = canon
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("project")
                         .to_string();
+                    let suggested = symphony_exec::detect_default_test_command(&canon);
                     (
                         canon.display().to_string(),
                         dir_name,
                         "main".to_string(),
-                        None,
+                        suggested,
                     )
                 }
             };
@@ -3909,5 +3947,41 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         macbook.shutdown();
         android.shutdown();
         linux_pc.shutdown();
+    }
+
+    #[tokio::test]
+    async fn registering_subfolder_inside_git_repo_stays_confined_to_subfolder() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = spawn_test_mesh_node(
+            &dir.path().join("mac"),
+            "MacBook",
+            PlatformTarget::Macos,
+            None,
+        )
+        .await;
+
+        let parent_repo = dir.path().join("parent-repo");
+        let subfolder = parent_repo.join("playground");
+        std::fs::create_dir_all(&subfolder).unwrap();
+        std::fs::write(parent_repo.join("secret.txt"), "top-level repo file\n").unwrap();
+        std::fs::write(subfolder.join("index.html"), "<h1>Playground</h1>\n").unwrap();
+
+        assert!(std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&parent_repo)
+            .status()
+            .unwrap()
+            .success());
+
+        let ws = node
+            .register_workspace(&subfolder.display().to_string(), None, None)
+            .await
+            .unwrap();
+
+        let canon_sub = subfolder.canonicalize().unwrap();
+        assert_eq!(ws.name, "playground");
+        assert_eq!(ws.root_path, canon_sub.display().to_string());
+
+        node.shutdown();
     }
 }

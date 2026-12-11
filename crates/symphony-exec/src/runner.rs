@@ -125,8 +125,8 @@ pub async fn run_sandboxed_verification(
     let safe_cmd = validate_verification_command(&resolved_cmd)?;
     let started = Instant::now();
 
-    let mut child = Command::new("sh")
-        .arg("-c")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
         .arg(&safe_cmd)
         .current_dir(&canon_wt)
         .env("CI", "1")
@@ -137,7 +137,13 @@ pub async fn run_sandboxed_verification(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    if !canon_wt.join(".git").exists() {
+        if let Some(parent) = canon_wt.parent() {
+            cmd.env("GIT_CEILING_DIRECTORIES", parent);
+        }
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| SymphonyError::Exec(format!("failed spawning verification runner: {e}")))?;
 

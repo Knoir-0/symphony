@@ -33,9 +33,9 @@ pub use profiler::{
 };
 pub use runtime::{
     build_chat_title_messages, effective_context_for_hardware, is_default_chat_title,
-    sanitize_chat_title, ChatTurnResponse, LocalInferenceRuntime, ModelsInventorySnapshot,
-    PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome, CHAT_TITLE_SYSTEM_PROMPT,
-    DEFAULT_CHAT_TITLE, DEFAULT_SYSTEM_PROMPT,
+    sanitize_chat_title, ChatTurnResponse, GoalTurnGuard, LocalInferenceRuntime,
+    ModelsInventorySnapshot, PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome,
+    CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE, DEFAULT_SYSTEM_PROMPT,
 };
 pub use supervisor::{
     ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor, SupervisorState,
@@ -1025,5 +1025,47 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(ThinkingLevel::from_opt_str(Some("Medium")), ThinkingLevel::Medium);
         assert_eq!(ThinkingLevel::from_opt_str(Some("high")), ThinkingLevel::High);
         assert_eq!(ThinkingLevel::from_opt_str(None), ThinkingLevel::Auto);
+    }
+
+    #[test]
+    fn per_goal_cancellation_isolates_concurrent_chats() {
+        use symphony_core::config::{NodeConfig, SymphonyPaths};
+        use symphony_core::domain::PlatformTarget;
+        use symphony_core::SymphonyStore;
+        use uuid::Uuid;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = SymphonyPaths::from_root(dir.path());
+        paths.ensure_dirs().expect("ensure dirs");
+        let store = SymphonyStore::open(&paths.db_path).expect("open store");
+        let cfg = NodeConfig::default_for_local_host("Test Host", PlatformTarget::current());
+        let rt = LocalInferenceRuntime::new(paths, store, cfg).expect("runtime");
+
+        let goal_a = Uuid::new_v4();
+        let goal_b = Uuid::new_v4();
+
+        let (tok_a, guard_a) = rt.begin_goal_turn(goal_a);
+        let (tok_b, guard_b) = rt.begin_goal_turn(goal_b);
+
+        assert!(!tok_a.is_cancelled());
+        assert!(!tok_b.is_cancelled());
+
+        // Aborting goal A must cancel only goal A and leave goal B running.
+        assert!(rt.abort_goal_generation(goal_a));
+        assert!(tok_a.is_cancelled());
+        assert!(!tok_b.is_cancelled());
+
+        // Dropping guard A cleans up its registration.
+        drop(guard_a);
+        assert!(!rt.abort_goal_generation(goal_a));
+
+        // Dropping guard B unregisters goal B as well.
+        drop(guard_b);
+        assert!(!rt.abort_goal_generation(goal_b));
+
+        // Global abort_generation cancels all currently active goal turns.
+        let (tok_c, _guard_c) = rt.begin_goal_turn(Uuid::new_v4());
+        assert!(rt.abort_generation());
+        assert!(tok_c.is_cancelled());
     }
 }

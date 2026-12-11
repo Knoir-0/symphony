@@ -95,6 +95,7 @@ export interface OrchestrateViewProps {
   isModelBusy: string | null;
   promptInput: string;
   isGenerating: boolean;
+  generatingGoalIds: Record<string, boolean>;
 
   chatEndRef: RefObject<HTMLDivElement | null>;
   composerControlsRef: RefObject<HTMLDivElement | null>;
@@ -224,6 +225,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     isModelBusy,
     promptInput,
     isGenerating,
+    generatingGoalIds,
     chatEndRef,
     composerControlsRef,
     onSetSection,
@@ -582,7 +584,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </button>
                   ) : (
                     projChats.map((sess) => {
-                      const dotClass = sessionStatusDot(sess.status);
+                      const dotClass = generatingGoalIds[sess.id]
+                        ? "bg-violet-400 animate-pulse"
+                        : sessionStatusDot(sess.status);
                       return (
                         <div
                           key={sess.id}
@@ -638,7 +642,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               General ({unassignedSessions.length})
             </div>
-            {unassignedSessions.map((sess) => (
+            {unassignedSessions.map((sess) => {
+              const dotClass = generatingGoalIds[sess.id]
+                ? "bg-violet-400 animate-pulse"
+                : sessionStatusDot(sess.status);
+              return (
               <div
                 key={sess.id}
                 onClick={() => {
@@ -652,7 +660,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 }`}
               >
                 <span className="flex items-center gap-1.5 min-w-0">
-                  <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />
+                  {dotClass ? (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+                    />
+                  ) : (
+                    <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />
+                  )}
                   <span className="truncate">{sess.title}</span>
                 </span>
                 <button
@@ -672,7 +686,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <Trash2 className="h-3 w-3" />
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

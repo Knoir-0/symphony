@@ -1,9 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
     AgentMessage, Goal, GoalStatus, IdlePolicyConfig, InstalledModel, MessageRole, PlatformTarget,
@@ -210,6 +212,23 @@ pub enum PreemptibleToolCompletionOutcome {
     Yielded(YieldEvent),
 }
 
+/// RAII guard that unregisters a chat goal's cancellation token when its turn finishes.
+pub struct GoalTurnGuard {
+    cancels: Arc<Mutex<HashMap<Uuid, (u64, CancellationToken)>>>,
+    goal_id: Uuid,
+    seq: u64,
+}
+
+impl Drop for GoalTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.cancels.lock() {
+            if guard.get(&self.goal_id).is_some_and(|(seq, _)| *seq == self.seq) {
+                guard.remove(&self.goal_id);
+            }
+        }
+    }
+}
+
 /// Unified local inference coordinator shared by `symphony-daemon` and `symphony-app` fallback mode.
 #[derive(Clone)]
 pub struct LocalInferenceRuntime {
@@ -222,6 +241,8 @@ pub struct LocalInferenceRuntime {
     idle_monitor: Arc<OverridableIdleMonitor>,
     idle_engine: Arc<OnceLock<IdlePreemptionEngine>>,
     idle_poll_interval: Duration,
+    goal_cancels: Arc<Mutex<HashMap<Uuid, (u64, CancellationToken)>>>,
+    next_cancel_seq: Arc<AtomicU64>,
 }
 
 struct RuntimeLifecycleBridge {
@@ -324,6 +345,8 @@ impl LocalInferenceRuntime {
             idle_monitor,
             idle_engine: Arc::new(OnceLock::new()),
             idle_poll_interval,
+            goal_cancels: Arc::new(Mutex::new(HashMap::new())),
+            next_cancel_seq: Arc::new(AtomicU64::new(1)),
         })
     }
 
@@ -654,8 +677,49 @@ impl LocalInferenceRuntime {
         self.supervisor.unload_model().await
     }
 
+    /// Registers a per-goal cancellation token for an in-flight chat or agent turn.
+    /// Dropping the returned [`GoalTurnGuard`] automatically unregisters the token.
+    pub fn begin_goal_turn(&self, goal_id: Uuid) -> (CancellationToken, GoalTurnGuard) {
+        let token = CancellationToken::new();
+        let seq = self.next_cancel_seq.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut guard) = self.goal_cancels.lock() {
+            guard.insert(goal_id, (seq, token.clone()));
+        }
+        (
+            token,
+            GoalTurnGuard {
+                cancels: Arc::clone(&self.goal_cancels),
+                goal_id,
+                seq,
+            },
+        )
+    }
+
+    /// Cancels only the in-flight generation associated with `goal_id`, leaving other concurrent
+    /// chat sessions untouched.
+    pub fn abort_goal_generation(&self, goal_id: Uuid) -> bool {
+        let token = self
+            .goal_cancels
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&goal_id).map(|(_, tok)| tok.clone()));
+        if let Some(tok) = token {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn abort_generation(&self) -> bool {
-        self.supervisor.abort_active_generation()
+        let mut aborted_any = false;
+        if let Ok(guard) = self.goal_cancels.lock() {
+            for (_, tok) in guard.values() {
+                tok.cancel();
+                aborted_any = true;
+            }
+        }
+        self.supervisor.abort_active_generation() || aborted_any
     }
 
     /// Synchronously marks any active preemptible subtask lease as cancelled on `IdlePreemptionEngine`
@@ -783,9 +847,16 @@ impl LocalInferenceRuntime {
         }
 
         self.sync_thermal_throttle();
+        let (cancel_token, _cancel_guard) = self.begin_goal_turn(goal_id);
         let completion = self
             .supervisor
-            .stream_chat_completion_with_thinking(&llm_messages, Some(0.3), thinking_level, on_delta)
+            .stream_chat_completion_cancellable_with_thinking(
+                &llm_messages,
+                Some(0.3),
+                thinking_level,
+                Some(cancel_token),
+                on_delta,
+            )
             .await?;
 
         let _ = self
