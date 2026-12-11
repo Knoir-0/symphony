@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Download,
   FolderGit2,
   FolderOpen,
@@ -15,6 +16,7 @@ import {
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Play,
   Plus,
   QrCode,
@@ -37,6 +39,7 @@ import type {
   LiveStreamBlock,
   ModelsInventorySnapshot,
   PairedPeerStatusView,
+  QueuedPrompt,
   RegisteredWorkspace,
   SupervisorStatus,
   ThinkingLevel,
@@ -94,6 +97,7 @@ export interface OrchestrateViewProps {
   selectedModelId: string;
   isModelBusy: string | null;
   promptInput: string;
+  queuedPrompts: QueuedPrompt[];
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
 
@@ -137,6 +141,10 @@ export interface OrchestrateViewProps {
   onLoadModel: (modelId: string) => void;
   onSendPrompt: () => void;
   onStopGeneration: () => void;
+  onRemoveQueuedPrompt: (id: string) => void;
+  onEditQueuedPrompt: (id: string) => void;
+  onClearQueuedPrompts: () => void;
+  onRunNextQueuedPrompt: () => void;
   onTriggerFastYield: () => void;
 }
 
@@ -224,6 +232,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     selectedModelId,
     isModelBusy,
     promptInput,
+    queuedPrompts,
     isGenerating,
     generatingGoalIds,
     chatEndRef,
@@ -256,6 +265,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onLoadModel,
     onSendPrompt,
     onStopGeneration,
+    onRemoveQueuedPrompt,
+    onEditQueuedPrompt,
+    onClearQueuedPrompts,
+    onRunNextQueuedPrompt,
     onTriggerFastYield,
   } = props;
 
@@ -1336,6 +1349,89 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               )}
 
+              {/* Queued Follow-Up Prompts Tray */}
+              {queuedPrompts.length > 0 && (
+                <div className="mb-1.5 rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 text-zinc-400 font-medium">
+                      <Clock className="h-3 w-3 text-violet-400" />
+                      <span>
+                        Queued ({queuedPrompts.length})
+                      </span>
+                      {!isGenerating && (
+                        <span className="text-amber-300/90">· Paused</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {!isGenerating && (
+                        <button
+                          type="button"
+                          onClick={onRunNextQueuedPrompt}
+                          className="inline-flex items-center gap-1 text-violet-300 hover:text-violet-200 font-medium transition"
+                        >
+                          <Play className="h-2.5 w-2.5" />
+                          Run next
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onClearQueuedPrompts}
+                        className="text-zinc-500 hover:text-zinc-300 transition"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                    {queuedPrompts.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="group flex items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-900/70 px-2 py-1 text-xs"
+                      >
+                        <span className="text-[10px] font-mono text-zinc-500 shrink-0 w-4 text-right">
+                          {idx + 1}.
+                        </span>
+                        <span
+                          title={item.text}
+                          className="flex-1 min-w-0 truncate text-zinc-200"
+                        >
+                          {item.text}
+                        </span>
+                        {item.composeMode !== "chat" && (
+                          <span
+                            className={`text-[10px] uppercase tracking-wide font-semibold shrink-0 ${
+                              item.composeMode === "agent"
+                                ? "text-emerald-400"
+                                : "text-violet-400"
+                            }`}
+                          >
+                            {item.composeMode}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          title="Move back to composer to edit"
+                          aria-label="Edit queued prompt"
+                          onClick={() => onEditQueuedPrompt(item.id)}
+                          className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition shrink-0"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Remove from queue"
+                          aria-label="Remove queued prompt"
+                          onClick={() => onRemoveQueuedPrompt(item.id)}
+                          className="p-0.5 rounded text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Prompt Textarea */}
               <textarea
                 rows={2}
@@ -1348,15 +1444,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   }
                 }}
                 placeholder={
-                  composeMode === "agent" && activeProject
-                    ? `Ask Agent to inspect, edit, and run tools/skills in ${activeProject.name}…`
-                    : composeMode === "plan" && activeProject
-                      ? `Ask Symphony to inspect ${activeProject.name} and draft a plan…`
-                      : inventory.installed.length === 0 && !canServeRemotely
-                        ? "Install a GGUF model in Models or pair a peer in Network first…"
-                        : inventory.installed.length === 0 && canServeRemotely
-                          ? `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""} (via ${onlineInferencePeers[0].display_name})…`
-                          : `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""}…`
+                  isGenerating
+                    ? "Queue a follow-up prompt (Enter to queue)…"
+                    : composeMode === "agent" && activeProject
+                      ? `Ask Agent to inspect, edit, and run tools/skills in ${activeProject.name}…`
+                      : composeMode === "plan" && activeProject
+                        ? `Ask Symphony to inspect ${activeProject.name} and draft a plan…`
+                        : inventory.installed.length === 0 && !canServeRemotely
+                          ? "Install a GGUF model in Models or pair a peer in Network first…"
+                          : inventory.installed.length === 0 && canServeRemotely
+                            ? `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""} (via ${onlineInferencePeers[0].display_name})…`
+                            : `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""}…`
                 }
                 className="w-full resize-none bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
@@ -1419,14 +1517,28 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 )}
 
                 {isGenerating ? (
-                  <button
-                    type="button"
-                    onClick={onStopGeneration}
-                    aria-label="Stop generation"
-                    className="h-8 w-8 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
-                  >
-                    <Square className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {promptInput.trim() && (
+                      <button
+                        type="button"
+                        onClick={onSendPrompt}
+                        aria-label="Queue follow-up message"
+                        title="Queue follow-up message"
+                        className="h-8 px-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        Queue
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onStopGeneration}
+                      aria-label="Stop generation"
+                      className="h-8 w-8 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -1606,14 +1718,26 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   )}
 
                   {isGenerating ? (
-                    <button
-                      type="button"
-                      onClick={onStopGeneration}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition"
-                    >
-                      <Square className="h-3.5 w-3.5" />
-                      Stop
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {promptInput.trim() && (
+                        <button
+                          type="button"
+                          onClick={onSendPrompt}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+                        >
+                          <Clock className="h-3.5 w-3.5" />
+                          Queue
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onStopGeneration}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition"
+                      >
+                        <Square className="h-3.5 w-3.5" />
+                        Stop
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"

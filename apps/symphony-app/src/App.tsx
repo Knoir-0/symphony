@@ -85,6 +85,7 @@ import type {
   LiveStreamBlock,
   ModelsInventorySnapshot,
   PairingPreview,
+  QueuedPrompt,
   RegisteredWorkspace,
   ToolInvocationRecord,
   ThinkingLevel,
@@ -300,6 +301,9 @@ export default function App() {
   const [copiedDeviceField, setCopiedDeviceField] = useState<string | null>(
     null,
   );
+  const [queuedPromptsByGoal, setQueuedPromptsByGoal] = useState<
+    Record<string, QueuedPrompt[]>
+  >({});
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
@@ -307,6 +311,9 @@ export default function App() {
   activeGoalRef.current = activeGoalId;
   const generatingGoalIdsRef = useRef<Record<string, boolean>>({});
   generatingGoalIdsRef.current = generatingGoalIds;
+  const queuedPromptsByGoalRef = useRef<Record<string, QueuedPrompt[]>>({});
+  queuedPromptsByGoalRef.current = queuedPromptsByGoal;
+  const abortedGoalIdsRef = useRef<Set<string>>(new Set());
   const sessionsEpochRef = useRef<number>(0);
   const pendingDeleteGoalIdsRef = useRef<Set<string>>(new Set());
 
@@ -1007,6 +1014,14 @@ export default function App() {
       delete next[goalId];
       return next;
     });
+    setQueuedPromptsByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      queuedPromptsByGoalRef.current = next;
+      return next;
+    });
+    abortedGoalIdsRef.current.delete(goalId);
 
     if (nextGoalId !== undefined) {
       setActiveGoalId(nextGoalId);
@@ -1031,16 +1046,99 @@ export default function App() {
     }
   }
 
-  async function handleSendPrompt() {
-    const text = promptInput.trim();
-    if (!text) return;
-    if (activeGoalId && generatingGoalIdsRef.current[activeGoalId]) return;
+  function enqueuePromptForGoal(goalId: string, text: string) {
+    const item: QueuedPrompt = {
+      id: `queued-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      composeMode,
+      targetNodeId,
+      thinkingLevel,
+      createdAt: Date.now(),
+    };
+    setQueuedPromptsByGoal((prev) => {
+      const next = {
+        ...prev,
+        [goalId]: [...(prev[goalId] ?? []), item],
+      };
+      queuedPromptsByGoalRef.current = next;
+      return next;
+    });
+  }
+
+  function handleRemoveQueuedPrompt(goalId: string, itemId: string) {
+    setQueuedPromptsByGoal((prev) => {
+      const existing = prev[goalId];
+      if (!existing) return prev;
+      const filtered = existing.filter((q) => q.id !== itemId);
+      const next = { ...prev };
+      if (filtered.length === 0) {
+        delete next[goalId];
+      } else {
+        next[goalId] = filtered;
+      }
+      queuedPromptsByGoalRef.current = next;
+      return next;
+    });
+  }
+
+  function handleEditQueuedPrompt(goalId: string, itemId: string) {
+    const existing = queuedPromptsByGoalRef.current[goalId];
+    const item = existing?.find((q) => q.id === itemId);
+    if (!item) return;
+    handleRemoveQueuedPrompt(goalId, itemId);
+    setPromptInput((prev) =>
+      prev.trim() ? `${prev.trimEnd()}\n${item.text}` : item.text,
+    );
+    setComposeMode(item.composeMode);
+    setTargetNodeId(item.targetNodeId);
+    setThinkingLevel(item.thinkingLevel);
+  }
+
+  function handleClearQueuedPrompts(goalId: string) {
+    setQueuedPromptsByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      queuedPromptsByGoalRef.current = next;
+      return next;
+    });
+  }
+
+  function popNextQueuedPrompt(goalId: string): QueuedPrompt | null {
+    const list = queuedPromptsByGoalRef.current[goalId];
+    if (!list || list.length === 0) return null;
+    const [head, ...rest] = list;
+    const nextMap = { ...queuedPromptsByGoalRef.current };
+    if (rest.length === 0) {
+      delete nextMap[goalId];
+    } else {
+      nextMap[goalId] = rest;
+    }
+    queuedPromptsByGoalRef.current = nextMap;
+    setQueuedPromptsByGoal(nextMap);
+    return head;
+  }
+
+  async function dispatchChatPrompt(
+    initialGoalId: string | null,
+    text: string,
+    opts?: {
+      composeMode?: "chat" | "plan" | "agent";
+      targetNodeId?: string;
+      thinkingLevel?: ThinkingLevel;
+      clearInput?: boolean;
+    },
+  ) {
+    const effectiveMode = opts?.composeMode ?? composeMode;
+    const effectiveTargetNode = opts?.targetNodeId ?? targetNodeId;
+    const effectiveThinking = opts?.thinkingLevel ?? thinkingLevel;
+
     setBannerError(null);
     setBannerSuccess(null);
     setRoutePopoverOpen(false);
     setModelPopoverOpen(false);
 
-    let targetGoalId: string | null = activeGoalId;
+    let targetGoalId: string | null = initialGoalId;
     try {
       if (!targetGoalId) {
         const initialTitle = isTauriRuntime()
@@ -1065,6 +1163,7 @@ export default function App() {
       }
 
       const goalId = targetGoalId;
+      abortedGoalIdsRef.current.delete(goalId);
       const optimisticUser: AgentMessage = {
         id: `optimistic-${Date.now()}`,
         goal_id: goalId,
@@ -1078,8 +1177,14 @@ export default function App() {
         ...prev,
         [goalId]: [...(prev[goalId] ?? []), optimisticUser],
       }));
-      setPromptInput("");
+      if (opts?.clearInput) {
+        setPromptInput("");
+      }
       setLiveStreamBlocksByGoal((prev) => ({ ...prev, [goalId]: [] }));
+      generatingGoalIdsRef.current = {
+        ...generatingGoalIdsRef.current,
+        [goalId]: true,
+      };
       setGeneratingGoalIds((prev) => ({ ...prev, [goalId]: true }));
 
       if (!isTauriRuntime()) {
@@ -1102,9 +1207,9 @@ export default function App() {
 
       // Only send `selectedModelId` hint when targeting local execution (or when local has models).
       const isRemoteExplicit =
-        targetNodeId !== "auto" &&
-        targetNodeId !== "local" &&
-        targetNodeId !== status.node_id;
+        effectiveTargetNode !== "auto" &&
+        effectiveTargetNode !== "local" &&
+        effectiveTargetNode !== status.node_id;
       const modelHint = isRemoteExplicit
         ? null
         : inventory.installed.length > 0
@@ -1115,9 +1220,9 @@ export default function App() {
         goalId,
         text,
         modelHint,
-        targetNodeId,
-        composeMode,
-        thinkingLevel,
+        effectiveTargetNode,
+        effectiveMode,
+        effectiveThinking,
       );
       setLastTurnTps(turn.tok_per_sec);
       if (turn.routed_display_name) {
@@ -1141,6 +1246,9 @@ export default function App() {
     } finally {
       if (targetGoalId) {
         const finishedGoalId = targetGoalId;
+        const nextGenerating = { ...generatingGoalIdsRef.current };
+        delete nextGenerating[finishedGoalId];
+        generatingGoalIdsRef.current = nextGenerating;
         setGeneratingGoalIds((prev) => {
           if (!(finishedGoalId in prev)) return prev;
           const next = { ...prev };
@@ -1153,12 +1261,47 @@ export default function App() {
           delete next[finishedGoalId];
           return next;
         });
+
+        const wasAborted = abortedGoalIdsRef.current.delete(finishedGoalId);
+        if (!wasAborted && !pendingDeleteGoalIdsRef.current.has(finishedGoalId)) {
+          const nextQueued = popNextQueuedPrompt(finishedGoalId);
+          if (nextQueued) {
+            void dispatchChatPrompt(finishedGoalId, nextQueued.text, {
+              composeMode: nextQueued.composeMode,
+              targetNodeId: nextQueued.targetNodeId,
+              thinkingLevel: nextQueued.thinkingLevel,
+            });
+          }
+        }
       }
     }
   }
 
+  async function handleSendPrompt() {
+    const text = promptInput.trim();
+    if (!text) return;
+    if (activeGoalId && generatingGoalIdsRef.current[activeGoalId]) {
+      enqueuePromptForGoal(activeGoalId, text);
+      setPromptInput("");
+      return;
+    }
+    await dispatchChatPrompt(activeGoalId, text, { clearInput: true });
+  }
+
+  async function handleRunNextQueuedPrompt(goalId: string) {
+    if (generatingGoalIdsRef.current[goalId]) return;
+    const nextQueued = popNextQueuedPrompt(goalId);
+    if (!nextQueued) return;
+    await dispatchChatPrompt(goalId, nextQueued.text, {
+      composeMode: nextQueued.composeMode,
+      targetNodeId: nextQueued.targetNodeId,
+      thinkingLevel: nextQueued.thinkingLevel,
+    });
+  }
+
   async function handleStopGeneration() {
     if (!activeGoalId) return;
+    abortedGoalIdsRef.current.add(activeGoalId);
     await abortChatGeneration(activeGoalId);
   }
 
@@ -1834,6 +1977,9 @@ export default function App() {
             selectedModelId={selectedModelId}
             isModelBusy={isModelBusy}
             promptInput={promptInput}
+            queuedPrompts={
+              activeGoalId ? (queuedPromptsByGoal[activeGoalId] ?? []) : []
+            }
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
             chatEndRef={chatEndRef}
@@ -1866,6 +2012,18 @@ export default function App() {
             onLoadModel={(mid) => void handleLoadModel(mid)}
             onSendPrompt={() => void handleSendPrompt()}
             onStopGeneration={() => void handleStopGeneration()}
+            onRemoveQueuedPrompt={(itemId) => {
+              if (activeGoalId) handleRemoveQueuedPrompt(activeGoalId, itemId);
+            }}
+            onEditQueuedPrompt={(itemId) => {
+              if (activeGoalId) handleEditQueuedPrompt(activeGoalId, itemId);
+            }}
+            onClearQueuedPrompts={() => {
+              if (activeGoalId) handleClearQueuedPrompts(activeGoalId);
+            }}
+            onRunNextQueuedPrompt={() => {
+              if (activeGoalId) void handleRunNextQueuedPrompt(activeGoalId);
+            }}
             onTriggerFastYield={() => void handleTriggerFastYield()}
           />
         )}

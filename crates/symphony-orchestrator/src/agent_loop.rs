@@ -106,6 +106,9 @@ pub struct AgentLoopConfig {
 /// Default grace period before long-running tools detach to a background job.
 pub const DEFAULT_BACKGROUND_TOOL_GRACE_MS: u64 = 4_000;
 
+/// Maximum number of subtasks accepted in a single `delegate_subtasks` invocation.
+pub const MAX_DELEGATED_SUBTASKS: usize = 24;
+
 const CONTEXT_WARN_RATIO: f64 = 0.78;
 const CONTEXT_HARD_WRAP_UP_RATIO: f64 = 0.90;
 const WRAP_UP_TRIM_RATIO: f64 = 0.78;
@@ -627,6 +630,7 @@ where
                             let exec_clone = Arc::clone(exec_port);
                             let workspace = config.workspace.clone();
                             let worktree_path = config.worktree_path.clone();
+                            let parent_context_length = config.context_length;
                             batch_futs.push(Box::pin(async move {
                                 let out = execute_delegate_subtasks(
                                     port,
@@ -634,6 +638,7 @@ where
                                     workspace,
                                     worktree_path,
                                     clean_args,
+                                    parent_context_length,
                                 )
                                 .await;
                                 BatchCallOutcome::Finished(out)
@@ -1394,6 +1399,7 @@ where
                 config.workspace.clone(),
                 config.worktree_path.clone(),
                 strip_background_arg(&call.arguments),
+                config.context_length,
             )
             .await
         }
@@ -2483,7 +2489,7 @@ async fn build_orchestration_guidance(
             }
             _ => {
                 lines.push(
-                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out 2–6 self-contained subagents in parallel with `delegate_subtasks` (attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself."
+                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out self-contained subagents in parallel with `delegate_subtasks` (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself."
                         .to_string(),
                 );
             }
@@ -2954,6 +2960,7 @@ async fn execute_delegate_subtasks(
     workspace: RegisteredWorkspace,
     worktree_path: String,
     clean_args: Value,
+    parent_context_length: Option<u32>,
 ) -> ToolExecutionOutput {
     let started = Instant::now();
     let Some(items) = clean_args.get("subtasks").and_then(Value::as_array) else {
@@ -2971,8 +2978,9 @@ async fn execute_delegate_subtasks(
         );
     }
 
-    let mut specs = Vec::with_capacity(items.len().min(6));
-    for (idx, item) in items.iter().take(6).enumerate() {
+    let skipped_count = items.len().saturating_sub(MAX_DELEGATED_SUBTASKS);
+    let mut specs = Vec::with_capacity(items.len().min(MAX_DELEGATED_SUBTASKS));
+    for (idx, item) in items.iter().take(MAX_DELEGATED_SUBTASKS).enumerate() {
         let title = item
             .get("title")
             .and_then(Value::as_str)
@@ -3062,11 +3070,36 @@ async fn execute_delegate_subtasks(
 
     match port.delegate_subtasks(specs).await {
         Ok(results) => {
+            let total_char_budget = match parent_context_length.filter(|&c| c > 0) {
+                Some(ctx) => ((ctx as usize).saturating_mul(35) / 100)
+                    .saturating_mul(7)
+                    .saturating_div(2)
+                    .clamp(4_000, 48_000),
+                None => 24_000,
+            };
+            let per_subagent_char_budget =
+                (total_char_budget / results.len().max(1)).clamp(600, 6_000);
+
             let mut rendered = String::new();
+            if skipped_count > 0 {
+                rendered.push_str(&format!(
+                    "[Note: {} subtasks were requested; executed the first {} and skipped {}. Split larger batches across multiple calls if needed.]\n\n",
+                    items.len(),
+                    MAX_DELEGATED_SUBTASKS,
+                    skipped_count
+                ));
+            }
             for (i, r) in results.iter().enumerate() {
                 if i > 0 {
                     rendered.push_str("\n\n");
                 }
+                let trimmed = r.content.trim();
+                let body = if trimmed.chars().count() > per_subagent_char_budget {
+                    let clipped: String = trimmed.chars().take(per_subagent_char_budget).collect();
+                    format!("{clipped}\n...[truncated to fit parent context]")
+                } else {
+                    trimmed.to_string()
+                };
                 rendered.push_str(&format!(
                     "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}",
                     i + 1,
@@ -3075,7 +3108,7 @@ async fn execute_delegate_subtasks(
                     r.responder_display_name,
                     r.model_id,
                     r.tok_per_sec,
-                    r.content.trim()
+                    body
                 ));
             }
             ToolExecutionOutput::ok(
@@ -3108,12 +3141,14 @@ fn build_backgroundable_tool_future(
         let exec_clone = Arc::clone(exec_port);
         let workspace = config.workspace.clone();
         let worktree_path = config.worktree_path.clone();
+        let parent_context_length = config.context_length;
         return Some(Box::pin(execute_delegate_subtasks(
             port,
             exec_clone,
             workspace,
             worktree_path,
             clean_args,
+            parent_context_length,
         )));
     }
 
@@ -5520,5 +5555,90 @@ mod tests {
         let sys_local = captured_local.lock().unwrap().clone();
         assert!(sys_local.contains("No remote peers are currently online (local node only)"));
         assert!(sys_local.contains("avoid unnecessary `delegate_subtasks` fan-out"));
+    }
+
+    #[tokio::test]
+    async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("batch-ws", repo.display().to_string(), "main")
+            .unwrap();
+
+        struct EchoBatchPort {
+            payload_len: usize,
+        }
+
+        impl SubagentDelegationPort for EchoBatchPort {
+            fn delegate_subtasks(
+                &self,
+                subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                let len = self.payload_len;
+                Box::pin(async move {
+                    Ok(subtasks
+                        .into_iter()
+                        .map(|s| SubagentTaskResult {
+                            title: s.title,
+                            role: s.role,
+                            content: "x".repeat(len),
+                            responder_display_name: "Worker".into(),
+                            model_id: "qwen2.5-coder".into(),
+                            tok_per_sec: 42.0,
+                        })
+                        .collect())
+                })
+            }
+
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+            }
+        }
+
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+        // 1. 10 subtasks (above former cap of 6) all execute and render without truncation note.
+        let port_10: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 32 });
+        let ten_items: Vec<Value> = (1..=10)
+            .map(|i| json!({ "title": format!("Slice {i}"), "prompt": format!("Inspect slice {i}") }))
+            .collect();
+        let out_10 = execute_delegate_subtasks(
+            port_10,
+            Arc::clone(&exec_port),
+            ws.clone(),
+            repo.display().to_string(),
+            json!({ "subtasks": ten_items }),
+            Some(16_384),
+        )
+        .await;
+        assert!(out_10.success);
+        assert!(out_10.output.contains("### Subagent 10: Slice 10"));
+        assert!(!out_10.output.contains("skipped"));
+        assert!(!out_10.output.contains("[truncated to fit parent context]"));
+
+        // 2. 26 subtasks (> MAX_DELEGATED_SUBTASKS) executes 24, emits explicit note, and budgets verbose output.
+        let port_26: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 3_000 });
+        let twenty_six_items: Vec<Value> = (1..=26)
+            .map(|i| json!({ "title": format!("Slice {i}"), "prompt": format!("Inspect slice {i}") }))
+            .collect();
+        let out_26 = execute_delegate_subtasks(
+            port_26,
+            exec_port,
+            ws,
+            repo.display().to_string(),
+            json!({ "subtasks": twenty_six_items }),
+            Some(8_192),
+        )
+        .await;
+        assert!(out_26.success);
+        assert!(out_26.output.contains("26 subtasks were requested; executed the first 24 and skipped 2"));
+        assert!(out_26.output.contains("### Subagent 24: Slice 24"));
+        assert!(!out_26.output.contains("### Subagent 25:"));
+        assert!(out_26.output.contains("...[truncated to fit parent context]"));
     }
 }

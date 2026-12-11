@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use chrono::{DateTime, Utc};
 use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
     AgentRole, ArtifactKind, Goal, GoalDetailBundle, GoalStatus, MessageRole, NodeId,
@@ -24,6 +25,7 @@ use uuid::Uuid;
 use crate::agent_loop::{
     run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus,
     MeshStatusReport, SubagentDelegationPort, SubagentTaskResult, SubagentTaskSpec,
+    MAX_DELEGATED_SUBTASKS,
 };
 use crate::packer::{
     build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
@@ -1980,13 +1982,40 @@ impl SubagentDelegationPort for OrchestratorEngine {
         subtasks: Vec<SubagentTaskSpec>,
     ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
         Box::pin(async move {
-            let mut futs = Vec::with_capacity(subtasks.len().min(6));
-            for spec in subtasks.into_iter().take(6) {
+            let capped: Vec<SubagentTaskSpec> =
+                subtasks.into_iter().take(MAX_DELEGATED_SUBTASKS).collect();
+            if capped.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            // Pace concurrent dispatch to live fleet capacity (+1 local fallback slot) so large
+            // batches drain smoothly across available workers instead of thrashing handoffs.
+            let local_id = self.mesh_port.local_node_identity().ok().map(|(id, _)| id);
+            let remote_worker_slots = self
+                .mesh_port
+                .list_worker_candidates()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| {
+                    local_id.as_ref() != Some(&c.manifest.node_id)
+                        && c.manifest.compute.share_enabled
+                        && c.manifest
+                            .has_capability(symphony_core::domain::NodeCapability::Inference)
+                        && c.manifest.state.is_available_for_work()
+                })
+                .count()
+                .saturating_mul(self.max_slots_per_worker.max(1));
+            let max_concurrency = (remote_worker_slots + 1)
+                .clamp(2, MAX_DELEGATED_SUBTASKS)
+                .min(capped.len());
+
+            let futs = capped.into_iter().enumerate().map(|(idx, spec)| {
                 let engine = self.clone();
-                futs.push(async move {
+                async move {
                     let title = spec.title.clone();
                     let role = spec.role;
-                    match engine
+                    let res = match engine
                         .execute_ad_hoc_subtask(
                             spec.role,
                             &spec.title,
@@ -2004,14 +2033,23 @@ impl SubagentDelegationPort for OrchestratorEngine {
                             tok_per_sec: payload.tok_per_sec,
                         }),
                         Err(err) => Err((title, role, err)),
-                    }
-                });
-            }
+                    };
+                    (idx, res)
+                }
+            });
 
-            let raw_results = join_all(futs).await;
-            let mut completed = Vec::with_capacity(raw_results.len());
+            let mut indexed_results: Vec<(
+                usize,
+                std::result::Result<SubagentTaskResult, (String, AgentRole, SymphonyError)>,
+            )> = stream::iter(futs)
+                .buffer_unordered(max_concurrency)
+                .collect()
+                .await;
+            indexed_results.sort_by_key(|(idx, _)| *idx);
+
+            let mut completed = Vec::with_capacity(indexed_results.len());
             let mut failures: Vec<(String, AgentRole, SymphonyError)> = Vec::new();
-            for res in raw_results {
+            for (_, res) in indexed_results {
                 match res {
                     Ok(item) => completed.push(item),
                     Err(fail) => failures.push(fail),

@@ -795,7 +795,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 6 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers) and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -807,7 +807,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "subtasks": {
                         "type": "array",
-                        "description": "1 to 6 independent subtasks to run concurrently across connected mesh devices.",
+                        "description": "1 to 24 independent subtasks to run concurrently across connected mesh devices (automatically paced to fleet capacity).",
                         "items": {
                             "type": "object",
                             "required": ["title", "prompt"],

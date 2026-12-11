@@ -67,7 +67,7 @@ Default to parallelizing and escalating multi-part work instead of grinding thro
 
 ## 2. Check Live Fleet Capacity
 - Call `get_mesh_status` if you need fresh capacity details (online/idle peers, loaded models, context length, thermal status, and free slots).
-- Match your `delegate_subtasks` fan-out (2–6 subtasks) to available idle peers so workers run concurrently instead of queuing.
+- You can fan out up to 24 independent subtasks in a single `delegate_subtasks` call; Symphony automatically paces execution across available idle peers and budgets output to fit your context window.
 
 ## 3. Fan Out High-Signal Subtasks
 - Make every subtask self-contained: state the exact question, scope, and expected output format.

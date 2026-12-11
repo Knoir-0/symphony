@@ -646,6 +646,15 @@ export type SkillScope = "builtin" | "global" | "workspace";
 export type ChatAgentMode = "chat" | "plan" | "agent";
 export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high";
 
+export interface QueuedPrompt {
+  id: string;
+  text: string;
+  composeMode: ChatAgentMode;
+  targetNodeId: string;
+  thinkingLevel: ThinkingLevel;
+  createdAt: number;
+}
+
 export interface SkillSummary {
   name: string;
   description: string;

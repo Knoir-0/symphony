@@ -14,6 +14,8 @@ use symphony_core::crypto::{register_platform_secret_store, SecretStore};
 use symphony_core::domain::NodeLifecycleState;
 use symphony_core::domain::YieldReason;
 use symphony_core::{Result, SymphonyError};
+#[cfg(target_os = "android")]
+use symphony_idle::IdleTransitionEvent;
 use symphony_idle::{
     get_android_bridge_state, push_android_bridge_state, update_android_bridge_state,
     AndroidForegroundServiceState,
@@ -52,7 +54,12 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
                     continue;
                 }
                 if let Ok(cfg) = rt_for_listener.node_config() {
-                    let is_computing = evt.to == NodeLifecycleState::Computing;
+                    let is_computing = match evt {
+                        IdleTransitionEvent::StateChanged { to, .. } => {
+                            to == NodeLifecycleState::Computing
+                        }
+                        IdleTransitionEvent::Preempted { .. } => false,
+                    };
                     let _ = sync_kotlin_foreground_service(
                         true,
                         cfg.idle_policy.share_enabled,
