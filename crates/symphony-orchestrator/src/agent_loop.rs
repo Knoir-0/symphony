@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use symphony_core::domain::{AgentRole, GoalDetailBundle, RegisteredWorkspace};
-use symphony_core::{Result, SymphonyStore};
+use symphony_core::domain::{
+    AgentRole, GoalDetailBundle, NodeCapability, NodeLifecycleState, PlatformTarget,
+    RegisteredWorkspace, ThermalStatus,
+};
+use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::ToolExecutionOutput;
 use symphony_inference::{
     strip_xml_tool_calls, AgentChatMessage, ToolCallRequest, ToolChatCompletionOutput,
@@ -17,7 +20,10 @@ use symphony_skills::{McpClientManager, SkillCatalog, ToolFilter, ToolRegistry};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::engine::{BoxFuture, SubmitCodingGoalRequest, WorkspaceExecPort};
+use crate::engine::{
+    ActiveDelegationView, BoxFuture, RequestGoalRevision, SubmitCodingGoalRequest,
+    WorkspaceExecPort,
+};
 
 /// Live event emitted by the multi-turn ReAct agent loop for SSE streaming & UI traces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,8 +154,42 @@ pub struct SubagentTaskResult {
     pub tok_per_sec: f32,
 }
 
-/// Port enabling any ReAct agent loop (such as Workspace Chat) to fan out parallel subagents
-/// across connected LAN devices or escalate a task into a full Autonomous Coding Goal.
+/// Snapshot of a single paired or online device in the Symphony LAN mesh.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshDeviceStatus {
+    pub node_id: String,
+    pub display_name: String,
+    pub online: bool,
+    pub platform: Option<PlatformTarget>,
+    pub state: Option<NodeLifecycleState>,
+    pub share_enabled: bool,
+    pub available_for_work: bool,
+    pub capabilities: Vec<NodeCapability>,
+    pub loaded_model: Option<String>,
+    pub has_cached_models: bool,
+    pub param_billions: u16,
+    pub context_length: u32,
+    pub bench_tok_per_sec: f32,
+    pub free_mem_mb: u64,
+    pub on_ac: Option<bool>,
+    pub battery_pct: Option<u8>,
+    pub thermal: Option<ThermalStatus>,
+    pub peak_silicon_temp_c: Option<f32>,
+    pub in_flight_slots: usize,
+    pub max_slots: usize,
+}
+
+/// Live snapshot of the Symphony LAN mesh returned by `SubagentDelegationPort::mesh_status`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshStatusReport {
+    pub local_node_id: String,
+    pub local_display_name: String,
+    pub devices: Vec<MeshDeviceStatus>,
+    pub active_delegations: Vec<ActiveDelegationView>,
+}
+
+/// Port enabling any ReAct agent loop (such as Workspace Chat) to inspect mesh fleet status,
+/// fan out parallel subagents across connected LAN devices, or manage Autonomous Coding Goals.
 pub trait SubagentDelegationPort: Send + Sync {
     fn delegate_subtasks(
         &self,
@@ -160,6 +200,46 @@ pub trait SubagentDelegationPort: Send + Sync {
         &self,
         req: SubmitCodingGoalRequest,
     ) -> BoxFuture<'_, Result<GoalDetailBundle>>;
+
+    /// Returns a live snapshot of connected/paired mesh devices, telemetry, slot load, and active delegations.
+    fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+        Box::pin(async {
+            Err(SymphonyError::Orchestration(
+                "mesh_status is not implemented on this SubagentDelegationPort".into(),
+            ))
+        })
+    }
+
+    /// Returns currently executing subtask delegations across active goals.
+    fn active_delegations(&self) -> Vec<ActiveDelegationView> {
+        Vec::new()
+    }
+
+    /// Returns the local node identity `(node_id, display_name)` if available.
+    fn local_node_identity(&self) -> Option<(String, String)> {
+        None
+    }
+
+    /// Requests an iterative revision cycle inside an existing coding goal's isolated git worktree.
+    fn revise_coding_goal(
+        &self,
+        _req: RequestGoalRevision,
+    ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+        Box::pin(async {
+            Err(SymphonyError::Orchestration(
+                "revise_coding_goal is not implemented on this SubagentDelegationPort".into(),
+            ))
+        })
+    }
+
+    /// Starts executing any coding goals currently in `Queued` status, returning the number launched.
+    fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
+        Box::pin(async {
+            Err(SymphonyError::Orchestration(
+                "run_queued_goals is not implemented on this SubagentDelegationPort".into(),
+            ))
+        })
+    }
 }
 
 /// Executes a bounded multi-turn **Think → Tool Call → Observe → Repeat** agent loop.
@@ -494,9 +574,42 @@ where
                         }
                     }
 
-                    // Non-backgroundable concurrent-safe read tool (recall_memory, delegate_subtasks, or exec_port read).
+                    // Non-backgroundable concurrent-safe read tool (recall_memory, orchestration status tools, delegate_subtasks, or exec_port read).
                     if call.name == "recall_memory" {
                         let out = execute_recall_memory(store, config.workspace.id, &call.arguments);
+                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                    } else if call.name == "get_mesh_status" {
+                        if let Some(port) = delegation_port.as_ref() {
+                            let port = Arc::clone(port);
+                            let args = call.arguments.clone();
+                            batch_futs.push(Box::pin(async move {
+                                let out = execute_get_mesh_status(port, &args).await;
+                                BatchCallOutcome::Finished(out)
+                            }));
+                        } else {
+                            batch_futs.push(Box::pin(async move {
+                                BatchCallOutcome::Finished(ToolExecutionOutput::err(
+                                    "get_mesh_status",
+                                    "mesh status inspection is not enabled in this session",
+                                    0,
+                                ))
+                            }));
+                        }
+                    } else if call.name == "get_goal_status" {
+                        let out = execute_get_goal_status(
+                            store,
+                            config,
+                            delegation_port.as_deref(),
+                            &call.arguments,
+                        );
+                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                    } else if call.name == "get_workspace_context" {
+                        let out = execute_get_workspace_context(
+                            store,
+                            config,
+                            delegation_port.as_deref(),
+                            &call.arguments,
+                        );
                         batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                     } else if call.name == "delegate_subtasks" {
                         let clean_args = strip_background_arg(&call.arguments);
@@ -1239,6 +1352,25 @@ where
                 ),
             }
         }
+        "get_mesh_status" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "get_mesh_status",
+                    "mesh status inspection is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            execute_get_mesh_status(Arc::clone(port), &call.arguments).await
+        }
+        "get_goal_status" => {
+            execute_get_goal_status(store, config, delegation_port.map(Arc::as_ref), &call.arguments)
+        }
+        "get_workspace_context" => execute_get_workspace_context(
+            store,
+            config,
+            delegation_port.map(Arc::as_ref),
+            &call.arguments,
+        ),
         "delegate_subtasks" => {
             let Some(port) = delegation_port else {
                 return ToolExecutionOutput::err(
@@ -1325,6 +1457,97 @@ where
                 ),
             }
         }
+        "revise_coding_goal" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    "coding goal revision is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            let raw_id = call
+                .arguments
+                .get("goal_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let Ok(goal_id) = Uuid::parse_str(raw_id) else {
+                return ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    format!("invalid or missing 'goal_id' UUID: '{raw_id}'"),
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            let revision_prompt = call
+                .arguments
+                .get("revision_prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if revision_prompt.is_empty() {
+                return ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    "revise_coding_goal requires a non-empty 'revision_prompt'",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let test_command_override = call
+                .arguments
+                .get("test_command_override")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            match port
+                .revise_coding_goal(RequestGoalRevision {
+                    goal_id,
+                    revision_prompt,
+                    test_command_override,
+                })
+                .await
+            {
+                Ok(bundle) => ToolExecutionOutput::ok(
+                    "revise_coding_goal",
+                    format!(
+                        "Started revision cycle on coding goal `{}` (id: `{}`, status: `{:?}`). The Conductor will re-run planning, edits, and verification inside the goal's existing git worktree.",
+                        bundle.goal.title, bundle.goal.id, bundle.goal.status
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "run_queued_goals" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "run_queued_goals",
+                    "queued goal execution is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            match port.run_queued_goals().await {
+                Ok(0) => ToolExecutionOutput::ok(
+                    "run_queued_goals",
+                    "No coding goals are currently in Queued status.",
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(n) => ToolExecutionOutput::ok(
+                    "run_queued_goals",
+                    format!("Started {n} queued coding goal(s). Use `get_goal_status` to monitor progress."),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "run_queued_goals",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
         mcp_name if mcp_name.starts_with("mcp__") => {
             let rest = &mcp_name[5..];
             let Some((server, tool)) = rest.split_once("__") else {
@@ -1398,6 +1621,9 @@ fn is_concurrent_safe_tool(tool_name: &str) -> bool {
             | "fetch_url"
             | "lookup_package_docs"
             | "recall_memory"
+            | "get_mesh_status"
+            | "get_goal_status"
+            | "get_workspace_context"
             | "delegate_subtasks"
     )
 }
@@ -2166,6 +2392,447 @@ impl Drop for BackgroundJobManager {
             }
         }
     }
+}
+
+/// Executes the `get_mesh_status` tool, formatting connected/paired LAN devices, telemetry,
+/// slot utilization, and active delegations in a compact, LLM-friendly report.
+async fn execute_get_mesh_status(
+    port: Arc<dyn SubagentDelegationPort>,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let include_offline = arguments
+        .get("include_offline")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    match port.mesh_status().await {
+        Ok(report) => {
+            let online_count = report.devices.iter().filter(|d| d.online).count();
+            let available_count = report
+                .devices
+                .iter()
+                .filter(|d| d.online && d.available_for_work)
+                .count();
+            let offline_count = report.devices.len().saturating_sub(online_count);
+
+            let mut out = format!(
+                "Local Node: {} (`{}`)\nConnected Mesh Devices: {} online ({} available for idle inference), {} offline paired\n",
+                report.local_display_name,
+                report.local_node_id,
+                online_count,
+                available_count,
+                offline_count,
+            );
+
+            let shown: Vec<&MeshDeviceStatus> = report
+                .devices
+                .iter()
+                .filter(|d| include_offline || d.online)
+                .collect();
+
+            if shown.is_empty() {
+                out.push_str("\nNo paired mesh devices found.\n");
+            } else {
+                out.push_str("\nDevices:\n");
+                for dev in shown {
+                    let status_tag = if !dev.online {
+                        "OFFLINE"
+                    } else if dev.available_for_work {
+                        "ONLINE · AVAILABLE"
+                    } else {
+                        "ONLINE · BUSY/UNAVAILABLE"
+                    };
+                    out.push_str(&format!(
+                        "- {} (`{}`) [{}]",
+                        dev.display_name, dev.node_id, status_tag
+                    ));
+                    if dev.online {
+                        if let Some(plat) = dev.platform {
+                            out.push_str(&format!(" | {}", plat.display_label()));
+                        }
+                        if let Some(state) = dev.state {
+                            out.push_str(&format!(" | state={state:?}"));
+                        }
+                        let model_str = match (&dev.loaded_model, dev.has_cached_models) {
+                            (Some(m), _) => {
+                                if dev.param_billions > 0 {
+                                    format!("{m} ({}B, {} ctx, {:.1} tok/s)", dev.param_billions, dev.context_length, dev.bench_tok_per_sec)
+                                } else {
+                                    format!("{m} ({} ctx, {:.1} tok/s)", dev.context_length, dev.bench_tok_per_sec)
+                                }
+                            }
+                            (None, true) => "none loaded (cached models available)".to_string(),
+                            (None, false) => "none".to_string(),
+                        };
+                        out.push_str(&format!("\n  model: {model_str}"));
+
+                        let caps: Vec<&str> = dev
+                            .capabilities
+                            .iter()
+                            .map(|c| match c {
+                                NodeCapability::Inference => "inference",
+                                NodeCapability::CodeExec => "code_exec",
+                                NodeCapability::LanModelCache => "lan_model_cache",
+                            })
+                            .collect();
+                        let caps_str = if caps.is_empty() {
+                            "none".to_string()
+                        } else {
+                            caps.join(", ")
+                        };
+
+                        let power_str = match (dev.on_ac, dev.battery_pct) {
+                            (Some(true), Some(pct)) => format!("AC ({pct}%)"),
+                            (Some(true), None) => "AC".to_string(),
+                            (Some(false), Some(pct)) => format!("Battery ({pct}%)"),
+                            (Some(false), None) => "Battery".to_string(),
+                            _ => "unknown".to_string(),
+                        };
+                        let thermal_str = match (dev.thermal, dev.peak_silicon_temp_c) {
+                            (Some(t), Some(c)) => format!("{t:?} ({c:.1}°C)"),
+                            (Some(t), None) => format!("{t:?}"),
+                            _ => "unknown".to_string(),
+                        };
+                        out.push_str(&format!(
+                            "\n  share_enabled={} | caps=[{}] | free_mem={} MB | power={} | thermal={} | slots={}/{}",
+                            dev.share_enabled,
+                            caps_str,
+                            dev.free_mem_mb,
+                            power_str,
+                            thermal_str,
+                            dev.in_flight_slots,
+                            dev.max_slots,
+                        ));
+                    }
+                    out.push('\n');
+                }
+            }
+
+            if !report.active_delegations.is_empty() {
+                out.push_str("\nActive Worker Delegations:\n");
+                for del in &report.active_delegations {
+                    out.push_str(&format!(
+                        "- Goal `{}` ({}) / Task `{}` ({:?}) -> {} ({}) | handoffs={}\n",
+                        del.goal_title,
+                        del.goal_id,
+                        del.task_title,
+                        del.role,
+                        del.worker_display_name,
+                        if del.is_remote_worker { "remote" } else { "local" },
+                        del.yield_handoffs,
+                    ));
+                }
+            }
+
+            ToolExecutionOutput::ok(
+                "get_mesh_status",
+                out,
+                started.elapsed().as_millis() as u64,
+            )
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "get_mesh_status",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}
+
+/// Executes the `get_goal_status` tool by inspecting coding goals in SQLite and enriching with
+/// live active delegations from `SubagentDelegationPort` when available.
+fn execute_get_goal_status(
+    store: &SymphonyStore,
+    config: &AgentLoopConfig,
+    delegation_port: Option<&dyn SubagentDelegationPort>,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let active_delegations = delegation_port
+        .map(SubagentDelegationPort::active_delegations)
+        .unwrap_or_default();
+
+    if let Some(raw_id) = arguments
+        .get("goal_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Ok(goal_id) = Uuid::parse_str(raw_id) else {
+            return ToolExecutionOutput::err(
+                "get_goal_status",
+                format!("invalid 'goal_id' UUID: '{raw_id}'"),
+                started.elapsed().as_millis() as u64,
+            );
+        };
+        return match store.get_goal_bundle(goal_id) {
+            Ok(Some(bundle)) => {
+                let g = &bundle.goal;
+                let mut out = format!(
+                    "Coding Goal: {} (`{}`)\nStatus: {:?}\nWorkspace: {}\nBranch: {}\nWorktree: {}\nConductor: {}\nUpdated: {}\n",
+                    g.title,
+                    g.id,
+                    g.status,
+                    bundle
+                        .workspace
+                        .as_ref()
+                        .map(|w| format!("{} (`{}`)", w.name, w.id))
+                        .or_else(|| g.workspace_id.map(|id| id.to_string()))
+                        .unwrap_or_else(|| "none".into()),
+                    g.branch_name.as_deref().unwrap_or("none"),
+                    g.worktree_path.as_deref().unwrap_or("none"),
+                    g.conductor_node_id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "unassigned".into()),
+                    g.updated_at.to_rfc3339(),
+                );
+
+                if !bundle.tasks.is_empty() {
+                    out.push_str(&format!("\nTask DAG ({} task(s)):\n", bundle.tasks.len()));
+                    for t in &bundle.tasks {
+                        let worker = t
+                            .assigned_node_id
+                            .as_ref()
+                            .map(|id| format!(" | worker={id}"))
+                            .unwrap_or_default();
+                        let retries = if t.retry_count > 0 {
+                            format!(" | retries={}", t.retry_count)
+                        } else {
+                            String::new()
+                        };
+                        out.push_str(&format!(
+                            "- [{:?}] {:?}: {} (`{}`){}{}\n",
+                            t.status, t.role, t.title, t.id, worker, retries
+                        ));
+                    }
+                }
+
+                let goal_delegations: Vec<&ActiveDelegationView> = active_delegations
+                    .iter()
+                    .filter(|d| d.goal_id == goal_id)
+                    .collect();
+                if !goal_delegations.is_empty() {
+                    out.push_str("\nActive Delegations:\n");
+                    for del in goal_delegations {
+                        out.push_str(&format!(
+                            "- {} ({:?}) on {} ({}) | handoffs={}\n",
+                            del.task_title,
+                            del.role,
+                            del.worker_display_name,
+                            if del.is_remote_worker { "remote" } else { "local" },
+                            del.yield_handoffs
+                        ));
+                    }
+                }
+
+                if !bundle.artifacts.is_empty() {
+                    out.push_str("\nRecent Artifacts:\n");
+                    for art in bundle.artifacts.iter().rev().take(4) {
+                        let preview: String = art.content_preview.chars().take(320).collect();
+                        out.push_str(&format!(
+                            "- [{:?}] {}: {}\n",
+                            art.kind,
+                            art.title,
+                            preview.replace('\n', " ")
+                        ));
+                    }
+                }
+
+                let recent_notes: Vec<_> = bundle
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            m.sender_role,
+                            symphony_core::domain::MessageRole::System
+                                | symphony_core::domain::MessageRole::Conductor
+                        )
+                    })
+                    .rev()
+                    .take(4)
+                    .collect();
+                if !recent_notes.is_empty() {
+                    out.push_str("\nRecent Conductor/System Messages:\n");
+                    for msg in recent_notes.into_iter().rev() {
+                        let preview: String = msg.content.chars().take(280).collect();
+                        out.push_str(&format!(
+                            "- [{:?}] {}\n",
+                            msg.sender_role,
+                            preview.replace('\n', " ")
+                        ));
+                    }
+                }
+
+                ToolExecutionOutput::ok(
+                    "get_goal_status",
+                    out,
+                    started.elapsed().as_millis() as u64,
+                )
+            }
+            Ok(None) => ToolExecutionOutput::err(
+                "get_goal_status",
+                format!("coding goal '{goal_id}' not found"),
+                started.elapsed().as_millis() as u64,
+            ),
+            Err(e) => ToolExecutionOutput::err(
+                "get_goal_status",
+                e.to_string(),
+                started.elapsed().as_millis() as u64,
+            ),
+        };
+    }
+
+    let all_workspaces = arguments
+        .get("all_workspaces")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 30) as usize;
+
+    match store.list_coding_goals() {
+        Ok(goals) => {
+            let filtered: Vec<_> = goals
+                .into_iter()
+                .filter(|g| all_workspaces || g.workspace_id == Some(config.workspace.id))
+                .take(limit)
+                .collect();
+
+            if filtered.is_empty() {
+                let scope = if all_workspaces {
+                    "any workspace".to_string()
+                } else {
+                    format!("workspace `{}`", config.workspace.name)
+                };
+                return ToolExecutionOutput::ok(
+                    "get_goal_status",
+                    format!("No autonomous coding goals found for {scope}."),
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+
+            let mut out = format!(
+                "Autonomous Coding Goals ({} shown{}):\n",
+                filtered.len(),
+                if all_workspaces {
+                    " across all workspaces"
+                } else {
+                    " for current workspace"
+                }
+            );
+            for g in filtered {
+                let branch = g.branch_name.as_deref().unwrap_or("none");
+                let del_count = active_delegations
+                    .iter()
+                    .filter(|d| d.goal_id == g.id)
+                    .count();
+                let active_note = if del_count > 0 {
+                    format!(" | active_delegations={del_count}")
+                } else {
+                    String::new()
+                };
+                out.push_str(&format!(
+                    "- [{:?}] {} (`{}`) | branch={} | updated={}{}\n",
+                    g.status,
+                    g.title,
+                    g.id,
+                    branch,
+                    g.updated_at.to_rfc3339(),
+                    active_note
+                ));
+            }
+            ToolExecutionOutput::ok(
+                "get_goal_status",
+                out,
+                started.elapsed().as_millis() as u64,
+            )
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "get_goal_status",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}
+
+/// Executes the `get_workspace_context` tool, surfacing current workspace configuration,
+/// `code_exec` host locality, active worktree path, and other registered workspaces.
+fn execute_get_workspace_context(
+    store: &SymphonyStore,
+    config: &AgentLoopConfig,
+    delegation_port: Option<&dyn SubagentDelegationPort>,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let include_all = arguments
+        .get("include_all_workspaces")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let local_ident = delegation_port.and_then(SubagentDelegationPort::local_node_identity);
+    let ws = &config.workspace;
+
+    let exec_locality = match (&ws.owner_node_id, &local_ident) {
+        (None, _) => "local".to_string(),
+        (Some(owner), Some((local_id, _))) if owner.as_str() == local_id.as_str() => {
+            format!("local (`{owner}`)")
+        }
+        (Some(owner), _) => {
+            let label = ws
+                .owner_display_name
+                .as_deref()
+                .unwrap_or("remote peer");
+            format!("remote: {label} (`{owner}`)")
+        }
+    };
+
+    let mut out = format!(
+        "Current Workspace: {} (`{}`)\nRoot Path: `{}`\nActive Worktree Path: `{}`{}\nDefault Branch: `{}`\nConfigured Test Command: {}\ncode_exec Host: {}\n",
+        ws.name,
+        ws.id,
+        ws.root_path,
+        config.worktree_path,
+        if config.worktree_path != ws.root_path {
+            " (isolated worktree)"
+        } else {
+            ""
+        },
+        ws.default_branch,
+        ws.test_command
+            .as_deref()
+            .map(|c| format!("`{c}`"))
+            .unwrap_or_else(|| "(auto-detect)".into()),
+        exec_locality,
+    );
+
+    if include_all {
+        if let Ok(all) = store.list_workspaces() {
+            let others: Vec<_> = all.into_iter().filter(|w| w.id != ws.id).collect();
+            if !others.is_empty() {
+                out.push_str(&format!("\nOther Registered Workspaces ({}):\n", others.len()));
+                for other in others {
+                    let owner = other
+                        .owner_display_name
+                        .as_deref()
+                        .or_else(|| other.owner_node_id.as_ref().map(|id| id.as_str()))
+                        .unwrap_or("local");
+                    out.push_str(&format!(
+                        "- {} (`{}`) | branch=`{}` | host={} | path=`{}`\n",
+                        other.name, other.id, other.default_branch, owner, other.root_path
+                    ));
+                }
+            }
+        }
+    }
+
+    ToolExecutionOutput::ok(
+        "get_workspace_context",
+        out,
+        started.elapsed().as_millis() as u64,
+    )
 }
 
 /// Executes the `delegate_subtasks` tool by reading any optional `target_files` and fanning out
@@ -4234,5 +4901,309 @@ mod tests {
         assert!(!llm.saw_duplicate_warning.load(Ordering::SeqCst));
         assert!(llm.saw_same_turn_edit_in_compact.load(Ordering::SeqCst));
         assert!(res.final_content.contains("Updated lib.rs to 3"));
+    }
+
+    #[tokio::test]
+    async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo-repo", repo.display().to_string(), "main")
+            .unwrap();
+        let other_ws = store
+            .register_workspace("other-repo", "/tmp/other-repo", "develop")
+            .unwrap();
+        let chat_goal = store
+            .create_goal(Some(ws.id), "Chat Session", "Inspect fleet & goals", None)
+            .unwrap();
+        let coding_goal = store
+            .create_goal(Some(ws.id), "Add Auth Middleware", "Implement JWT auth", None)
+            .unwrap();
+        store
+            .update_goal_status(coding_goal.id, symphony_core::domain::GoalStatus::ReadyForReview)
+            .unwrap();
+        store
+            .set_goal_worktree(
+                coding_goal.id,
+                Some("/tmp/wt/auth"),
+                Some("symphony/goal-auth"),
+            )
+            .unwrap();
+        let _task = store
+            .create_task(
+                coding_goal.id,
+                None,
+                AgentRole::Coder,
+                "Implement auth layer",
+                vec![],
+                symphony_core::domain::TaskPacket {
+                    instructions: "Implement JWT auth".into(),
+                    target_files: vec![],
+                    interfaces_summary: String::new(),
+                    constraints: vec![],
+                    acceptance_checks: vec![],
+                    max_context_tokens: 4096,
+                },
+            )
+            .unwrap();
+
+        struct FullOrchestrationMockPort {
+            store: SymphonyStore,
+            revised_calls: Arc<std::sync::Mutex<Vec<RequestGoalRevision>>>,
+            run_queued_count: Arc<AtomicUsize>,
+        }
+
+        impl SubagentDelegationPort for FullOrchestrationMockPort {
+            fn delegate_subtasks(
+                &self,
+                _subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+            }
+
+            fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+                Box::pin(async {
+                    Ok(MeshStatusReport {
+                        local_node_id: "node_local_mac".into(),
+                        local_display_name: "Mac Studio".into(),
+                        devices: vec![
+                            MeshDeviceStatus {
+                                node_id: "node_gpu_rig".into(),
+                                display_name: "Linux GPU Rig".into(),
+                                online: true,
+                                platform: Some(PlatformTarget::LinuxX86_64),
+                                state: Some(NodeLifecycleState::ModelWarm),
+                                share_enabled: true,
+                                available_for_work: true,
+                                capabilities: vec![
+                                    NodeCapability::Inference,
+                                    NodeCapability::CodeExec,
+                                ],
+                                loaded_model: Some("qwen2.5-coder-32b".into()),
+                                has_cached_models: true,
+                                param_billions: 32,
+                                context_length: 32_768,
+                                bench_tok_per_sec: 54.2,
+                                free_mem_mb: 24_576,
+                                on_ac: Some(true),
+                                battery_pct: Some(100),
+                                thermal: Some(ThermalStatus::Nominal),
+                                peak_silicon_temp_c: Some(61.5),
+                                in_flight_slots: 0,
+                                max_slots: 1,
+                            },
+                            MeshDeviceStatus {
+                                node_id: "node_pixel_offline".into(),
+                                display_name: "Pixel 9".into(),
+                                online: false,
+                                platform: None,
+                                state: None,
+                                share_enabled: false,
+                                available_for_work: false,
+                                capabilities: vec![],
+                                loaded_model: None,
+                                has_cached_models: false,
+                                param_billions: 0,
+                                context_length: 0,
+                                bench_tok_per_sec: 0.0,
+                                free_mem_mb: 0,
+                                on_ac: None,
+                                battery_pct: None,
+                                thermal: None,
+                                peak_silicon_temp_c: None,
+                                in_flight_slots: 0,
+                                max_slots: 1,
+                            },
+                        ],
+                        active_delegations: vec![],
+                    })
+                })
+            }
+
+            fn local_node_identity(&self) -> Option<(String, String)> {
+                Some(("node_local_mac".into(), "Mac Studio".into()))
+            }
+
+            fn revise_coding_goal(
+                &self,
+                req: RequestGoalRevision,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                let store = self.store.clone();
+                let calls = Arc::clone(&self.revised_calls);
+                Box::pin(async move {
+                    let goal_id = req.goal_id;
+                    calls.lock().unwrap().push(req);
+                    store
+                        .update_goal_status(goal_id, symphony_core::domain::GoalStatus::Planning)?;
+                    store
+                        .get_goal_bundle(goal_id)?
+                        .ok_or_else(|| SymphonyError::NotFound("goal".into()))
+                })
+            }
+
+            fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
+                let counter = Arc::clone(&self.run_queued_count);
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(2)
+                })
+            }
+        }
+
+        struct OrchestrationTestLlm {
+            step: AtomicUsize,
+            coding_goal_id: Uuid,
+            observed_tool_outputs: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+
+        impl AgentLlmPort for OrchestrationTestLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                let step = self.step.fetch_add(1, Ordering::SeqCst);
+                let goal_id = self.coding_goal_id;
+                let observed = Arc::clone(&self.observed_tool_outputs);
+                Box::pin(async move {
+                    for msg in messages.iter().filter(|m| m.role == "tool") {
+                        if let Some(c) = &msg.content {
+                            observed.lock().unwrap().push(c.clone());
+                        }
+                    }
+                    match step {
+                        0 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            // Batch all 3 Tier-1 read-only context tools concurrently.
+                            tool_calls: vec![
+                                ToolCallRequest {
+                                    id: "c1".into(),
+                                    name: "get_mesh_status".into(),
+                                    arguments: json!({ "include_offline": true }),
+                                },
+                                ToolCallRequest {
+                                    id: "c2".into(),
+                                    name: "get_goal_status".into(),
+                                    arguments: json!({ "goal_id": goal_id.to_string() }),
+                                },
+                                ToolCallRequest {
+                                    id: "c3".into(),
+                                    name: "get_workspace_context".into(),
+                                    arguments: json!({ "include_all_workspaces": true }),
+                                },
+                            ],
+                            tokens_generated: 15,
+                            tok_per_sec: 40.0,
+                            model_id: "test-model".into(),
+                        }),
+                        1 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            // Invoke both Tier-2 lifecycle tools.
+                            tool_calls: vec![
+                                ToolCallRequest {
+                                    id: "c4".into(),
+                                    name: "revise_coding_goal".into(),
+                                    arguments: json!({
+                                        "goal_id": goal_id.to_string(),
+                                        "revision_prompt": "Add token expiry check"
+                                    }),
+                                },
+                                ToolCallRequest {
+                                    id: "c5".into(),
+                                    name: "run_queued_goals".into(),
+                                    arguments: json!({}),
+                                },
+                            ],
+                            tokens_generated: 15,
+                            tok_per_sec: 40.0,
+                            model_id: "test-model".into(),
+                        }),
+                        _ => Ok(ToolChatCompletionOutput {
+                            content: "All orchestration checks complete.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 40.0,
+                            model_id: "test-model".into(),
+                        }),
+                    }
+                })
+            }
+        }
+
+        let revised_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let run_queued_count = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FullOrchestrationMockPort {
+            store: store.clone(),
+            revised_calls: Arc::clone(&revised_calls),
+            run_queued_count: Arc::clone(&run_queued_count),
+        });
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Coder,
+            max_turns: Some(6),
+            context_length: Some(16_384),
+            read_only: false,
+            goal_id: chat_goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+            background_tool_grace_ms: None,
+        };
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let llm = OrchestrationTestLlm {
+            step: AtomicUsize::new(0),
+            coding_goal_id: coding_goal.id,
+            observed_tool_outputs: Arc::clone(&observed),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        let res = run_agent_loop_with_delegation(
+            &cfg,
+            "You are a helpful orchestrator.",
+            "Check fleet, inspect goal, revise it, and run queued goals.",
+            vec![],
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            Some(delegation_port),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.tool_calls_executed, 5);
+        assert!(res.final_content.contains("All orchestration checks complete"));
+
+        let all_outputs = observed.lock().unwrap().join("\n");
+        assert!(all_outputs.contains("Linux GPU Rig"));
+        assert!(all_outputs.contains("qwen2.5-coder-32b"));
+        assert!(all_outputs.contains("Pixel 9"));
+        assert!(all_outputs.contains("OFFLINE"));
+        assert!(all_outputs.contains("Add Auth Middleware"));
+        assert!(all_outputs.contains("Implement auth layer"));
+        assert!(all_outputs.contains(&other_ws.name));
+        assert!(all_outputs.contains("Started revision cycle"));
+        assert!(all_outputs.contains("Started 2 queued coding goal(s)"));
+
+        assert_eq!(revised_calls.lock().unwrap().len(), 1);
+        assert_eq!(revised_calls.lock().unwrap()[0].goal_id, coding_goal.id);
+        assert_eq!(run_queued_count.load(Ordering::SeqCst), 1);
     }
 }

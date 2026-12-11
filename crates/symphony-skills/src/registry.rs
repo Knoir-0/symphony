@@ -58,7 +58,9 @@ pub struct ToolFilter {
     pub allow_web_tools: bool,
     /// When `false`, remote-mutating git tools (`git_push`, `create_pull_request`) are hidden.
     pub allow_git_push: bool,
-    /// When `false`, orchestration tools (`delegate_subtasks`, `escalate_to_coding_goal`) are hidden.
+    /// When `false`, orchestration tools (`get_mesh_status`, `get_goal_status`,
+    /// `get_workspace_context`, `delegate_subtasks`, `escalate_to_coding_goal`,
+    /// `revise_coding_goal`, `run_queued_goals`) are hidden.
     pub allow_delegation: bool,
     /// Optional preferred tool names (e.g. from active skills' `recommended_tools`) used to trim
     /// non-essential tools on small local models.
@@ -730,6 +732,68 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
+            name: "get_mesh_status".into(),
+            description: "Inspect connected Symphony LAN mesh devices, local node identity, idle/computing states, loaded models, context lengths, memory, power/thermal status, and active worker delegations.".into(),
+            category: ToolCategory::Orchestration,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "include_offline": {
+                        "type": "boolean",
+                        "description": "Include paired but currently offline devices (default true)."
+                    }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: true,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "get_goal_status".into(),
+            description: "Inspect autonomous coding goals: omit goal_id to list recent goals for this workspace, or pass goal_id for full task DAG status, active delegations, verification output, and diff summary.".into(),
+            category: ToolCategory::Orchestration,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "goal_id": {
+                        "type": "string",
+                        "description": "Optional coding goal UUID to inspect in detail."
+                    },
+                    "all_workspaces": {
+                        "type": "boolean",
+                        "description": "When listing goals without goal_id, include goals across all workspaces (default false)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max goals to list when goal_id is omitted (1-30, default 10)."
+                    }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: true,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "get_workspace_context".into(),
+            description: "Inspect the current workspace's default branch, configured test command, code_exec host (local vs remote node), active worktree path, and other registered workspaces.".into(),
+            category: ToolCategory::Orchestration,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "include_all_workspaces": {
+                        "type": "boolean",
+                        "description": "Also list other registered workspaces in Symphony (default true)."
+                    }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: true,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
             name: "delegate_subtasks".into(),
             description: "Fan out 1 to 6 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers) and return their combined outputs. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
@@ -779,6 +843,46 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "test_command_override": { "type": "string", "description": "Optional verification test command." },
                     "queue_only": { "type": "boolean", "description": "If true, queue the goal without starting immediately (default false)." }
                 }
+            }),
+            allowed_roles: all_roles(),
+            read_only: false,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "revise_coding_goal".into(),
+            description: "Request an iterative revision cycle inside an existing coding goal's isolated git worktree (e.g. a ReadyForReview or Failed goal) instead of creating a duplicate goal.".into(),
+            category: ToolCategory::Orchestration,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["goal_id", "revision_prompt"],
+                "properties": {
+                    "goal_id": {
+                        "type": "string",
+                        "description": "UUID of the existing coding goal to revise."
+                    },
+                    "revision_prompt": {
+                        "type": "string",
+                        "description": "Specific follow-up changes, fixes, or review feedback to apply."
+                    },
+                    "test_command_override": {
+                        "type": "string",
+                        "description": "Optional verification test command override."
+                    }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: false,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "run_queued_goals".into(),
+            description: "Start executing any autonomous coding goals currently in Queued status.".into(),
+            category: ToolCategory::Orchestration,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {}
             }),
             allowed_roles: all_roles(),
             read_only: false,

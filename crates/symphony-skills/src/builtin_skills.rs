@@ -48,19 +48,23 @@ min_model_tier: small
             "mesh-delegation",
             r#"---
 name: mesh-delegation
-description: Fan out independent research or analysis subtasks across connected Symphony LAN devices or escalate multi-file work to an Autonomous Coding Goal.
+description: Inspect connected Symphony LAN devices, fan out independent research or analysis subtasks across peers, or manage Autonomous Coding Goals.
 domain: core_engineering
 roles: [conductor, researcher, coder]
-tools: [delegate_subtasks, escalate_to_coding_goal, find_files, grep_search, read_file]
-auto_match: [parallel, delegate, subagent, multi-file, across devices, mesh, fan out]
+tools: [get_mesh_status, get_goal_status, get_workspace_context, delegate_subtasks, escalate_to_coding_goal, revise_coding_goal, run_queued_goals, find_files, grep_search, read_file]
+auto_match: [parallel, delegate, subagent, multi-file, across devices, mesh, fan out, connected devices, fleet, coding goal, queued goals]
 min_model_tier: small
 ---
 # Mesh Delegation Playbook
 
-1. **When to Use `delegate_subtasks`**: Use when a question splits into 2–6 independent read/analysis slices (e.g., auditing separate crates, comparing modules, reviewing multiple files). Always attach relevant `target_files` so remote LAN workers have full context.
-2. **Keep Subtasks Self-Contained**: Each subtask prompt must state the exact question, scope, and expected output format.
-3. **When to Use `escalate_to_coding_goal`**: Escalate when the user asks for a multi-file implementation that benefits from an isolated git worktree, Task DAG scheduling across devices, automated verification tests, and Review Queue approval.
-4. **Synthesize Cleanly**: Combine subagent outputs into one concise, deduplicated answer without repeating raw boilerplate.
+1. **Check Fleet Capacity First**: Call `get_mesh_status` to see which LAN devices are online, idle/warm, thermally nominal, and what models/context lengths they have loaded before deciding how many subtasks to fan out.
+2. **When to Use `delegate_subtasks`**: Use when a question splits into 2–6 independent read/analysis slices (e.g., auditing separate crates, comparing modules, reviewing multiple files). Match fan-out to available idle peers and attach relevant `target_files` so remote workers have full context.
+3. **Keep Subtasks Self-Contained**: Each subtask prompt must state the exact question, scope, and expected output format.
+4. **Manage Autonomous Coding Goals**:
+   - Use `escalate_to_coding_goal` for multi-file implementations that benefit from an isolated git worktree, Task DAG scheduling, automated tests, and Review Queue approval.
+   - Use `get_goal_status` to check progress, inspect Task DAG states, or diagnose failures on existing goals.
+   - Use `revise_coding_goal` to iterate inside an existing goal's worktree rather than spawning a duplicate goal, and `run_queued_goals` to kick off queued goals.
+5. **Synthesize Cleanly**: Combine subagent outputs into one concise, deduplicated answer without repeating raw boilerplate.
 "#,
         ),
         (

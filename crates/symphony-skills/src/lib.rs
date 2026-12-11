@@ -93,6 +93,27 @@ mod tests {
         assert!(opted_in.iter().any(|t| t.name == "web_search"));
         assert!(opted_in.iter().any(|t| t.name == "git_push"));
         assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
+        assert!(!opted_in.iter().any(|t| t.name == "get_mesh_status"));
+        assert!(!opted_in.iter().any(|t| t.name == "get_goal_status"));
+        assert!(!opted_in.iter().any(|t| t.name == "get_workspace_context"));
+        assert!(!opted_in.iter().any(|t| t.name == "revise_coding_goal"));
+        assert!(!opted_in.iter().any(|t| t.name == "run_queued_goals"));
+
+        // Plan/read-only mode with delegation enabled exposes read-only context tools, not mutating goal lifecycle tools.
+        assert!(researcher_tools.iter().any(|t| t.name == "get_mesh_status"));
+        assert!(researcher_tools.iter().any(|t| t.name == "get_goal_status"));
+        assert!(researcher_tools.iter().any(|t| t.name == "get_workspace_context"));
+        assert!(researcher_tools.iter().any(|t| t.name == "delegate_subtasks"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "escalate_to_coding_goal"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "revise_coding_goal"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "run_queued_goals"));
+
+        // Agent mode exposes all Tier 1 + Tier 2 orchestration tools.
+        assert!(coder_tools.iter().any(|t| t.name == "get_mesh_status"));
+        assert!(coder_tools.iter().any(|t| t.name == "get_goal_status"));
+        assert!(coder_tools.iter().any(|t| t.name == "get_workspace_context"));
+        assert!(coder_tools.iter().any(|t| t.name == "revise_coding_goal"));
+        assert!(coder_tools.iter().any(|t| t.name == "run_queued_goals"));
 
         let openai_json = ToolRegistry::to_openai_tools_json(&coder_tools);
         assert_eq!(openai_json.len(), coder_tools.len());

@@ -15,7 +15,8 @@ use symphony_core::domain::{
 
 pub use agent_loop::{
     run_agent_loop, run_agent_loop_with_delegation, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
-    AgentLoopResult, SubagentDelegationPort, SubagentTaskResult, SubagentTaskSpec,
+    AgentLoopResult, MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort,
+    SubagentTaskResult, SubagentTaskSpec,
 };
 pub use engine::{
     ActiveDelegationView, BoxFuture, InferenceMeshPort, OrchestratorEngine, RequestGoalRevision,
@@ -1040,5 +1041,133 @@ if __name__ == "__main__":
             .iter()
             .all(|r| r.responder_display_name == "Desktop GPU"));
         assert_eq!(mesh.completions_by_node.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn engine_mesh_status_reports_online_available_throttled_and_offline_peers() {
+        use symphony_core::store::PairedPeerRecord;
+        use symphony_core::SymphonyError;
+
+        struct StatusMeshPort {
+            local_id: NodeId,
+            candidates: Vec<ElectionCandidate>,
+        }
+
+        impl InferenceMeshPort for StatusMeshPort {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "Mac Conductor".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let c = self.candidates.clone();
+                Box::pin(async move { Ok(c) })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async { Err(SymphonyError::Network("unused".into())) })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+            }
+
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let local_id = NodeId::new("node_conductor").unwrap();
+        let online_id = NodeId::new("node_linux_gpu").unwrap();
+        let hot_id = NodeId::new("node_hot_phone").unwrap();
+        let offline_id = NodeId::new("node_offline_tablet").unwrap();
+
+        store
+            .upsert_peer(&PairedPeerRecord {
+                node_id: offline_id.clone(),
+                display_name: "Offline Tablet".into(),
+                cert_sha256: "sha-offline".into(),
+                endpoint: Some("192.168.1.50:41777".into()),
+                last_manifest: None,
+                last_seen_at: chrono::Utc::now(),
+            })
+            .unwrap();
+
+        let online_manifest = make_manifest(
+            online_id.as_str(),
+            "Linux GPU",
+            32,
+            NodeLifecycleState::ModelWarm,
+            true,
+        );
+        let mut hot_manifest = make_manifest(
+            hot_id.as_str(),
+            "Hot Phone",
+            3,
+            NodeLifecycleState::IdleEligible,
+            true,
+        );
+        hot_manifest.power.thermal = ThermalStatus::Serious;
+
+        let mesh = Arc::new(StatusMeshPort {
+            local_id: local_id.clone(),
+            candidates: vec![
+                ElectionCandidate::new(online_manifest, PlatformTarget::LinuxX86_64)
+                    .with_cached_models(true),
+                ElectionCandidate::new(hot_manifest, PlatformTarget::Android)
+                    .with_cached_models(true),
+            ],
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                local_id.as_str(),
+                "Mac Conductor",
+                32,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh, exec);
+
+        let report = engine.mesh_status().await.unwrap();
+        assert_eq!(report.local_node_id, "node_conductor");
+        assert_eq!(report.local_display_name, "Mac Conductor");
+        assert_eq!(report.devices.len(), 3);
+
+        let gpu = report
+            .devices
+            .iter()
+            .find(|d| d.node_id == "node_linux_gpu")
+            .unwrap();
+        assert!(gpu.online);
+        assert!(gpu.available_for_work);
+
+        let hot = report
+            .devices
+            .iter()
+            .find(|d| d.node_id == "node_hot_phone")
+            .unwrap();
+        assert!(hot.online);
+        assert!(!hot.available_for_work);
+
+        let offline = report
+            .devices
+            .iter()
+            .find(|d| d.node_id == "node_offline_tablet")
+            .unwrap();
+        assert!(!offline.online);
+        assert!(!offline.available_for_work);
+        assert_eq!(offline.display_name, "Offline Tablet");
     }
 }

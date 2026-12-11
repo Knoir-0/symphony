@@ -13,6 +13,8 @@ import {
   Laptop,
   Link2,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Plus,
   Power,
@@ -112,8 +114,32 @@ type NavSection =
   | "settings";
 type PairingWizardTab = "host" | "join";
 
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
+
+function loadSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [section, setSection] = useState<NavSection>("orchestrate");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    loadSidebarCollapsed(),
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_COLLAPSED_STORAGE_KEY,
+        String(sidebarCollapsed),
+      );
+    } catch {
+      // Ignore storage write errors in restricted webviews.
+    }
+  }, [sidebarCollapsed]);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
@@ -1241,34 +1267,75 @@ export default function App() {
       } flex flex-col md:flex-row bg-zinc-950 text-zinc-100`}
     >
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-68 md:border-r border-zinc-800/80 bg-zinc-900/50 p-4 flex-col justify-between shrink-0">
+      <aside
+        className={`hidden md:flex md:border-r border-zinc-800/80 bg-zinc-900/50 flex-col justify-between shrink-0 transition-[width] duration-200 ${
+          sidebarCollapsed ? "md:w-16 p-2.5" : "md:w-68 p-4"
+        }`}
+      >
         <div>
-          <div className="flex items-center gap-3 px-2 py-1 mb-6">
-            <div className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300">
-              <Radio className="h-5 w-5" />
+          {sidebarCollapsed ? (
+            <div className="flex flex-col items-center gap-2 py-1 mb-5">
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 hover:bg-violet-500/30 transition"
+                title="Symphony — Expand sidebar"
+                aria-label="Expand sidebar"
+              >
+                <Radio className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                className="p-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/80 hover:border-zinc-700 text-zinc-400 hover:text-zinc-100 transition"
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+              >
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <div>
-              <h1 className="font-semibold tracking-tight text-base">
-                Symphony
-              </h1>
-              <p className="text-xs text-zinc-400">
-                Local Compute Mesh · v0.1
-              </p>
+          ) : (
+            <div className="flex items-center justify-between gap-2 px-1 py-1 mb-6">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                  <Radio className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h1 className="font-semibold tracking-tight text-base truncate">
+                    Symphony
+                  </h1>
+                  <p className="text-xs text-zinc-400 truncate">
+                    Local Compute Mesh · v0.1
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(true)}
+                className="p-1.5 rounded-lg border border-transparent hover:border-zinc-700/80 hover:bg-zinc-800/60 text-zinc-400 hover:text-zinc-100 transition shrink-0"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
             </div>
-          </div>
+          )}
 
           <nav className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
             <NavButton
               active={section === "orchestrate"}
               onClick={() => setSection("orchestrate")}
-              icon={<TerminalSquare className="h-4 w-4" />}
+              icon={<TerminalSquare className="h-4 w-4 shrink-0" />}
               label="Orchestrate"
+              collapsed={sidebarCollapsed}
             />
             <NavButton
               active={section === "models"}
               onClick={() => setSection("models")}
-              icon={<HardDriveDownload className="h-4 w-4" />}
+              icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
               label="Models"
+              collapsed={sidebarCollapsed}
+              collapsedDot={hasActiveDownloads ? "violet" : undefined}
               badge={
                 hasActiveDownloads
                   ? "DL"
@@ -1280,22 +1347,26 @@ export default function App() {
             <NavButton
               active={section === "skills"}
               onClick={() => setSection("skills")}
-              icon={<Sparkles className="h-4 w-4" />}
+              icon={<Sparkles className="h-4 w-4 shrink-0" />}
               label="Intelligence"
+              collapsed={sidebarCollapsed}
               badge="16+"
             />
             <NavButton
               active={section === "sharing"}
               onClick={() => setSection("sharing")}
-              icon={<Share2 className="h-4 w-4" />}
+              icon={<Share2 className="h-4 w-4 shrink-0" />}
               label="Sharing"
+              collapsed={sidebarCollapsed}
+              collapsedDot={isServingRemoteCompute ? "violet" : undefined}
               badge={sharingBadge}
             />
             <NavButton
               active={section === "network"}
               onClick={() => setSection("network")}
-              icon={<Cpu className="h-4 w-4" />}
+              icon={<Cpu className="h-4 w-4 shrink-0" />}
               label="Network"
+              collapsed={sidebarCollapsed}
               badge={
                 fleet.paired_peers.length > 0
                   ? `${status.online_peers_count}/${fleet.paired_peers.length}`
@@ -1305,109 +1376,160 @@ export default function App() {
             <NavButton
               active={section === "settings"}
               onClick={() => setSection("settings")}
-              icon={<Settings className="h-4 w-4" />}
+              icon={<Settings className="h-4 w-4 shrink-0" />}
               label="Settings"
+              collapsed={sidebarCollapsed}
             />
           </nav>
         </div>
 
         {/* Engine, Mesh & Runtime Status Indicator */}
-        <div
-          className={`hidden md:block mt-6 rounded-xl border p-3.5 text-xs space-y-2.5 transition ${
-            isServingRemoteCompute
-              ? "border-violet-500/50 bg-violet-950/20"
-              : isComputingLocally
-                ? "border-emerald-500/40 bg-emerald-950/15"
-                : "border-zinc-800 bg-zinc-900/80"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
-            <span className="text-zinc-400">Compute</span>
-            {isServingRemoteCompute ? (
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
-                  <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
-                  Serving peer
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleTriggerFastYield()}
-                  className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-medium transition"
-                  title="Stop serving remote compute on this device"
-                >
-                  Stop
-                </button>
-              </div>
-            ) : isComputingLocally ? (
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Active local
-              </span>
-            ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-              status.lifecycle_state === "MODEL_WARM" ? (
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                Ready to share
-              </span>
-            ) : (
-              <span className="text-zinc-500 font-medium">Idle</span>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Engine</span>
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Active · :{status.daemon_port}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400">mTLS Mesh</span>
-            <span className="font-mono text-violet-200 truncate">
-              :{status.mesh_port} · {status.online_peers_count} online
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Local LLM</span>
-            <span
-              className={`px-2 py-0.5 rounded-full font-medium truncate max-w-[140px] ${
-                sup.state === "ready"
-                  ? "bg-violet-500/20 text-violet-200"
-                  : sup.state === "starting"
-                    ? "bg-amber-500/20 text-amber-200"
-                    : sup.state === "error"
-                      ? "bg-rose-500/20 text-rose-200"
-                      : "bg-zinc-800 text-zinc-400"
+        {sidebarCollapsed ? (
+          <div className="hidden md:flex flex-col items-center gap-2 mt-6">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              className={`h-10 w-10 rounded-xl border flex items-center justify-center transition ${
+                isServingRemoteCompute
+                  ? "border-violet-500/50 bg-violet-950/30 hover:bg-violet-950/50"
+                  : isComputingLocally
+                    ? "border-emerald-500/40 bg-emerald-950/25 hover:bg-emerald-950/40"
+                    : "border-zinc-800 bg-zinc-900/80 hover:border-zinc-700"
               }`}
+              title={[
+                `Compute: ${
+                  isServingRemoteCompute
+                    ? "Serving peer"
+                    : isComputingLocally
+                      ? "Active local"
+                      : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                          status.lifecycle_state === "MODEL_WARM"
+                        ? "Ready to share"
+                        : "Idle"
+                }`,
+                `Engine: Active · :${status.daemon_port}`,
+                `mTLS Mesh: :${status.mesh_port} · ${status.online_peers_count} online`,
+                `Local LLM: ${
+                  sup.state === "ready"
+                    ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                    : sup.state.toUpperCase()
+                }`,
+                ...(activeTps != null
+                  ? [`Throughput: ${activeTps.toFixed(1)} tok/s`]
+                  : []),
+                "Click to expand sidebar",
+              ].join("\n")}
+              aria-label="Expand sidebar to view runtime status"
             >
-              {sup.state === "ready"
-                ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
-                : sup.state.toUpperCase()}
-            </span>
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  isServingRemoteCompute
+                    ? "bg-violet-400 animate-pulse"
+                    : isComputingLocally
+                      ? "bg-emerald-400 animate-pulse"
+                      : "bg-emerald-400"
+                }`}
+              />
+            </button>
           </div>
+        ) : (
+          <div
+            className={`hidden md:block mt-6 rounded-xl border p-3.5 text-xs space-y-2.5 transition ${
+              isServingRemoteCompute
+                ? "border-violet-500/50 bg-violet-950/20"
+                : isComputingLocally
+                  ? "border-emerald-500/40 bg-emerald-950/15"
+                  : "border-zinc-800 bg-zinc-900/80"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
+              <span className="text-zinc-400">Compute</span>
+              {isServingRemoteCompute ? (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
+                    <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                    Serving peer
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerFastYield()}
+                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-medium transition"
+                    title="Stop serving remote compute on this device"
+                  >
+                    Stop
+                  </button>
+                </div>
+              ) : isComputingLocally ? (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Active local
+                </span>
+              ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                status.lifecycle_state === "MODEL_WARM" ? (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Ready to share
+                </span>
+              ) : (
+                <span className="text-zinc-500 font-medium">Idle</span>
+              )}
+            </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Keystore</span>
-            <span className="font-mono text-zinc-300 truncate">
-              {status.secret_backend === "android_keystore"
-                ? "Android Keystore"
-                : status.secret_backend === "os_keychain"
-                  ? "OS Keychain"
-                  : "0600 Vault"}
-            </span>
-          </div>
-
-          {activeTps != null && (
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
-              <span className="text-zinc-400">Throughput</span>
-              <span className="font-mono text-emerald-300">
-                {activeTps.toFixed(1)} tok/s
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Engine</span>
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                Active · :{status.daemon_port}
               </span>
             </div>
-          )}
-        </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-400">mTLS Mesh</span>
+              <span className="font-mono text-violet-200 truncate">
+                :{status.mesh_port} · {status.online_peers_count} online
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Local LLM</span>
+              <span
+                className={`px-2 py-0.5 rounded-full font-medium truncate max-w-[140px] ${
+                  sup.state === "ready"
+                    ? "bg-violet-500/20 text-violet-200"
+                    : sup.state === "starting"
+                      ? "bg-amber-500/20 text-amber-200"
+                      : sup.state === "error"
+                        ? "bg-rose-500/20 text-rose-200"
+                        : "bg-zinc-800 text-zinc-400"
+                }`}
+              >
+                {sup.state === "ready"
+                  ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                  : sup.state.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Keystore</span>
+              <span className="font-mono text-zinc-300 truncate">
+                {status.secret_backend === "android_keystore"
+                  ? "Android Keystore"
+                  : status.secret_backend === "os_keychain"
+                    ? "OS Keychain"
+                    : "0600 Vault"}
+              </span>
+            </div>
+
+            {activeTps != null && (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+                <span className="text-zinc-400">Throughput</span>
+                <span className="font-mono text-emerald-300">
+                  {activeTps.toFixed(1)} tok/s
+                </span>
+              </div>
+            )}
+          </div>
+        )}
       </aside>
 
       {/* Mobile Safe-Area Top Header (hidden on Orchestrate, which renders its own unified top bar) */}
@@ -3848,31 +3970,56 @@ function NavButton({
   icon,
   label,
   badge,
+  collapsed = false,
+  collapsedDot,
 }: {
   active: boolean;
   onClick: () => void;
   icon: React.ReactNode;
   label: string;
   badge?: string;
+  collapsed?: boolean;
+  collapsedDot?: "violet" | "emerald";
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition ${
+      title={collapsed ? (badge ? `${label} (${badge})` : label) : undefined}
+      aria-label={label}
+      className={`relative flex items-center rounded-lg text-sm font-medium transition ${
+        collapsed
+          ? "justify-center px-0 py-2.5 w-full"
+          : "justify-between gap-2 px-3 py-2"
+      } ${
         active
           ? "bg-violet-500/15 text-violet-200 border border-violet-400/25"
           : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60 border border-transparent"
       }`}
     >
-      <span className="flex items-center gap-2.5 truncate">
-        {icon}
-        <span className="truncate">{label}</span>
-      </span>
-      {badge && (
-        <span className="px-1.5 py-0.5 rounded-md bg-violet-500/25 text-[10px] font-mono text-violet-200">
-          {badge}
-        </span>
+      {collapsed ? (
+        <>
+          {icon}
+          {collapsedDot && (
+            <span
+              className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full animate-pulse ${
+                collapsedDot === "emerald" ? "bg-emerald-400" : "bg-violet-400"
+              }`}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <span className="flex items-center gap-2.5 truncate">
+            {icon}
+            <span className="truncate">{label}</span>
+          </span>
+          {badge && (
+            <span className="px-1.5 py-0.5 rounded-md bg-violet-500/25 text-[10px] font-mono text-violet-200">
+              {badge}
+            </span>
+          )}
+        </>
       )}
     </button>
   );
