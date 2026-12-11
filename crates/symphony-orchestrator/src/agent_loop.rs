@@ -296,8 +296,32 @@ where
 
     let mut messages = Vec::with_capacity(history_messages.len() + 2);
     messages.push(AgentChatMessage::system(enriched_system));
-    messages.extend(history_messages);
-    messages.push(AgentChatMessage::user(initial_user_prompt));
+    for h in history_messages {
+        if h.role == "system" {
+            if let Some(content) = h.content.filter(|s| !s.trim().is_empty()) {
+                push_user_notice(&mut messages, format!("[System Notice] {content}"));
+            }
+        } else if h.role == "user" && h.tool_calls.is_none() {
+            if let Some(content) = h.content {
+                push_user_notice(&mut messages, content);
+            }
+        } else {
+            messages.push(h);
+        }
+    }
+    push_user_notice(&mut messages, initial_user_prompt.to_string());
+
+    // Pre-turn-1 context guard: if long chat history already exceeds the active model's context
+    // budget, trim the oldest history turns before sending Turn 1 so inference doesn't HTTP-400.
+    if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+        let target_tokens = ((ctx_len as f64) * WRAP_UP_TRIM_RATIO) as usize;
+        if estimate_messages_tokens(&messages, &openai_tools) > target_tokens && messages.len() > 2
+        {
+            let tool_tokens = estimate_messages_tokens(&[], &openai_tools);
+            let msg_budget = target_tokens.saturating_sub(tool_tokens);
+            trim_messages_for_wrap_up(&mut messages, initial_user_prompt, msg_budget);
+        }
+    }
 
     let max_turns = config.max_turns.map(|m| m.max(1));
     let grace_ms = config
@@ -313,6 +337,7 @@ where
     let mut recent_call_signatures: HashSet<String> = HashSet::new();
     let mut consecutive_duplicate_turns = 0usize;
     let mut context_warned = false;
+    let mut bg_exit_waited = false;
     let final_content;
 
     loop {
@@ -340,12 +365,50 @@ where
             last_model_id = out.model_id.clone();
         }
 
-        // If the model emitted no tool calls, we've reached the final answer!
+        // If the model emitted no tool calls, check whether background jobs are still running
+        // before exiting so we don't silently abort in-flight work.
         if out.tool_calls.is_empty() {
+            let can_continue = max_turns.map(|limit| turn < limit).unwrap_or(true);
+            if job_manager.has_running_jobs() && can_continue && !bg_exit_waited {
+                bg_exit_waited = true;
+                let prose = strip_xml_tool_calls(&out.content);
+                if !prose.is_empty() {
+                    on_event(AgentLoopEvent::TextDelta {
+                        delta: format!("{prose}\n"),
+                    });
+                    messages.push(AgentChatMessage::assistant(prose));
+                } else {
+                    messages.push(AgentChatMessage::assistant(out.content.clone()));
+                }
+
+                let completed_notices = job_manager
+                    .wait_for_any_completion(
+                        Duration::from_secs(30),
+                        config,
+                        store,
+                        &mut modified_files,
+                        &mut tool_calls_executed,
+                        &mut on_event,
+                    )
+                    .await;
+                if !completed_notices.is_empty() {
+                    push_user_notice(&mut messages, completed_notices.join("\n\n"));
+                } else {
+                    let still_running = job_manager.running_job_summaries().join(", ");
+                    push_user_notice(
+                        &mut messages,
+                        format!(
+                            "[System Notice] Background job(s) are still running: {still_running}. Call `manage_job` (`wait` or `cancel`) if you need their result, or provide your final answer now (remaining background jobs will be cancelled on exit)."
+                        ),
+                    );
+                }
+                continue;
+            }
             final_content = out.content;
             break;
         }
 
+        bg_exit_waited = false;
         let prose = strip_xml_tool_calls(&out.content);
         if !prose.is_empty() {
             on_event(AgentLoopEvent::TextDelta {
@@ -360,6 +423,7 @@ where
 
         let mut all_duplicates = true;
         let mut pending_compaction: Option<(String, usize)> = None;
+        let mut same_turn_tool_summaries: Vec<String> = Vec::new();
 
         // Partition tool calls into consecutive concurrent-safe batches and serial steps.
         let batches = partition_tool_batches(&out.tool_calls);
@@ -430,10 +494,37 @@ where
                         }
                     }
 
-                    // Non-backgroundable concurrent-safe read tool (recall_memory or exec_port read).
+                    // Non-backgroundable concurrent-safe read tool (recall_memory, delegate_subtasks, or exec_port read).
                     if call.name == "recall_memory" {
                         let out = execute_recall_memory(store, config.workspace.id, &call.arguments);
                         batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                    } else if call.name == "delegate_subtasks" {
+                        let clean_args = strip_background_arg(&call.arguments);
+                        if let Some(port) = delegation_port.as_ref() {
+                            let port = Arc::clone(port);
+                            let exec_clone = Arc::clone(exec_port);
+                            let workspace = config.workspace.clone();
+                            let worktree_path = config.worktree_path.clone();
+                            batch_futs.push(Box::pin(async move {
+                                let out = execute_delegate_subtasks(
+                                    port,
+                                    exec_clone,
+                                    workspace,
+                                    worktree_path,
+                                    clean_args,
+                                )
+                                .await;
+                                BatchCallOutcome::Finished(out)
+                            }));
+                        } else {
+                            batch_futs.push(Box::pin(async move {
+                                BatchCallOutcome::Finished(ToolExecutionOutput::err(
+                                    "delegate_subtasks",
+                                    "mesh subagent delegation is not enabled in this session",
+                                    0,
+                                ))
+                            }));
+                        }
                     } else {
                         let exec_clone = Arc::clone(exec_port);
                         let workspace = config.workspace.clone();
@@ -464,6 +555,14 @@ where
 
                 let outcomes = join_all(batch_futs).await;
                 for (call, outcome) in batch.calls.iter().zip(outcomes) {
+                    if let BatchCallOutcome::Finished(ref exec_out) = outcome {
+                        let status = if exec_out.success { "ok" } else { "error" };
+                        let preview: String = exec_out.output.chars().take(600).collect();
+                        same_turn_tool_summaries.push(format!(
+                            "- `{}` ({status}): {preview}",
+                            call.name
+                        ));
+                    }
                     record_call_outcome(
                         turn,
                         call,
@@ -486,7 +585,7 @@ where
                         serde_json::to_string(&call.arguments).unwrap_or_default()
                     );
                     if (is_manage_job && job_manager.has_running_jobs())
-                        || recent_call_signatures.insert(sig)
+                        || recent_call_signatures.insert(sig.clone())
                     {
                         all_duplicates = false;
                     }
@@ -589,7 +688,7 @@ where
                                         exec_port,
                                         skill_catalog,
                                         mcp_manager,
-                                        delegation_port.as_deref(),
+                                        delegation_port.as_ref(),
                                         &mut loaded_skills,
                                         &mut on_event,
                                     )
@@ -606,7 +705,7 @@ where
                                     exec_port,
                                     skill_catalog,
                                     mcp_manager,
-                                    delegation_port.as_deref(),
+                                    delegation_port.as_ref(),
                                     &mut loaded_skills,
                                     &mut on_event,
                                 )
@@ -614,6 +713,32 @@ where
                             )
                         }
                     };
+
+                    // If a mutating tool succeeded, invalidate prior read/test call signatures so
+                    // legitimate re-checks (e.g. `run_tests` -> `edit_file` -> `run_tests`) are
+                    // not misclassified as duplicate loops. Keep this call's own signature so
+                    // repeating the exact same mutating call back-to-back is still caught.
+                    if let BatchCallOutcome::Finished(ref exec_out) = outcome {
+                        let is_mutating_success = exec_out.success
+                            && ((!is_concurrent_safe_tool(&call.name)
+                                && !matches!(
+                                    call.name.as_str(),
+                                    "manage_job" | "compact_context" | "load_skill"
+                                ))
+                                || !exec_out.modified_files.is_empty());
+                        if is_mutating_success {
+                            recent_call_signatures.clear();
+                            recent_call_signatures.insert(sig);
+                        }
+                        if call.name != "compact_context" {
+                            let status = if exec_out.success { "ok" } else { "error" };
+                            let preview: String = exec_out.output.chars().take(600).collect();
+                            same_turn_tool_summaries.push(format!(
+                                "- `{}` ({status}): {preview}",
+                                call.name
+                            ));
+                        }
+                    }
 
                     record_call_outcome(
                         turn,
@@ -641,6 +766,7 @@ where
                 keep_recent,
                 &modified_files,
                 &running_jobs,
+                &same_turn_tool_summaries,
                 before_tokens,
                 &openai_tools,
             );
@@ -673,9 +799,12 @@ where
                 ));
             } else if ratio >= CONTEXT_WARN_RATIO && !context_warned {
                 context_warned = true;
-                messages.push(AgentChatMessage::user(format!(
-                    "[System Notice] Context usage is nearing the model's limit (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens). On your next turn, choose one of two options:\n1. Call `compact_context` with a thorough working summary to free space and continue working, OR\n2. Stop calling tools and provide a clear wrap-up summary of what you completed, key findings, and any remaining steps."
-                )));
+                push_user_notice(
+                    &mut messages,
+                    format!(
+                        "[System Notice] Context usage is nearing the model's limit (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens). On your next turn, choose one of two options:\n1. Call `compact_context` with a thorough working summary to free space and continue working, OR\n2. Stop calling tools and provide a clear wrap-up summary of what you completed, key findings, and any remaining steps."
+                    ),
+                );
             }
         }
 
@@ -699,9 +828,12 @@ where
                 let target_tokens = ((ctx_len as f64) * WRAP_UP_TRIM_RATIO) as usize;
                 trim_messages_for_wrap_up(&mut messages, initial_user_prompt, target_tokens);
             }
-            messages.push(AgentChatMessage::user(format!(
-                "[System Notice] {reason} Tools are now disabled for this final wrap-up turn. Provide a clear, concise summary of: (1) what you completed and any files modified, (2) key findings so far, and (3) any remaining steps to continue in a follow-up."
-            )));
+            push_user_notice(
+                &mut messages,
+                format!(
+                    "[System Notice] {reason} Tools are now disabled for this final wrap-up turn. Provide a clear, concise summary of: (1) what you completed and any files modified, (2) key findings so far, and (3) any remaining steps to continue in a follow-up."
+                ),
+            );
 
             let wrap_out = llm_port.complete_turn(messages.clone(), vec![]).await?;
             turns_used += 1;
@@ -728,9 +860,10 @@ where
         }
 
         if !compacted_this_turn && all_duplicates {
-            messages.push(AgentChatMessage::user(
-                "You repeated identical tool calls. Stop repeating and summarize your final answer or changes now.",
-            ));
+            push_user_notice(
+                &mut messages,
+                "You repeated identical tool calls. Stop repeating and summarize your final answer or changes now.".to_string(),
+            );
         }
     }
 
@@ -783,8 +916,46 @@ pub(crate) fn estimate_messages_tokens(
     total
 }
 
+/// Caps a single tool result pushed into LLM `messages` proportionally to the active model's
+/// `context_length` (~35% of window, clamped to `[2_000, 24_000]` chars) so one huge `read_file`
+/// or `run_tests` output cannot instantly overflow an 8K context model in a single turn.
+fn cap_tool_output_for_context(text: &str, context_length: Option<u32>) -> String {
+    let Some(ctx_len) = context_length.filter(|&c| c > 0) else {
+        return text.to_string();
+    };
+    let max_chars = ((ctx_len as usize) * 35 / 100 * 3).clamp(2_000, 24_000);
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push_str(&format!(
+        "\n...[truncated to {max_chars} chars to fit {ctx_len}-token context window]..."
+    ));
+    out
+}
+
+/// Appends a user-role notice while preventing consecutive `user` messages, which strict
+/// Jinja chat templates (Mistral, Gemma, Llama-3) reject with HTTP 400.
+fn push_user_notice(messages: &mut Vec<AgentChatMessage>, notice: String) {
+    if let Some(last) = messages.last_mut() {
+        if last.role == "user" && last.tool_calls.is_none() {
+            if let Some(ref mut content) = last.content {
+                if !content.is_empty() {
+                    content.push_str("\n\n");
+                }
+                content.push_str(&notice);
+            } else {
+                last.content = Some(notice);
+            }
+            return;
+        }
+    }
+    messages.push(AgentChatMessage::user(notice));
+}
+
 /// Replaces older conversation history with a concise compacted working summary while keeping
 /// the system prompt intact and guaranteeing valid chat-template alternation.
+#[allow(clippy::too_many_arguments)]
 fn compact_conversation_messages(
     messages: &mut Vec<AgentChatMessage>,
     initial_user_prompt: &str,
@@ -792,6 +963,7 @@ fn compact_conversation_messages(
     keep_recent_messages: usize,
     modified_files: &[String],
     running_jobs: &[String],
+    same_turn_tool_summaries: &[String],
     before_tokens: usize,
     openai_tools: &[Value],
 ) {
@@ -826,27 +998,55 @@ fn compact_conversation_messages(
     } else {
         format!("\nActive background jobs: {}\n", running_jobs.join(", "))
     };
+    let same_turn_section = if same_turn_tool_summaries.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nResults from other tools executed in the same turn:\n{}\n",
+            same_turn_tool_summaries.join("\n")
+        )
+    };
 
     let mut rebuilt = Vec::with_capacity(kept_tail.len() + 3);
     if let Some(sys) = system_msg {
         rebuilt.push(sys);
     }
+    let compact_idx = rebuilt.len();
     rebuilt.push(AgentChatMessage::user(format!(
-        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
+        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}{same_turn_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
     )));
-    let ends_with_assistant = kept_tail
-        .last()
-        .map(|m| m.role == "assistant")
-        .unwrap_or(false);
-    rebuilt.extend(kept_tail);
-    if ends_with_assistant {
+
+    // Coalesce any adjacent same-role messages so the compacted transcript strictly alternates
+    // `user` / `assistant` without violating Jinja chat templates.
+    for msg in kept_tail {
+        let same_role = rebuilt
+            .last()
+            .map(|prev| prev.role == msg.role && prev.tool_calls.is_none() && msg.tool_calls.is_none())
+            .unwrap_or(false);
+        if same_role {
+            if let (Some(prev), Some(next_content)) = (rebuilt.last_mut(), msg.content) {
+                if let Some(ref mut prev_content) = prev.content {
+                    if !prev_content.is_empty() {
+                        prev_content.push_str("\n\n");
+                    }
+                    prev_content.push_str(&next_content);
+                } else {
+                    prev.content = Some(next_content);
+                }
+            }
+        } else {
+            rebuilt.push(msg);
+        }
+    }
+
+    if rebuilt.last().map(|m| m.role.as_str()) == Some("assistant") {
         rebuilt.push(AgentChatMessage::user(
             "Continue the task from the compacted state above.",
         ));
     }
 
     let after_tokens = estimate_messages_tokens(&rebuilt, openai_tools);
-    if let Some(compact_msg) = rebuilt.get_mut(1) {
+    if let Some(compact_msg) = rebuilt.get_mut(compact_idx) {
         if let Some(ref mut content) = compact_msg.content {
             content.push_str(&format!(
                 "\n(Compacted estimated prompt size: ~{before_tokens} -> ~{after_tokens} tokens.)"
@@ -894,7 +1094,15 @@ fn trim_messages_for_wrap_up(
     let mut rebuilt = Vec::with_capacity(kept_tail.len() + 2);
     rebuilt.push(system_msg);
     rebuilt.push(header_msg);
-    rebuilt.extend(kept_tail);
+    for msg in kept_tail {
+        if msg.role == "user" && msg.tool_calls.is_none() {
+            if let Some(content) = msg.content {
+                push_user_notice(&mut rebuilt, content);
+            }
+        } else {
+            rebuilt.push(msg);
+        }
+    }
     *messages = rebuilt;
 }
 
@@ -907,7 +1115,7 @@ async fn dispatch_single_tool<F>(
     exec_port: &Arc<dyn WorkspaceExecPort>,
     skill_catalog: &SkillCatalog,
     mcp_manager: Option<&McpClientManager>,
-    delegation_port: Option<&dyn SubagentDelegationPort>,
+    delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
     loaded_skills: &mut Vec<String>,
     on_event: &mut F,
 ) -> ToolExecutionOutput
@@ -998,33 +1206,7 @@ where
                 ),
             }
         }
-        "recall_memory" => {
-            let query = call.arguments.get("query").and_then(Value::as_str);
-            match store.list_workspace_memories(config.workspace.id, query) {
-                Ok(mems) if mems.is_empty() => ToolExecutionOutput::ok(
-                    "recall_memory",
-                    "No workspace memories found.",
-                    started.elapsed().as_millis() as u64,
-                ),
-                Ok(mems) => {
-                    let text = mems
-                        .iter()
-                        .map(|m| format!("- `{}`: {}", m.key, m.content))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    ToolExecutionOutput::ok(
-                        "recall_memory",
-                        text,
-                        started.elapsed().as_millis() as u64,
-                    )
-                }
-                Err(e) => ToolExecutionOutput::err(
-                    "recall_memory",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
-        }
+        "recall_memory" => execute_recall_memory(store, config.workspace.id, &call.arguments),
         "delete_memory" => {
             let key = call
                 .arguments
@@ -1065,141 +1247,14 @@ where
                     started.elapsed().as_millis() as u64,
                 );
             };
-            let Some(items) = call.arguments.get("subtasks").and_then(Value::as_array) else {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "delegate_subtasks requires a non-empty 'subtasks' array",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            if items.is_empty() {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "subtasks array cannot be empty",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-
-            let mut specs = Vec::with_capacity(items.len().min(6));
-            for (idx, item) in items.iter().take(6).enumerate() {
-                let title = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("Subtask {}", idx + 1));
-                let raw_prompt = item
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                if raw_prompt.is_empty() {
-                    continue;
-                }
-                let role = match item
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .as_deref()
-                {
-                    Some("coder") => AgentRole::Coder,
-                    _ => AgentRole::Researcher,
-                };
-
-                // Optional: read target_files via confined exec_port and attach as context for the remote subagent.
-                let mut full_prompt = raw_prompt.to_string();
-                if let Some(files) = item.get("target_files").and_then(Value::as_array) {
-                    let paths: Vec<String> = files
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::trim))
-                        .filter(|s| !s.is_empty())
-                        .take(4)
-                        .map(ToString::to_string)
-                        .collect();
-                    if !paths.is_empty() {
-                        let mut attached = String::new();
-                        for p in &paths {
-                            if let Ok(out) = exec_port
-                                .execute_tool(
-                                    config.workspace.clone(),
-                                    config.worktree_path.clone(),
-                                    "read_file".into(),
-                                    json!({ "path": p }),
-                                )
-                                .await
-                            {
-                                if out.success {
-                                    attached.push_str(&format!(
-                                        "\n\n--- File: `{p}` ---\n{}\n",
-                                        out.output.chars().take(6_000).collect::<String>()
-                                    ));
-                                }
-                            }
-                        }
-                        if !attached.is_empty() {
-                            full_prompt.push_str(&attached);
-                        }
-                    }
-                }
-
-                let sys_prompt = match role {
-                    AgentRole::Coder => format!(
-                        "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. Provide concise, accurate code or technical analysis for your assigned subtask.",
-                        title, config.workspace.name
-                    ),
-                    _ => format!(
-                        "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. Analyze the provided context and return a concise, high-signal technical brief.",
-                        title, config.workspace.name
-                    ),
-                };
-
-                specs.push(SubagentTaskSpec {
-                    title,
-                    role,
-                    system_prompt: sys_prompt,
-                    user_prompt: full_prompt,
-                });
-            }
-
-            if specs.is_empty() {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "no valid subtasks with non-empty prompts were provided",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-
-            match port.delegate_subtasks(specs).await {
-                Ok(results) => {
-                    let mut rendered = String::new();
-                    for (i, r) in results.iter().enumerate() {
-                        if i > 0 {
-                            rendered.push_str("\n\n");
-                        }
-                        rendered.push_str(&format!(
-                            "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}",
-                            i + 1,
-                            r.title,
-                            r.role,
-                            r.responder_display_name,
-                            r.model_id,
-                            r.tok_per_sec,
-                            r.content.trim()
-                        ));
-                    }
-                    ToolExecutionOutput::ok(
-                        "delegate_subtasks",
-                        rendered,
-                        started.elapsed().as_millis() as u64,
-                    )
-                }
-                Err(e) => ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
+            execute_delegate_subtasks(
+                Arc::clone(port),
+                Arc::clone(exec_port),
+                config.workspace.clone(),
+                config.worktree_path.clone(),
+                strip_background_arg(&call.arguments),
+            )
+            .await
         }
         "escalate_to_coding_goal" => {
             let Some(port) = delegation_port else {
@@ -1547,6 +1602,9 @@ struct BackgroundJobManager {
     jobs: BTreeMap<String, ManagedJob>,
     completed_tx: mpsc::UnboundedSender<CompletedBackgroundJob>,
     completed_rx: mpsc::UnboundedReceiver<CompletedBackgroundJob>,
+    /// Completed job notices drained during `manage_job` that haven't been delivered to the
+    /// model yet (keyed by `job_id` so returning a job's output inline won't duplicate it).
+    pending_notices: Vec<(String, String)>,
 }
 
 impl BackgroundJobManager {
@@ -1557,6 +1615,7 @@ impl BackgroundJobManager {
             jobs: BTreeMap::new(),
             completed_tx,
             completed_rx,
+            pending_notices: Vec::new(),
         }
     }
 
@@ -1688,6 +1747,14 @@ impl BackgroundJobManager {
         Some((completed.job_id, completed.tool_name, out_clone))
     }
 
+    fn format_completed_notice(job_id: &str, tool_name: &str, output: &ToolExecutionOutput) -> String {
+        let status = if output.success { "ok" } else { "error" };
+        format!(
+            "[Background Job Completed: {job_id} (`{tool_name}`, {status}, {}ms)]\n{}",
+            output.duration_ms, output.output
+        )
+    }
+
     fn drain_completed_into_messages<F>(
         &mut self,
         config: &AgentLoopConfig,
@@ -1699,7 +1766,11 @@ impl BackgroundJobManager {
     ) where
         F: FnMut(AgentLoopEvent) + Send,
     {
-        let mut notices = Vec::new();
+        let mut notices: Vec<String> = self
+            .pending_notices
+            .drain(..)
+            .map(|(_, notice)| notice)
+            .collect();
         while let Ok(completed) = self.completed_rx.try_recv() {
             if let Some((job_id, tool_name, output)) = self.apply_completed(
                 completed,
@@ -1709,16 +1780,85 @@ impl BackgroundJobManager {
                 tool_calls_executed,
                 on_event,
             ) {
-                let status = if output.success { "ok" } else { "error" };
-                notices.push(format!(
-                    "[Background Job Completed: {job_id} (`{tool_name}`, {status}, {}ms)]\n{}",
-                    output.duration_ms, output.output
-                ));
+                notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
             }
         }
         if !notices.is_empty() {
-            messages.push(AgentChatMessage::user(notices.join("\n\n")));
+            push_user_notice(messages, notices.join("\n\n"));
         }
+    }
+
+    /// Waits up to `timeout` for at least one running background job to complete, returning any
+    /// newly completed job notices.
+    async fn wait_for_any_completion<F>(
+        &mut self,
+        timeout: Duration,
+        config: &AgentLoopConfig,
+        store: &SymphonyStore,
+        modified_files: &mut Vec<String>,
+        tool_calls_executed: &mut usize,
+        on_event: &mut F,
+    ) -> Vec<String>
+    where
+        F: FnMut(AgentLoopEvent) + Send,
+    {
+        let mut notices: Vec<String> = self
+            .pending_notices
+            .drain(..)
+            .map(|(_, notice)| notice)
+            .collect();
+        while let Ok(completed) = self.completed_rx.try_recv() {
+            if let Some((job_id, tool_name, output)) = self.apply_completed(
+                completed,
+                config,
+                store,
+                modified_files,
+                tool_calls_executed,
+                on_event,
+            ) {
+                notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
+            }
+        }
+        if !notices.is_empty() || !self.has_running_jobs() {
+            return notices;
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !self.has_running_jobs() {
+                break;
+            }
+            match tokio::time::timeout(remaining, self.completed_rx.recv()).await {
+                Ok(Some(completed)) => {
+                    if let Some((job_id, tool_name, output)) = self.apply_completed(
+                        completed,
+                        config,
+                        store,
+                        modified_files,
+                        tool_calls_executed,
+                        on_event,
+                    ) {
+                        notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
+                        // Drain any other jobs that completed around the same instant.
+                        while let Ok(more) = self.completed_rx.try_recv() {
+                            if let Some((id2, name2, out2)) = self.apply_completed(
+                                more,
+                                config,
+                                store,
+                                modified_files,
+                                tool_calls_executed,
+                                on_event,
+                            ) {
+                                notices.push(Self::format_completed_notice(&id2, &name2, &out2));
+                            }
+                        }
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        notices
     }
 
     async fn handle_manage_job<F>(
@@ -1735,16 +1875,20 @@ impl BackgroundJobManager {
     {
         let started = Instant::now();
 
-        // Drain any already-finished jobs first so list/status/wait reflect fresh state.
+        // Drain any already-finished jobs first so list/status/wait reflect fresh state,
+        // buffering their notices so unrelated completed jobs are never silently dropped.
         while let Ok(completed) = self.completed_rx.try_recv() {
-            let _ = self.apply_completed(
+            if let Some((done_id, tool_name, output)) = self.apply_completed(
                 completed,
                 config,
                 store,
                 modified_files,
                 tool_calls_executed,
                 on_event,
-            );
+            ) {
+                let notice = Self::format_completed_notice(&done_id, &tool_name, &output);
+                self.pending_notices.push((done_id, notice));
+            }
         }
 
         let action = arguments
@@ -1820,12 +1964,14 @@ impl BackgroundJobManager {
                     ),
                     Some(ManagedJob::Completed { tool_name, output }) => {
                         let status = if output.success { "ok" } else { "error" };
+                        let formatted = format!(
+                            "Job `{id}` (`{tool_name}`) completed ({status}, {}ms):\n{}",
+                            output.duration_ms, output.output
+                        );
+                        self.pending_notices.retain(|(jid, _)| jid != id);
                         ToolExecutionOutput::ok(
                             "manage_job",
-                            format!(
-                                "Job `{id}` (`{tool_name}`) completed ({status}, {}ms):\n{}",
-                                output.duration_ms, output.output
-                            ),
+                            formatted,
                             started.elapsed().as_millis() as u64,
                         )
                     }
@@ -1900,12 +2046,14 @@ impl BackgroundJobManager {
                     match self.jobs.get(target_id) {
                         Some(ManagedJob::Completed { tool_name, output }) => {
                             let status = if output.success { "ok" } else { "error" };
+                            let formatted = format!(
+                                "Job `{target_id}` (`{tool_name}`) completed ({status}, {}ms):\n{}",
+                                output.duration_ms, output.output
+                            );
+                            self.pending_notices.retain(|(jid, _)| jid != target_id);
                             return ToolExecutionOutput::ok(
                                 "manage_job",
-                                format!(
-                                    "Job `{target_id}` (`{tool_name}`) completed ({status}, {}ms):\n{}",
-                                    output.duration_ms, output.output
-                                ),
+                                formatted,
                                 started.elapsed().as_millis() as u64,
                             );
                         }
@@ -1976,6 +2124,10 @@ impl BackgroundJobManager {
                                         ),
                                         started.elapsed().as_millis() as u64,
                                     );
+                                } else {
+                                    let notice =
+                                        Self::format_completed_notice(&done_id, &tool_name, &output);
+                                    self.pending_notices.push((done_id, notice));
                                 }
                             }
                         }
@@ -2016,6 +2168,152 @@ impl Drop for BackgroundJobManager {
     }
 }
 
+/// Executes the `delegate_subtasks` tool by reading any optional `target_files` and fanning out
+/// subtasks across connected mesh workers via `SubagentDelegationPort`.
+async fn execute_delegate_subtasks(
+    port: Arc<dyn SubagentDelegationPort>,
+    exec_port: Arc<dyn WorkspaceExecPort>,
+    workspace: RegisteredWorkspace,
+    worktree_path: String,
+    clean_args: Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let Some(items) = clean_args.get("subtasks").and_then(Value::as_array) else {
+        return ToolExecutionOutput::err(
+            "delegate_subtasks",
+            "delegate_subtasks requires a non-empty 'subtasks' array",
+            started.elapsed().as_millis() as u64,
+        );
+    };
+    if items.is_empty() {
+        return ToolExecutionOutput::err(
+            "delegate_subtasks",
+            "subtasks array cannot be empty",
+            started.elapsed().as_millis() as u64,
+        );
+    }
+
+    let mut specs = Vec::with_capacity(items.len().min(6));
+    for (idx, item) in items.iter().take(6).enumerate() {
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Subtask {}", idx + 1));
+        let raw_prompt = item
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_prompt.is_empty() {
+            continue;
+        }
+        let role = match item
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("coder") => AgentRole::Coder,
+            _ => AgentRole::Researcher,
+        };
+
+        let mut full_prompt = raw_prompt.to_string();
+        if let Some(files) = item.get("target_files").and_then(Value::as_array) {
+            let paths: Vec<String> = files
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .map(ToString::to_string)
+                .collect();
+            if !paths.is_empty() {
+                let mut attached = String::new();
+                for p in &paths {
+                    if let Ok(out) = exec_port
+                        .execute_tool(
+                            workspace.clone(),
+                            worktree_path.clone(),
+                            "read_file".into(),
+                            json!({ "path": p }),
+                        )
+                        .await
+                    {
+                        if out.success {
+                            attached.push_str(&format!(
+                                "\n\n--- File: `{p}` ---\n{}\n",
+                                out.output.chars().take(6_000).collect::<String>()
+                            ));
+                        }
+                    }
+                }
+                if !attached.is_empty() {
+                    full_prompt.push_str(&attached);
+                }
+            }
+        }
+
+        let sys_prompt = match role {
+            AgentRole::Coder => format!(
+                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                title, workspace.name
+            ),
+            _ => format!(
+                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. Analyze the provided context and return a concise, high-signal technical brief.",
+                title, workspace.name
+            ),
+        };
+
+        specs.push(SubagentTaskSpec {
+            title,
+            role,
+            system_prompt: sys_prompt,
+            user_prompt: full_prompt,
+        });
+    }
+
+    if specs.is_empty() {
+        return ToolExecutionOutput::err(
+            "delegate_subtasks",
+            "no valid subtasks with non-empty prompts were provided",
+            started.elapsed().as_millis() as u64,
+        );
+    }
+
+    match port.delegate_subtasks(specs).await {
+        Ok(results) => {
+            let mut rendered = String::new();
+            for (i, r) in results.iter().enumerate() {
+                if i > 0 {
+                    rendered.push_str("\n\n");
+                }
+                rendered.push_str(&format!(
+                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}",
+                    i + 1,
+                    r.title,
+                    r.role,
+                    r.responder_display_name,
+                    r.model_id,
+                    r.tok_per_sec,
+                    r.content.trim()
+                ));
+            }
+            ToolExecutionOutput::ok(
+                "delegate_subtasks",
+                rendered,
+                started.elapsed().as_millis() as u64,
+            )
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "delegate_subtasks",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}
+
 /// Builds a `'static` future for any background-eligible tool (`run_shell`, `run_tests`,
 /// `run_linter`, `delegate_subtasks`, `mcp__*`, web/remote git tools).
 fn build_backgroundable_tool_future(
@@ -2032,143 +2330,13 @@ fn build_backgroundable_tool_future(
         let exec_clone = Arc::clone(exec_port);
         let workspace = config.workspace.clone();
         let worktree_path = config.worktree_path.clone();
-        return Some(Box::pin(async move {
-            let started = Instant::now();
-            let Some(items) = clean_args.get("subtasks").and_then(Value::as_array) else {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "delegate_subtasks requires a non-empty 'subtasks' array",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            if items.is_empty() {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "subtasks array cannot be empty",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-
-            let mut specs = Vec::with_capacity(items.len().min(6));
-            for (idx, item) in items.iter().take(6).enumerate() {
-                let title = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("Subtask {}", idx + 1));
-                let raw_prompt = item
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                if raw_prompt.is_empty() {
-                    continue;
-                }
-                let role = match item
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .as_deref()
-                {
-                    Some("coder") => AgentRole::Coder,
-                    _ => AgentRole::Researcher,
-                };
-
-                let mut full_prompt = raw_prompt.to_string();
-                if let Some(files) = item.get("target_files").and_then(Value::as_array) {
-                    let paths: Vec<String> = files
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::trim))
-                        .filter(|s| !s.is_empty())
-                        .take(4)
-                        .map(ToString::to_string)
-                        .collect();
-                    if !paths.is_empty() {
-                        let mut attached = String::new();
-                        for p in &paths {
-                            if let Ok(out) = exec_clone
-                                .execute_tool(
-                                    workspace.clone(),
-                                    worktree_path.clone(),
-                                    "read_file".into(),
-                                    json!({ "path": p }),
-                                )
-                                .await
-                            {
-                                if out.success {
-                                    attached.push_str(&format!(
-                                        "\n\n--- File: `{p}` ---\n{}\n",
-                                        out.output.chars().take(6_000).collect::<String>()
-                                    ));
-                                }
-                            }
-                        }
-                        if !attached.is_empty() {
-                            full_prompt.push_str(&attached);
-                        }
-                    }
-                }
-
-                let sys_prompt = match role {
-                    AgentRole::Coder => format!(
-                        "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. Provide concise, accurate code or technical analysis for your assigned subtask.",
-                        title, workspace.name
-                    ),
-                    _ => format!(
-                        "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. Analyze the provided context and return a concise, high-signal technical brief.",
-                        title, workspace.name
-                    ),
-                };
-
-                specs.push(SubagentTaskSpec {
-                    title,
-                    role,
-                    system_prompt: sys_prompt,
-                    user_prompt: full_prompt,
-                });
-            }
-
-            if specs.is_empty() {
-                return ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    "no valid subtasks with non-empty prompts were provided",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-
-            match port.delegate_subtasks(specs).await {
-                Ok(results) => {
-                    let mut rendered = String::new();
-                    for (i, r) in results.iter().enumerate() {
-                        if i > 0 {
-                            rendered.push_str("\n\n");
-                        }
-                        rendered.push_str(&format!(
-                            "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}",
-                            i + 1,
-                            r.title,
-                            r.role,
-                            r.responder_display_name,
-                            r.model_id,
-                            r.tok_per_sec,
-                            r.content.trim()
-                        ));
-                    }
-                    ToolExecutionOutput::ok(
-                        "delegate_subtasks",
-                        rendered,
-                        started.elapsed().as_millis() as u64,
-                    )
-                }
-                Err(e) => ToolExecutionOutput::err(
-                    "delegate_subtasks",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
-        }));
+        return Some(Box::pin(execute_delegate_subtasks(
+            port,
+            exec_clone,
+            workspace,
+            worktree_path,
+            clean_args,
+        )));
     }
 
     if let Some(rest) = call.name.strip_prefix("mcp__") {
@@ -2270,11 +2438,12 @@ fn record_call_outcome<F>(
                 modified_files: exec_out.modified_files.clone(),
             });
 
-            let tool_msg = if exec_out.success {
+            let raw_tool_msg = if exec_out.success {
                 exec_out.output
             } else {
                 format!("ERROR: {}", exec_out.output)
             };
+            let tool_msg = cap_tool_output_for_context(&raw_tool_msg, config.context_length);
             messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_msg));
         }
         BatchCallOutcome::Detached(detached) => {
@@ -3532,5 +3701,538 @@ mod tests {
 
         assert!(llm.saw_peer_result.load(Ordering::SeqCst));
         assert!(res.final_content.contains("Delegation complete"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", repo.display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Concurrent delegation", "Read and delegate", None)
+            .unwrap();
+
+        struct FastDelegationPort;
+        impl SubagentDelegationPort for FastDelegationPort {
+            fn delegate_subtasks(
+                &self,
+                subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                Box::pin(async move {
+                    Ok(subtasks
+                        .into_iter()
+                        .map(|s| SubagentTaskResult {
+                            title: s.title,
+                            role: s.role,
+                            content: "Subagent brief ready".into(),
+                            responder_display_name: "Peer".into(),
+                            model_id: "qwen".into(),
+                            tok_per_sec: 40.0,
+                        })
+                        .collect())
+                })
+            }
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                unimplemented!()
+            }
+        }
+
+        struct ConcurrentLlm {
+            step: AtomicUsize,
+            saw_subagent: std::sync::atomic::AtomicBool,
+        }
+        impl AgentLlmPort for ConcurrentLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                Box::pin(async move {
+                    match self.step.fetch_add(1, Ordering::SeqCst) {
+                        0 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![
+                                ToolCallRequest {
+                                    id: "c1".into(),
+                                    name: "read_file".into(),
+                                    arguments: json!({ "path": "README.md" }),
+                                },
+                                ToolCallRequest {
+                                    id: "c2".into(),
+                                    name: "delegate_subtasks".into(),
+                                    arguments: json!({
+                                        "subtasks": [{ "title": "Audit", "prompt": "Check docs" }]
+                                    }),
+                                },
+                            ],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        _ => {
+                            if messages.iter().any(|m| {
+                                m.role == "tool"
+                                    && m.tool_call_id.as_deref() == Some("c2")
+                                    && m.content
+                                        .as_deref()
+                                        .map(|c| c.contains("Subagent brief ready"))
+                                        .unwrap_or(false)
+                            }) {
+                                self.saw_subagent.store(true, Ordering::SeqCst);
+                            }
+                            Ok(ToolChatCompletionOutput {
+                                content: "Done.".into(),
+                                tool_calls: vec![],
+                                tokens_generated: 5,
+                                tok_per_sec: 50.0,
+                                model_id: "test-model".into(),
+                            })
+                        }
+                    }
+                })
+            }
+        }
+
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Researcher,
+            max_turns: Some(4),
+            context_length: Some(16_384),
+            read_only: true,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+            background_tool_grace_ms: Some(0),
+        };
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FastDelegationPort);
+        let llm = ConcurrentLlm {
+            step: AtomicUsize::new(0),
+            saw_subagent: std::sync::atomic::AtomicBool::new(false),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        let res = run_agent_loop_with_delegation(
+            &cfg,
+            "You are a researcher.",
+            "Read README and delegate audit",
+            vec![],
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            Some(delegation_port),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(llm.saw_subagent.load(Ordering::SeqCst));
+        assert_eq!(res.final_content, "Done.");
+    }
+
+    #[tokio::test]
+    async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", repo.display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "BG notices", "Run two bg jobs", None)
+            .unwrap();
+
+        struct TwoJobExecPort;
+        impl WorkspaceExecPort for TwoJobExecPort {
+            fn provision_worktree(&self, _ws: RegisteredWorkspace, _g: Uuid) -> BoxFuture<'_, Result<WorktreeProvisionResult>> { unimplemented!() }
+            fn snapshot_files(&self, _ws: RegisteredWorkspace, _wt: String) -> BoxFuture<'_, Result<WorkspaceSnapshot>> { unimplemented!() }
+            fn read_files(&self, _ws: RegisteredWorkspace, _wt: String, _p: Vec<String>) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> { unimplemented!() }
+            fn apply_coder_output(&self, _ws: RegisteredWorkspace, _wt: String, _o: String) -> BoxFuture<'_, Result<ApplyChangesResult>> { unimplemented!() }
+            fn run_verification(&self, _ws: RegisteredWorkspace, _wt: String, _c: Option<String>) -> BoxFuture<'_, Result<VerificationReport>> { unimplemented!() }
+            fn capture_diff_and_checkpoint(&self, _ws: RegisteredWorkspace, _wt: String, _m: String) -> BoxFuture<'_, Result<WorktreeDiffSummary>> { unimplemented!() }
+            fn merge_worktree(&self, _ws: RegisteredWorkspace, _g: Uuid, _t: String) -> BoxFuture<'_, Result<MergeWorktreeResult>> { unimplemented!() }
+            fn discard_worktree(&self, _ws: RegisteredWorkspace, _g: Uuid) -> BoxFuture<'_, Result<DiscardWorktreeResult>> { unimplemented!() }
+            fn execute_tool(
+                &self,
+                _workspace: RegisteredWorkspace,
+                _worktree_path: String,
+                tool_name: String,
+                arguments: Value,
+            ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+                Box::pin(async move {
+                    let cmd = arguments.get("command").and_then(Value::as_str).unwrap_or("");
+                    match cmd {
+                        "job-a" => {
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            Ok(ToolExecutionOutput::ok(tool_name, "result-from-job-1", 40))
+                        }
+                        "job-b" => {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            Ok(ToolExecutionOutput::ok(tool_name, "result-from-job-2", 20))
+                        }
+                        _ => {
+                            tokio::time::sleep(Duration::from_millis(60)).await;
+                            Ok(ToolExecutionOutput::ok(tool_name, "result-from-job-3", 60))
+                        }
+                    }
+                })
+            }
+        }
+
+        struct BgPreserveLlm {
+            step: AtomicUsize,
+            saw_job2_notice: std::sync::atomic::AtomicBool,
+            saw_job3_after_exit_wait: std::sync::atomic::AtomicBool,
+        }
+        impl AgentLlmPort for BgPreserveLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                Box::pin(async move {
+                    // Assert no consecutive user messages on any turn.
+                    for pair in messages.windows(2) {
+                        assert!(
+                            !(pair[0].role == "user" && pair[1].role == "user"),
+                            "consecutive user messages found: {:?}",
+                            messages
+                        );
+                    }
+                    match self.step.fetch_add(1, Ordering::SeqCst) {
+                        0 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![
+                                ToolCallRequest {
+                                    id: "j1".into(),
+                                    name: "run_shell".into(),
+                                    arguments: json!({ "command": "job-a", "background": true }),
+                                },
+                                ToolCallRequest {
+                                    id: "j2".into(),
+                                    name: "run_shell".into(),
+                                    arguments: json!({ "command": "job-b", "background": true }),
+                                },
+                            ],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        1 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "w1".into(),
+                                name: "manage_job".into(),
+                                arguments: json!({ "action": "wait", "job_id": "job-1", "timeout_secs": 5 }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        2 => {
+                            if messages.iter().any(|m| {
+                                m.role == "user"
+                                    && m.content
+                                        .as_deref()
+                                        .map(|c| c.contains("result-from-job-2"))
+                                        .unwrap_or(false)
+                            }) {
+                                self.saw_job2_notice.store(true, Ordering::SeqCst);
+                            }
+                            // Launch job-3 in background, then on turn 3 emit no tool calls
+                            // to verify the loop waits for job-3 before exiting.
+                            Ok(ToolChatCompletionOutput {
+                                content: String::new(),
+                                tool_calls: vec![ToolCallRequest {
+                                    id: "j3".into(),
+                                    name: "run_shell".into(),
+                                    arguments: json!({ "command": "job-c", "background": true }),
+                                }],
+                                tokens_generated: 10,
+                                tok_per_sec: 50.0,
+                                model_id: "test-model".into(),
+                            })
+                        }
+                        3 => Ok(ToolChatCompletionOutput {
+                            content: "Waiting for job-3...".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 5,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        _ => {
+                            if messages.iter().any(|m| {
+                                m.role == "user"
+                                    && m.content
+                                        .as_deref()
+                                        .map(|c| c.contains("result-from-job-3"))
+                                        .unwrap_or(false)
+                            }) {
+                                self.saw_job3_after_exit_wait.store(true, Ordering::SeqCst);
+                            }
+                            Ok(ToolChatCompletionOutput {
+                                content: "All three background jobs observed!".into(),
+                                tool_calls: vec![],
+                                tokens_generated: 10,
+                                tok_per_sec: 50.0,
+                                model_id: "test-model".into(),
+                            })
+                        }
+                    }
+                })
+            }
+        }
+
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Coder,
+            max_turns: Some(8),
+            context_length: Some(16_384),
+            read_only: false,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+            background_tool_grace_ms: Some(0),
+        };
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(TwoJobExecPort);
+        let llm = BgPreserveLlm {
+            step: AtomicUsize::new(0),
+            saw_job2_notice: std::sync::atomic::AtomicBool::new(false),
+            saw_job3_after_exit_wait: std::sync::atomic::AtomicBool::new(false),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        let res = run_agent_loop(
+            &cfg,
+            "You are a coder.",
+            "Run background jobs",
+            vec![],
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(llm.saw_job2_notice.load(Ordering::SeqCst));
+        assert!(llm.saw_job3_after_exit_wait.load(Ordering::SeqCst));
+        assert!(res.final_content.contains("All three background jobs observed"));
+    }
+
+    #[tokio::test]
+    async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn_results() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", repo.display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Edit and re-read", "Update lib.rs", None)
+            .unwrap();
+
+        struct EditRereadLlm {
+            step: AtomicUsize,
+            saw_duplicate_warning: std::sync::atomic::AtomicBool,
+            saw_same_turn_edit_in_compact: std::sync::atomic::AtomicBool,
+        }
+        impl AgentLlmPort for EditRereadLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                Box::pin(async move {
+                    // Verify no mid-conversation system messages and no consecutive user messages.
+                    for (idx, m) in messages.iter().enumerate() {
+                        if idx > 0 {
+                            assert_ne!(m.role, "system", "unexpected mid-conversation system msg");
+                        }
+                    }
+                    for pair in messages.windows(2) {
+                        assert!(
+                            !(pair[0].role == "user" && pair[1].role == "user"),
+                            "consecutive user messages found: {:?}",
+                            messages
+                        );
+                    }
+                    if messages.iter().any(|m| {
+                        m.content
+                            .as_deref()
+                            .map(|c| c.contains("You repeated identical tool calls"))
+                            .unwrap_or(false)
+                    }) {
+                        self.saw_duplicate_warning.store(true, Ordering::SeqCst);
+                    }
+                    match self.step.fetch_add(1, Ordering::SeqCst) {
+                        0 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "r1".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "lib.rs" }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        1 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "e1".into(),
+                                name: "edit_file".into(),
+                                arguments: json!({
+                                    "path": "lib.rs",
+                                    "target": "1",
+                                    "replacement": "2"
+                                }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        2 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "r2".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "lib.rs" }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        3 => Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![
+                                ToolCallRequest {
+                                    id: "e2".into(),
+                                    name: "edit_file".into(),
+                                    arguments: json!({
+                                        "path": "lib.rs",
+                                        "target": "2",
+                                        "replacement": "3"
+                                    }),
+                                },
+                                ToolCallRequest {
+                                    id: "cmp".into(),
+                                    name: "compact_context".into(),
+                                    arguments: json!({
+                                        "summary": "Bumped v() to 3",
+                                        "keep_recent_messages": 2
+                                    }),
+                                },
+                            ],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        }),
+                        _ => {
+                            if messages.iter().any(|m| {
+                                m.role == "user"
+                                    && m.content
+                                        .as_deref()
+                                        .map(|c| {
+                                            c.contains("Results from other tools executed in the same turn")
+                                                && c.contains("edit_file")
+                                        })
+                                        .unwrap_or(false)
+                            }) {
+                                self.saw_same_turn_edit_in_compact.store(true, Ordering::SeqCst);
+                            }
+                            Ok(ToolChatCompletionOutput {
+                                content: "Updated lib.rs to 3.".into(),
+                                tool_calls: vec![],
+                                tokens_generated: 10,
+                                tok_per_sec: 50.0,
+                                model_id: "test-model".into(),
+                            })
+                        }
+                    }
+                })
+            }
+        }
+
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Coder,
+            max_turns: Some(8),
+            context_length: Some(16_384),
+            read_only: false,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws.clone(),
+            worktree_path: repo.display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+            background_tool_grace_ms: None,
+        };
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+        let llm = EditRereadLlm {
+            step: AtomicUsize::new(0),
+            saw_duplicate_warning: std::sync::atomic::AtomicBool::new(false),
+            saw_same_turn_edit_in_compact: std::sync::atomic::AtomicBool::new(false),
+        };
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, Some(&repo));
+
+        // Include a mid-conversation system message in history to verify sanitization.
+        let history = vec![
+            AgentChatMessage::user("Earlier question"),
+            AgentChatMessage::system("Background note from daemon"),
+            AgentChatMessage::assistant("Earlier answer"),
+        ];
+
+        let res = run_agent_loop(
+            &cfg,
+            "You are a coder.",
+            "Update lib.rs",
+            history,
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(!llm.saw_duplicate_warning.load(Ordering::SeqCst));
+        assert!(llm.saw_same_turn_edit_in_compact.load(Ordering::SeqCst));
+        assert!(res.final_content.contains("Updated lib.rs to 3"));
     }
 }

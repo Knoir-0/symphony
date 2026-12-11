@@ -18,12 +18,12 @@ use symphony_exec::{
     WorktreeProvisionResult,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::agent_loop::{
-    run_agent_loop, AgentLlmPort, AgentLoopConfig, SubagentDelegationPort, SubagentTaskResult,
-    SubagentTaskSpec,
+    run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopEvent, SubagentDelegationPort,
+    SubagentTaskResult, SubagentTaskSpec,
 };
 use crate::packer::{
     build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
@@ -243,6 +243,128 @@ pub trait WorkspaceExecPort: Send + Sync {
                 "execute_tool is not implemented on this WorkspaceExecPort",
                 0,
             ))
+        })
+    }
+}
+
+/// Wraps a `WorkspaceExecPort` with a per-worktree async mutex that serializes mutating tool
+/// invocations across parallel Coder wave tasks while allowing read-only tools to run concurrently.
+struct WorktreeWriteLockExecPort {
+    inner: Arc<dyn WorkspaceExecPort>,
+    write_lock: Arc<AsyncMutex<()>>,
+}
+
+impl WorktreeWriteLockExecPort {
+    fn is_mutating_tool(tool_name: &str) -> bool {
+        matches!(
+            tool_name,
+            "edit_file"
+                | "write_file"
+                | "delete_file"
+                | "move_file"
+                | "run_shell"
+                | "run_tests"
+                | "run_linter"
+                | "git_commit"
+                | "git_push"
+                | "create_pull_request"
+        )
+    }
+}
+
+impl WorkspaceExecPort for WorktreeWriteLockExecPort {
+    fn provision_worktree(
+        &self,
+        workspace: RegisteredWorkspace,
+        goal_id: Uuid,
+    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+        self.inner.provision_worktree(workspace, goal_id)
+    }
+
+    fn snapshot_files(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+    ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+        self.inner.snapshot_files(workspace, worktree_path)
+    }
+
+    fn read_files(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        paths: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+        self.inner.read_files(workspace, worktree_path, paths)
+    }
+
+    fn apply_coder_output(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        raw_output: String,
+    ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+        self.inner
+            .apply_coder_output(workspace, worktree_path, raw_output)
+    }
+
+    fn run_verification(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        command_override: Option<String>,
+    ) -> BoxFuture<'_, Result<VerificationReport>> {
+        self.inner
+            .run_verification(workspace, worktree_path, command_override)
+    }
+
+    fn capture_diff_and_checkpoint(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        commit_message: String,
+    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+        self.inner
+            .capture_diff_and_checkpoint(workspace, worktree_path, commit_message)
+    }
+
+    fn merge_worktree(
+        &self,
+        workspace: RegisteredWorkspace,
+        goal_id: Uuid,
+        commit_title: String,
+    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+        self.inner.merge_worktree(workspace, goal_id, commit_title)
+    }
+
+    fn discard_worktree(
+        &self,
+        workspace: RegisteredWorkspace,
+        goal_id: Uuid,
+    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+        self.inner.discard_worktree(workspace, goal_id)
+    }
+
+    fn execute_tool(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+        let inner = Arc::clone(&self.inner);
+        let lock = Arc::clone(&self.write_lock);
+        Box::pin(async move {
+            if Self::is_mutating_tool(&tool_name) {
+                let _guard = lock.lock().await;
+                inner
+                    .execute_tool(workspace, worktree_path, tool_name, arguments)
+                    .await
+            } else {
+                inner
+                    .execute_tool(workspace, worktree_path, tool_name, arguments)
+                    .await
+            }
         })
     }
 }
@@ -812,7 +934,12 @@ impl OrchestratorEngine {
                 ));
             }
 
-            // Dispatch all ready Coder subtasks in parallel across idle mesh workers!
+            // Dispatch all ready Coder subtasks in parallel across idle mesh workers, while
+            // serializing mutating tool writes against the shared git worktree.
+            let wave_exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(WorktreeWriteLockExecPort {
+                inner: Arc::clone(&self.exec_port),
+                write_lock: Arc::new(AsyncMutex::new(())),
+            });
             let mut wave_futs = Vec::with_capacity(ready_coders.len());
             for task in ready_coders {
                 let engine = self.clone();
@@ -821,6 +948,7 @@ impl OrchestratorEngine {
                 let wt_clone = wt_path.clone();
                 let brief_clone = research_brief.clone();
                 let snap_clone = snapshot.clone();
+                let exec_override = Arc::clone(&wave_exec_port);
                 wave_futs.push(async move {
                     let read_targets = if task.packet.target_files.is_empty() {
                         select_relevant_files(&snap_clone, &task.packet.instructions, &[], 3)
@@ -839,7 +967,7 @@ impl OrchestratorEngine {
                         &existing_contents,
                     );
                     let loop_res = engine
-                        .execute_agentic_task(
+                        .execute_agentic_task_with_exec(
                             &goal_clone,
                             &task,
                             &ws_clone,
@@ -848,6 +976,7 @@ impl OrchestratorEngine {
                             usr_p,
                             None,
                             false,
+                            &exec_override,
                         )
                         .await?;
                     let (local_id, local_name) = engine.mesh_port.local_node_identity()?;
@@ -971,20 +1100,41 @@ impl OrchestratorEngine {
                 &combined_diag,
                 &current_files,
             );
-            if let Ok(rep_out) = self
-                .execute_scheduled_inference_task(&goal, &repair_task, rep_sys, rep_usr)
+            if let Ok(rep_loop) = self
+                .execute_agentic_task(
+                    &goal,
+                    &repair_task,
+                    &ws,
+                    &wt_path,
+                    rep_sys,
+                    rep_usr,
+                    Some(6),
+                    false,
+                )
                 .await
             {
+                let mut repair_changed = false;
+                for f in rep_loop.modified_files {
+                    repair_changed = true;
+                    if !touched_files.contains(&f) {
+                        touched_files.push(f);
+                    }
+                }
                 if let Ok(applied) = self
                     .exec_port
-                    .apply_coder_output(ws.clone(), wt_path.clone(), rep_out.content)
+                    .apply_coder_output(ws.clone(), wt_path.clone(), rep_loop.final_content)
                     .await
                 {
+                    if !applied.modified_files.is_empty() {
+                        repair_changed = true;
+                    }
                     for f in applied.modified_files {
                         if !touched_files.contains(&f) {
                             touched_files.push(f);
                         }
                     }
+                }
+                if repair_changed {
                     report = self
                         .exec_port
                         .run_verification(ws.clone(), wt_path.clone(), explicit_cmd_override)
@@ -1112,6 +1262,33 @@ impl OrchestratorEngine {
         max_turns: Option<usize>,
         read_only: bool,
     ) -> Result<crate::agent_loop::AgentLoopResult> {
+        self.execute_agentic_task_with_exec(
+            goal,
+            task,
+            workspace,
+            worktree_path,
+            system_prompt,
+            user_prompt,
+            max_turns,
+            read_only,
+            &self.exec_port,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_agentic_task_with_exec(
+        &self,
+        goal: &Goal,
+        task: &TaskNode,
+        workspace: &RegisteredWorkspace,
+        worktree_path: &str,
+        system_prompt: String,
+        user_prompt: String,
+        max_turns: Option<usize>,
+        read_only: bool,
+        exec_port: &Arc<dyn WorkspaceExecPort>,
+    ) -> Result<crate::agent_loop::AgentLoopResult> {
         struct ScheduledTaskLlmAdapter<'a> {
             engine: &'a OrchestratorEngine,
             goal: &'a Goal,
@@ -1164,11 +1341,35 @@ impl OrchestratorEngine {
             .await
             .ok()
             .and_then(|candidates| {
+                let empty_slots = HashMap::new();
+                let ranked = rank_workers_for_role_with_load(
+                    task.role,
+                    &candidates,
+                    &[],
+                    &empty_slots,
+                    usize::MAX,
+                    None,
+                );
+                if let Some(best_id) = ranked.first() {
+                    if let Some(ctx) = candidates
+                        .iter()
+                        .find(|c| &c.manifest.node_id == best_id)
+                        .map(|c| c.manifest.compute.context_length)
+                        .filter(|&ctx| ctx > 0)
+                    {
+                        return Some(ctx);
+                    }
+                }
                 candidates
                     .into_iter()
+                    .filter(|c| {
+                        c.manifest.compute.share_enabled
+                            && c.manifest
+                                .has_capability(symphony_core::domain::NodeCapability::Inference)
+                    })
                     .map(|c| c.manifest.compute.context_length)
                     .filter(|&ctx| ctx > 0)
-                    .min()
+                    .max()
             })
             .unwrap_or(8_192);
 
@@ -1192,6 +1393,8 @@ impl OrchestratorEngine {
             goal,
             task,
         };
+        let goal_id = goal.id;
+        let task_id = task.id;
 
         run_agent_loop(
             &cfg,
@@ -1199,12 +1402,52 @@ impl OrchestratorEngine {
             &user_prompt,
             vec![],
             &self.store,
-            &self.exec_port,
+            exec_port,
             &llm,
             &registry,
             &catalog,
             self.mcp_manager.as_ref(),
-            |_| {},
+            move |ev| match ev {
+                AgentLoopEvent::SkillLoaded { skill_name, scope } => {
+                    debug!(%goal_id, %task_id, %skill_name, %scope, "agent loaded skill");
+                }
+                AgentLoopEvent::ToolStart {
+                    turn,
+                    call_id,
+                    tool_name,
+                    ..
+                } => {
+                    debug!(%goal_id, %task_id, turn, %call_id, %tool_name, "agent tool start");
+                }
+                AgentLoopEvent::ToolEnd {
+                    turn,
+                    call_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    ..
+                } => {
+                    debug!(%goal_id, %task_id, turn, %call_id, %tool_name, success, duration_ms, "agent tool end");
+                }
+                AgentLoopEvent::ToolBackgrounded {
+                    turn,
+                    job_id,
+                    tool_name,
+                    ..
+                } => {
+                    info!(%goal_id, %task_id, turn, %job_id, %tool_name, "agent tool backgrounded");
+                }
+                AgentLoopEvent::BackgroundJobCompleted {
+                    job_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    ..
+                } => {
+                    info!(%goal_id, %task_id, %job_id, %tool_name, success, duration_ms, "agent background job completed");
+                }
+                AgentLoopEvent::TextDelta { .. } => {}
+            },
         )
         .await
     }
@@ -1494,8 +1737,9 @@ impl OrchestratorEngine {
                             if let Ok(mut aff) = self.task_worker_affinity.write() {
                                 aff.insert(task.id, worker_id.clone());
                             }
-                            let has_more_turns = !done.tool_calls.is_empty()
-                                || !parse_xml_tool_calls(&done.content).is_empty();
+                            let has_more_turns = !openai_tools.is_empty()
+                                && (!done.tool_calls.is_empty()
+                                    || !parse_xml_tool_calls(&done.content).is_empty());
                             if has_more_turns {
                                 let _ = self.store.complete_turn_lease_keep_ready(
                                     lease.id,
@@ -1625,8 +1869,9 @@ impl OrchestratorEngine {
 
             match local_res {
                 Ok(done) => {
-                    let has_more_turns = !done.tool_calls.is_empty()
-                        || !parse_xml_tool_calls(&done.content).is_empty();
+                    let has_more_turns = !openai_tools.is_empty()
+                        && (!done.tool_calls.is_empty()
+                            || !parse_xml_tool_calls(&done.content).is_empty());
                     if has_more_turns {
                         let _ = self.store.complete_turn_lease_keep_ready(
                             lease.id,

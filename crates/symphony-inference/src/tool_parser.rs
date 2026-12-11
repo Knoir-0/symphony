@@ -1,5 +1,9 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+static NEXT_XML_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A single structured tool call requested by an LLM (either via native OpenAI `tool_calls`
 /// or via XML `<tool_call>` fallback for 3B–8B local GGUFs).
@@ -94,7 +98,6 @@ impl AgentChatMessage {
 pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
     let mut calls = Vec::new();
     let mut cursor = content;
-    let mut seq = 0usize;
 
     while let Some(start_idx) = cursor.find("<tool_call") {
         let after_open = &cursor[start_idx + 10..];
@@ -111,7 +114,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
         let attr_name = extract_xml_attr(attrs, "name");
         if let Some(name) = attr_name {
             let args = serde_json::from_str::<Value>(body).unwrap_or_else(|_| serde_json::json!({}));
-            seq += 1;
+            let seq = NEXT_XML_CALL_ID.fetch_add(1, Ordering::Relaxed);
             calls.push(ToolCallRequest {
                 id: format!("xml_call_{seq}"),
                 name,
@@ -130,7 +133,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                     }
                     other => other,
                 };
-                seq += 1;
+                let seq = NEXT_XML_CALL_ID.fetch_add(1, Ordering::Relaxed);
                 calls.push(ToolCallRequest {
                     id: format!("xml_call_{seq}"),
                     name: name.to_string(),
@@ -161,6 +164,90 @@ pub fn strip_xml_tool_calls(content: &str) -> String {
     }
     out.push_str(cursor);
     out.trim().to_string()
+}
+
+/// Stateful streaming filter that suppresses `<tool_call ...>...</tool_call>` blocks from
+/// live token deltas before they are forwarded to SSE / chat UI, while passing normal prose
+/// through with minimal buffering.
+#[derive(Debug, Default)]
+pub struct XmlToolCallStreamFilter {
+    in_tool_call: bool,
+    pending: String,
+}
+
+impl XmlToolCallStreamFilter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, delta: &str) -> String {
+        const OPEN_TAG: &str = "<tool_call";
+        const CLOSE_TAG: &str = "</tool_call>";
+
+        self.pending.push_str(delta);
+        let mut emit = String::new();
+
+        loop {
+            if self.in_tool_call {
+                if let Some(end_idx) = self.pending.find(CLOSE_TAG) {
+                    self.pending.drain(..end_idx + CLOSE_TAG.len());
+                    self.in_tool_call = false;
+                } else {
+                    // Keep only enough tail to match a split `</tool_call>` across deltas.
+                    let keep = CLOSE_TAG.len().saturating_sub(1);
+                    if self.pending.len() > keep {
+                        let cut = self.pending.len() - keep;
+                        let safe_cut = floor_char_boundary(&self.pending, cut);
+                        self.pending.drain(..safe_cut);
+                    }
+                    break;
+                }
+            } else if let Some(start_idx) = self.pending.find(OPEN_TAG) {
+                emit.push_str(&self.pending[..start_idx]);
+                self.pending.drain(..start_idx + OPEN_TAG.len());
+                self.in_tool_call = true;
+            } else {
+                // Hold back any trailing suffix that could be the start of `<tool_call`.
+                let hold = trailing_prefix_len(&self.pending, OPEN_TAG);
+                let safe_emit = self.pending.len().saturating_sub(hold);
+                if safe_emit > 0 {
+                    emit.push_str(&self.pending[..safe_emit]);
+                    self.pending.drain(..safe_emit);
+                }
+                break;
+            }
+        }
+
+        emit
+    }
+
+    pub fn flush(&mut self) -> String {
+        if self.in_tool_call {
+            self.pending.clear();
+            String::new()
+        } else {
+            std::mem::take(&mut self.pending)
+        }
+    }
+}
+
+fn trailing_prefix_len(text: &str, needle: &str) -> usize {
+    let max_check = text.len().min(needle.len().saturating_sub(1));
+    for len in (1..=max_check).rev() {
+        let start = text.len() - len;
+        if text.is_char_boundary(start) && needle.starts_with(&text[start..]) {
+            return len;
+        }
+    }
+    0
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 fn extract_xml_attr(attrs: &str, key: &str) -> Option<String> {
@@ -201,5 +288,29 @@ Done planning."#;
         assert!(stripped.contains("Let me search first."));
         assert!(stripped.contains("Done planning."));
         assert!(!stripped.contains("<tool_call"));
+
+        // Subsequent turns must get distinct tool_call IDs.
+        let next_calls = parse_xml_tool_calls(r#"<tool_call name="read_file">{"path":"a.rs"}</tool_call>"#);
+        assert_eq!(next_calls.len(), 1);
+        assert_ne!(next_calls[0].id, calls[0].id);
+        assert_ne!(next_calls[0].id, calls[1].id);
+    }
+
+    #[test]
+    fn stream_filter_suppresses_split_xml_tool_calls_and_preserves_prose() {
+        let mut filter = XmlToolCallStreamFilter::new();
+        let chunks = [
+            "Checking ",
+            "a < b now.\n<tool",
+            "_call name=\"read_file\">",
+            "{\"path\":\"lib.rs\"}</tool",
+            "_call>\nAll set!",
+        ];
+        let mut out = String::new();
+        for c in chunks {
+            out.push_str(&filter.push(c));
+        }
+        out.push_str(&filter.flush());
+        assert_eq!(out, "Checking a < b now.\n\nAll set!");
     }
 }

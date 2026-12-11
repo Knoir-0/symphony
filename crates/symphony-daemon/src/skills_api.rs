@@ -18,7 +18,7 @@ use symphony_exec::{
 };
 use symphony_inference::{
     AgentChatMessage, ChatTurnResponse, LocalInferenceRuntime, ToolChatCompletionOutput,
-    DEFAULT_SYSTEM_PROMPT,
+    XmlToolCallStreamFilter, DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_orchestrator::{
     run_agent_loop_with_delegation, AgentLlmPort, AgentLoopConfig, AgentLoopEvent, BoxFuture,
@@ -368,10 +368,21 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
     let history: Vec<AgentChatMessage> = history_raw
         .into_iter()
         .filter(|m| m.id != user_msg.id)
-        .map(|m| match m.sender_role {
-            MessageRole::User => AgentChatMessage::user(m.content),
-            MessageRole::Conductor | MessageRole::Worker => AgentChatMessage::assistant(m.content),
-            MessageRole::System => AgentChatMessage::system(m.content),
+        .filter_map(|m| match m.sender_role {
+            MessageRole::User => Some(AgentChatMessage::user(m.content)),
+            MessageRole::Conductor | MessageRole::Worker => {
+                Some(AgentChatMessage::assistant(m.content))
+            }
+            MessageRole::System => {
+                let trimmed_sys = m.content.trim();
+                if trimmed_sys.is_empty() {
+                    None
+                } else {
+                    Some(AgentChatMessage::user(format!(
+                        "[System Notice] {trimmed_sys}"
+                    )))
+                }
+            }
         })
         .collect();
 
@@ -389,6 +400,8 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
             Box::pin(async move {
                 self.runtime.sync_thermal_throttle();
                 let tx_delta = self.tx.clone();
+                let xml_filter = Arc::new(std::sync::Mutex::new(XmlToolCallStreamFilter::new()));
+                let xml_filter_cb = Arc::clone(&xml_filter);
                 let out = self
                     .runtime
                     .supervisor()
@@ -398,14 +411,26 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
                         Some(0.2),
                         None,
                         move |delta| {
-                            if let Some(ref s) = tx_delta {
-                                let _ = s.send(DaemonChatSseEvent::Delta {
-                                    delta: delta.to_string(),
-                                });
+                            let filtered = xml_filter_cb
+                                .lock()
+                                .map(|mut f| f.push(delta))
+                                .unwrap_or_else(|_| delta.to_string());
+                            if !filtered.is_empty() {
+                                if let Some(ref s) = tx_delta {
+                                    let _ = s.send(DaemonChatSseEvent::Delta { delta: filtered });
+                                }
                             }
                         },
                     )
                     .await?;
+                if let Ok(mut f) = xml_filter.lock() {
+                    let tail = f.flush();
+                    if !tail.is_empty() {
+                        if let Some(ref s) = self.tx {
+                            let _ = s.send(DaemonChatSseEvent::Delta { delta: tail });
+                        }
+                    }
+                }
                 let _ = self
                     .runtime
                     .store()

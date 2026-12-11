@@ -43,6 +43,7 @@ pub use supervisor::{
 };
 pub use tool_parser::{
     parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ToolCallRequest,
+    XmlToolCallStreamFilter,
 };
 
 /// Resolved `llama-server` executable location and provenance.
