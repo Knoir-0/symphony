@@ -365,26 +365,37 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
     )?;
 
     let history_raw = runtime.store().list_messages_for_goal(goal_id)?;
-    let history: Vec<AgentChatMessage> = history_raw
-        .into_iter()
-        .filter(|m| m.id != user_msg.id)
-        .filter_map(|m| match m.sender_role {
-            MessageRole::User => Some(AgentChatMessage::user(m.content)),
+    let mut history: Vec<AgentChatMessage> = Vec::new();
+    for m in history_raw.into_iter().filter(|m| m.id != user_msg.id) {
+        match m.sender_role {
+            MessageRole::User => history.push(AgentChatMessage::user(m.content)),
             MessageRole::Conductor | MessageRole::Worker => {
-                Some(AgentChatMessage::assistant(m.content))
+                // Merge consecutive assistant messages (e.g. persisted intermediate prose
+                // between tool batches) so strict chat templates never see adjacent
+                // assistant turns.
+                if let Some(last) = history.last_mut().filter(|msg| msg.role == "assistant") {
+                    if let Some(existing) = last.content.as_mut() {
+                        if !existing.is_empty() && !m.content.is_empty() {
+                            existing.push_str("\n\n");
+                        }
+                        existing.push_str(&m.content);
+                    } else {
+                        last.content = Some(m.content);
+                    }
+                } else {
+                    history.push(AgentChatMessage::assistant(m.content));
+                }
             }
             MessageRole::System => {
                 let trimmed_sys = m.content.trim();
-                if trimmed_sys.is_empty() {
-                    None
-                } else {
-                    Some(AgentChatMessage::user(format!(
+                if !trimmed_sys.is_empty() {
+                    history.push(AgentChatMessage::user(format!(
                         "[System Notice] {trimmed_sys}"
-                    )))
+                    )));
                 }
             }
-        })
-        .collect();
+        }
+    }
 
     struct LocalChatLlmAdapter {
         runtime: LocalInferenceRuntime,
@@ -584,6 +595,8 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
     };
 
     let tx_ev = tx.clone();
+    let store_ev = runtime.store().clone();
+    let node_id_ev = cfg.node_id.clone();
     let res = run_agent_loop_with_delegation(
         &loop_cfg,
         &sys_prompt,
@@ -597,11 +610,24 @@ pub async fn run_workspace_chat_agent_turn_with_delegation(
         Some(&mcp),
         delegation_port,
         move |ev| {
+            if let AgentLoopEvent::TextDelta { ref delta } = ev {
+                // Already streamed token-by-token inside LocalChatLlmAdapter::complete_turn.
+                // Persist non-empty intermediate prose immediately so its timestamp interleaves
+                // chronologically with surrounding tool invocations in saved chat history.
+                let trimmed_prose = delta.trim();
+                if !trimmed_prose.is_empty() {
+                    let _ = store_ev.append_message(
+                        goal_id,
+                        None,
+                        MessageRole::Conductor,
+                        Some(node_id_ev.clone()),
+                        trimmed_prose,
+                    );
+                }
+            }
             if let Some(ref sender) = tx_ev {
                 match ev {
-                    AgentLoopEvent::TextDelta { .. } => {
-                        // Already streamed token-by-token inside LocalChatLlmAdapter::complete_turn.
-                    }
+                    AgentLoopEvent::TextDelta { .. } => {}
                     AgentLoopEvent::SkillLoaded { skill_name, scope } => {
                         let _ = sender.send(DaemonChatSseEvent::SkillLoaded { skill_name, scope });
                     }

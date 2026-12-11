@@ -443,6 +443,24 @@ export type ChatToolEventPayload =
       duration_ms: number;
       output_preview: string;
       modified_files: string[];
+    }
+  | {
+      kind: "tool_backgrounded";
+      goal_id: string;
+      turn: number;
+      call_id: string;
+      job_id: string;
+      tool_name: string;
+    }
+  | {
+      kind: "background_job_completed";
+      goal_id: string;
+      job_id: string;
+      tool_name: string;
+      success: boolean;
+      duration_ms: number;
+      output_preview: string;
+      modified_files: string[];
     };
 
 export interface LiveToolCallItem {
@@ -454,7 +472,12 @@ export interface LiveToolCallItem {
   duration_ms: number | null;
   modified_files?: string[];
   is_skill?: boolean;
+  job_id?: string;
 }
+
+export type LiveStreamBlock =
+  | { kind: "tools"; id: string; items: LiveToolCallItem[] }
+  | { kind: "text"; id: string; content: string };
 
 export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";
 

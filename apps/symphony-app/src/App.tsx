@@ -82,7 +82,7 @@ import type {
   FoundationStatus,
   HardwareFitBadge,
   IdlePolicyConfig,
-  LiveToolCallItem,
+  LiveStreamBlock,
   ModelsInventorySnapshot,
   PairingPreview,
   RegisteredWorkspace,
@@ -93,6 +93,10 @@ import {
   type OrchestrateComposeMode,
   type ProjectAddMode,
 } from "./components/OrchestrateView";
+import {
+  appendLiveTextDelta,
+  applyLiveToolEvent,
+} from "./orchestrateTimeline";
 import { SkillsView } from "./components/SkillsView";
 import { SettingsView } from "./components/SettingsView";
 import { SharingView, resolveSharingMode } from "./components/SharingView";
@@ -192,12 +196,13 @@ export default function App() {
   const [toolInvocations, setToolInvocations] = useState<
     ToolInvocationRecord[]
   >([]);
-  const [liveToolCalls, setLiveToolCalls] = useState<LiveToolCallItem[]>([]);
+  const [liveStreamBlocks, setLiveStreamBlocks] = useState<LiveStreamBlock[]>(
+    [],
+  );
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [targetNodeId, setTargetNodeId] = useState<string>("auto");
   const [promptInput, setPromptInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
-  const [streamingContent, setStreamingContent] = useState("");
   const [lastTurnTps, setLastTurnTps] = useState<number | null>(null);
   const [lastRoutedLabel, setLastRoutedLabel] = useState<string | null>(null);
   const [orchestrateRailOpen, setOrchestrateRailOpen] = useState(true);
@@ -345,10 +350,10 @@ export default function App() {
     if (!activeGoalId) {
       setMessages([]);
       setToolInvocations([]);
-      setLiveToolCalls([]);
+      setLiveStreamBlocks([]);
       return;
     }
-    setLiveToolCalls([]);
+    setLiveStreamBlocks([]);
     listChatMessages(activeGoalId)
       .then(setMessages)
       .catch((err) => console.error("Failed loading messages:", err));
@@ -369,7 +374,9 @@ export default function App() {
     let unlistenTool: (() => void) | null = null;
     subscribeChatDeltas((payload) => {
       if (!cancelled && payload.goal_id === activeGoalRef.current) {
-        setStreamingContent((prev) => prev + payload.delta);
+        setLiveStreamBlocks((prev) =>
+          appendLiveTextDelta(prev, payload.delta),
+        );
       }
     }).then((fn) => {
       if (cancelled) {
@@ -395,64 +402,7 @@ export default function App() {
     });
     subscribeChatToolEvents((payload) => {
       if (cancelled || payload.goal_id !== activeGoalRef.current) return;
-      if (payload.kind === "skill_loaded") {
-        setLiveToolCalls((prev) => [
-          ...prev,
-          {
-            id: `skill-${payload.skill_name}-${prev.length}`,
-            tool_name: payload.skill_name,
-            arguments_json: JSON.stringify({ scope: payload.scope }),
-            output_preview: `Loaded skill (${payload.scope})`,
-            status: "succeeded",
-            duration_ms: 0,
-            is_skill: true,
-          },
-        ]);
-      } else if (payload.kind === "tool_start") {
-        const argsJson = JSON.stringify(payload.arguments ?? {});
-        setLiveToolCalls((prev) => {
-          const exists = prev.some((item) => item.id === payload.call_id);
-          if (exists) return prev;
-          return [
-            ...prev,
-            {
-              id: payload.call_id,
-              tool_name: payload.tool_name,
-              arguments_json: argsJson,
-              output_preview: "",
-              status: "running",
-              duration_ms: null,
-            },
-          ];
-        });
-      } else if (payload.kind === "tool_end") {
-        setLiveToolCalls((prev) => {
-          const idx = prev.findIndex((item) => item.id === payload.call_id);
-          if (idx === -1) {
-            return [
-              ...prev,
-              {
-                id: payload.call_id,
-                tool_name: payload.tool_name,
-                arguments_json: "{}",
-                output_preview: payload.output_preview,
-                status: payload.success ? "succeeded" : "failed",
-                duration_ms: payload.duration_ms,
-                modified_files: payload.modified_files,
-              },
-            ];
-          }
-          const next = [...prev];
-          next[idx] = {
-            ...next[idx],
-            output_preview: payload.output_preview,
-            status: payload.success ? "succeeded" : "failed",
-            duration_ms: payload.duration_ms,
-            modified_files: payload.modified_files,
-          };
-          return next;
-        });
-      }
+      setLiveStreamBlocks((prev) => applyLiveToolEvent(prev, payload));
     }).then((fn) => {
       if (cancelled) {
         fn();
@@ -500,7 +450,7 @@ export default function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingContent, liveToolCalls, toolInvocations]);
+  }, [messages, liveStreamBlocks, toolInvocations]);
 
   useEffect(() => {
     if (!routePopoverOpen && !modelPopoverOpen) return;
@@ -891,7 +841,7 @@ export default function App() {
       }
       setMessages([]);
       setToolInvocations([]);
-      setLiveToolCalls([]);
+      setLiveStreamBlocks([]);
       setMobileProjectsOpen(false);
     } catch (err) {
       setBannerError(String(err));
@@ -925,7 +875,7 @@ export default function App() {
       if (nextGoalId === null) {
         setMessages([]);
         setToolInvocations([]);
-        setLiveToolCalls([]);
+        setLiveStreamBlocks([]);
       } else if (nextProjectId) {
         setActiveProjectId(nextProjectId);
       }
@@ -988,8 +938,7 @@ export default function App() {
       };
       setMessages((prev) => [...prev, optimisticUser]);
       setPromptInput("");
-      setStreamingContent("");
-      setLiveToolCalls([]);
+      setLiveStreamBlocks([]);
       setIsGenerating(true);
 
       if (!isTauriRuntime()) {
@@ -1038,15 +987,13 @@ export default function App() {
       ]);
       setMessages(freshMessages);
       setToolInvocations(freshTools);
-      setStreamingContent("");
-      setLiveToolCalls([]);
+      setLiveStreamBlocks([]);
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
     } finally {
       setIsGenerating(false);
-      setStreamingContent("");
-      setLiveToolCalls([]);
+      setLiveStreamBlocks([]);
     }
   }
 
@@ -1698,7 +1645,7 @@ export default function App() {
             activeSession={activeSession}
             messages={messages}
             toolInvocations={toolInvocations}
-            liveToolCalls={liveToolCalls}
+            liveStreamBlocks={liveStreamBlocks}
             nodeDisplayLookup={nodeDisplayLookup}
             projectAddMode={projectAddMode}
             cloneRepoUrl={cloneRepoUrl}
@@ -1716,7 +1663,6 @@ export default function App() {
             isModelBusy={isModelBusy}
             promptInput={promptInput}
             isGenerating={isGenerating}
-            streamingContent={streamingContent}
             chatEndRef={chatEndRef}
             composerControlsRef={composerControlsRef}
             onSetSection={setSection}

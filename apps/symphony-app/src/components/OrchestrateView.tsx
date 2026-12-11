@@ -33,7 +33,7 @@ import type {
   ElectedConductorView,
   FleetOverviewSnapshot,
   FoundationStatus,
-  LiveToolCallItem,
+  LiveStreamBlock,
   ModelsInventorySnapshot,
   PairedPeerStatusView,
   RegisteredWorkspace,
@@ -41,7 +41,8 @@ import type {
   ToolInvocationRecord,
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
-import { ToolCallsPanel, toLiveToolCallItem } from "./ToolCallsPanel";
+import { ToolCallsPanel } from "./ToolCallsPanel";
+import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
@@ -71,7 +72,7 @@ export interface OrchestrateViewProps {
   activeSession: ChatSession | null;
   messages: AgentMessage[];
   toolInvocations: ToolInvocationRecord[];
-  liveToolCalls: LiveToolCallItem[];
+  liveStreamBlocks: LiveStreamBlock[];
   nodeDisplayLookup: Map<string, string>;
 
   projectAddMode: ProjectAddMode;
@@ -91,7 +92,6 @@ export interface OrchestrateViewProps {
   isModelBusy: string | null;
   promptInput: string;
   isGenerating: boolean;
-  streamingContent: string;
 
   chatEndRef: RefObject<HTMLDivElement | null>;
   composerControlsRef: RefObject<HTMLDivElement | null>;
@@ -201,7 +201,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     activeSession,
     messages,
     toolInvocations,
-    liveToolCalls,
+    liveStreamBlocks,
     nodeDisplayLookup,
     projectAddMode,
     cloneRepoUrl,
@@ -219,7 +219,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     isModelBusy,
     promptInput,
     isGenerating,
-    streamingContent,
     chatEndRef,
     composerControlsRef,
     onSetSection,
@@ -254,33 +253,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
 
-  const { toolsByMessageId, trailingSyncedTools } = useMemo(() => {
-    const byMsg = new Map<string, LiveToolCallItem[]>();
-    const trailing: LiveToolCallItem[] = [];
-    if (toolInvocations.length === 0) {
-      return { toolsByMessageId: byMsg, trailingSyncedTools: trailing };
-    }
-    const assistantTimeline = messages
-      .filter((m) => m.sender_role !== "user")
-      .map((m) => ({ id: m.id, ts: Date.parse(m.created_at) || 0 }));
-
-    for (const rec of toolInvocations) {
-      const recTs = Date.parse(rec.created_at) || 0;
-      const item = toLiveToolCallItem(rec);
-      const target = assistantTimeline.find((m) => m.ts >= recTs);
-      if (target) {
-        const list = byMsg.get(target.id);
-        if (list) {
-          list.push(item);
-        } else {
-          byMsg.set(target.id, [item]);
-        }
-      } else {
-        trailing.push(item);
-      }
-    }
-    return { toolsByMessageId: byMsg, trailingSyncedTools: trailing };
-  }, [messages, toolInvocations]);
+  const timeline = useMemo(
+    () => buildOrchestrateTimeline(messages, toolInvocations),
+    [messages, toolInvocations],
+  );
 
   useEffect(() => {
     if (!mobileProjectsOpen && !mobileRuntimeSheetOpen) return;
@@ -933,10 +909,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           {/* Airy, Centered Messages Stream */}
           <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
             <div className="max-w-3xl mx-auto h-full flex flex-col">
-              {messages.length === 0 &&
-              !streamingContent &&
-              liveToolCalls.length === 0 &&
-              trailingSyncedTools.length === 0 ? (
+              {timeline.length === 0 &&
+              liveStreamBlocks.length === 0 &&
+              !isGenerating ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-10 space-y-4">
                   <div className="h-11 w-11 rounded-2xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
                     {projects.length === 0 ? (
@@ -1017,86 +992,131 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {messages.map((m) => {
-                    const isUser = m.sender_role === "user";
-                    const senderLabel = m.sender_node_id
-                      ? nodeDisplayLookup.get(m.sender_node_id) ??
-                        m.sender_node_id
-                      : sup.loaded_model_name || "Local LLM";
-                    const timeLabel = formatShortTime(m.created_at);
-
-                    if (isUser) {
+                  {timeline.map((entry, entryIdx) => {
+                    if (entry.kind === "user") {
                       return (
-                        <div key={m.id} className="flex justify-end">
+                        <div key={entry.id} className="flex justify-end">
                           <div className="max-w-[85%] rounded-2xl rounded-br-md px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words bg-violet-600 text-white shadow-sm">
-                            {m.content}
+                            {entry.message.content}
                           </div>
                         </div>
                       );
                     }
 
-                    const turnTools = toolsByMessageId.get(m.id);
+                    const senderLabel = entry.sender_node_id
+                      ? nodeDisplayLookup.get(entry.sender_node_id) ??
+                        entry.sender_node_id
+                      : sup.loaded_model_name || "Local LLM";
+                    const timeLabel = formatShortTime(entry.created_at);
+                    const isLastEntry = entryIdx === timeline.length - 1;
+                    const sessionRunning =
+                      !isGenerating &&
+                      (activeSession?.status === "running" ||
+                        activeSession?.status === "planning");
 
                     return (
-                      <div key={m.id} className="space-y-1.5">
-                        <div className="flex items-center gap-2 px-1 text-xs text-zinc-400">
-                          <span className="h-2 w-2 rounded-full bg-violet-400 shrink-0" />
-                          <span className="font-medium text-zinc-200 truncate">
-                            {senderLabel}
-                          </span>
-                          {m.sender_role !== "conductor" && (
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[11px] font-mono text-zinc-300 uppercase">
-                              {m.sender_role}
+                      <div key={entry.id} className="space-y-2">
+                        {entry.hasMessageHeader && (
+                          <div className="flex items-center gap-2 px-1 text-xs text-zinc-400">
+                            <span className="h-2 w-2 rounded-full bg-violet-400 shrink-0" />
+                            <span className="font-medium text-zinc-200 truncate">
+                              {senderLabel}
                             </span>
-                          )}
-                          {timeLabel && (
-                            <span className="ml-auto text-[11px] text-zinc-500 font-mono shrink-0">
-                              {timeLabel}
-                            </span>
-                          )}
-                        </div>
-                        {turnTools && turnTools.length > 0 && (
-                          <ToolCallsPanel items={turnTools} />
+                            {entry.sender_role !== "conductor" && (
+                              <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[11px] font-mono text-zinc-300 uppercase">
+                                {entry.sender_role}
+                              </span>
+                            )}
+                            {timeLabel && (
+                              <span className="ml-auto text-[11px] text-zinc-500 font-mono shrink-0">
+                                {timeLabel}
+                              </span>
+                            )}
+                          </div>
                         )}
-                        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-950/85 px-4 py-3.5 text-zinc-100">
-                          <MarkdownContent content={m.content} />
-                        </div>
+                        {entry.blocks.map((block, blockIdx) => {
+                          if (block.kind === "tools") {
+                            const isTrailingLive =
+                              isLastEntry &&
+                              blockIdx === entry.blocks.length - 1 &&
+                              sessionRunning;
+                            return (
+                              <ToolCallsPanel
+                                key={block.id}
+                                items={block.items}
+                                isRunning={isTrailingLive}
+                              />
+                            );
+                          }
+                          return (
+                            <div
+                              key={block.id}
+                              className="rounded-2xl border border-zinc-800/90 bg-zinc-950/85 px-4 py-3.5 text-zinc-100"
+                            >
+                              <MarkdownContent content={block.message.content} />
+                            </div>
+                          );
+                        })}
                       </div>
                     );
                   })}
 
-                  {!isGenerating && trailingSyncedTools.length > 0 && (
-                    <div className="space-y-1.5">
-                      <ToolCallsPanel
-                        items={trailingSyncedTools}
-                        isRunning={
-                          activeSession?.status === "running" ||
-                          activeSession?.status === "planning"
-                        }
-                      />
-                    </div>
-                  )}
-
                   {isGenerating && (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <div className="flex items-center gap-2 px-1 text-xs text-violet-300">
                         <Loader2 className="h-3 w-3 animate-spin" />
                         <span>Streaming over Symphony runtime…</span>
                       </div>
-                      {liveToolCalls.length > 0 && (
-                        <ToolCallsPanel items={liveToolCalls} isRunning />
-                      )}
-                      <div className="rounded-2xl border border-violet-500/35 bg-zinc-950/90 px-4 py-3.5 text-zinc-100">
-                        {streamingContent ? (
-                          <MarkdownContent content={streamingContent} />
-                        ) : (
+                      {liveStreamBlocks.length === 0 ? (
+                        <div className="rounded-2xl border border-violet-500/35 bg-zinc-950/90 px-4 py-3.5 text-zinc-100">
                           <span className="text-sm text-zinc-400">
-                            {liveToolCalls.some((t) => t.status === "running")
-                              ? "Executing tools…"
-                              : "Thinking…"}
+                            Thinking…
                           </span>
-                        )}
-                      </div>
+                        </div>
+                      ) : (
+                        <>
+                          {liveStreamBlocks.map((block) => {
+                            if (block.kind === "tools") {
+                              const hasRunningTool = block.items.some(
+                                (t) => t.status === "running",
+                              );
+                              return (
+                                <ToolCallsPanel
+                                  key={block.id}
+                                  items={block.items}
+                                  isRunning={hasRunningTool}
+                                />
+                              );
+                            }
+                            return (
+                              <div
+                                key={block.id}
+                                className="rounded-2xl border border-violet-500/35 bg-zinc-950/90 px-4 py-3.5 text-zinc-100"
+                              >
+                                <MarkdownContent content={block.content} />
+                              </div>
+                            );
+                          })}
+                          {(() => {
+                            const lastBlock =
+                              liveStreamBlocks[liveStreamBlocks.length - 1];
+                            if (
+                              lastBlock &&
+                              lastBlock.kind === "tools" &&
+                              !lastBlock.items.some(
+                                (t) => t.status === "running",
+                              )
+                            ) {
+                              return (
+                                <div className="px-1 text-xs text-zinc-400">
+                                  Thinking…
+                                </div>
+                              );
+                            }
+                            return null;
+                          })()}
+                        </>
+                      )}
                     </div>
                   )}
                   <div ref={chatEndRef} />

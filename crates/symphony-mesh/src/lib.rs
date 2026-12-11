@@ -2169,6 +2169,15 @@ impl MeshManager {
                 MessageRole::Conductor | MessageRole::Worker => "assistant",
                 MessageRole::System => "system",
             };
+            if role == "assistant" {
+                if let Some(last) = llm_messages.last_mut().filter(|msg| msg.role == "assistant") {
+                    if !last.content.is_empty() && !m.content.is_empty() {
+                        last.content.push_str("\n\n");
+                    }
+                    last.content.push_str(&m.content);
+                    continue;
+                }
+            }
             llm_messages.push(ChatMessageInput {
                 role: role.to_string(),
                 content: m.content,
