@@ -128,11 +128,11 @@ export function ToolCallsPanel({
   };
 
   return (
-    <div className="my-1">
+    <div className="my-1 mx-0.5">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-left text-xs transition ${
+        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left text-xs transition ${
           runningItem || isRunning
             ? "border-violet-500/30 bg-violet-500/5 hover:bg-violet-500/10"
             : failedCount > 0

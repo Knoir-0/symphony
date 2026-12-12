@@ -1,9 +1,21 @@
 import { isValidElement, memo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, ChevronDown, ChevronRight, Copy, Sparkles } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Eye,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
+import { HtmlPreviewFrame } from "./HtmlPreviewFrame";
 
 const REMARK_PLUGINS = [remarkGfm];
+const PREVIEWABLE_LANGUAGES = new Set(["html", "htm", "svg", "html-preview"]);
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
@@ -18,8 +30,18 @@ function extractText(node: ReactNode): string {
   return "";
 }
 
-function CodeBlock({ children }: { children?: ReactNode }) {
+function CodeBlock({
+  children,
+  compact,
+  isStreaming,
+}: {
+  children?: ReactNode;
+  compact: boolean;
+  isStreaming: boolean;
+}) {
   const [copied, setCopied] = useState(false);
+  const [userMode, setUserMode] = useState<"preview" | "code" | null>(null);
+  const [resetCounter, setResetCounter] = useState(0);
 
   let language = "";
   let codeText = "";
@@ -29,7 +51,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   ) {
     const match = /language-([\w-]+)/.exec(children.props.className ?? "");
     if (match) {
-      language = match[1];
+      language = match[1].toLowerCase();
     }
     codeText = extractText(children.props.children);
   } else {
@@ -37,6 +59,12 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   }
 
   const trimmed = codeText.replace(/\n$/, "");
+  const isPreviewable =
+    PREVIEWABLE_LANGUAGES.has(language) && trimmed.trim().length > 0;
+  const defaultMode: "preview" | "code" =
+    isPreviewable && !isStreaming && !compact ? "preview" : "code";
+  const activeMode: "preview" | "code" =
+    !isPreviewable || isStreaming ? "code" : (userMode ?? defaultMode);
 
   function handleCopy() {
     if (navigator.clipboard?.writeText) {
@@ -48,37 +76,117 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 
   return (
     <div className="my-3 first:mt-0 last:mb-0 rounded-xl border border-zinc-800 bg-zinc-900/90 overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-950/60 text-[11px]">
-        <span className="font-mono text-zinc-400 lowercase">
-          {language || "code"}
-        </span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
-          title="Copy code"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3 w-3 text-emerald-400" />
-              <span className="text-emerald-300">Copied</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-3 w-3" />
-              <span>Copy</span>
-            </>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-950/60 text-[11px]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-mono text-zinc-400 lowercase">
+            {language || "code"}
+          </span>
+          {isPreviewable && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 text-[10px]"
+              title="Sandboxed iframe (no Tauri IPC, offline CSP)"
+            >
+              <ShieldCheck className="h-3 w-3 text-emerald-400 shrink-0" />
+              <span>sandboxed</span>
+            </span>
           )}
-        </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {isPreviewable && (
+            <div
+              className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
+              role="tablist"
+              aria-label="HTML block view mode"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "preview"}
+                disabled={isStreaming}
+                onClick={() => setUserMode("preview")}
+                title={
+                  isStreaming
+                    ? "Preview becomes available once streaming finishes"
+                    : "Render interactive preview"
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                  activeMode === "preview"
+                    ? "bg-violet-600 text-white"
+                    : "text-zinc-400 hover:text-zinc-100 disabled:opacity-45 disabled:cursor-not-allowed"
+                }`}
+              >
+                <Eye className="h-3 w-3" />
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "code"}
+                onClick={() => setUserMode("code")}
+                title="View raw source"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                  activeMode === "code"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <Code2 className="h-3 w-3" />
+                <span>Code</span>
+              </button>
+            </div>
+          )}
+
+          {activeMode === "preview" && (
+            <button
+              type="button"
+              onClick={() => setResetCounter((c) => c + 1)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+              title="Reset interactive preview"
+              aria-label="Reset interactive preview"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+            title="Copy code"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" />
+                <span className="text-emerald-300">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
-      <pre className="overflow-x-auto p-3.5 text-xs leading-relaxed font-mono text-zinc-100">
-        <code>{trimmed}</code>
-      </pre>
+
+      {activeMode === "preview" ? (
+        <HtmlPreviewFrame
+          code={trimmed}
+          language={language}
+          compact={compact}
+          resetCounter={resetCounter}
+        />
+      ) : (
+        <pre className="overflow-x-auto p-3.5 text-xs leading-relaxed font-mono text-zinc-100">
+          <code>{trimmed}</code>
+        </pre>
+      )}
     </div>
   );
 }
 
-function buildComponents(compact: boolean): Components {
+function buildComponents(compact: boolean, isStreaming: boolean): Components {
   return {
     h1: ({ children }) => (
       <h1
@@ -153,7 +261,11 @@ function buildComponents(compact: boolean): Components {
     del: ({ children }) => (
       <del className="line-through text-zinc-400">{children}</del>
     ),
-    pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+    pre: ({ children }) => (
+      <CodeBlock compact={compact} isStreaming={isStreaming}>
+        {children}
+      </CodeBlock>
+    ),
     code: ({ children }) => (
       <code className="rounded-md bg-zinc-800/90 border border-zinc-700/60 px-1.5 py-0.5 font-mono text-[0.85em] text-violet-200 break-words">
         {children}
@@ -208,12 +320,15 @@ function buildComponents(compact: boolean): Components {
   };
 }
 
-const DEFAULT_COMPONENTS = buildComponents(false);
-const COMPACT_COMPONENTS = buildComponents(true);
+const DEFAULT_COMPONENTS = buildComponents(false, false);
+const COMPACT_COMPONENTS = buildComponents(true, false);
+const STREAMING_COMPONENTS = buildComponents(false, true);
+const COMPACT_STREAMING_COMPONENTS = buildComponents(true, true);
 
 interface MarkdownContentProps {
   content: string;
   compact?: boolean;
+  isStreaming?: boolean;
   className?: string;
 }
 
@@ -326,10 +441,17 @@ function ThinkingBlock({
 export const MarkdownContent = memo(function MarkdownContent({
   content,
   compact = false,
+  isStreaming = false,
   className = "",
 }: MarkdownContentProps) {
   const segments = splitThinkingSegments(content);
-  const components = compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS;
+  const components = compact
+    ? isStreaming
+      ? COMPACT_STREAMING_COMPONENTS
+      : COMPACT_COMPONENTS
+    : isStreaming
+      ? STREAMING_COMPONENTS
+      : DEFAULT_COMPONENTS;
 
   return (
     <div

@@ -1454,7 +1454,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         activeSession?.status === "planning");
 
                     return (
-                      <div key={entry.id} className="space-y-2">
+                      <div key={entry.id} className="flex flex-col gap-2.5">
                         {entry.hasMessageHeader && (
                           <div className="flex items-center gap-2 text-xs text-zinc-400">
                             <span className="h-1.5 w-1.5 rounded-full bg-violet-400 shrink-0" />
@@ -1490,7 +1490,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           return (
                             <div
                               key={block.id}
-                              className="text-zinc-100 leading-relaxed"
+                              className="px-1 py-0.5 text-zinc-100 leading-relaxed"
                             >
                               <MarkdownContent content={block.message.content} />
                             </div>
@@ -1501,13 +1501,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   })}
 
                   {isGenerating && (
-                    <div className="space-y-2">
+                    <div className="flex flex-col gap-2.5">
                       <div className="flex items-center gap-2 text-xs text-violet-300">
                         <Loader2 className="h-3 w-3 animate-spin" />
                         <span>Streaming…</span>
                       </div>
                       {liveStreamBlocks.length === 0 ? (
-                        <div className="text-sm text-zinc-400">Thinking…</div>
+                        <div className="px-1 py-0.5 text-sm text-zinc-400">
+                          Thinking…
+                        </div>
                       ) : (
                         <>
                           {liveStreamBlocks.map((block) => {
@@ -1526,9 +1528,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             return (
                               <div
                                 key={block.id}
-                                className="text-zinc-100 leading-relaxed"
+                                className="px-1 py-0.5 text-zinc-100 leading-relaxed"
                               >
-                                <MarkdownContent content={block.content} />
+                                <MarkdownContent content={block.content} isStreaming />
                               </div>
                             );
                           })}
@@ -1543,7 +1545,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               )
                             ) {
                               return (
-                                <div className="text-xs text-zinc-400">
+                                <div className="px-1 py-0.5 text-xs text-zinc-400">
                                   Thinking…
                                 </div>
                               );
