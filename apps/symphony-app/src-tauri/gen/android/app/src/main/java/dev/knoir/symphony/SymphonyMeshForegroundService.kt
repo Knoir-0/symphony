@@ -434,7 +434,7 @@ class SymphonyMeshForegroundService : Service() {
         val bodyText = customStatusLine?.takeIf { it.isNotBlank() } ?: defaultBodyText
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setSmallIcon(R.drawable.ic_stat_symphony)
             .setContentTitle("Symphony · $stateHeadline")
             .setContentText(bodyText)
             .setOngoing(true)
