@@ -628,14 +628,14 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "lookup_package_docs".into(),
-            description: "Look up latest version, summary, and docs URL for a package on crates.io, npm, or PyPI.".into(),
+            description: "Look up latest version, summary, and docs URL for a package on crates.io, npm, PyPI, NuGet, Maven Central, or Go Proxy.".into(),
             category: ToolCategory::Web,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["ecosystem", "package"],
                 "properties": {
-                    "ecosystem": { "type": "string", "description": "One of: rust, npm, python." },
-                    "package": { "type": "string", "description": "Package/crate name." }
+                    "ecosystem": { "type": "string", "description": "One of: rust, npm, python, nuget, maven, go." },
+                    "package": { "type": "string", "description": "Package, crate, module, or Maven groupId:artifactId name." }
                 }
             }),
             allowed_roles: all_roles(),

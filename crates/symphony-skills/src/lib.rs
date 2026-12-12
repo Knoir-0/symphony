@@ -1,5 +1,5 @@
 //! `symphony-skills` — Unified agent Tool Registry, 3-tier `SKILL.md` playbook loader,
-//! 19 built-in engineering playbooks, and persistent MCP client integration.
+//! 23 built-in engineering playbooks, and persistent MCP client integration.
 
 pub mod builtin_skills;
 pub mod loader;
@@ -20,7 +20,7 @@ mod tests {
     use symphony_core::domain::AgentRole;
 
     #[test]
-    fn discovers_all_19_builtin_skills_and_respects_workspace_override_and_manifests() {
+    fn discovers_all_23_builtin_skills_and_respects_workspace_override_and_manifests() {
         let tmp = tempfile::tempdir().unwrap();
         let global_dir = tmp.path().join("global_skills");
         let ws_root = tmp.path().join("workspace");
@@ -34,18 +34,26 @@ mod tests {
         .unwrap();
 
         let catalog = SkillCatalog::discover(Some(&global_dir), Some(&ws_root));
-        assert_eq!(catalog.list().len(), 19);
+        assert_eq!(catalog.list().len(), 23);
         assert!(catalog.get("ui-mockup-designer").is_some());
+        assert!(catalog.get("cpp-systems-engineer").is_some());
+        assert!(catalog.get("jvm-kotlin-java-engineer").is_some());
+        assert!(catalog.get("swift-apple-engineer").is_some());
+        assert!(catalog.get("csharp-dotnet-engineer").is_some());
 
         let overridden = catalog.get("bug-hunter-debugger").unwrap();
         assert_eq!(overridden.scope, SkillScope::Workspace);
         assert_eq!(overridden.description, "Custom repo debugger");
 
-        // Manifest detection: Rust skill active, Python/Go skills hidden for this Cargo-only workspace.
+        // Manifest detection: Rust skill active, other language skills hidden for this Cargo-only workspace.
         let index = catalog.format_skill_index_for_role(AgentRole::Coder);
         assert!(index.contains("rust-systems-engineer"));
         assert!(!index.contains("python-backend-engineer"));
         assert!(!index.contains("go-backend-engineer"));
+        assert!(!index.contains("cpp-systems-engineer"));
+        assert!(!index.contains("jvm-kotlin-java-engineer"));
+        assert!(!index.contains("swift-apple-engineer"));
+        assert!(!index.contains("csharp-dotnet-engineer"));
 
         // Word-boundary auto_match: "specific" / "build" / "require" must not false-match short keywords.
         let no_false = catalog.auto_match("explain this specific requirement", AgentRole::Coder, 3);
@@ -210,5 +218,45 @@ mod tests {
         // Multi-word phrase outranks a single-word match.
         let add_unit = catalog.auto_match("write unit tests for parser", AgentRole::Coder, 2);
         assert_eq!(add_unit[0].name, "test-coverage-expander");
+    }
+
+    #[test]
+    fn tier1_language_playbooks_detect_manifests_and_extension_globs() {
+        // C# / .NET via *.csproj glob in monorepo subdir
+        let dotnet_tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dotnet_tmp.path().join("services/api")).unwrap();
+        std::fs::write(dotnet_tmp.path().join("services/api/Api.csproj"), "<Project/>").unwrap();
+        let dotnet_catalog = SkillCatalog::discover(None, Some(dotnet_tmp.path()));
+        let dotnet_idx = dotnet_catalog.format_skill_index_for_role(AgentRole::Coder);
+        assert!(dotnet_idx.contains("csharp-dotnet-engineer"));
+        assert!(!dotnet_idx.contains("swift-apple-engineer"));
+        let dotnet_match = dotnet_catalog.auto_match("fix c# async handler", AgentRole::Coder, 2);
+        assert!(dotnet_match
+            .iter()
+            .any(|s| s.name == "csharp-dotnet-engineer"));
+
+        // Swift via *.xcodeproj directory glob
+        let swift_tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(swift_tmp.path().join("MyApp.xcodeproj")).unwrap();
+        let swift_catalog = SkillCatalog::discover(None, Some(swift_tmp.path()));
+        let swift_idx = swift_catalog.format_skill_index_for_role(AgentRole::Coder);
+        assert!(swift_idx.contains("swift-apple-engineer"));
+        assert!(!swift_idx.contains("csharp-dotnet-engineer"));
+
+        // C/C++ via CMakeLists.txt
+        let cpp_tmp = tempfile::tempdir().unwrap();
+        std::fs::write(cpp_tmp.path().join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\n").unwrap();
+        let cpp_catalog = SkillCatalog::discover(None, Some(cpp_tmp.path()));
+        let cpp_match = cpp_catalog.auto_match("debug c++ segfault in cmake build", AgentRole::Coder, 2);
+        assert!(cpp_match.iter().any(|s| s.name == "cpp-systems-engineer"));
+
+        // JVM / Kotlin via build.gradle.kts
+        let jvm_tmp = tempfile::tempdir().unwrap();
+        std::fs::write(jvm_tmp.path().join("build.gradle.kts"), "plugins {}\n").unwrap();
+        let jvm_catalog = SkillCatalog::discover(None, Some(jvm_tmp.path()));
+        let jvm_match = jvm_catalog.auto_match("update kotlin gradle coroutine tests", AgentRole::Coder, 2);
+        assert!(jvm_match
+            .iter()
+            .any(|s| s.name == "jvm-kotlin-java-engineer"));
     }
 }

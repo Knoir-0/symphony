@@ -278,4 +278,149 @@ if __name__ == '__main__':
         assert!(discarded.worktree_removed);
         assert!(!repo_dir.join("src/bad.py").exists());
     }
+
+    #[test]
+    fn detects_tier1_language_test_and_linter_commands() {
+        // Gradle with wrapper
+        let gradle = tempfile::tempdir().unwrap();
+        std::fs::write(gradle.path().join("build.gradle.kts"), "").unwrap();
+        std::fs::write(gradle.path().join("gradlew"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            detect_default_test_command(gradle.path()).as_deref(),
+            Some("./gradlew test")
+        );
+        assert_eq!(
+            detect_default_linter_command(gradle.path()).as_deref(),
+            Some("./gradlew check")
+        );
+
+        // Maven without wrapper
+        let maven = tempfile::tempdir().unwrap();
+        std::fs::write(maven.path().join("pom.xml"), "<project/>").unwrap();
+        assert_eq!(
+            detect_default_test_command(maven.path()).as_deref(),
+            Some("mvn test")
+        );
+        assert_eq!(
+            detect_default_linter_command(maven.path()).as_deref(),
+            Some("mvn test-compile")
+        );
+
+        // SwiftPM
+        let swift = tempfile::tempdir().unwrap();
+        std::fs::write(swift.path().join("Package.swift"), "// swift-tools-version: 5.9\n").unwrap();
+        assert_eq!(
+            detect_default_test_command(swift.path()).as_deref(),
+            Some("swift test")
+        );
+        assert_eq!(
+            detect_default_linter_command(swift.path()).as_deref(),
+            Some("swift build")
+        );
+
+        // .NET
+        let dotnet = tempfile::tempdir().unwrap();
+        std::fs::write(dotnet.path().join("Demo.csproj"), "<Project/>").unwrap();
+        assert_eq!(
+            detect_default_test_command(dotnet.path()).as_deref(),
+            Some("dotnet test")
+        );
+        assert_eq!(
+            detect_default_linter_command(dotnet.path()).as_deref(),
+            Some("dotnet build --nologo")
+        );
+
+        // CMake
+        let cmake = tempfile::tempdir().unwrap();
+        std::fs::write(cmake.path().join("CMakeLists.txt"), "project(demo)\n").unwrap();
+        assert_eq!(
+            detect_default_test_command(cmake.path()).as_deref(),
+            Some("cmake -B build && cmake --build build && ctest --test-dir build --output-on-failure")
+        );
+        std::fs::create_dir_all(cmake.path().join("build")).unwrap();
+        assert_eq!(
+            detect_default_test_command(cmake.path()).as_deref(),
+            Some("cmake --build build && ctest --test-dir build --output-on-failure")
+        );
+        assert_eq!(
+            detect_default_linter_command(cmake.path()).as_deref(),
+            Some("cmake --build build")
+        );
+    }
+
+    #[test]
+    fn extracts_tier1_language_symbols_and_skips_build_artifacts() {
+        // Kotlin / Java
+        let kotlin = r#"
+package com.example.app
+data class User(val id: Long)
+sealed class LoadState
+object Registry
+public suspend fun fetchUser(id: Long): User {
+    val count = 1
+}
+"#;
+        let kt_hints = extract_interface_hints(kotlin, 10);
+        assert!(kt_hints.iter().any(|h| h.contains("data class User")));
+        assert!(kt_hints.iter().any(|h| h.contains("sealed class LoadState")));
+        assert!(kt_hints.iter().any(|h| h.contains("object Registry")));
+        assert!(kt_hints.iter().any(|h| h.contains("fetchUser")));
+        assert!(!kt_hints.iter().any(|h| h.contains("val count")));
+
+        // Swift
+        let swift = r#"
+public protocol CacheStore {}
+public actor SessionManager {
+    public func refresh(token: String) async throws {}
+    init(url: URL) {}
+}
+extension SessionManager: Sendable {}
+"#;
+        let sw_hints = extract_interface_hints(swift, 10);
+        assert!(sw_hints.iter().any(|h| h.contains("protocol CacheStore")));
+        assert!(sw_hints.iter().any(|h| h.contains("actor SessionManager")));
+        assert!(sw_hints.iter().any(|h| h.contains("func refresh")));
+        assert!(sw_hints.iter().any(|h| h.contains("extension SessionManager")));
+
+        // C#
+        let csharp = r#"
+namespace Demo.Api;
+public record UserDto(int Id, string Name);
+public class UserService {
+    public int Count = 0;
+    public async Task<UserDto> GetUserAsync(int id, CancellationToken ct) {
+        return new UserDto(id, "a");
+    }
+}
+"#;
+        let cs_hints = extract_interface_hints(csharp, 10);
+        assert!(cs_hints.iter().any(|h| h.contains("namespace Demo.Api")));
+        assert!(cs_hints.iter().any(|h| h.contains("public record UserDto")));
+        assert!(cs_hints.iter().any(|h| h.contains("GetUserAsync")));
+        assert!(!cs_hints.iter().any(|h| h.contains("Count = 0")));
+
+        // C++
+        let cpp = r#"
+namespace engine {
+template<typename T>
+class RingBuffer {
+    struct Slot { int value; };
+};
+}
+"#;
+        let cpp_hints = extract_interface_hints(cpp, 10);
+        assert!(cpp_hints.iter().any(|h| h.contains("namespace engine")));
+        assert!(cpp_hints.iter().any(|h| h.contains("template<typename T>")));
+        assert!(cpp_hints.iter().any(|h| h.contains("class RingBuffer")));
+
+        // Build artifact filtering (skips Tier 1 caches/binaries, preserves src/bin/)
+        assert!(tools::should_skip_repo_path(".gradle/caches/foo.jar"));
+        assert!(tools::should_skip_repo_path(".build/debug/App"));
+        assert!(tools::should_skip_repo_path("src/Api/obj/Debug/net8.0/Api.dll"));
+        assert!(tools::should_skip_repo_path("src/Api/bin/Debug/net8.0/Api.pdb"));
+        assert!(tools::should_skip_repo_path("build/CMakeFiles/main.cpp.o"));
+        assert!(tools::should_skip_repo_path("DerivedData/App/Info.plist"));
+        assert!(!tools::should_skip_repo_path("src/bin/symphony.rs"));
+        assert!(!tools::should_skip_repo_path("src/Main.kt"));
+    }
 }

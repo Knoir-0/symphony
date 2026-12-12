@@ -30,7 +30,7 @@ pub struct SkillDocument {
     pub recommended_tools: Vec<String>,
     #[serde(default)]
     pub auto_match: Vec<String>,
-    /// Optional workspace manifest files (e.g. `Cargo.toml`, `package.json`, `go.mod`).
+    /// Optional workspace manifest files or extension globs (e.g. `Cargo.toml`, `package.json`, `*.csproj`).
     /// When non-empty and a workspace root is known, this skill is only active if at least one
     /// listed file exists at the workspace root or one level down in common monorepo subdirs
     /// (`apps/`, `packages/`, `crates/`, `services/`, `backend/`, `frontend/`).
@@ -161,7 +161,7 @@ impl SkillCatalog {
             return true;
         }
         skill.detect_files.iter().any(|rel| {
-            if ws_root.join(rel).exists() {
+            if dir_matches_manifest(ws_root, rel) {
                 return true;
             }
             // Also check one level down inside common monorepo subdirs.
@@ -171,7 +171,8 @@ impl SkillCatalog {
                 let sub_dir = ws_root.join(sub);
                 if let Ok(entries) = std::fs::read_dir(sub_dir) {
                     for entry in entries.flatten() {
-                        if entry.path().join(rel).exists() {
+                        let path = entry.path();
+                        if path.is_dir() && dir_matches_manifest(&path, rel) {
                             return true;
                         }
                     }
@@ -431,6 +432,25 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
         .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn dir_matches_manifest(dir: &Path, pattern: &str) -> bool {
+    if let Some(ext) = pattern.strip_prefix("*.") {
+        if ext.is_empty() {
+            return false;
+        }
+        let dot_ext = &pattern[1..];
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        return entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.len() > dot_ext.len() && name.ends_with(dot_ext))
+        });
+    }
+    dir.join(pattern).exists()
 }
 
 fn scope_priority(scope: SkillScope) -> u8 {

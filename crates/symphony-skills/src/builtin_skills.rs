@@ -1,4 +1,4 @@
-/// Returns all 19 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
+/// Returns all 23 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
 pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
     vec![
         // --- Core Engineering & Planning (7) ---
@@ -15,7 +15,7 @@ min_model_tier: small
 ---
 # Codebase Explorer Playbook
 
-1. **Map the Top-Level Layout**: Call `list_dir` on `.` and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `README.md`).
+1. **Map the Top-Level Layout**: Call `list_dir` on `.` and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
 2. **Locate Entrypoints & Core Modules**: Use `find_files` and `symbol_outline` to identify main binaries, services, routers, and domain models.
 3. **Trace Call Chains**: Use `grep_search` on key symbols to follow request/data flow end-to-end.
 4. **Check Recent History**: Run `git_log` (limit 10) to see recent conventions and active areas of change.
@@ -162,7 +162,7 @@ min_model_tier: small
 4. **Run & Confirm**: Execute `run_tests` and confirm all new and existing tests pass quickly.
 "#,
         ),
-        // --- Language & Stack Specialists (5) ---
+        // --- Language & Stack Specialists (9) ---
         (
             "rust-systems-engineer",
             r#"---
@@ -189,20 +189,20 @@ min_model_tier: small
             "typescript-react-engineer",
             r#"---
 name: typescript-react-engineer
-description: Modern TypeScript, React 19, Vite, and Tailwind CSS engineering with strict type safety.
+description: Modern TypeScript, JavaScript, Node.js, and React/Vite/Tailwind engineering with strict type safety.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_linter, run_tests, run_shell, lookup_package_docs]
 detect_files: [package.json, tsconfig.json]
-auto_match: [react, typescript, tsx, vite, tailwind, frontend, component, css]
+auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, frontend, component, css]
 min_model_tier: small
 ---
 # TypeScript & React Engineer Playbook
 
-1. **Inspect Package & Types**: Read `package.json`, `tsconfig.json`, and `src/types.ts` before adding components or API calls.
-2. **Strict Type Safety**: Avoid `any`; keep frontend interfaces aligned with backend JSON schemas.
-3. **Clean Component State**: Handle loading, empty, and error states gracefully; clean up SSE/WebSocket/timer effects in `useEffect`.
-4. **Verify**: Run `npx tsc --noEmit` and `npm run build` (via `run_linter` / `run_shell`) to ensure zero TypeScript or bundler errors.
+1. **Inspect Package & Types**: Read `package.json`, `tsconfig.json`, and core type definitions (e.g. `src/types.ts`) to match the project's framework (React, Node.js, Next.js, Vue/Svelte, etc.) and package manager.
+2. **Strict Type Safety**: Avoid `any`; keep frontend/client interfaces aligned with backend JSON schemas and validate external inputs at boundaries.
+3. **Clean State & Lifecycle**: In UI components, handle loading, empty, and error states gracefully and clean up SSE/WebSocket/timer effects in `useEffect`. In Node/backend code, propagate errors cleanly and close resources on shutdown.
+4. **Verify**: Run `npx tsc --noEmit`, lint, and tests/build (`npm run build` / `npm test`) via `run_linter` and `run_tests` to ensure zero type or bundler errors.
 "#,
         ),
         (
@@ -231,7 +231,7 @@ name: go-backend-engineer
 description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell]
+tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell, lookup_package_docs]
 detect_files: [go.mod]
 auto_match: [golang, go.mod, goroutine, channel, go test, go vet]
 min_model_tier: small
@@ -243,6 +243,89 @@ min_model_tier: small
    - Always check and wrap errors (`fmt.Errorf("...: %w", err)`), propagate `context.Context`, and avoid goroutine leaks.
    - Keep interfaces small and defined by the consumer.
 3. **Verify**: Run `go test ./...` via `run_tests` and `go vet ./...` via `run_linter`.
+"#,
+        ),
+        (
+            "cpp-systems-engineer",
+            r#"---
+name: cpp-systems-engineer
+description: Modern C and C++ systems engineering covering CMake/Meson builds, RAII/memory safety, clang-tidy, and ctest.
+domain: language_stack
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell]
+detect_files: [CMakeLists.txt, meson.build, compile_commands.json, vcpkg.json, conanfile.py, conanfile.txt]
+auto_match: [cmake, meson, c++, cpp, clang, gcc, ctest, segfault, valgrind, sanitizer, header file]
+min_model_tier: small
+---
+# C & C++ Systems Engineer Playbook
+
+1. **Inspect Build Configuration**: Read `CMakeLists.txt`, `meson.build`, or `CMakePresets.json` to respect the configured C/C++ standard, toolchain, and out-of-tree build directory.
+2. **Memory & Ownership Discipline**:
+   - Prefer RAII, smart pointers (`std::unique_ptr`), `std::span`/`std::string_view`, and explicit bounds checks over raw owning pointers.
+   - Keep header dependencies minimal with `#pragma once` or include guards and avoid undefined behavior.
+3. **Build & Verify**: Build out-of-tree (e.g. `cmake --build build`), run `ctest --test-dir build --output-on-failure` (or `meson test -C builddir`) via `run_tests`, and check `clang-tidy` or compiler warnings when available.
+"#,
+        ),
+        (
+            "jvm-kotlin-java-engineer",
+            r#"---
+name: jvm-kotlin-java-engineer
+description: Idiomatic Java and Kotlin engineering for JVM backends and Android apps using Gradle or Maven wrappers.
+domain: language_stack
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell, lookup_package_docs]
+detect_files: [pom.xml, build.gradle, build.gradle.kts, settings.gradle, settings.gradle.kts]
+auto_match: [java, kotlin, gradle, maven, jvm, spring boot, junit, android, coroutine, ktlint, checkstyle]
+min_model_tier: small
+---
+# Java & Kotlin (JVM / Android) Engineer Playbook
+
+1. **Inspect Build Manifests**: Read `build.gradle.kts`/`build.gradle` (and `settings.gradle*`) or `pom.xml` to check JDK/Kotlin versions, modules, and configured tasks.
+2. **Idiomatic Practices**:
+   - Prefer `./gradlew` or `./mvnw` wrappers over global binaries for reproducible builds.
+   - Use non-null types, immutable data classes/records, structured concurrency (`kotlinx.coroutines` or `CompletableFuture`), and explicit resource cleanup (`use` / try-with-resources).
+3. **Verify Cleanly**: Run targeted tests (`./gradlew test` or `./mvnw test`) via `run_tests` and project checks/linters (`./gradlew check` / `ktlintCheck` / `checkstyleMain`) via `run_linter`.
+"#,
+        ),
+        (
+            "swift-apple-engineer",
+            r#"---
+name: swift-apple-engineer
+description: Idiomatic Swift engineering for macOS, iOS, and SwiftPM packages with strict concurrency and XCTest/Swift Testing.
+domain: language_stack
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell]
+detect_files: [Package.swift, "*.xcodeproj", "*.xcworkspace"]
+auto_match: [swift, swiftpm, swiftui, xcode, xctest, cocoa, appkit, uikit, sendable, mainactor]
+min_model_tier: small
+---
+# Swift & Apple Platforms Engineer Playbook
+
+1. **Inspect Package & Targets**: Read `Package.swift` (or inspect Xcode project/scheme layout) to check Swift tools version, platform deployment targets, and module dependencies.
+2. **Idiomatic Swift & Concurrency**:
+   - Favor value types (`struct`/`enum`), avoid retain cycles (`[weak self]`), and prefer typed `throws` / `Result` over force-unwrapping (`!`).
+   - Honor Swift Concurrency isolation (`async`/`await`, `@MainActor`, `Sendable`) without blindly suppressing warnings.
+3. **Build & Test**: Run `swift test` (or `xcodebuild test` for Xcode schemes) via `run_tests` and `swift build` / `swiftlint` via `run_linter` if configured.
+"#,
+        ),
+        (
+            "csharp-dotnet-engineer",
+            r#"---
+name: csharp-dotnet-engineer
+description: Modern C# and .NET engineering with nullable reference types, async/CancellationToken propagation, and dotnet test.
+domain: language_stack
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell, lookup_package_docs]
+detect_files: ["*.csproj", "*.sln", Directory.Build.props, global.json]
+auto_match: [csharp, "c#", dotnet, aspnet, nuget, csproj, xunit, nunit, mstest, blazor, linq]
+min_model_tier: small
+---
+# C# & .NET Engineer Playbook
+
+1. **Inspect Solution & Projects**: Read `*.sln`, `*.csproj`, `Directory.Build.props`, and `global.json` to respect the target framework (`TargetFramework`), nullable settings, and SDK version.
+2. **Idiomatic .NET Practices**:
+   - Respect nullable reference types, propagate `CancellationToken` through async methods, dispose resources with `using`, and avoid sync-over-async (`.Result` / `.Wait()`).
+3. **Verify**: Run `dotnet test` via `run_tests` and `dotnet build --nologo` (or `dotnet format --verify-no-changes`) via `run_linter`.
 "#,
         ),
         (
@@ -353,8 +436,8 @@ min_model_tier: small
 ---
 # Dependency Upgrader Playbook
 
-1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, or `pyproject.toml`.
-2. **Check Latest Versions**: If web tools are enabled, use `lookup_package_docs` (and `web_search` for breaking changes/migration guides) before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`) or note the offline limitation.
+1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`, or `CMakeLists.txt`.
+2. **Check Latest Versions**: If web tools are enabled, use `lookup_package_docs` (supports `rust`, `npm`, `python`, `nuget`, `maven`, `go`) and `web_search` for breaking changes/migration guides before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`, `dotnet list package --outdated`, `go list -m -u all`) or note the offline limitation.
 3. **Apply Minimal Upgrades**: Update versions with `edit_file` and regenerate lockfiles via `run_shell`.
 4. **Fix Breaking Changes & Verify**: Run `run_tests` and `run_linter` until everything builds and passes cleanly.
 "#,

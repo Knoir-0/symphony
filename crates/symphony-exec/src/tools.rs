@@ -123,55 +123,196 @@ pub fn resolve_confined_relative_path(confined_root: &Path, relative_path: &str)
 
 pub(crate) fn should_skip_repo_path(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
-    rel.starts_with(".symphony/")
-        || rel.starts_with(".git/")
-        || rel.contains("/node_modules/")
-        || rel.starts_with("node_modules/")
-        || rel.starts_with("target/")
-        || rel.contains("/target/")
-        || rel.starts_with("dist/")
-        || rel.contains("__pycache__/")
-        || rel.starts_with("__pycache__/")
-        || rel.starts_with(".pytest_cache/")
-        || rel.contains("/.pytest_cache/")
-        || rel.ends_with(".DS_Store")
-        || lower.ends_with(".pyc")
-        || lower.ends_with(".pyo")
-        || lower.ends_with(".lock")
-        || lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".ico")
-        || lower.ends_with(".woff2")
-        || lower.ends_with(".gguf")
-        || lower.ends_with(".wasm")
+    let skip_dir = rel.split('/').any(|seg| {
+        matches!(
+            seg,
+            ".symphony"
+                | ".git"
+                | "node_modules"
+                | "target"
+                | "dist"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".gradle"
+                | ".build"
+                | "DerivedData"
+                | "CMakeFiles"
+                | "builddir"
+                | "obj"
+        )
+    });
+    if skip_dir
+        || lower.starts_with("bin/debug/")
+        || lower.contains("/bin/debug/")
+        || lower.starts_with("bin/release/")
+        || lower.contains("/bin/release/")
+    {
+        return true;
+    }
+
+    if lower.ends_with(".ds_store") {
+        return true;
+    }
+
+    matches!(
+        Path::new(&lower).extension().and_then(|e| e.to_str()),
+        Some(
+            "pyc"
+                | "pyo"
+                | "lock"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "ico"
+                | "woff2"
+                | "gguf"
+                | "wasm"
+                | "class"
+                | "jar"
+                | "war"
+                | "o"
+                | "a"
+                | "so"
+                | "dylib"
+                | "dll"
+                | "exe"
+                | "pdb"
+                | "pch"
+        )
+    )
 }
 
-/// Extracts concise top-level symbol/interface lines (Rust, TS/JS, Python, Go) for `TaskPacket` summaries.
+/// Returns `true` when `trimmed` looks like a top-level or member symbol/interface declaration
+/// across Rust, TypeScript/JavaScript, Python, Go, C/C++, Java/Kotlin, Swift, and C#.
+pub(crate) fn is_symbol_signature_line(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+    {
+        return false;
+    }
+
+    if trimmed.starts_with("export const ")
+        || trimmed.starts_with("template<")
+        || trimmed.starts_with("template <")
+    {
+        return true;
+    }
+
+    // Track whether the line starts with an explicit OOP visibility modifier (Java/Kotlin/C#/Swift)
+    // so we can recognize typed method signatures like `public async Task<User> GetAsync(...)`.
+    let has_oop_visibility = [
+        "public ",
+        "private ",
+        "protected ",
+        "internal ",
+        "open ",
+        "fileprivate ",
+    ]
+    .iter()
+    .any(|m| trimmed.starts_with(m));
+
+    // Iteratively strip visibility and declaration modifiers.
+    let mut rest = trimmed;
+    loop {
+        if let Some(after_pub) = rest.strip_prefix("pub(") {
+            if let Some((_, tail)) = after_pub.split_once(')') {
+                rest = tail.trim_start();
+                continue;
+            }
+        }
+        const MODIFIERS: &[&str] = &[
+            "pub ",
+            "export ",
+            "default ",
+            "public ",
+            "private ",
+            "protected ",
+            "internal ",
+            "open ",
+            "fileprivate ",
+            "static ",
+            "final ",
+            "abstract ",
+            "sealed ",
+            "virtual ",
+            "override ",
+            "extern ",
+            "inline ",
+            "constexpr ",
+            "async ",
+            "unsafe ",
+            "suspend ",
+            "partial ",
+            "readonly ",
+            "data ",
+            "value ",
+            "nonisolated ",
+            "mutating ",
+        ];
+        if let Some(m) = MODIFIERS.iter().find(|m| rest.starts_with(**m)) {
+            rest = rest[m.len()..].trim_start();
+            continue;
+        }
+        break;
+    }
+
+    let is_keyword_decl = rest.starts_with("fn ")
+        || rest.starts_with("const fn ")
+        || rest.starts_with("struct ")
+        || rest.starts_with("enum ")
+        || rest.starts_with("trait ")
+        || rest.starts_with("mod ")
+        || rest.starts_with("type ")
+        || rest.starts_with("typealias ")
+        || rest.starts_with("const ")
+        || rest.starts_with("impl ")
+        || rest.starts_with("impl<")
+        || rest.starts_with("macro_rules! ")
+        || rest.starts_with("function ")
+        || rest.starts_with("interface ")
+        || rest.starts_with("class ")
+        || rest.starts_with("def ")
+        || rest.starts_with("func ")
+        || rest.starts_with("fun ")
+        || rest.starts_with("object ")
+        || rest.starts_with("record ")
+        || rest.starts_with("protocol ")
+        || rest.starts_with("actor ")
+        || rest.starts_with("extension ")
+        || rest.starts_with("namespace ")
+        || rest.starts_with("union ")
+        || rest.starts_with("delegate ")
+        || rest.starts_with("init(")
+        || rest.starts_with("init?(");
+
+    if is_keyword_decl {
+        return true;
+    }
+
+    // Java / C# typed method signatures: e.g. `public static void main(String[] args)`
+    // or `public async Task<User> GetUserAsync(int id)`.
+    if has_oop_visibility {
+        if let Some(paren_idx) = rest.find('(') {
+            let before_paren = rest[..paren_idx].trim();
+            if !before_paren.is_empty() && !before_paren.contains('=') {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Extracts concise top-level symbol/interface lines (Rust, TS/JS, Python, Go, C/C++, Java/Kotlin,
+/// Swift, C#) for `TaskPacket` summaries.
 pub fn extract_interface_hints(content: &str, max_hints: usize) -> Vec<String> {
     let mut hints = Vec::new();
     for raw_line in content.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
-            continue;
-        }
-        let is_sig = trimmed.starts_with("pub fn ")
-            || trimmed.starts_with("pub async fn ")
-            || trimmed.starts_with("pub struct ")
-            || trimmed.starts_with("pub enum ")
-            || trimmed.starts_with("pub trait ")
-            || trimmed.starts_with("fn ")
-            || trimmed.starts_with("export function ")
-            || trimmed.starts_with("export async function ")
-            || trimmed.starts_with("export interface ")
-            || trimmed.starts_with("export type ")
-            || trimmed.starts_with("export class ")
-            || trimmed.starts_with("def ")
-            || trimmed.starts_with("async def ")
-            || trimmed.starts_with("class ")
-            || trimmed.starts_with("func ");
-
-        if is_sig {
+        if is_symbol_signature_line(trimmed) {
             let clean = trimmed
                 .trim_end_matches('{')
                 .trim_end_matches(':')

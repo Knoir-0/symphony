@@ -518,6 +518,29 @@ pub fn detect_default_linter_command(repo_root: &Path) -> Option<String> {
     if repo_root.join("go.mod").is_file() {
         return Some("go vet ./...".to_string());
     }
+    if repo_root.join("build.gradle.kts").is_file() || repo_root.join("build.gradle").is_file() {
+        if repo_root.join("gradlew").is_file() {
+            return Some("./gradlew check".to_string());
+        }
+        return Some("gradle check".to_string());
+    }
+    if repo_root.join("pom.xml").is_file() {
+        if repo_root.join("mvnw").is_file() {
+            return Some("./mvnw test-compile".to_string());
+        }
+        return Some("mvn test-compile".to_string());
+    }
+    if repo_root.join("Package.swift").is_file() {
+        return Some("swift build".to_string());
+    }
+    if crate::runner::dir_has_file_extension(repo_root, ".sln")
+        || crate::runner::dir_has_file_extension(repo_root, ".csproj")
+    {
+        return Some("dotnet build --nologo".to_string());
+    }
+    if repo_root.join("CMakeLists.txt").is_file() && repo_root.join("build").is_dir() {
+        return Some("cmake --build build".to_string());
+    }
     None
 }
 
@@ -890,48 +913,7 @@ fn tool_symbol_outline(canon_wt: &Path, path: &str) -> Result<String> {
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
-            continue;
-        }
-        // Strip Rust visibility prefixes like `pub `, `pub(crate) `, `pub(super) `.
-        let rest = if let Some(after_pub) = trimmed.strip_prefix("pub(") {
-            after_pub
-                .split_once(')')
-                .map(|(_, r)| r.trim_start())
-                .unwrap_or(trimmed)
-        } else if let Some(after_pub) = trimmed.strip_prefix("pub ") {
-            after_pub.trim_start()
-        } else {
-            trimmed
-        };
-        let is_sig = rest.starts_with("fn ")
-            || rest.starts_with("async fn ")
-            || rest.starts_with("unsafe fn ")
-            || rest.starts_with("const fn ")
-            || rest.starts_with("struct ")
-            || rest.starts_with("enum ")
-            || rest.starts_with("trait ")
-            || rest.starts_with("mod ")
-            || rest.starts_with("type ")
-            || rest.starts_with("const ")
-            || rest.starts_with("impl ")
-            || rest.starts_with("impl<")
-            || trimmed.starts_with("export function ")
-            || trimmed.starts_with("export async function ")
-            || trimmed.starts_with("export default function ")
-            || trimmed.starts_with("export interface ")
-            || trimmed.starts_with("export type ")
-            || trimmed.starts_with("export class ")
-            || trimmed.starts_with("export const ")
-            || trimmed.starts_with("export enum ")
-            || trimmed.starts_with("function ")
-            || trimmed.starts_with("async function ")
-            || trimmed.starts_with("interface ")
-            || trimmed.starts_with("def ")
-            || trimmed.starts_with("async def ")
-            || trimmed.starts_with("class ")
-            || trimmed.starts_with("func ");
-        if is_sig {
+        if crate::tools::is_symbol_signature_line(trimmed) {
             out.push(format!("L{}: {}", idx + 1, trimmed));
         }
     }
@@ -1383,10 +1365,109 @@ async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<Stri
                 info.get("home_page").or_else(|| info.get("project_url")).and_then(Value::as_str).unwrap_or("none"),
             ))
         }
+        "nuget" | "dotnet" | "csharp" | "c#" => {
+            let v: Value = client
+                .get("https://azuresearch-usnc.nuget.org/query")
+                .query(&[("q", format!("packageid:{package}")), ("take", "1".into())])
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            let pkg = v
+                .get("data")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .cloned()
+                .unwrap_or(json!({}));
+            let id = pkg.get("id").and_then(Value::as_str).unwrap_or(package);
+            Ok(format!(
+                "NuGet Package: {}\nLatest: {}\nDescription: {}\nPackage URL: https://www.nuget.org/packages/{}\nProject URL: {}",
+                id,
+                pkg.get("version").and_then(Value::as_str).unwrap_or("unknown"),
+                pkg.get("description").and_then(Value::as_str).unwrap_or(""),
+                id,
+                pkg.get("projectUrl").and_then(Value::as_str).unwrap_or("none"),
+            ))
+        }
+        "maven" | "java" | "kotlin" | "jvm" | "gradle" => {
+            let q = if let Some((group, artifact)) = package.split_once(':') {
+                format!("g:{group} AND a:{artifact}")
+            } else {
+                format!("a:{package}")
+            };
+            let v: Value = client
+                .get("https://search.maven.org/solrsearch/select")
+                .query(&[("q", q), ("rows", "1".into()), ("wt", "json".into())])
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            let doc = v
+                .pointer("/response/docs/0")
+                .cloned()
+                .unwrap_or(json!({}));
+            let group = doc.get("g").and_then(Value::as_str).unwrap_or("");
+            let artifact = doc.get("a").and_then(Value::as_str).unwrap_or(package);
+            let coords = if group.is_empty() {
+                artifact.to_string()
+            } else {
+                format!("{group}:{artifact}")
+            };
+            let url = if group.is_empty() {
+                format!("https://central.sonatype.com/search?q={artifact}")
+            } else {
+                format!("https://central.sonatype.com/artifact/{group}/{artifact}")
+            };
+            Ok(format!(
+                "Maven Artifact: {}\nLatest: {}\nPackaging: {}\nDocs/Central: {}",
+                coords,
+                doc.get("latestVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
+                doc.get("p").and_then(Value::as_str).unwrap_or("jar"),
+                url,
+            ))
+        }
+        "go" | "golang" => {
+            let escaped = escape_go_module_path(package);
+            let url = format!("https://proxy.golang.org/{escaped}/@latest");
+            let v: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            Ok(format!(
+                "Go Module: {}\nLatest: {}\nPublished: {}\nDocs: https://pkg.go.dev/{}",
+                package,
+                v.get("Version").and_then(Value::as_str).unwrap_or("unknown"),
+                v.get("Time").and_then(Value::as_str).unwrap_or("unknown"),
+                package,
+            ))
+        }
         _ => Err(SymphonyError::Validation(format!(
-            "unsupported ecosystem '{ecosystem}'; use rust, npm, or python"
+            "unsupported ecosystem '{ecosystem}'; use rust, npm, python, nuget, maven, or go"
         ))),
     }
+}
+
+fn escape_go_module_path(module: &str) -> String {
+    let mut out = String::with_capacity(module.len());
+    for ch in module.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('!');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn extract_attr(fragment: &str, attr: &str) -> Option<String> {

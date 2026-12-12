@@ -1701,45 +1701,29 @@ export default function App() {
       >
         <div>
           {effectiveSidebarCollapsed ? (
-            <div className="flex flex-col items-center gap-2 py-1 mb-5">
+            <div className="flex justify-center py-1 mb-4">
               <button
                 type="button"
                 onClick={() => setEffectiveSidebarCollapsed(false)}
-                className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 hover:bg-violet-500/30 transition"
-                title="Symphony — Expand sidebar"
-                aria-label="Expand sidebar"
-              >
-                <Radio className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setEffectiveSidebarCollapsed(false)}
-                className="p-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/80 hover:border-zinc-700 text-zinc-400 hover:text-zinc-100 transition"
+                className="p-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition"
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
               >
-                <PanelLeftOpen className="h-3.5 w-3.5" />
+                <PanelLeftOpen className="h-4 w-4" />
               </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 px-1 py-1 mb-6">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                  <Radio className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <h1 className="font-semibold tracking-tight text-base truncate">
-                    Symphony
-                  </h1>
-                  <p className="text-xs text-zinc-400 truncate">
-                    Local Compute Mesh · v0.1
-                  </p>
-                </div>
+            <div className="flex items-center justify-between gap-2 pl-3 pr-1 py-1 mb-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Radio className="h-4 w-4 text-violet-400 shrink-0" />
+                <h1 className="font-semibold tracking-tight text-sm text-zinc-100 truncate">
+                  Symphony
+                </h1>
               </div>
               <button
                 type="button"
                 onClick={() => setEffectiveSidebarCollapsed(true)}
-                className="p-1.5 rounded-lg border border-transparent hover:border-zinc-700/80 hover:bg-zinc-800/60 text-zinc-400 hover:text-zinc-100 transition shrink-0"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition shrink-0"
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
               >
