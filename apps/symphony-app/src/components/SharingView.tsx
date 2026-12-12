@@ -64,6 +64,16 @@ const SPEED_CAP_OPTIONS: Array<{ cap: number | null; label: string }> = [
   { cap: null, label: "Full" },
 ];
 
+const WEEKDAY_OPTIONS: Array<{ day: number; short: string; name: string }> = [
+  { day: 0, short: "S", name: "Sunday" },
+  { day: 1, short: "M", name: "Monday" },
+  { day: 2, short: "T", name: "Tuesday" },
+  { day: 3, short: "W", name: "Wednesday" },
+  { day: 4, short: "T", name: "Thursday" },
+  { day: 5, short: "F", name: "Friday" },
+  { day: 6, short: "S", name: "Saturday" },
+];
+
 function formatHour(h: number): string {
   const norm = ((h % 24) + 24) % 24;
   if (norm === 0) return "12 AM";
@@ -107,14 +117,24 @@ export function SharingView({
   const scheduleEnabled = Boolean(idlePolicy.schedule_enabled);
   const scheduleStart = idlePolicy.schedule_start_hour ?? 22;
   const scheduleEnd = idlePolicy.schedule_end_hour ?? 7;
-  const currentHour = new Date().getHours();
+  const scheduleDays = idlePolicy.schedule_days ?? [0, 1, 2, 3, 4, 5, 6];
+  const scheduleDaySet = new Set(scheduleDays);
+  const now = new Date();
+  const currentDay = now.getDay();
+  const currentHour = now.getHours();
   const withinSchedule = !scheduleEnabled
     ? true
     : scheduleStart === scheduleEnd
-      ? true
+      ? scheduleDaySet.has(currentDay)
       : scheduleStart < scheduleEnd
-        ? currentHour >= scheduleStart && currentHour < scheduleEnd
-        : currentHour >= scheduleStart || currentHour < scheduleEnd;
+        ? scheduleDaySet.has(currentDay) &&
+          currentHour >= scheduleStart &&
+          currentHour < scheduleEnd
+        : currentHour >= scheduleStart
+          ? scheduleDaySet.has(currentDay)
+          : currentHour < scheduleEnd
+            ? scheduleDaySet.has((currentDay + 6) % 7)
+            : false;
 
   const speedCap = idlePolicy.max_tok_per_sec ?? null;
   const delayLabel =
@@ -125,7 +145,9 @@ export function SharingView({
   const heroHeadline = isOff
     ? "Compute sharing is off"
     : !withinSchedule
-      ? `Outside sharing window (${formatHour(scheduleStart)}–${formatHour(scheduleEnd)})`
+      ? scheduleDays.length === 0
+        ? "Sharing schedule has no active days"
+        : `Outside sharing window (${formatHour(scheduleStart)}–${formatHour(scheduleEnd)})`
       : idleStatus.thermal_throttled
         ? `Paced to ${idleStatus.throttle_target_tok_per_sec?.toFixed(1) ?? "8.0"} tok/s due to temperature`
         : (idleStatus.thermal_cooldown_remaining_secs ?? 0) > 0
@@ -236,7 +258,9 @@ export function SharingView({
       detail: scheduleEnabled
         ? withinSchedule
           ? `${formatHour(scheduleStart)}–${formatHour(scheduleEnd)}`
-          : `Next ${formatHour(scheduleStart)}`
+          : scheduleDays.length === 0
+            ? "No days"
+            : `Next ${formatHour(scheduleStart)}`
         : isAndroidHost
           ? !screenGuardEnabled
             ? "Off"
@@ -313,9 +337,32 @@ export function SharingView({
     }
   }
 
-  const scheduleSummary = scheduleEnabled
-    ? `${formatHour(scheduleStart)} – ${formatHour(scheduleEnd)}`
-    : "Always";
+  function handleToggleScheduleDay(day: number) {
+    const next = scheduleDaySet.has(day)
+      ? scheduleDays.filter((d) => d !== day)
+      : [...scheduleDays, day].sort((a, b) => a - b);
+    void onPatchIdlePolicy({ schedule_days: next });
+  }
+
+  const scheduleWindowText = `${formatHour(scheduleStart)}–${formatHour(scheduleEnd)}`;
+  const isWeekdaysOnly =
+    scheduleDays.length === 5 &&
+    [1, 2, 3, 4, 5].every((d) => scheduleDaySet.has(d));
+  const isWeekendsOnly =
+    scheduleDays.length === 2 &&
+    scheduleDaySet.has(0) &&
+    scheduleDaySet.has(6);
+  const scheduleSummary = !scheduleEnabled
+    ? "Always"
+    : scheduleDays.length === 0
+      ? "No days"
+      : scheduleDays.length === 7
+        ? `${formatHour(scheduleStart)} – ${formatHour(scheduleEnd)}`
+        : isWeekdaysOnly
+          ? `Weekdays · ${scheduleWindowText}`
+          : isWeekendsOnly
+            ? `Weekends · ${scheduleWindowText}`
+            : `${scheduleDays.length}d · ${scheduleWindowText}`;
   const thermalSummary = isAndroidHost
     ? `≤ ${Math.round(idlePolicy.max_battery_temp_celsius)}°C`
     : `≤ ${Math.round(maxSiliconTempC)}°C`;
@@ -536,7 +583,7 @@ export function SharingView({
                 Sharing Window
               </div>
               <div className="text-[11px] text-zinc-400">
-                Restrict sharing to specific local hours
+                Restrict sharing to specific local days and hours
               </div>
             </div>
             <InlineToggle
@@ -546,6 +593,7 @@ export function SharingView({
                   schedule_enabled: next,
                   schedule_start_hour: scheduleStart,
                   schedule_end_hour: scheduleEnd,
+                  schedule_days: scheduleDays,
                 })
               }
               label="Sharing Window"
@@ -553,39 +601,68 @@ export function SharingView({
           </div>
 
           {scheduleEnabled && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/90 bg-zinc-950/60 px-3 py-2 text-xs">
-              <span className="text-zinc-400">Allow from</span>
-              <select
-                value={scheduleStart}
-                onChange={(e) =>
-                  void onPatchIdlePolicy({
-                    schedule_start_hour: Number(e.target.value),
-                  })
-                }
-                className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+            <div className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/60 px-3 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-zinc-400">Allow from</span>
+                <select
+                  value={scheduleStart}
+                  onChange={(e) =>
+                    void onPatchIdlePolicy({
+                      schedule_start_hour: Number(e.target.value),
+                    })
+                  }
+                  className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                >
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <option key={h} value={h}>
+                      {formatHour(h)}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-zinc-400">to</span>
+                <select
+                  value={scheduleEnd}
+                  onChange={(e) =>
+                    void onPatchIdlePolicy({
+                      schedule_end_hour: Number(e.target.value),
+                    })
+                  }
+                  className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                >
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <option key={h} value={h}>
+                      {formatHour(h)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Scheduled sharing days"
+                className="flex items-center justify-between gap-1.5 pt-2 border-t border-zinc-800/70"
               >
-                {Array.from({ length: 24 }, (_, h) => (
-                  <option key={h} value={h}>
-                    {formatHour(h)}
-                  </option>
-                ))}
-              </select>
-              <span className="text-zinc-400">to</span>
-              <select
-                value={scheduleEnd}
-                onChange={(e) =>
-                  void onPatchIdlePolicy({
-                    schedule_end_hour: Number(e.target.value),
-                  })
-                }
-                className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-              >
-                {Array.from({ length: 24 }, (_, h) => (
-                  <option key={h} value={h}>
-                    {formatHour(h)}
-                  </option>
-                ))}
-              </select>
+                {WEEKDAY_OPTIONS.map((opt) => {
+                  const active = scheduleDaySet.has(opt.day);
+                  return (
+                    <button
+                      key={opt.day}
+                      type="button"
+                      aria-label={opt.name}
+                      aria-pressed={active}
+                      title={opt.name}
+                      onClick={() => handleToggleScheduleDay(opt.day)}
+                      className={`h-8 w-8 rounded-full border text-xs font-semibold transition flex items-center justify-center ${
+                        active
+                          ? "border-violet-400/60 bg-violet-500/20 text-violet-100 ring-1 ring-violet-400/25"
+                          : "border-zinc-800 bg-zinc-900/70 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300"
+                      }`}
+                    >
+                      {opt.short}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

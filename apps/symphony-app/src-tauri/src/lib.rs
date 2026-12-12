@@ -8,9 +8,10 @@ use std::time::Instant;
 use serde::Serialize;
 use symphony_core::config::{set_platform_data_root, NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
-    AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalStatus, IdlePolicyConfig, InstalledModel,
-    NodeLifecycleState, OsFamily, PlatformTarget, RegisteredWorkspace, ToolInvocationRecord,
-    WorkspaceMemory, YieldReason,
+    AgentMessage, AutomationRun, AutomationTriggerSource, CpuArch, Goal, GoalDetailBundle,
+    GoalStatus, IdlePolicyConfig, InstalledModel, NodeLifecycleState, OsFamily, PlatformTarget,
+    RegisteredWorkspace, ToolInvocationRecord, UpsertAutomationRequest, WorkspaceMemory,
+    YieldReason,
 };
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
@@ -18,6 +19,7 @@ use symphony_daemon::http_api::{
     DaemonHttpState, EmbeddedDaemonServer, TriggerYieldResponse,
 };
 use symphony_daemon::load_or_bootstrap_node_credentials;
+use symphony_daemon::scheduler::{AutomationScheduler, AutomationView};
 use symphony_daemon::skills_api::McpServerView;
 use symphony_idle::{get_android_bridge_state, AndroidForegroundServiceState, IdleRuntimeStatus};
 use symphony_inference::{
@@ -60,6 +62,7 @@ pub const CHAT_DELTA_EVENT: &str = "symphony://chat-delta";
 pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
 pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
 pub const CHAT_STATE_EVENT: &str = "symphony://chat-state";
+pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -141,6 +144,7 @@ pub enum ChatToolEventPayload {
 struct AppCoreState {
     embedded_runtime: LocalInferenceRuntime,
     embedded_mesh: AsyncMutex<Option<MeshManager>>,
+    embedded_scheduler: AsyncMutex<Option<AutomationScheduler>>,
     embedded_http: AsyncMutex<Option<EmbeddedDaemonServer>>,
     embedded_mcp: McpClientManager,
     started_at: Instant,
@@ -150,9 +154,44 @@ struct AppCoreState {
     is_quitting: AtomicBool,
     tray_available: AtomicBool,
     live_bridge_attached: AtomicBool,
+    automation_bridge_attached: AtomicBool,
 }
 
 impl AppCoreState {
+    fn attach_automation_bridge(&self, app: &AppHandle, scheduler: &AutomationScheduler) {
+        if self
+            .automation_bridge_attached
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let mut rx = scheduler.subscribe_events();
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(evt) => {
+                        let _ = app_clone.emit(AUTOMATION_UPDATED_EVENT, evt);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    async fn ensure_embedded_scheduler(&self) -> Result<AutomationScheduler, String> {
+        let mesh = self.ensure_embedded_mesh().await?;
+        let mut guard = self.embedded_scheduler.lock().await;
+        if let Some(ref existing) = *guard {
+            return Ok(existing.clone());
+        }
+        let scheduler = AutomationScheduler::start(self.embedded_runtime.clone(), mesh);
+        *guard = Some(scheduler.clone());
+        Ok(scheduler)
+    }
+
     fn attach_live_chat_bridge(&self, app: &AppHandle, mesh: &MeshManager) {
         if self
             .live_bridge_attached
@@ -175,6 +214,7 @@ impl AppCoreState {
     }
     async fn ensure_integrated_daemon(&self) -> Result<(MeshManager, u16), String> {
         let mesh = self.ensure_embedded_mesh().await?;
+        let scheduler = self.ensure_embedded_scheduler().await?;
         let mut http_guard = self.embedded_http.lock().await;
         if let Some(ref srv) = *http_guard {
             return Ok((mesh, srv.port()));
@@ -182,6 +222,7 @@ impl AppCoreState {
         let http_state = DaemonHttpState {
             runtime: self.embedded_runtime.clone(),
             mesh: mesh.clone(),
+            scheduler,
             started_at: self.started_at,
         };
         let srv = EmbeddedDaemonServer::start(http_state, self.daemon_port)
@@ -193,6 +234,12 @@ impl AppCoreState {
     }
 
     async fn shutdown_all(&self) {
+        {
+            let mut sched_guard = self.embedded_scheduler.lock().await;
+            if let Some(sched) = sched_guard.take() {
+                sched.shutdown();
+            }
+        }
         {
             let mut http_guard = self.embedded_http.lock().await;
             if let Some(srv) = http_guard.take() {
@@ -655,6 +702,9 @@ async fn update_idle_policy(
     policy.min_battery_pct_when_unplugged = policy.min_battery_pct_when_unplugged.clamp(5, 100);
     policy.max_battery_temp_celsius = policy.max_battery_temp_celsius.clamp(25.0, 65.0);
     policy.max_silicon_temp_celsius = policy.max_silicon_temp_celsius.clamp(65.0, 100.0);
+    policy.schedule_days.retain(|&d| d < 7);
+    policy.schedule_days.sort_unstable();
+    policy.schedule_days.dedup();
 
     let mesh = state.ensure_embedded_mesh().await?;
     let updated_policy = state
@@ -1407,6 +1457,117 @@ async fn delete_workspace_memory(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn list_automations(
+    app: AppHandle,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<AutomationView>, String> {
+    let sched = state.ensure_embedded_scheduler().await?;
+    state.attach_automation_bridge(&app, &sched);
+    sched.list_automations().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_automation(
+    app: AppHandle,
+    req: UpsertAutomationRequest,
+    state: State<'_, AppCoreState>,
+) -> Result<AutomationView, String> {
+    let sched = state.ensure_embedded_scheduler().await?;
+    state.attach_automation_bridge(&app, &sched);
+    sched.create_automation(req).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_automation(
+    app: AppHandle,
+    id: String,
+    req: UpsertAutomationRequest,
+    state: State<'_, AppCoreState>,
+) -> Result<AutomationView, String> {
+    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
+    let sched = state.ensure_embedded_scheduler().await?;
+    state.attach_automation_bridge(&app, &sched);
+    sched
+        .update_automation(parsed, req)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toggle_automation(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+    state: State<'_, AppCoreState>,
+) -> Result<AutomationView, String> {
+    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
+    let sched = state.ensure_embedded_scheduler().await?;
+    state.attach_automation_bridge(&app, &sched);
+    sched
+        .toggle_automation(parsed, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_automation(
+    id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
+    let sched = state.ensure_embedded_scheduler().await?;
+    sched.delete_automation(parsed).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_automation_now(
+    app: AppHandle,
+    id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<AutomationRun, String> {
+    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    state.attach_live_chat_bridge(&app, &mesh);
+    let sched = state.ensure_embedded_scheduler().await?;
+    state.attach_automation_bridge(&app, &sched);
+    sched
+        .trigger_automation(parsed, AutomationTriggerSource::Manual)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cancel_automation_run(
+    id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
+    let sched = state.ensure_embedded_scheduler().await?;
+    sched
+        .cancel_automation_run(parsed)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_automation_runs(
+    automation_id: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<AutomationRun>, String> {
+    let parsed = match automation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|e| format!("invalid automation UUID: {e}"))?),
+        None => None,
+    };
+    let sched = state.ensure_embedded_scheduler().await?;
+    sched
+        .list_runs(parsed, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
 fn bootstrap_core_state() -> Result<AppCoreState, String> {
     let paths = SymphonyPaths::discover().map_err(|e| e.to_string())?;
     paths.ensure_dirs().map_err(|e| e.to_string())?;
@@ -1459,6 +1620,7 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
     Ok(AppCoreState {
         embedded_runtime,
         embedded_mesh: AsyncMutex::new(None),
+        embedded_scheduler: AsyncMutex::new(None),
         embedded_http: AsyncMutex::new(None),
         embedded_mcp,
         started_at: Instant::now(),
@@ -1468,6 +1630,7 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
         is_quitting: AtomicBool::new(false),
         tray_available: AtomicBool::new(false),
         live_bridge_attached: AtomicBool::new(false),
+        automation_bridge_attached: AtomicBool::new(false),
     })
 }
 
@@ -1577,6 +1740,9 @@ pub fn run() {
                 let state = handle.state::<AppCoreState>();
                 if let Ok((mesh, _)) = state.ensure_integrated_daemon().await {
                     state.attach_live_chat_bridge(&handle, &mesh);
+                    if let Ok(sched) = state.ensure_embedded_scheduler().await {
+                        state.attach_automation_bridge(&handle, &sched);
+                    }
                 }
             });
             Ok(())
@@ -1640,6 +1806,14 @@ pub fn run() {
             list_goal_tool_invocations,
             list_workspace_memories,
             delete_workspace_memory,
+            list_automations,
+            create_automation,
+            update_automation,
+            toggle_automation,
+            delete_automation,
+            run_automation_now,
+            cancel_automation_run,
+            list_automation_runs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Symphony Tauri application");

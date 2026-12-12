@@ -227,6 +227,7 @@ export interface IdlePolicyConfig {
   schedule_enabled?: boolean;
   schedule_start_hour?: number;
   schedule_end_hour?: number;
+  schedule_days?: number[];
   max_tok_per_sec?: number | null;
 }
 
@@ -816,3 +817,80 @@ export interface WorkspaceMemory {
   tags: string[];
   updated_at: string;
 }
+
+export type AutomationSchedule =
+  | { kind: "interval"; every_minutes: number }
+  | { kind: "daily"; hour: number; minute: number }
+  | { kind: "weekly"; weekdays: number[]; hour: number; minute: number }
+  | { kind: "cron"; expression: string };
+
+export type AutomationRunStatus =
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export type AutomationTriggerSource = "schedule" | "manual";
+
+export interface Automation {
+  id: string;
+  name: string;
+  prompt: string;
+  workspace_id: string | null;
+  agent_mode: ChatAgentMode;
+  thinking_level: ThinkingLevel;
+  model_id: string | null;
+  target_node_id: string | null;
+  schedule: AutomationSchedule;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_run_status: AutomationRunStatus | null;
+  created_at: string;
+  updated_at: string;
+  is_running: boolean;
+  active_run_id: string | null;
+  active_goal_id: string | null;
+}
+
+export interface AutomationRun {
+  id: string;
+  automation_id: string;
+  goal_id: string | null;
+  trigger: AutomationTriggerSource;
+  status: AutomationRunStatus;
+  output_preview: string | null;
+  error_text: string | null;
+  tool_calls_count: number;
+  started_at: string;
+  ended_at: string | null;
+}
+
+export interface UpsertAutomationRequest {
+  name: string;
+  prompt: string;
+  workspace_id?: string | null;
+  agent_mode?: ChatAgentMode;
+  thinking_level?: ThinkingLevel;
+  model_id?: string | null;
+  target_node_id?: string | null;
+  schedule: AutomationSchedule;
+  enabled?: boolean;
+}
+
+export type AutomationEventPayload =
+  | { kind: "automation_changed"; automation_id: string }
+  | { kind: "automation_deleted"; automation_id: string }
+  | {
+      kind: "run_started";
+      automation_id: string;
+      run_id: string;
+      goal_id: string | null;
+    }
+  | {
+      kind: "run_finished";
+      automation_id: string;
+      run_id: string;
+      goal_id: string | null;
+      status: AutomationRunStatus;
+    };

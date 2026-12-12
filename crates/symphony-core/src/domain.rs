@@ -352,6 +352,10 @@ fn default_schedule_end_hour() -> u8 {
     7
 }
 
+fn default_schedule_days() -> Vec<u8> {
+    vec![0, 1, 2, 3, 4, 5, 6]
+}
+
 fn default_max_silicon_temp_celsius() -> f32 {
     95.0
 }
@@ -382,13 +386,15 @@ pub struct IdlePolicyConfig {
     /// Optional temporary pause / snooze expiration (Unix epoch seconds). Auto-resumes once passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until_epoch_secs: Option<u64>,
-    /// Optional local time-of-day sharing window (`0..=23` hours).
+    /// Optional local time-of-day sharing window (`0..=23` hours) and days of the week (`0=Sun..=6=Sat`).
     #[serde(default)]
     pub schedule_enabled: bool,
     #[serde(default = "default_schedule_start_hour")]
     pub schedule_start_hour: u8,
     #[serde(default = "default_schedule_end_hour")]
     pub schedule_end_hour: u8,
+    #[serde(default = "default_schedule_days")]
+    pub schedule_days: Vec<u8>,
     /// Optional voluntary token-rate cap (`tok/s`) for quiet/balanced fan control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tok_per_sec: Option<f32>,
@@ -416,6 +422,32 @@ impl IdlePolicyConfig {
         }
     }
 
+    /// Returns whether `(local_weekday, local_hour)` falls within the configured sharing schedule,
+    /// where `local_weekday` is `0 = Sunday ..= 6 = Saturday` and `local_hour` is `0..=23`.
+    /// Overnight windows (`start > end`) attribute post-midnight hours (`h < end`) to the
+    /// preceding weekday on which the window began.
+    pub fn is_within_schedule(&self, local_weekday: u8, local_hour: u8) -> bool {
+        if !self.schedule_enabled {
+            return true;
+        }
+        let day = local_weekday % 7;
+        let start = self.schedule_start_hour % 24;
+        let end = self.schedule_end_hour % 24;
+        let h = local_hour % 24;
+        if start == end {
+            self.schedule_days.contains(&day)
+        } else if start < end {
+            self.schedule_days.contains(&day) && h >= start && h < end
+        } else if h >= start {
+            self.schedule_days.contains(&day)
+        } else if h < end {
+            let prev_day = (day + 6) % 7;
+            self.schedule_days.contains(&prev_day)
+        } else {
+            false
+        }
+    }
+
     pub fn default_for_platform(platform: PlatformTarget) -> Self {
         match platform {
             PlatformTarget::Android => Self {
@@ -433,6 +465,7 @@ impl IdlePolicyConfig {
                 schedule_enabled: false,
                 schedule_start_hour: default_schedule_start_hour(),
                 schedule_end_hour: default_schedule_end_hour(),
+                schedule_days: default_schedule_days(),
                 max_tok_per_sec: None,
             },
             PlatformTarget::LinuxArm64 => Self {
@@ -450,6 +483,7 @@ impl IdlePolicyConfig {
                 schedule_enabled: false,
                 schedule_start_hour: default_schedule_start_hour(),
                 schedule_end_hour: default_schedule_end_hour(),
+                schedule_days: default_schedule_days(),
                 max_tok_per_sec: None,
             },
             PlatformTarget::LinuxX86_64 => Self {
@@ -467,6 +501,7 @@ impl IdlePolicyConfig {
                 schedule_enabled: false,
                 schedule_start_hour: default_schedule_start_hour(),
                 schedule_end_hour: default_schedule_end_hour(),
+                schedule_days: default_schedule_days(),
                 max_tok_per_sec: None,
             },
             PlatformTarget::Macos => Self {
@@ -484,6 +519,7 @@ impl IdlePolicyConfig {
                 schedule_enabled: false,
                 schedule_start_hour: default_schedule_start_hour(),
                 schedule_end_hour: default_schedule_end_hour(),
+                schedule_days: default_schedule_days(),
                 max_tok_per_sec: None,
             },
         }
@@ -1079,4 +1115,86 @@ pub struct McpServerRecord {
     pub transport_json: String,
     pub enabled: bool,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Execution outcome for an [`AutomationRun`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationRunStatus {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// How an [`AutomationRun`] was initiated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationTriggerSource {
+    Schedule,
+    Manual,
+}
+
+/// Scheduled or on-demand recurring agent automation persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Automation {
+    pub id: Uuid,
+    pub name: String,
+    pub prompt: String,
+    pub workspace_id: Option<Uuid>,
+    /// `"chat"`, `"plan"`, or `"agent"` (default `"agent"`).
+    pub agent_mode: String,
+    pub thinking_level: ThinkingLevel,
+    pub model_id: Option<String>,
+    pub target_node_id: Option<String>,
+    pub schedule: crate::schedule::AutomationSchedule,
+    pub enabled: bool,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_run_status: Option<AutomationRunStatus>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Single execution record for an [`Automation`], linked to its dedicated Orchestrate thread (`goal_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRun {
+    pub id: Uuid,
+    pub automation_id: Uuid,
+    pub goal_id: Option<Uuid>,
+    pub trigger: AutomationTriggerSource,
+    pub status: AutomationRunStatus,
+    pub output_preview: Option<String>,
+    pub error_text: Option<String>,
+    pub tool_calls_count: u32,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// Request payload to create or update an [`Automation`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertAutomationRequest {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
+    #[serde(default = "default_automation_agent_mode")]
+    pub agent_mode: String,
+    #[serde(default)]
+    pub thinking_level: ThinkingLevel,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
+    pub schedule: crate::schedule::AutomationSchedule,
+    #[serde(default = "default_automation_enabled")]
+    pub enabled: bool,
+}
+
+fn default_automation_agent_mode() -> String {
+    "agent".into()
+}
+
+fn default_automation_enabled() -> bool {
+    true
 }

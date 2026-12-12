@@ -1,7 +1,9 @@
 //! `symphony-daemon` library — loopback HTTP control plane, mesh runtime integration,
 //! and OS service installers (`launchd` on macOS, `systemd --user` on Linux) for Symphony.
 
+pub mod automations_api;
 pub mod http_api;
+pub mod scheduler;
 pub mod service;
 pub mod skills_api;
 
@@ -79,9 +81,11 @@ mod tests {
         .await
         .unwrap();
 
+        let scheduler = crate::scheduler::AutomationScheduler::start(runtime.clone(), mesh.clone());
         let router = build_daemon_router(DaemonHttpState {
             runtime: runtime.clone(),
             mesh: mesh.clone(),
+            scheduler,
             started_at: Instant::now(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -913,9 +917,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         )
         .await
         .unwrap();
+        let sched_android =
+            crate::scheduler::AutomationScheduler::start(rt_android.clone(), mesh_android.clone());
         let router_android = build_daemon_router(DaemonHttpState {
             runtime: rt_android.clone(),
             mesh: mesh_android.clone(),
+            scheduler: sched_android,
             started_at: Instant::now(),
         });
         let listener_android = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1513,5 +1520,137 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 
         mesh_mac.shutdown();
         mesh_rpi.shutdown();
+    }
+
+    #[tokio::test]
+    async fn daemon_http_api_automations_crud_toggle_and_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (addr, _rt, mesh) = spawn_test_daemon(
+            tmp.path(),
+            "Automate Test Host",
+            PlatformTarget::Macos,
+            None,
+        )
+        .await;
+
+        let client = reqwest::Client::new();
+
+        // 1. Invalid cron is rejected with 400 Bad Request
+        let bad_resp = client
+            .post(format!("http://{addr}/v1/automations"))
+            .json(&serde_json::json!({
+                "name": "Bad Cron",
+                "prompt": "Hello",
+                "schedule": { "kind": "cron", "expression": "not a cron" },
+                "enabled": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 2. Create a valid daily automation
+        let created: crate::scheduler::AutomationView = client
+            .post(format!("http://{addr}/v1/automations"))
+            .json(&serde_json::json!({
+                "name": "Morning Health Check",
+                "prompt": "Summarize git status and tests",
+                "agent_mode": "plan",
+                "thinking_level": "low",
+                "schedule": { "kind": "daily", "hour": 9, "minute": 0 },
+                "enabled": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created.automation.name, "Morning Health Check");
+        assert!(created.automation.enabled);
+        assert!(created.automation.next_run_at.is_some());
+        assert!(!created.is_running);
+
+        // 3. List automations
+        let listed: Vec<crate::scheduler::AutomationView> = client
+            .get(format!("http://{addr}/v1/automations"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].automation.id, created.automation.id);
+
+        // 4. Pause via toggle -> next_run_at cleared
+        let paused: crate::scheduler::AutomationView = client
+            .post(format!(
+                "http://{addr}/v1/automations/{}/toggle",
+                created.automation.id
+            ))
+            .json(&serde_json::json!({ "enabled": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!paused.automation.enabled);
+        assert!(paused.automation.next_run_at.is_none());
+
+        // 5. Update schedule to 5-field cron & re-enable
+        let updated: crate::scheduler::AutomationView = client
+            .put(format!(
+                "http://{addr}/v1/automations/{}",
+                created.automation.id
+            ))
+            .json(&serde_json::json!({
+                "name": "Weekday Health Check",
+                "prompt": "Summarize git status and tests",
+                "agent_mode": "agent",
+                "thinking_level": "auto",
+                "schedule": { "kind": "cron", "expression": "0 9 * * 1-5" },
+                "enabled": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated.automation.name, "Weekday Health Check");
+        assert!(updated.automation.enabled);
+        assert!(updated.automation.next_run_at.is_some());
+
+        // 6. Runs list initially empty
+        let runs: Vec<symphony_core::domain::AutomationRun> = client
+            .get(format!(
+                "http://{addr}/v1/automations/{}/runs",
+                created.automation.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(runs.is_empty());
+
+        // 7. Delete automation
+        let del: crate::http_api::DeleteResponse = client
+            .delete(format!(
+                "http://{addr}/v1/automations/{}",
+                created.automation.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(del.deleted);
+
+        mesh.shutdown();
     }
 }

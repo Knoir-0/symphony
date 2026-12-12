@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod domain;
 pub mod error;
 pub mod protocol;
+pub mod schedule;
 pub mod store;
 
 pub use config::{NodeConfig, SymphonyPaths};

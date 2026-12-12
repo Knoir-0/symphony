@@ -34,6 +34,13 @@ use symphony_orchestrator::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::automations_api::{
+    handle_cancel_automation, handle_create_automation, handle_delete_automation,
+    handle_get_automation, handle_list_all_automation_runs, handle_list_automation_runs,
+    handle_list_automations, handle_run_automation, handle_toggle_automation,
+    handle_update_automation,
+};
+use crate::scheduler::AutomationScheduler;
 use crate::service::{query_service_status, DaemonServiceStatus};
 use crate::skills_api::{
     handle_delete_mcp_server, handle_delete_skill, handle_delete_workspace_memory,
@@ -46,13 +53,14 @@ use crate::skills_api::{
 /// `symphony-app` checks this so it never proxies to an older/stale external
 /// `symphony-daemon` binary that lacks newer endpoints (e.g. `/v1/skills`,
 /// `/v1/tools`, `/v1/mcp/servers`).
-pub const DAEMON_API_REVISION: u32 = 2;
+pub const DAEMON_API_REVISION: u32 = 3;
 
 /// Shared state mounted into the `symphony-daemon` loopback HTTP router (`127.0.0.1:<port>`).
 #[derive(Clone)]
 pub struct DaemonHttpState {
     pub runtime: LocalInferenceRuntime,
     pub mesh: MeshManager,
+    pub scheduler: AutomationScheduler,
     pub started_at: Instant,
 }
 
@@ -421,6 +429,33 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/chat/sessions/:goal_id/messages",
             get(handle_list_messages),
         )
+        .route(
+            "/v1/automations",
+            get(handle_list_automations).post(handle_create_automation),
+        )
+        .route(
+            "/v1/automations/runs",
+            get(handle_list_all_automation_runs),
+        )
+        .route(
+            "/v1/automations/:id",
+            get(handle_get_automation)
+                .put(handle_update_automation)
+                .delete(handle_delete_automation),
+        )
+        .route(
+            "/v1/automations/:id/toggle",
+            post(handle_toggle_automation),
+        )
+        .route("/v1/automations/:id/run", post(handle_run_automation))
+        .route(
+            "/v1/automations/:id/cancel",
+            post(handle_cancel_automation),
+        )
+        .route(
+            "/v1/automations/:id/runs",
+            get(handle_list_automation_runs),
+        )
         .with_state(Arc::new(state.clone()))
         .merge({
             let skills_state = Arc::new(SkillsRouterState::from_daemon(state));
@@ -750,6 +785,9 @@ async fn handle_update_idle_policy(
     policy.min_battery_pct_when_unplugged = policy.min_battery_pct_when_unplugged.clamp(5, 100);
     policy.max_battery_temp_celsius = policy.max_battery_temp_celsius.clamp(25.0, 65.0);
     policy.max_silicon_temp_celsius = policy.max_silicon_temp_celsius.clamp(65.0, 100.0);
+    policy.schedule_days.retain(|&d| d < 7);
+    policy.schedule_days.sort_unstable();
+    policy.schedule_days.dedup();
 
     st.runtime
         .update_idle_policy(policy)

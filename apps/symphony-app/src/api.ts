@@ -5,6 +5,9 @@ import type {
   AgentMessage,
   AgentToolDefinition,
   AndroidForegroundServiceState,
+  Automation,
+  AutomationEventPayload,
+  AutomationRun,
   ChatAgentMode,
   ChatAttachmentInput,
   ThinkingLevel,
@@ -38,6 +41,7 @@ import type {
   SupervisorStatus,
   ToolInvocationRecord,
   TriggerYieldResponse,
+  UpsertAutomationRequest,
   WorkspaceMemory,
 } from "./types";
 
@@ -45,6 +49,7 @@ export const CHAT_DELTA_EVENT = "symphony://chat-delta";
 export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
 export const CHAT_TOOL_EVENT = "symphony://chat-tool";
 export const CHAT_STATE_EVENT = "symphony://chat-state";
+export const AUTOMATION_UPDATED_EVENT = "symphony://automation-updated";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -166,6 +171,7 @@ export const FALLBACK_FLEET: FleetOverviewSnapshot = {
       schedule_enabled: false,
       schedule_start_hour: 22,
       schedule_end_hour: 7,
+      schedule_days: [0, 1, 2, 3, 4, 5, 6],
       max_tok_per_sec: null,
     },
     idle_status: FALLBACK_STATUS.idle,
@@ -871,5 +877,137 @@ export async function deleteWorkspaceMemory(
     daemonPort,
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/memories/${encodeURIComponent(memoryId)}`,
     { method: "DELETE" },
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Automations API
+// -----------------------------------------------------------------------------
+
+export async function listAutomations(daemonPort: number): Promise<Automation[]> {
+  if (isTauriRuntime()) {
+    return invoke<Automation[]>("list_automations");
+  }
+  return daemonFetch<Automation[]>(daemonPort, "/v1/automations");
+}
+
+export async function createAutomation(
+  daemonPort: number,
+  req: UpsertAutomationRequest,
+): Promise<Automation> {
+  if (isTauriRuntime()) {
+    return invoke<Automation>("create_automation", { req });
+  }
+  return daemonFetch<Automation>(daemonPort, "/v1/automations", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export async function updateAutomation(
+  daemonPort: number,
+  id: string,
+  req: UpsertAutomationRequest,
+): Promise<Automation> {
+  if (isTauriRuntime()) {
+    return invoke<Automation>("update_automation", { id, req });
+  }
+  return daemonFetch<Automation>(
+    daemonPort,
+    `/v1/automations/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(req),
+    },
+  );
+}
+
+export async function toggleAutomation(
+  daemonPort: number,
+  id: string,
+  enabled: boolean,
+): Promise<Automation> {
+  if (isTauriRuntime()) {
+    return invoke<Automation>("toggle_automation", { id, enabled });
+  }
+  return daemonFetch<Automation>(
+    daemonPort,
+    `/v1/automations/${encodeURIComponent(id)}/toggle`,
+    {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export async function deleteAutomation(
+  daemonPort: number,
+  id: string,
+): Promise<{ deleted: boolean }> {
+  if (isTauriRuntime()) {
+    const deleted = await invoke<boolean>("delete_automation", { id });
+    return { deleted };
+  }
+  return daemonFetch<{ deleted: boolean }>(
+    daemonPort,
+    `/v1/automations/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function runAutomationNow(
+  daemonPort: number,
+  id: string,
+): Promise<AutomationRun> {
+  if (isTauriRuntime()) {
+    return invoke<AutomationRun>("run_automation_now", { id });
+  }
+  return daemonFetch<AutomationRun>(
+    daemonPort,
+    `/v1/automations/${encodeURIComponent(id)}/run`,
+    { method: "POST" },
+  );
+}
+
+export async function cancelAutomationRun(
+  daemonPort: number,
+  id: string,
+): Promise<{ cancelled: boolean }> {
+  if (isTauriRuntime()) {
+    const cancelled = await invoke<boolean>("cancel_automation_run", { id });
+    return { cancelled };
+  }
+  return daemonFetch<{ cancelled: boolean }>(
+    daemonPort,
+    `/v1/automations/${encodeURIComponent(id)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export async function listAutomationRuns(
+  daemonPort: number,
+  automationId?: string | null,
+  limit = 50,
+): Promise<AutomationRun[]> {
+  if (isTauriRuntime()) {
+    return invoke<AutomationRun[]>("list_automation_runs", {
+      automationId: automationId ?? null,
+      limit,
+    });
+  }
+  const path = automationId
+    ? `/v1/automations/${encodeURIComponent(automationId)}/runs?limit=${limit}`
+    : `/v1/automations/runs?limit=${limit}`;
+  return daemonFetch<AutomationRun[]>(daemonPort, path);
+}
+
+export async function subscribeAutomationEvents(
+  handler: (payload: AutomationEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<AutomationEventPayload>(AUTOMATION_UPDATED_EVENT, (evt) =>
+    handler(evt.payload),
   );
 }

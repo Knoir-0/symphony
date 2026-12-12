@@ -9,7 +9,7 @@ pub mod macos;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use chrono::{Local, Timelike, Utc};
+use chrono::{Datelike, Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
     IdlePolicyConfig, PlatformTarget, PowerTelemetry, ThermalStatus, YieldReason,
@@ -146,8 +146,17 @@ pub fn evaluate_idle_guardrails(
     snapshot: &HostActivitySnapshot,
 ) -> std::result::Result<bool, YieldReason> {
     let now_epoch_secs = Utc::now().timestamp().max(0) as u64;
-    let local_hour = Local::now().hour() as u8;
-    evaluate_idle_guardrails_at_with_debounce(policy, snapshot, now_epoch_secs, local_hour, false)
+    let local_now = Local::now();
+    let local_weekday = local_now.weekday().num_days_from_sunday() as u8;
+    let local_hour = local_now.hour() as u8;
+    evaluate_idle_guardrails_at_with_debounce(
+        policy,
+        snapshot,
+        now_epoch_secs,
+        local_weekday,
+        local_hour,
+        false,
+    )
 }
 
 /// Variant of [`evaluate_idle_guardrails`] that optionally defers non-critical silicon spikes
@@ -158,11 +167,14 @@ pub fn evaluate_idle_guardrails_with_debounce(
     silicon_spike_debounced: bool,
 ) -> std::result::Result<bool, YieldReason> {
     let now_epoch_secs = Utc::now().timestamp().max(0) as u64;
-    let local_hour = Local::now().hour() as u8;
+    let local_now = Local::now();
+    let local_weekday = local_now.weekday().num_days_from_sunday() as u8;
+    let local_hour = local_now.hour() as u8;
     evaluate_idle_guardrails_at_with_debounce(
         policy,
         snapshot,
         now_epoch_secs,
+        local_weekday,
         local_hour,
         silicon_spike_debounced,
     )
@@ -176,20 +188,40 @@ pub fn evaluate_idle_guardrails_at(
     now_epoch_secs: u64,
     local_hour: u8,
 ) -> std::result::Result<bool, YieldReason> {
-    evaluate_idle_guardrails_at_with_debounce(policy, snapshot, now_epoch_secs, local_hour, false)
+    evaluate_idle_guardrails_at_with_debounce(policy, snapshot, now_epoch_secs, 1, local_hour, false)
+}
+
+/// Deterministic variant of [`evaluate_idle_guardrails`] accepting explicit weekday (`0=Sun..=6=Sat`)
+/// and local hour (`0..=23`) for schedule verification.
+pub fn evaluate_idle_guardrails_at_day(
+    policy: &IdlePolicyConfig,
+    snapshot: &HostActivitySnapshot,
+    now_epoch_secs: u64,
+    local_weekday: u8,
+    local_hour: u8,
+) -> std::result::Result<bool, YieldReason> {
+    evaluate_idle_guardrails_at_with_debounce(
+        policy,
+        snapshot,
+        now_epoch_secs,
+        local_weekday,
+        local_hour,
+        false,
+    )
 }
 
 fn evaluate_idle_guardrails_at_with_debounce(
     policy: &IdlePolicyConfig,
     snapshot: &HostActivitySnapshot,
     now_epoch_secs: u64,
+    local_weekday: u8,
     local_hour: u8,
     silicon_spike_debounced: bool,
 ) -> std::result::Result<bool, YieldReason> {
     if !policy.share_enabled || policy.is_snoozed_at(now_epoch_secs) {
         return Err(YieldReason::ManualPause);
     }
-    if !policy.is_within_schedule_hour(local_hour) {
+    if !policy.is_within_schedule(local_weekday, local_hour) {
         return Err(YieldReason::OutsideSchedule);
     }
     if policy.game_guard && snapshot.active_game_detected {
@@ -1052,6 +1084,41 @@ mod tests {
             evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 14),
             Err(YieldReason::OutsideSchedule)
         );
+
+        // 3b) Weekday schedule (Mon–Fri) respects day selection and overnight carryover into Saturday morning.
+        policy.schedule_days = vec![1, 2, 3, 4, 5];
+        // Friday 23:00 -> allowed
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 5, 23),
+            Ok(true)
+        );
+        // Saturday 03:00 -> carryover from Friday night -> allowed
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 6, 3),
+            Ok(true)
+        );
+        // Saturday 23:00 -> Saturday not selected -> blocked
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 6, 23),
+            Err(YieldReason::OutsideSchedule)
+        );
+        // Sunday 03:00 -> carryover from Saturday night (not selected) -> blocked
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 0, 3),
+            Err(YieldReason::OutsideSchedule)
+        );
+        // Monday 03:00 -> carryover from Sunday night (not selected) -> blocked
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 1, 3),
+            Err(YieldReason::OutsideSchedule)
+        );
+        // Empty schedule_days -> blocked
+        policy.schedule_days = vec![];
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 1, 23),
+            Err(YieldReason::OutsideSchedule)
+        );
+        policy.schedule_days = vec![0, 1, 2, 3, 4, 5, 6];
 
         // 4) Voluntary speed cap combines with thermal throttle using the stricter (minimum) ceiling.
         policy.max_tok_per_sec = Some(12.0);

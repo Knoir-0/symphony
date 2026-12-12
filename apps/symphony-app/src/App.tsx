@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Clock,
   Cpu,
   HardDriveDownload,
   PanelLeftClose,
@@ -31,6 +32,7 @@ import {
   isTauriRuntime,
   joinMeshPeer,
   listActiveChatStreams,
+  listAutomations,
   listChatMessages,
   listChatSessions,
   listGoalToolInvocations,
@@ -48,6 +50,7 @@ import {
   setAutostartEnabled,
   startCatalogDownload,
   startCustomDownload,
+  subscribeAutomationEvents,
   subscribeChatDeltas,
   subscribeChatStateEvents,
   subscribeChatTitleUpdates,
@@ -83,6 +86,7 @@ import {
   replayLiveStreamEvents,
 } from "./orchestrateTimeline";
 import { ModelsView } from "./components/ModelsView";
+import { AutomateView } from "./components/AutomateView";
 import { NetworkView, type PairingWizardTab } from "./components/NetworkView";
 import { SkillsView } from "./components/SkillsView";
 import { SettingsView } from "./components/SettingsView";
@@ -99,6 +103,7 @@ import {
 
 type NavSection =
   | "orchestrate"
+  | "automate"
   | "models"
   | "skills"
   | "sharing"
@@ -256,6 +261,58 @@ export default function App() {
   const [customSha256, setCustomSha256] = useState("");
   const [localGgufPath, setLocalGgufPath] = useState("");
   const [skillsCount, setSkillsCount] = useState<number | null>(null);
+  const [automationsSummary, setAutomationsSummary] = useState<{
+    total: number;
+    active: number;
+    running: number;
+  }>({ total: 0, active: 0, running: 0 });
+
+  useEffect(() => {
+    let active = true;
+    const loadSummary = async () => {
+      try {
+        const list = await listAutomations(status.daemon_port);
+        if (!active) return;
+        setAutomationsSummary({
+          total: list.length,
+          active: list.filter((a) => a.enabled).length,
+          running: list.filter((a) => a.is_running).length,
+        });
+      } catch {
+        // Ignore transient startup errors before embedded daemon binds.
+      }
+    };
+    void loadSummary();
+    let unlisten: (() => void) | null = null;
+    void subscribeAutomationEvents(() => {
+      if (active) void loadSummary();
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [status.daemon_port]);
+
+  const handleOpenAutomationRunInOrchestrate = useCallback(
+    async (goalId: string, workspaceId: string | null) => {
+      try {
+        const refreshed = await listChatSessions();
+        setSessions(refreshed);
+      } catch {
+        // Keep existing sessions list if refresh fails.
+      }
+      if (workspaceId) {
+        setActiveProjectId(workspaceId);
+        setExpandedProjectIds((prev) => ({ ...prev, [workspaceId]: true }));
+      }
+      setActiveGoalId(goalId);
+      setSection("orchestrate");
+    },
+    [],
+  );
 
   // Network & Pairing Wizard state
   const [wizardTab, setWizardTab] = useState<PairingWizardTab>("host");
@@ -1770,6 +1827,21 @@ export default function App() {
               collapsed={effectiveSidebarCollapsed}
             />
             <NavButton
+              active={section === "automate"}
+              onClick={() => setSection("automate")}
+              icon={<Clock className="h-4 w-4 shrink-0" />}
+              label="Automate"
+              collapsed={effectiveSidebarCollapsed}
+              badgePulse={automationsSummary.running > 0}
+              badge={
+                automationsSummary.running > 0
+                  ? `${automationsSummary.running} RUN`
+                  : automationsSummary.active > 0
+                    ? String(automationsSummary.active)
+                    : undefined
+              }
+            />
+            <NavButton
               active={section === "models"}
               onClick={() => setSection("models")}
               icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
@@ -2017,6 +2089,21 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setSection("automate")}
+              aria-label="Open automate"
+              className={`relative p-2 rounded-xl border transition shrink-0 ${
+                section === "automate"
+                  ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
+                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
+              }`}
+            >
+              <Clock className="h-4 w-4" />
+              {automationsSummary.running > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setSection("settings")}
               aria-label="Open settings"
               className={`p-2 rounded-xl border transition shrink-0 ${
@@ -2045,6 +2132,7 @@ export default function App() {
                 </span>
               </div>
               <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
+                {section === "automate" && "Automate"}
                 {section === "models" && "Models"}
                 {section === "skills" && "Intelligence"}
                 {section === "sharing" && "Sharing"}
@@ -2227,6 +2315,21 @@ export default function App() {
                       ? "mx-auto w-full max-w-3xl"
                       : ""
                 }`}
+              />
+            )}
+
+            {section === "automate" && (
+              <AutomateView
+                daemonPort={status.daemon_port}
+                workspaces={projects}
+                installedModels={inventory.installed}
+                onlinePeers={onlineInferencePeers}
+                localNodeId={status.node_id}
+                localDisplayName={status.display_name}
+                onOpenRunInOrchestrate={(goalId, workspaceId) =>
+                  void handleOpenAutomationRunInOrchestrate(goalId, workspaceId)
+                }
+                onSummaryChange={setAutomationsSummary}
               />
             )}
 

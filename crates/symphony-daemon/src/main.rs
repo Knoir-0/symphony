@@ -14,6 +14,7 @@ use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
 use symphony_daemon::http_api::{build_daemon_router, DaemonHttpState};
 use symphony_daemon::load_or_bootstrap_node_credentials;
+use symphony_daemon::scheduler::AutomationScheduler;
 use symphony_daemon::service::{
     install_user_service, query_service_status, uninstall_user_service,
 };
@@ -297,10 +298,12 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("failed starting Symphony mTLS mesh on {mesh_bind_addr}"))?;
     let _ = mesh.orchestrator();
 
+    let scheduler = AutomationScheduler::start(runtime.clone(), mesh.clone());
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], node_cfg.daemon_port));
     let router = build_daemon_router(DaemonHttpState {
         runtime: runtime.clone(),
         mesh: mesh.clone(),
+        scheduler: scheduler.clone(),
         started_at: Instant::now(),
     });
 
@@ -329,7 +332,8 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("symphony-daemon HTTP server terminated with error")?;
 
-    info!("shutting down mesh runtime and unloading supervised llama-server");
+    info!("shutting down automation scheduler, mesh runtime, and supervised llama-server");
+    scheduler.shutdown();
     mesh.shutdown();
     let _ = runtime.unload_model().await;
     info!("symphony-daemon shut down cleanly");
