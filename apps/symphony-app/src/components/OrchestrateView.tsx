@@ -4,18 +4,24 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type RefObject,
 } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
   Clock,
   Download,
+  FileAudio,
+  FileText,
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Menu,
@@ -23,6 +29,7 @@ import {
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -38,6 +45,8 @@ import {
 } from "lucide-react";
 import type {
   AgentMessage,
+  AttachmentKind,
+  ChatAttachment,
   ChatSession,
   ElectedConductorView,
   FleetOverviewSnapshot,
@@ -45,12 +54,14 @@ import type {
   LiveStreamBlock,
   ModelsInventorySnapshot,
   PairedPeerStatusView,
+  PendingAttachment,
   QueuedPrompt,
   RegisteredWorkspace,
   SupervisorStatus,
   ThinkingLevel,
   ToolInvocationRecord,
 } from "../types";
+import { formatBytes, getAttachmentBlob } from "../api";
 import {
   MarkdownContent,
   type ExpandPreviewPayload,
@@ -65,6 +76,93 @@ import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
+
+const MAX_ATTACHMENTS_PER_TURN = 6;
+const MAX_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+const MAX_MEDIA_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ATTACHMENT_DATA_URL_CACHE = new Map<string, string>();
+
+function classifyClientFile(file: File): AttachmentKind {
+  const mime = (file.type || "").toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/")) return "audio";
+  const name = file.name.toLowerCase();
+  if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].some((ext) => name.endsWith(ext))) {
+    return "image";
+  }
+  if ([".wav", ".mp3", ".ogg", ".flac", ".m4a", ".webm"].some((ext) => name.endsWith(ext))) {
+    return "audio";
+  }
+  return "text";
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error ?? new Error("failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function PersistedAttachmentChip({ attachment }: { attachment: ChatAttachment }) {
+  const [dataUrl, setDataUrl] = useState<string | null>(() =>
+    attachment.sha256 ? (ATTACHMENT_DATA_URL_CACHE.get(attachment.sha256) ?? null) : null,
+  );
+
+  useEffect(() => {
+    if (attachment.kind !== "image" || !attachment.sha256 || dataUrl) return;
+    let cancelled = false;
+    void getAttachmentBlob(attachment.sha256).then((b64) => {
+      if (cancelled || !b64) return;
+      const url = `data:${attachment.mime_type || "image/png"};base64,${b64}`;
+      ATTACHMENT_DATA_URL_CACHE.set(attachment.sha256, url);
+      setDataUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [attachment.kind, attachment.mime_type, attachment.sha256, dataUrl]);
+
+  if (attachment.kind === "image") {
+    return (
+      <div
+        title={`${attachment.filename} (${formatBytes(attachment.size_bytes)})`}
+        className="relative rounded-lg overflow-hidden border border-white/20 bg-black/25 flex items-center gap-1.5"
+      >
+        {dataUrl ? (
+          <img
+            src={dataUrl}
+            alt={attachment.filename}
+            className="h-16 w-16 object-cover"
+          />
+        ) : (
+          <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-[11px] text-white/90">
+            <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate max-w-[140px]">{attachment.filename}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      title={`${attachment.filename} (${formatBytes(attachment.size_bytes)})`}
+      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-white/20 bg-black/20 text-[11px] text-white/95 max-w-[200px]"
+    >
+      {attachment.kind === "audio" ? (
+        <FileAudio className="h-3.5 w-3.5 shrink-0" />
+      ) : (
+        <FileText className="h-3.5 w-3.5 shrink-0" />
+      )}
+      <span className="truncate">{attachment.filename}</span>
+      <span className="text-[10px] text-white/70 font-mono shrink-0">
+        {formatBytes(attachment.size_bytes)}
+      </span>
+    </div>
+  );
+}
 
 export interface OrchestrateViewProps {
   status: FoundationStatus;
@@ -111,6 +209,7 @@ export interface OrchestrateViewProps {
   selectedModelId: string;
   isModelBusy: string | null;
   promptInput: string;
+  pendingAttachments: PendingAttachment[];
   queuedPrompts: QueuedPrompt[];
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
@@ -139,6 +238,8 @@ export interface OrchestrateViewProps {
   onSetTargetNodeId: (id: string) => void;
   onSetSelectedModelId: (id: string) => void;
   onSetPromptInput: (v: string) => void;
+  onAddAttachments: (items: PendingAttachment[]) => void;
+  onRemoveAttachment: (localId: string) => void;
   onSetActiveGoalId: (id: string | null) => void;
   onSetActiveProjectId: (id: string | null) => void;
 
@@ -248,6 +349,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     selectedModelId,
     isModelBusy,
     promptInput,
+    pendingAttachments,
     queuedPrompts,
     isGenerating,
     generatingGoalIds,
@@ -266,6 +368,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onSetTargetNodeId,
     onSetSelectedModelId,
     onSetPromptInput,
+    onAddAttachments,
+    onRemoveAttachment,
     onSetActiveGoalId,
     onSetActiveProjectId,
     onSelectProjectFolder,
@@ -287,6 +391,199 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   } = props;
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeRouteCapabilities = useMemo(() => {
+    const checkLocalModel = () => {
+      if (sup.state === "ready") {
+        return {
+          vision: Boolean(sup.supports_vision),
+          audio: Boolean(sup.supports_audio),
+        };
+      }
+      const chosen =
+        inventory.installed.find((m) => m.model_id === selectedModelId) ??
+        inventory.installed[0];
+      if (!chosen) return { vision: false, audio: false };
+      return {
+        vision: Boolean(chosen.supports_vision && chosen.mmproj_path),
+        audio: Boolean(chosen.supports_audio && chosen.mmproj_path),
+      };
+    };
+
+    if (targetNodeId === "local" || targetNodeId === status.node_id) {
+      return checkLocalModel();
+    }
+    if (targetNodeId && targetNodeId !== "auto") {
+      const peer = onlineInferencePeers.find((p) => p.node_id === targetNodeId);
+      return {
+        vision: Boolean(peer?.manifest?.compute.supports_vision),
+        audio: Boolean(peer?.manifest?.compute.supports_audio),
+      };
+    }
+    // Auto mode: capable if local or any online inference peer supports the modality.
+    const local = checkLocalModel();
+    return {
+      vision:
+        local.vision ||
+        onlineInferencePeers.some((p) =>
+          Boolean(p.manifest?.compute.supports_vision),
+        ),
+      audio:
+        local.audio ||
+        onlineInferencePeers.some((p) =>
+          Boolean(p.manifest?.compute.supports_audio),
+        ),
+    };
+  }, [
+    inventory.installed,
+    onlineInferencePeers,
+    selectedModelId,
+    status.node_id,
+    sup.state,
+    sup.supports_audio,
+    sup.supports_vision,
+    targetNodeId,
+  ]);
+
+  const handleFilesSelected = useCallback(
+    async (fileList: FileList | File[]) => {
+      setAttachmentError(null);
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+
+      const remaining = MAX_ATTACHMENTS_PER_TURN - pendingAttachments.length;
+      if (remaining <= 0) {
+        setAttachmentError(
+          `At most ${MAX_ATTACHMENTS_PER_TURN} files can be attached per message.`,
+        );
+        return;
+      }
+
+      const accepted: PendingAttachment[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const kind = classifyClientFile(file);
+        const maxBytes =
+          kind === "text"
+            ? MAX_TEXT_ATTACHMENT_BYTES
+            : MAX_MEDIA_ATTACHMENT_BYTES;
+        if (file.size > maxBytes) {
+          setAttachmentError(
+            `'${file.name}' exceeds the ${kind === "text" ? "256 KiB" : "10 MiB"} limit.`,
+          );
+          continue;
+        }
+        try {
+          if (kind === "text") {
+            const textContent = await file.text();
+            accepted.push({
+              localId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              kind,
+              filename: file.name || "attachment.txt",
+              mimeType: file.type || "text/plain",
+              sizeBytes: file.size,
+              previewDataUrl: null,
+              input: {
+                filename: file.name || "attachment.txt",
+                mime_type: file.type || "text/plain",
+                kind,
+                text_content: textContent,
+              },
+            });
+          } else {
+            const dataUrl = await readFileAsDataUrl(file);
+            const commaIdx = dataUrl.indexOf(",");
+            const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            const mime =
+              file.type || (kind === "image" ? "image/png" : "audio/wav");
+            accepted.push({
+              localId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              kind,
+              filename:
+                file.name || (kind === "image" ? "image.png" : "audio.wav"),
+              mimeType: mime,
+              sizeBytes: file.size,
+              previewDataUrl: kind === "image" ? dataUrl : null,
+              input: {
+                filename:
+                  file.name || (kind === "image" ? "image.png" : "audio.wav"),
+                mime_type: mime,
+                kind,
+                data_base64: b64,
+              },
+            });
+          }
+        } catch (err) {
+          setAttachmentError(`Failed to read '${file.name}': ${String(err)}`);
+        }
+      }
+
+      if (accepted.length > 0) {
+        onAddAttachments(accepted);
+      }
+    },
+    [onAddAttachments, pendingAttachments.length],
+  );
+
+  const handleComposerPaste = useCallback(
+    (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const mediaFiles: File[] = [];
+      for (const item of items) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) mediaFiles.push(f);
+        }
+      }
+      if (mediaFiles.length > 0) {
+        e.preventDefault();
+        void handleFilesSelected(mediaFiles);
+      }
+    },
+    [handleFilesSelected],
+  );
+
+  const handleComposerDragOver = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+        if (!isDraggingFiles) setIsDraggingFiles(true);
+      }
+    },
+    [isDraggingFiles],
+  );
+
+  const handleComposerDragLeave = useCallback(() => {
+    setIsDraggingFiles(false);
+  }, []);
+
+  const handleComposerDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setIsDraggingFiles(false);
+      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        void handleFilesSelected(e.dataTransfer.files);
+      }
+    },
+    [handleFilesSelected],
+  );
+
+  const hasPendingMediaUnsupported = useMemo(() => {
+    const needsVision = pendingAttachments.some((a) => a.kind === "image");
+    const needsAudio = pendingAttachments.some((a) => a.kind === "audio");
+    if (needsVision && !activeRouteCapabilities.vision) {
+      return "Selected model/route does not have vision (mmproj) enabled. Download its projector in Models or switch to a vision-capable peer.";
+    }
+    if (needsAudio && !activeRouteCapabilities.audio) {
+      return "Selected model/route does not support audio input (e.g. Gemma 4 E2B/E4B with projector).";
+    }
+    return null;
+  }, [activeRouteCapabilities, pendingAttachments]);
+
+  const canSendCurrentDraft =
+    Boolean(promptInput.trim()) || pendingAttachments.length > 0;
   const [modePopoverOpen, setModePopoverOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectFilter, setProjectFilter] = useState<string>("all");
@@ -1035,7 +1332,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const renderUnifiedRuntimePopover = () => {
     if (!routePopoverOpen) return null;
     return (
-      <div className="hidden sm:block absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100%-0.5rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
+      <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
         {/* Route Execution */}
         <div className="space-y-1">
           <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -1517,10 +1814,23 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <div className="space-y-6">
                   {timeline.map((entry, entryIdx) => {
                     if (entry.kind === "user") {
+                      const msgAttachments = entry.message.attachments ?? [];
                       return (
                         <div key={entry.id} className="flex justify-end">
-                          <div className="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words bg-violet-600 text-white shadow-sm">
-                            {entry.message.content}
+                          <div className="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words bg-violet-600 text-white shadow-sm space-y-2">
+                            {msgAttachments.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {msgAttachments.map((att) => (
+                                  <PersistedAttachmentChip
+                                    key={att.id}
+                                    attachment={att}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                            {entry.message.content && (
+                              <div>{entry.message.content}</div>
+                            )}
                           </div>
                         </div>
                       );
@@ -1653,11 +1963,27 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">
             <div
               ref={composerControlsRef}
-              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-900/85 sm:bg-zinc-900 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition"
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
+              className={`max-w-3xl mx-auto relative rounded-2xl border bg-zinc-900/85 sm:bg-zinc-900 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition ${
+                isDraggingFiles
+                  ? "border-violet-400 ring-2 ring-violet-500/35"
+                  : "border-zinc-800"
+              }`}
             >
-              {/* Unified Desktop Runtime Popover (Route + Model + Thinking) */}
-              {renderUnifiedRuntimePopover()}
-
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void handleFilesSelected(e.target.files);
+                  }
+                  e.target.value = "";
+                }}
+              />
               {/* Queued Follow-Up Prompts Tray */}
               {queuedPrompts.length > 0 && (
                 <div className="mb-1.5 rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 space-y-1.5">
@@ -1739,11 +2065,64 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               )}
 
+              {/* Pending Attachments Strip */}
+              {(pendingAttachments.length > 0 || attachmentError) && (
+                <div className="mb-1.5 space-y-1.5">
+                  {pendingAttachments.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 px-1">
+                      {pendingAttachments.map((att) => (
+                        <div
+                          key={att.localId}
+                          className="group relative inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-950/90 px-2 py-1 text-xs text-zinc-200 max-w-[220px]"
+                        >
+                          {att.kind === "image" && att.previewDataUrl ? (
+                            <img
+                              src={att.previewDataUrl}
+                              alt={att.filename}
+                              className="h-7 w-7 rounded-md object-cover shrink-0 border border-zinc-700"
+                            />
+                          ) : att.kind === "audio" ? (
+                            <FileAudio className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                          )}
+                          <div className="min-w-0 leading-tight">
+                            <div className="truncate text-[11px] font-medium">
+                              {att.filename}
+                            </div>
+                            <div className="text-[10px] text-zinc-500 font-mono">
+                              {formatBytes(att.sizeBytes)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveAttachment(att.localId)}
+                            aria-label={`Remove ${att.filename}`}
+                            className="p-0.5 rounded-md text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(attachmentError || hasPendingMediaUnsupported) && (
+                    <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                      <span className="truncate">
+                        {attachmentError ?? hasPendingMediaUnsupported}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Prompt Textarea */}
               <textarea
                 rows={2}
                 value={promptInput}
                 onChange={(e) => onSetPromptInput(e.target.value)}
+                onPaste={handleComposerPaste}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -1846,15 +2225,30 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={!promptInput.trim()}
-                    onClick={onSendPrompt}
-                    aria-label="Send message"
-                    className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      aria-label="Attach files"
+                      title={
+                        activeRouteCapabilities.vision
+                          ? "Attach text, code, or image files"
+                          : "Attach text or code files"
+                      }
+                      className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+                    >
+                      <Paperclip className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canSendCurrentDraft}
+                      onClick={onSendPrompt}
+                      aria-label="Send message"
+                      className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1936,47 +2330,52 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       </button>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSetRoutePopoverOpen(!routePopoverOpen);
-                        onSetModelPopoverOpen(false);
-                        setModePopoverOpen(false);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs min-w-0 transition ${
-                        routePopoverOpen
-                          ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
-                          : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
-                      />
-                      <span className="truncate font-mono">
-                        {routeShortLabel}
-                        {showLocalModelControl && selectedLocalModel
-                          ? ` · ${selectedLocalModel.display_name}`
-                          : ""}
-                      </span>
-                      {showLocalModelControl &&
-                        selectedLocalModel &&
-                        !isLocalModelWarm && (
-                          <span className="text-[11px] text-amber-300 shrink-0">
-                            Cold
+                    <div className="relative min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetRoutePopoverOpen(!routePopoverOpen);
+                          onSetModelPopoverOpen(false);
+                          setModePopoverOpen(false);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs min-w-0 max-w-full transition ${
+                          routePopoverOpen
+                            ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
+                            : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100"
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
+                        />
+                        <span className="truncate font-mono">
+                          {routeShortLabel}
+                          {showLocalModelControl && selectedLocalModel
+                            ? ` · ${selectedLocalModel.display_name}`
+                            : ""}
+                        </span>
+                        {showLocalModelControl &&
+                          selectedLocalModel &&
+                          !isLocalModelWarm && (
+                            <span className="text-[11px] text-amber-300 shrink-0">
+                              Cold
+                            </span>
+                          )}
+                        {thinkingShortLabel && (
+                          <span className="text-[11px] text-violet-300 shrink-0">
+                            · {thinkingShortLabel}
                           </span>
                         )}
-                      {thinkingShortLabel && (
-                        <span className="text-[11px] text-violet-300 shrink-0">
-                          · {thinkingShortLabel}
-                        </span>
-                      )}
-                      {activeTps != null && (
-                        <span className="text-[11px] font-mono text-emerald-400 shrink-0">
-                          · {activeTps.toFixed(1)} t/s
-                        </span>
-                      )}
-                      <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
-                    </button>
+                        {activeTps != null && (
+                          <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+                            · {activeTps.toFixed(1)} t/s
+                          </span>
+                        )}
+                        <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
+                      </button>
+
+                      {/* Unified Desktop Runtime Popover (Route + Model + Thinking) */}
+                      {renderUnifiedRuntimePopover()}
+                    </div>
                   )}
                 </div>
 
@@ -2003,18 +2402,36 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       </button>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={!promptInput.trim()}
-                      onClick={() => {
-                        setModePopoverOpen(false);
-                        onSendPrompt();
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      Send
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        aria-label="Attach files"
+                        title={
+                          activeRouteCapabilities.audio
+                            ? "Attach text, code, image, or audio files (or drag & drop / paste)"
+                            : activeRouteCapabilities.vision
+                              ? "Attach text, code, or image files (or drag & drop / paste)"
+                              : "Attach text or code files (or drag & drop)"
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
+                      >
+                        <Paperclip className="h-3.5 w-3.5" />
+                        <span>Attach</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canSendCurrentDraft}
+                        onClick={() => {
+                          setModePopoverOpen(false);
+                          onSendPrompt();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        Send
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>

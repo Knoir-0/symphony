@@ -1,6 +1,7 @@
 //! `symphony-inference` — Hardware profiler, curated GGUF catalog, resumable SHA-256 downloader
 //! (with Hugging Face LFS hash auto-resolution), and `llama-server` process supervisor (Phase 1).
 
+pub mod attachments;
 pub mod catalog;
 pub mod downloader;
 pub mod jni_backend;
@@ -16,6 +17,11 @@ use serde::{Deserialize, Serialize};
 use symphony_core::config::SymphonyPaths;
 use symphony_core::domain::{InferenceBackend, LlamaServerSource};
 
+pub use attachments::{
+    build_message_content_with_attachments, persist_chat_attachments,
+    required_modalities_for_attachments, required_modalities_for_inputs,
+    MAX_TEXT_ATTACHMENT_PROMPT_CHARS, MAX_TOTAL_TEXT_ATTACHMENT_PROMPT_CHARS,
+};
 pub use catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
 pub use downloader::{
     compute_file_sha256_streaming, infer_model_details_from_url, is_valid_sha256_hex,
@@ -42,8 +48,8 @@ pub use supervisor::{
     SupervisorStatus, ToolChatCompletionOutput,
 };
 pub use tool_parser::{
-    parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ToolCallRequest,
-    XmlToolCallStreamFilter,
+    parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ContentPart, ImageUrlPart,
+    InputAudioPart, MessageContent, ToolCallRequest, XmlToolCallStreamFilter,
 };
 
 /// Resolved `llama-server` executable location and provenance.
@@ -380,6 +386,9 @@ CPU revision\t: 1
             recommended_context,
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
 
@@ -492,6 +501,9 @@ CPU revision\t: 1
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         };
 
         let installed = mgr
@@ -515,6 +527,9 @@ CPU revision\t: 1
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         };
         assert!(mgr.download_blocking(bad_entry).await.is_err());
         assert!(!paths.models_dir.join("tampered-model.gguf").exists());
@@ -539,6 +554,9 @@ CPU revision\t: 1
                 sha256: expected_sha.clone(),
                 download_url: url,
             }],
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         };
         let split_installed = mgr
             .download_blocking(split_entry)
@@ -628,6 +646,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             recommended_context: 8_192,
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
 
@@ -736,6 +757,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             recommended_context: 32_768,
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
         assert!(engine.load_model(&oversized_32b, None).await.is_err());
@@ -752,6 +776,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             recommended_context: 8_192,
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
         assert!(engine.load_model(&bad_small, None).await.is_err());
@@ -768,6 +795,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             recommended_context: 16_384, // clamped to 8192 on AndroidPhone
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
         let loaded = engine.load_model(&small_1_5b, None).await.expect("load 1.5B GGUF");
@@ -877,6 +907,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             recommended_context: 4_096,
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
 
@@ -1219,6 +1252,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             recommended_context: e4b.recommended_context,
             source_url: Some(e4b.download_url),
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
         let status = engine

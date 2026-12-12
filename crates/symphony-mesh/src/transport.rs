@@ -27,8 +27,8 @@ use symphony_core::crypto::{
     NodeIdentity,
 };
 use symphony_core::domain::{
-    Goal, GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
-    RegisteredWorkspace, ThinkingLevel,
+    ChatAttachmentInput, Goal, GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState,
+    PlatformTarget, RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
@@ -217,6 +217,8 @@ pub struct RemoteAgentChatRequest {
     pub read_only: bool,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ChatAttachmentInput>,
 }
 
 /// Live streaming SSE event emitted by `POST /mesh/v1/chat/agent` and the unified chat pipeline.
@@ -415,6 +417,7 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         .route("/mesh/v1/yield", post(handle_remote_yield))
         .route("/mesh/v1/models/blobs", get(handle_list_model_blobs))
         .route("/mesh/v1/models/blobs/:sha256", get(handle_get_model_blob))
+        .route("/mesh/v1/attachments/:sha256", get(handle_get_attachment_blob))
         .route("/mesh/v1/exec/rpc", post(handle_remote_exec_rpc))
         .route("/mesh/v1/goals", get(handle_mesh_list_goals))
         .route("/mesh/v1/goals/submit", post(handle_mesh_submit_goal))
@@ -790,11 +793,10 @@ async fn handle_remote_chat(
             } else {
                 req.messages
                     .into_iter()
-                    .map(|m| AgentChatMessage {
-                        role: m.role,
-                        content: Some(m.content),
-                        tool_call_id: None,
-                        tool_calls: None,
+                    .map(|m| {
+                        let mut msg = AgentChatMessage::user_with_content(m.content);
+                        msg.role = m.role;
+                        msg
                     })
                     .collect()
             };
@@ -876,11 +878,10 @@ async fn handle_remote_chat(
         } else {
             req.messages
                 .into_iter()
-                .map(|m| AgentChatMessage {
-                    role: m.role,
-                    content: Some(m.content),
-                    tool_call_id: None,
-                    tool_calls: None,
+                .map(|m| {
+                    let mut msg = AgentChatMessage::user_with_content(m.content);
+                    msg.role = m.role;
+                    msg
                 })
                 .collect()
         };
@@ -995,6 +996,25 @@ async fn handle_remote_chat(
     Sse::new(stream).into_response()
 }
 
+async fn handle_get_attachment_blob(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(_peer): Extension<AuthenticatedPeer>,
+    Path(sha256): Path<String>,
+) -> Response {
+    match inner.runtime.paths().read_attachment_blob(&sha256) {
+        Ok(Some(bytes)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Ok(None) => mesh_err(StatusCode::NOT_FOUND, "attachment blob not found").into_response(),
+        Err(e) => mesh_err(StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
 async fn handle_remote_agent_chat(
     State(inner): State<Arc<MeshInner>>,
     Extension(_peer): Extension<AuthenticatedPeer>,
@@ -1061,6 +1081,7 @@ async fn handle_remote_agent_chat(
             req.goal_id,
             workspace,
             req.content,
+            req.attachments,
             req.model_id,
             req.target_node_id,
             req.thinking_level,
@@ -1220,14 +1241,8 @@ async fn handle_remote_subtask(
             .system_prompt
             .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
         let messages = vec![
-            ChatMessageInput {
-                role: "system".to_string(),
-                content: sys,
-            },
-            ChatMessageInput {
-                role: "user".to_string(),
-                content: req.prompt,
-            },
+            ChatMessageInput::text("system", sys),
+            ChatMessageInput::text("user", req.prompt),
         ];
 
         tokio::spawn(async move {

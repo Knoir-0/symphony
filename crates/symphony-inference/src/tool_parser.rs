@@ -14,17 +14,186 @@ pub struct ToolCallRequest {
     pub arguments: Value,
 }
 
+/// OpenAI-compatible image URL payload (`data:<mime>;base64,...`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageUrlPart {
+    pub url: String,
+}
+
+/// OpenAI-compatible input audio payload for `llama-server --mmproj` audio-capable models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputAudioPart {
+    pub data: String,
+    pub format: String,
+}
+
+/// Single part inside a multimodal OpenAI chat message `content` array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentPart {
+    Text { text: String },
+    ImageUrl { image_url: ImageUrlPart },
+    InputAudio { input_audio: InputAudioPart },
+}
+
+/// Chat message content that serializes as a plain JSON string for text-only turns
+/// (100% backwards-compatible) or an OpenAI-compatible content-parts array for multimodal turns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MessageContent {
+    Text(String),
+    Parts(Vec<ContentPart>),
+}
+
+impl Default for MessageContent {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+impl From<String> for MessageContent {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for MessageContent {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string())
+    }
+}
+
+impl MessageContent {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Text(s) => s.is_empty(),
+            Self::Parts(parts) => parts.is_empty(),
+        }
+    }
+
+    pub fn has_image(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Parts(parts) => parts
+                .iter()
+                .any(|p| matches!(p, ContentPart::ImageUrl { .. })),
+        }
+    }
+
+    pub fn has_audio(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Parts(parts) => parts
+                .iter()
+                .any(|p| matches!(p, ContentPart::InputAudio { .. })),
+        }
+    }
+
+    pub fn has_media(&self) -> bool {
+        self.has_image() || self.has_audio()
+    }
+
+    /// Extracts all text parts joined by newlines (used for plain-text fallback / token estimation).
+    pub fn as_text_lossy(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Parts(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
+
+    /// Appends another text paragraph onto text content (used when merging consecutive assistant turns).
+    pub fn push_text_paragraph(&mut self, addition: &str) {
+        if addition.is_empty() {
+            return;
+        }
+        match self {
+            Self::Text(s) => {
+                if !s.is_empty() {
+                    s.push_str("\n\n");
+                }
+                s.push_str(addition);
+            }
+            Self::Parts(parts) => {
+                parts.push(ContentPart::Text {
+                    text: addition.to_string(),
+                });
+            }
+        }
+    }
+}
+
 /// OpenAI-compatible multi-turn message supporting `system`, `user`, `assistant` (with `tool_calls`),
-/// and `tool` (with `tool_call_id`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// and `tool` (with `tool_call_id`), plus optional multimodal `content_parts` that serialize as
+/// OpenAI-compatible `"content": [...]` arrays when present.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AgentChatMessage {
     pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_parts: Option<Vec<ContentPart>>,
     pub tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<Value>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AgentChatMessageWire {
+    role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<MessageContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<Value>>,
+}
+
+impl Serialize for AgentChatMessage {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let content = match (&self.content_parts, &self.content) {
+            (Some(parts), _) if !parts.is_empty() => Some(MessageContent::Parts(parts.clone())),
+            (_, Some(text)) => Some(MessageContent::Text(text.clone())),
+            _ => None,
+        };
+        AgentChatMessageWire {
+            role: self.role.clone(),
+            content,
+            tool_call_id: self.tool_call_id.clone(),
+            tool_calls: self.tool_calls.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentChatMessage {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = AgentChatMessageWire::deserialize(deserializer)?;
+        let (content, content_parts) = match wire.content {
+            Some(MessageContent::Text(s)) => (Some(s), None),
+            Some(MessageContent::Parts(parts)) => {
+                let text = MessageContent::Parts(parts.clone()).as_text_lossy();
+                (Some(text), Some(parts))
+            }
+            None => (None, None),
+        };
+        Ok(Self {
+            role: wire.role,
+            content,
+            content_parts,
+            tool_call_id: wire.tool_call_id,
+            tool_calls: wire.tool_calls,
+        })
+    }
 }
 
 impl AgentChatMessage {
@@ -32,6 +201,7 @@ impl AgentChatMessage {
         Self {
             role: "system".into(),
             content: Some(content.into()),
+            content_parts: None,
             tool_call_id: None,
             tool_calls: None,
         }
@@ -41,8 +211,25 @@ impl AgentChatMessage {
         Self {
             role: "user".into(),
             content: Some(content.into()),
+            content_parts: None,
             tool_call_id: None,
             tool_calls: None,
+        }
+    }
+
+    pub fn user_with_content(content: MessageContent) -> Self {
+        match content {
+            MessageContent::Text(s) => Self::user(s),
+            MessageContent::Parts(parts) => {
+                let text = MessageContent::Parts(parts.clone()).as_text_lossy();
+                Self {
+                    role: "user".into(),
+                    content: Some(text),
+                    content_parts: Some(parts),
+                    tool_call_id: None,
+                    tool_calls: None,
+                }
+            }
         }
     }
 
@@ -50,6 +237,7 @@ impl AgentChatMessage {
         Self {
             role: "assistant".into(),
             content: Some(content.into()),
+            content_parts: None,
             tool_call_id: None,
             tool_calls: None,
         }
@@ -75,6 +263,7 @@ impl AgentChatMessage {
         Self {
             role: "assistant".into(),
             content,
+            content_parts: None,
             tool_call_id: None,
             tool_calls: Some(serialized_calls),
         }
@@ -84,8 +273,17 @@ impl AgentChatMessage {
         Self {
             role: "tool".into(),
             content: Some(output.into()),
+            content_parts: None,
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: None,
+        }
+    }
+
+    pub fn to_message_content(&self) -> MessageContent {
+        match (&self.content_parts, &self.content) {
+            (Some(parts), _) if !parts.is_empty() => MessageContent::Parts(parts.clone()),
+            (_, Some(text)) => MessageContent::Text(text.clone()),
+            _ => MessageContent::Text(String::new()),
         }
     }
 }

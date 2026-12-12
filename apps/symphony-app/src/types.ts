@@ -123,6 +123,8 @@ export interface SupervisorStatus {
   context_length: number | null;
   last_tok_per_sec: number | null;
   last_error: string | null;
+  supports_vision?: boolean;
+  supports_audio?: boolean;
 }
 
 export interface ElectedConductorView {
@@ -195,6 +197,8 @@ export interface ComputeTelemetry {
   context_length: number;
   bench_tok_per_sec: number;
   free_mem_mb: number;
+  supports_vision?: boolean;
+  supports_audio?: boolean;
 }
 
 export interface CapabilityManifest {
@@ -315,6 +319,9 @@ export interface ModelCatalogEntry {
   resident_size_bytes?: number | null;
   primary_filename?: string | null;
   extra_shards?: ModelShardSpec[];
+  mmproj?: ModelShardSpec | null;
+  supports_vision?: boolean;
+  supports_audio?: boolean;
 }
 
 export interface CatalogModelView {
@@ -335,6 +342,9 @@ export interface InstalledModel {
   recommended_context: number;
   source_url: string | null;
   bench_tok_per_sec: number | null;
+  mmproj_path?: string | null;
+  supports_vision?: boolean;
+  supports_audio?: boolean;
   installed_at: string;
 }
 
@@ -375,6 +385,37 @@ export interface CustomModelDownloadRequest {
   quantization?: string | null;
   param_billions?: number | null;
   recommended_context?: number | null;
+  mmproj_url?: string | null;
+}
+
+export type AttachmentKind = "text" | "image" | "audio";
+
+export interface ChatAttachment {
+  id: string;
+  filename: string;
+  mime_type: string;
+  kind: AttachmentKind;
+  size_bytes: number;
+  sha256: string;
+  text_preview?: string | null;
+}
+
+export interface ChatAttachmentInput {
+  filename: string;
+  mime_type: string;
+  kind?: AttachmentKind;
+  text_content?: string | null;
+  data_base64?: string | null;
+}
+
+export interface PendingAttachment {
+  localId: string;
+  kind: AttachmentKind;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewDataUrl?: string | null;
+  input: ChatAttachmentInput;
 }
 
 export interface ChatSession {
@@ -394,6 +435,7 @@ export interface AgentMessage {
   sender_role: "user" | "conductor" | "worker" | "system";
   sender_node_id: string | null;
   content: string;
+  attachments?: ChatAttachment[];
   created_at: string;
 }
 

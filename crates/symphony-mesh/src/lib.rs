@@ -418,6 +418,25 @@ impl MeshInner {
             effective_idle_state
         };
 
+        let (supports_vision, supports_audio) = if sup.state == SupervisorState::Ready {
+            (sup.supports_vision, sup.supports_audio)
+        } else {
+            let installed = self.runtime.store().list_installed_models().unwrap_or_default();
+            let vision = installed.iter().any(|m| {
+                m.supports_vision
+                    && m.mmproj_path
+                        .as_deref()
+                        .is_some_and(|p| std::path::Path::new(p).is_file())
+            });
+            let audio = installed.iter().any(|m| {
+                m.supports_audio
+                    && m.mmproj_path
+                        .as_deref()
+                        .is_some_and(|p| std::path::Path::new(p).is_file())
+            });
+            (vision, audio)
+        };
+
         Ok(CapabilityManifest {
             node_id: cfg.node_id,
             display_name: cfg.display_name,
@@ -432,6 +451,8 @@ impl MeshInner {
                 context_length,
                 bench_tok_per_sec,
                 free_mem_mb: idle.snapshot.free_mem_mb.unwrap_or(hw.usable_mem_mb),
+                supports_vision,
+                supports_audio,
             },
             capabilities: cfg.capabilities,
         })
@@ -2131,6 +2152,43 @@ impl MeshManager {
     /// Handles title summarization, routed workspace Plan/Agent execution (running on the
     /// workspace owner while honoring `target_node_id` for LLM inference), and routed plain chat
     /// — publishing every live event onto the mesh-wide sync bus so all devices stay in sync.
+    /// Reads a content-addressed attachment blob locally, or fetches & caches it from an online
+    /// paired peer over mTLS 1.3 (`GET /mesh/v1/attachments/:sha256`).
+    pub async fn get_attachment_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(local) = self.inner.runtime.paths().read_attachment_blob(sha256)? {
+            return Ok(Some(local));
+        }
+        let peers: Vec<LivePeerEntry> = self
+            .inner
+            .live_peers
+            .read()
+            .ok()
+            .map(|g| g.values().filter(|p| p.online).cloned().collect())
+            .unwrap_or_default();
+        if peers.is_empty() {
+            return Ok(None);
+        }
+        let local_identity = self.inner.current_identity()?;
+        for peer in peers {
+            let Ok((client, base_url)) =
+                build_mtls_http_client(&local_identity, Some(&peer.node_id), peer.endpoint)
+            else {
+                continue;
+            };
+            let url = format!("{base_url}/mesh/v1/attachments/{sha256}");
+            if let Ok(resp) = client.get(&url).timeout(Duration::from_secs(5)).send().await {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes().await {
+                        let raw = bytes.to_vec();
+                        let _ = self.inner.runtime.paths().write_attachment_blob(&raw);
+                        return Ok(Some(raw));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn send_chat_turn(
         &self,
         req: SendChatTurnRequest,
@@ -2146,7 +2204,7 @@ impl MeshManager {
             .flatten()
             .is_some_and(|g| is_default_chat_title(&g.title));
 
-        if needs_title_summary {
+        if needs_title_summary && !req.content.trim().is_empty() {
             if let Err(err) = self
                 .summarize_chat_session_title(
                     req.goal_id,
@@ -2207,6 +2265,7 @@ impl MeshManager {
                         workspace,
                         &owner_id,
                         req.content,
+                        req.attachments,
                         req.model_id,
                         req.target_node_id,
                         req.thinking_level,
@@ -2221,6 +2280,7 @@ impl MeshManager {
                         req.goal_id,
                         workspace,
                         req.content,
+                        req.attachments,
                         req.model_id,
                         req.target_node_id,
                         req.thinking_level,
@@ -2234,9 +2294,10 @@ impl MeshManager {
         }
 
         let tx_delta = tx.clone();
-        self.send_routed_chat_streaming_with_thinking(
+        self.send_routed_chat_streaming_with_attachments(
             req.goal_id,
             req.content,
+            req.attachments,
             req.model_id,
             req.target_node_id,
             req.thinking_level,
@@ -2347,13 +2408,39 @@ impl MeshManager {
         model_id_hint: Option<String>,
         target_node_id: Option<String>,
         thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.send_routed_chat_streaming_with_attachments(
+            goal_id,
+            content,
+            Vec::new(),
+            model_id_hint,
+            target_node_id,
+            thinking_level,
+            on_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_routed_chat_streaming_with_attachments<F>(
+        &self,
+        goal_id: Uuid,
+        content: String,
+        attachments: Vec<symphony_core::domain::ChatAttachmentInput>,
+        model_id_hint: Option<String>,
+        target_node_id: Option<String>,
+        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         mut on_delta: F,
     ) -> Result<ChatTurnResponse>
     where
         F: FnMut(&str) + Send,
     {
         let trimmed = content.trim().to_string();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && attachments.is_empty() {
             return Err(SymphonyError::Validation(
                 "chat prompt cannot be empty".into(),
             ));
@@ -2364,10 +2451,14 @@ impl MeshManager {
         }
 
         let local_cfg = self.inner.runtime.node_config()?;
-        let route = agent_chat::resolve_inference_route(
+        let (needs_vision, needs_audio) =
+            symphony_inference::required_modalities_for_inputs(&attachments);
+        let route = agent_chat::resolve_inference_route_for_modalities(
             self,
             target_node_id.as_deref(),
             model_id_hint.as_deref(),
+            needs_vision,
+            needs_audio,
         )
         .await?;
 
@@ -2397,9 +2488,10 @@ impl MeshManager {
             agent_chat::InferenceRoute::Local => {
                 self.inner
                     .runtime
-                    .send_chat_message_streaming_with_thinking(
+                    .send_chat_turn_with_attachments(
                         goal_id,
-                        trimmed,
+                        &trimmed,
+                        &attachments,
                         model_id_hint,
                         thinking_level,
                         &mut forward_delta,
@@ -2410,6 +2502,7 @@ impl MeshManager {
                 self.stream_chat_from_remote_peer(
                     goal_id,
                     &trimmed,
+                    &attachments,
                     model_id_hint,
                     thinking_level,
                     &peer_id,
@@ -2444,10 +2537,12 @@ impl MeshManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_chat_from_remote_peer<F>(
         &self,
         goal_id: Uuid,
         prompt: &str,
+        attachments: &[symphony_core::domain::ChatAttachmentInput],
         model_id_hint: Option<String>,
         thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         peer_id: &NodeId,
@@ -2475,13 +2570,32 @@ impl MeshManager {
             )));
         }
 
+        let (needs_vision, needs_audio) =
+            symphony_inference::required_modalities_for_inputs(attachments);
+        if needs_vision && !peer_entry.manifest.compute.supports_vision {
+            return Err(SymphonyError::Validation(format!(
+                "Peer '{}' does not advertise vision (mmproj) support on its active model.",
+                peer_entry.manifest.display_name
+            )));
+        }
+        if needs_audio && !peer_entry.manifest.compute.supports_audio {
+            return Err(SymphonyError::Validation(format!(
+                "Peer '{}' does not advertise audio support on its active model.",
+                peer_entry.manifest.display_name
+            )));
+        }
+
+        let persisted_attachments =
+            symphony_inference::persist_chat_attachments(self.inner.runtime.paths(), attachments)?;
+
         let local_cfg = self.inner.runtime.node_config()?;
-        let user_msg = self.inner.runtime.store().append_message(
+        let user_msg = self.inner.runtime.store().append_message_with_attachments(
             goal_id,
             None,
             MessageRole::User,
             Some(local_cfg.node_id),
             prompt,
+            persisted_attachments,
         )?;
 
         let history = self
@@ -2489,11 +2603,10 @@ impl MeshManager {
             .runtime
             .store()
             .list_messages_for_goal(goal_id)?;
+        let include_media =
+            peer_entry.manifest.compute.supports_vision || peer_entry.manifest.compute.supports_audio;
         let mut llm_messages = Vec::with_capacity(history.len() + 1);
-        llm_messages.push(ChatMessageInput {
-            role: "system".to_string(),
-            content: DEFAULT_SYSTEM_PROMPT.to_string(),
-        });
+        llm_messages.push(ChatMessageInput::text("system", DEFAULT_SYSTEM_PROMPT));
         for m in history {
             let role = match m.sender_role {
                 MessageRole::User => "user",
@@ -2502,16 +2615,19 @@ impl MeshManager {
             };
             if role == "assistant" {
                 if let Some(last) = llm_messages.last_mut().filter(|msg| msg.role == "assistant") {
-                    if !last.content.is_empty() && !m.content.is_empty() {
-                        last.content.push_str("\n\n");
-                    }
-                    last.content.push_str(&m.content);
+                    last.content.push_text_paragraph(&m.content);
                     continue;
                 }
             }
+            let mc = symphony_inference::build_message_content_with_attachments(
+                self.inner.runtime.paths(),
+                &m.content,
+                &m.attachments,
+                include_media,
+            )?;
             llm_messages.push(ChatMessageInput {
                 role: role.to_string(),
-                content: m.content,
+                content: mc,
             });
         }
 
@@ -2849,14 +2965,8 @@ impl MeshManager {
             .system_prompt
             .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
         let messages = vec![
-            ChatMessageInput {
-                role: "system".to_string(),
-                content: sys_prompt,
-            },
-            ChatMessageInput {
-                role: "user".to_string(),
-                content: prompt,
-            },
+            ChatMessageInput::text("system", sys_prompt),
+            ChatMessageInput::text("user", prompt),
         ];
 
         self.inner
@@ -3863,6 +3973,9 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         };
 
         assert_eq!(
@@ -4544,6 +4657,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 SendChatTurnRequest {
                     goal_id: session.id,
                     content: "Read hello.txt and tell me what is inside".into(),
+                    attachments: Vec::new(),
                     model_id: Some("stale-android-2b-model".into()),
                     target_node_id: Some(desktop_node_id.clone()),
                     agent_mode: Some("agent".into()),
@@ -4644,6 +4758,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 SendChatTurnRequest {
                     goal_id: session.id,
                     content: "Hello local".into(),
+                    attachments: Vec::new(),
                     model_id: None,
                     target_node_id: Some("local".into()),
                     agent_mode: Some("agent".into()),
@@ -4664,6 +4779,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 SendChatTurnRequest {
                     goal_id: session.id,
                     content: "Check hello.txt again".into(),
+                    attachments: Vec::new(),
                     model_id: Some("stale-android-2b-model".into()),
                     target_node_id: None,
                     agent_mode: Some("agent".into()),

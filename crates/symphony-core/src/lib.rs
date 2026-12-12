@@ -60,6 +60,8 @@ mod tests {
                 context_length,
                 bench_tok_per_sec: tps,
                 free_mem_mb: 32_000,
+                supports_vision: false,
+                supports_audio: false,
             },
             capabilities: vec![
                 NodeCapability::Inference,
@@ -379,6 +381,9 @@ mod tests {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         };
         assert_eq!(entry.evaluate_fit(36_000), HardwareFitBadge::Fast);
         assert_eq!(entry.evaluate_fit(12_000), HardwareFitBadge::Balanced);

@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::jni_backend::InProcessLlamaEngine;
-use crate::tool_parser::{parse_xml_tool_calls, AgentChatMessage, ToolCallRequest};
+use crate::tool_parser::{
+    parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest,
+};
 
 /// Operational state of the local `llama-server` child process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +41,10 @@ pub struct SupervisorStatus {
     pub context_length: Option<u32>,
     pub last_tok_per_sec: Option<f32>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub supports_vision: bool,
+    #[serde(default)]
+    pub supports_audio: bool,
 }
 
 impl SupervisorStatus {
@@ -53,6 +59,8 @@ impl SupervisorStatus {
             context_length: None,
             last_tok_per_sec: None,
             last_error: None,
+            supports_vision: false,
+            supports_audio: false,
         }
     }
 }
@@ -61,7 +69,16 @@ impl SupervisorStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessageInput {
     pub role: String,
-    pub content: String,
+    pub content: MessageContent,
+}
+
+impl ChatMessageInput {
+    pub fn text(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: MessageContent::Text(content.into()),
+        }
+    }
 }
 
 /// Completed assistant response along with token throughput telemetry.
@@ -318,6 +335,15 @@ impl LlamaServerSupervisor {
             InferenceBackend::CpuNeon => "0",
         };
 
+        let active_mmproj = model
+            .mmproj_path
+            .as_deref()
+            .map(Path::new)
+            .filter(|p| p.is_file())
+            .map(Path::to_path_buf);
+        let active_vision = active_mmproj.is_some() && model.supports_vision;
+        let active_audio = active_mmproj.is_some() && model.supports_audio;
+
         self.mutate_status(|s| {
             s.state = SupervisorState::Starting;
             s.backend = backend;
@@ -326,6 +352,8 @@ impl LlamaServerSupervisor {
             s.endpoint = Some(endpoint.clone());
             s.context_length = Some(ctx_len);
             s.last_error = None;
+            s.supports_vision = active_vision;
+            s.supports_audio = active_audio;
         });
 
         let mut cmd = Command::new(llama_server_bin);
@@ -346,6 +374,10 @@ impl LlamaServerSupervisor {
             .arg("--cache-type-v")
             .arg("q8_0")
             .arg("--jinja");
+
+        if let Some(ref mmproj) = active_mmproj {
+            cmd.arg("--mmproj").arg(mmproj);
+        }
 
         // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
         // (Qwen4 MoE ~20.5B engram shard; Gemma 4 E2B/E4B ~1.3–1.6 GB PLE table) keep
@@ -554,6 +586,8 @@ impl LlamaServerSupervisor {
             s.pid = None;
             s.context_length = None;
             s.last_error = None;
+            s.supports_vision = false;
+            s.supports_audio = false;
         });
 
         Ok(self.status_snapshot_sync())
@@ -944,7 +978,7 @@ impl LlamaServerSupervisor {
                 .iter()
                 .map(|m| ChatMessageInput {
                     role: if m.role == "tool" { "user".into() } else { m.role.clone() },
-                    content: m.content.clone().unwrap_or_default(),
+                    content: m.to_message_content(),
                 })
                 .collect();
             let out = jni

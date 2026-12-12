@@ -534,6 +534,10 @@ pub struct ComputeTelemetry {
     pub context_length: u32,
     pub bench_tok_per_sec: f32,
     pub free_mem_mb: u64,
+    #[serde(default)]
+    pub supports_vision: bool,
+    #[serde(default)]
+    pub supports_audio: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -799,6 +803,87 @@ pub enum MessageRole {
     System,
 }
 
+/// Maximum number of attachments permitted on a single chat turn.
+pub const MAX_CHAT_ATTACHMENTS_PER_TURN: usize = 6;
+/// Maximum decoded byte size for a single text/code file attachment (256 KiB).
+pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 256 * 1024;
+/// Maximum decoded byte size for a single image or audio attachment (10 MiB).
+pub const MAX_MEDIA_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Text,
+    Image,
+    Audio,
+}
+
+impl AttachmentKind {
+    /// Classifies a file attachment by MIME type and/or filename extension.
+    pub fn classify(mime_type: &str, filename: &str) -> Self {
+        let mime = mime_type.trim().to_ascii_lowercase();
+        if mime.starts_with("image/") {
+            return Self::Image;
+        }
+        if mime.starts_with("audio/") {
+            return Self::Audio;
+        }
+        let lower_name = filename.trim().to_ascii_lowercase();
+        if [
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+        ]
+        .iter()
+        .any(|ext| lower_name.ends_with(ext))
+        {
+            return Self::Image;
+        }
+        if [".wav", ".mp3", ".ogg", ".flac", ".m4a", ".webm"]
+            .iter()
+            .any(|ext| lower_name.ends_with(ext))
+        {
+            return Self::Audio;
+        }
+        Self::Text
+    }
+}
+
+/// Persisted metadata for a file or media attachment included on an [`AgentMessage`].
+/// Raw binary content is stored content-addressed on disk under `attachments/<sha256>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatAttachment {
+    pub id: Uuid,
+    pub filename: String,
+    pub mime_type: String,
+    pub kind: AttachmentKind,
+    pub size_bytes: u64,
+    pub sha256: String,
+    /// Optional short text preview (for text/code attachments) so synced threads can inspect context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_preview: Option<String>,
+}
+
+/// Incoming attachment payload supplied by the UI or API when sending a chat turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatAttachmentInput {
+    pub filename: String,
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AttachmentKind>,
+    /// UTF-8 text content for `AttachmentKind::Text` attachments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_content: Option<String>,
+    /// Standard base64-encoded raw bytes (without `data:` prefix) for `Image`/`Audio` (or binary fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+}
+
+impl ChatAttachmentInput {
+    pub fn resolved_kind(&self) -> AttachmentKind {
+        self.kind
+            .unwrap_or_else(|| AttachmentKind::classify(&self.mime_type, &self.filename))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentMessage {
     pub id: Uuid,
@@ -807,6 +892,8 @@ pub struct AgentMessage {
     pub sender_role: MessageRole,
     pub sender_node_id: Option<NodeId>,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ChatAttachment>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -904,6 +991,15 @@ pub struct ModelCatalogEntry {
     /// Optional additional GGUF shards downloaded alongside the primary file.
     #[serde(default)]
     pub extra_shards: Vec<ModelShardSpec>,
+    /// Optional multimodal projector (`--mmproj`) GGUF enabling native vision/audio input in `llama-server`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj: Option<ModelShardSpec>,
+    /// Whether this model supports native image input when loaded with its `mmproj` projector.
+    #[serde(default)]
+    pub supports_vision: bool,
+    /// Whether this model supports native audio input when loaded with its `mmproj` projector.
+    #[serde(default)]
+    pub supports_audio: bool,
 }
 
 impl ModelCatalogEntry {
@@ -941,6 +1037,12 @@ pub struct InstalledModel {
     pub recommended_context: u32,
     pub source_url: Option<String>,
     pub bench_tok_per_sec: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj_path: Option<String>,
+    #[serde(default)]
+    pub supports_vision: bool,
+    #[serde(default)]
+    pub supports_audio: bool,
     pub installed_at: DateTime<Utc>,
 }
 

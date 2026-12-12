@@ -6,6 +6,7 @@ import type {
   AgentToolDefinition,
   AndroidForegroundServiceState,
   ChatAgentMode,
+  ChatAttachmentInput,
   ThinkingLevel,
   ChatDeltaEventPayload,
   ChatSession,
@@ -441,16 +442,25 @@ export async function sendChatMessage(
   targetNodeId?: string | null,
   agentMode?: ChatAgentMode | null,
   thinkingLevel?: ThinkingLevel | null,
+  attachments?: ChatAttachmentInput[] | null,
 ): Promise<ChatTurnResponse> {
   return invoke<ChatTurnResponse>("send_chat_message", {
     goalId,
     content,
+    attachments: attachments && attachments.length > 0 ? attachments : null,
     modelId: modelId || null,
     targetNodeId:
       targetNodeId && targetNodeId !== "auto" ? targetNodeId : null,
     agentMode: agentMode || null,
     thinkingLevel: thinkingLevel || null,
   });
+}
+
+export async function getAttachmentBlob(
+  sha256: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("get_attachment_blob", { sha256 });
 }
 
 export async function abortChatGeneration(

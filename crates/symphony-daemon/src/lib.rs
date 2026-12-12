@@ -302,6 +302,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 stream: true,
                 agent_mode: None,
                 thinking_level: None,
+                attachments: Vec::new(),
             })
             .send()
             .await
@@ -1040,6 +1041,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                 stream: true,
                 agent_mode: None,
                 thinking_level: None,
+                attachments: Vec::new(),
             })
             .send()
             .await

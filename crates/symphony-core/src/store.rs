@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domain::{
-    AgentMessage, AgentRole, Artifact, ArtifactKind, CapabilityManifest, Goal, GoalDetailBundle,
-    GoalStatus, InstalledModel, LeaseStatus, McpServerRecord, MessageRole, NodeId,
-    RegisteredWorkspace, RunStatus, TaskLease, TaskNode, TaskPacket, TaskRun, TaskStatus,
+    AgentMessage, AgentRole, Artifact, ArtifactKind, CapabilityManifest, ChatAttachment, Goal,
+    GoalDetailBundle, GoalStatus, InstalledModel, LeaseStatus, McpServerRecord, MessageRole,
+    NodeId, RegisteredWorkspace, RunStatus, TaskLease, TaskNode, TaskPacket, TaskRun, TaskStatus,
     ToolInvocationRecord, WorkspaceMemory, YieldReason,
 };
 use crate::error::{Result, SymphonyError};
@@ -225,6 +225,13 @@ WHERE event_type = 'goal.deleted'
 GROUP BY aggregate_id;
 "#;
 
+const MIGRATION_0008_MULTIMODAL_AND_ATTACHMENTS: &str = r#"
+ALTER TABLE installed_models ADD COLUMN mmproj_path TEXT;
+ALTER TABLE installed_models ADD COLUMN supports_vision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE installed_models ADD COLUMN supports_audio INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+"#;
+
 /// Append-only domain event entry used to sync Task DAG state across Conductor failovers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainEventRecord {
@@ -394,6 +401,22 @@ impl SymphonyStore {
             conn.execute_batch(MIGRATION_0007_DELETED_GOAL_TOMBSTONES)?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+        }
+
+        let applied_v8: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 8",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if applied_v8.is_none() {
+            conn.execute_batch(MIGRATION_0008_MULTIMODAL_AND_ATTACHMENTS)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
                 params![Utc::now().to_rfc3339()],
             )?;
         }
@@ -1028,8 +1051,8 @@ impl SymphonyStore {
             "INSERT INTO installed_models (
                 model_id, display_name, file_path, size_bytes, sha256,
                 quantization, param_billions, recommended_context, source_url,
-                bench_tok_per_sec, installed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                bench_tok_per_sec, installed_at, mmproj_path, supports_vision, supports_audio
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(model_id) DO UPDATE SET
                 display_name = excluded.display_name,
                 file_path = excluded.file_path,
@@ -1040,7 +1063,10 @@ impl SymphonyStore {
                 recommended_context = excluded.recommended_context,
                 source_url = excluded.source_url,
                 bench_tok_per_sec = COALESCE(excluded.bench_tok_per_sec, installed_models.bench_tok_per_sec),
-                installed_at = excluded.installed_at",
+                installed_at = excluded.installed_at,
+                mmproj_path = COALESCE(excluded.mmproj_path, installed_models.mmproj_path),
+                supports_vision = excluded.supports_vision,
+                supports_audio = excluded.supports_audio",
             params![
                 &model.model_id,
                 &model.display_name,
@@ -1053,6 +1079,9 @@ impl SymphonyStore {
                 &model.source_url,
                 model.bench_tok_per_sec,
                 model.installed_at.to_rfc3339(),
+                &model.mmproj_path,
+                if model.supports_vision { 1i64 } else { 0i64 },
+                if model.supports_audio { 1i64 } else { 0i64 },
             ],
         )?;
         append_event_tx(
@@ -1071,7 +1100,7 @@ impl SymphonyStore {
             .query_row(
                 "SELECT model_id, display_name, file_path, size_bytes, sha256,
                         quantization, param_billions, recommended_context, source_url,
-                        bench_tok_per_sec, installed_at
+                        bench_tok_per_sec, installed_at, mmproj_path, supports_vision, supports_audio
                  FROM installed_models WHERE model_id = ?1",
                 params![model_id],
                 map_installed_model_row,
@@ -1087,7 +1116,7 @@ impl SymphonyStore {
             .query_row(
                 "SELECT model_id, display_name, file_path, size_bytes, sha256,
                         quantization, param_billions, recommended_context, source_url,
-                        bench_tok_per_sec, installed_at
+                        bench_tok_per_sec, installed_at, mmproj_path, supports_vision, supports_audio
                  FROM installed_models WHERE lower(sha256) = ?1 LIMIT 1",
                 params![normalized],
                 map_installed_model_row,
@@ -1101,7 +1130,7 @@ impl SymphonyStore {
         let mut stmt = guard.prepare(
             "SELECT model_id, display_name, file_path, size_bytes, sha256,
                     quantization, param_billions, recommended_context, source_url,
-                    bench_tok_per_sec, installed_at
+                    bench_tok_per_sec, installed_at, mmproj_path, supports_vision, supports_audio
              FROM installed_models ORDER BY installed_at DESC",
         )?;
         let rows = stmt.query_map([], map_installed_model_row)?;
@@ -1417,6 +1446,25 @@ impl SymphonyStore {
         sender_node_id: Option<NodeId>,
         content: impl Into<String>,
     ) -> Result<AgentMessage> {
+        self.append_message_with_attachments(
+            goal_id,
+            task_id,
+            sender_role,
+            sender_node_id,
+            content,
+            Vec::new(),
+        )
+    }
+
+    pub fn append_message_with_attachments(
+        &self,
+        goal_id: Uuid,
+        task_id: Option<Uuid>,
+        sender_role: MessageRole,
+        sender_node_id: Option<NodeId>,
+        content: impl Into<String>,
+        attachments: Vec<ChatAttachment>,
+    ) -> Result<AgentMessage> {
         let msg = AgentMessage {
             id: Uuid::now_v7(),
             goal_id,
@@ -1424,13 +1472,15 @@ impl SymphonyStore {
             sender_role,
             sender_node_id,
             content: content.into(),
+            attachments,
             created_at: Utc::now(),
         };
+        let attachments_json = serde_json::to_string(&msg.attachments)?;
         let mut guard = self.lock()?;
         let tx = guard.transaction()?;
         tx.execute(
-            "INSERT INTO messages (id, goal_id, task_id, sender_role, sender_node_id, content, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO messages (id, goal_id, task_id, sender_role, sender_node_id, content, created_at, attachments_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 msg.id.to_string(),
                 msg.goal_id.to_string(),
@@ -1439,6 +1489,7 @@ impl SymphonyStore {
                 msg.sender_node_id.as_ref().map(|n| n.as_str()),
                 &msg.content,
                 msg.created_at.to_rfc3339(),
+                attachments_json,
             ],
         )?;
         tx.execute(
@@ -1458,12 +1509,15 @@ impl SymphonyStore {
     pub fn list_messages_for_goal(&self, goal_id: Uuid) -> Result<Vec<AgentMessage>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT id, goal_id, task_id, sender_role, sender_node_id, content, created_at
+            "SELECT id, goal_id, task_id, sender_role, sender_node_id, content, created_at, attachments_json
              FROM messages WHERE goal_id = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map(params![goal_id.to_string()], |row| {
             let role_s: String = row.get(3)?;
             let sender_node: Option<String> = row.get(4)?;
+            let attachments_raw: String = row.get::<_, Option<String>>(7)?.unwrap_or_default();
+            let attachments: Vec<ChatAttachment> =
+                serde_json::from_str(&attachments_raw).unwrap_or_default();
             Ok(AgentMessage {
                 id: parse_uuid(&row.get::<_, String>(0)?),
                 goal_id: parse_uuid(&row.get::<_, String>(1)?),
@@ -1471,6 +1525,7 @@ impl SymphonyStore {
                 sender_role: from_json_enum(&role_s).unwrap_or(MessageRole::System),
                 sender_node_id: sender_node.and_then(|s| NodeId::new(s).ok()),
                 content: row.get(5)?,
+                attachments,
                 created_at: parse_dt(&row.get::<_, String>(6)?),
             })
         })?;
@@ -2163,10 +2218,11 @@ impl SymphonyStore {
         }
 
         for m in &bundle.messages {
+            let attachments_json = serde_json::to_string(&m.attachments)?;
             tx.execute(
                 "INSERT OR IGNORE INTO messages (
-                    id, goal_id, task_id, sender_role, sender_node_id, content, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    id, goal_id, task_id, sender_role, sender_node_id, content, created_at, attachments_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     m.id.to_string(),
                     m.goal_id.to_string(),
@@ -2175,6 +2231,7 @@ impl SymphonyStore {
                     m.sender_node_id.as_ref().map(|n| n.as_str()),
                     &m.content,
                     m.created_at.to_rfc3339(),
+                    attachments_json,
                 ],
             )?;
         }
@@ -2536,6 +2593,8 @@ fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
 
 fn map_installed_model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InstalledModel> {
     let size_i64: i64 = row.get(3)?;
+    let supports_vision: i64 = row.get::<_, Option<i64>>(12)?.unwrap_or(0);
+    let supports_audio: i64 = row.get::<_, Option<i64>>(13)?.unwrap_or(0);
     Ok(InstalledModel {
         model_id: row.get(0)?,
         display_name: row.get(1)?,
@@ -2547,6 +2606,9 @@ fn map_installed_model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Installe
         recommended_context: row.get(7)?,
         source_url: row.get(8)?,
         bench_tok_per_sec: row.get(9)?,
+        mmproj_path: row.get(11)?,
+        supports_vision: supports_vision != 0,
+        supports_audio: supports_audio != 0,
         installed_at: parse_dt(&row.get::<_, String>(10)?),
     })
 }

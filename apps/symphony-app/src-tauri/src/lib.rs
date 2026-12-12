@@ -877,10 +877,12 @@ async fn list_active_chat_streams(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn send_chat_message(
     app: AppHandle,
     goal_id: String,
     content: String,
+    attachments: Option<Vec<symphony_core::domain::ChatAttachmentInput>>,
     model_id: Option<String>,
     target_node_id: Option<String>,
     agent_mode: Option<String>,
@@ -899,6 +901,7 @@ async fn send_chat_message(
         SendChatTurnRequest {
             goal_id: parsed,
             content,
+            attachments: attachments.unwrap_or_default(),
             model_id,
             target_node_id,
             agent_mode,
@@ -909,6 +912,20 @@ async fn send_chat_message(
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_attachment_blob(
+    sha256: String,
+    state: State<'_, AppCoreState>,
+) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    let mesh = state.ensure_embedded_mesh().await?;
+    let bytes = mesh
+        .get_attachment_blob(&sha256)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(bytes.map(|b| base64::engine::general_purpose::STANDARD.encode(b)))
 }
 
 #[tauri::command]
@@ -1592,6 +1609,7 @@ pub fn run() {
             list_chat_messages,
             list_active_chat_streams,
             send_chat_message,
+            get_attachment_blob,
             abort_chat_generation,
             set_code_exec_enabled,
             list_workspaces,

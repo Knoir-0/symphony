@@ -103,6 +103,8 @@ mod tests {
                 context_length: 32_768,
                 bench_tok_per_sec: 28.0,
                 free_mem_mb: 24_000,
+                supports_vision: false,
+                supports_audio: false,
             },
             capabilities: caps,
         }

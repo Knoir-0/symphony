@@ -186,9 +186,9 @@ min_model_tier: small
 "#,
         ),
         (
-            "typescript-react-engineer",
+            "typescript-js-engineer",
             r#"---
-name: typescript-react-engineer
+name: typescript-js-engineer
 description: Modern TypeScript, JavaScript, Node.js, and React/Vite/Tailwind engineering with strict type safety.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
@@ -197,7 +197,7 @@ detect_files: [package.json, tsconfig.json]
 auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, frontend, component, css]
 min_model_tier: small
 ---
-# TypeScript & React Engineer Playbook
+# TypeScript & JavaScript Engineer Playbook
 
 1. **Inspect Package & Types**: Read `package.json`, `tsconfig.json`, and core type definitions (e.g. `src/types.ts`) to match the project's framework (React, Node.js, Next.js, Vue/Svelte, etc.) and package manager.
 2. **Strict Type Safety**: Avoid `any`; keep frontend/client interfaces aligned with backend JSON schemas and validate external inputs at boundaries.

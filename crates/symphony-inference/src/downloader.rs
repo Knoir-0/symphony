@@ -70,6 +70,8 @@ pub struct CustomModelDownloadRequest {
     pub quantization: Option<String>,
     pub param_billions: Option<u16>,
     pub recommended_context: Option<u32>,
+    #[serde(default)]
+    pub mmproj_url: Option<String>,
 }
 
 /// Remote LFS metadata discovered prior to downloading a custom GGUF URL.
@@ -551,7 +553,27 @@ impl GgufDownloadManager {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         };
+
+        let mut entry = entry;
+        if let Some(raw_mmproj) = req
+            .mmproj_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mm_meta = resolve_remote_gguf_metadata(raw_mmproj, None).await?;
+            entry.mmproj = Some(symphony_core::domain::ModelShardSpec {
+                filename: format!("{}-mmproj.gguf", entry.model_id),
+                size_bytes: mm_meta.size_bytes.unwrap_or(0),
+                sha256: mm_meta.sha256,
+                download_url: mm_meta.normalized_url,
+            });
+            entry.supports_vision = true;
+        }
 
         self.spawn_catalog_download(entry)
     }
@@ -610,6 +632,9 @@ impl GgufDownloadManager {
             recommended_context: 16_384,
             source_url: None,
             bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
             installed_at: Utc::now(),
         };
         self.store.upsert_installed_model(&installed)?;
@@ -629,8 +654,13 @@ impl GgufDownloadManager {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| format!("{}.gguf", entry.model_id));
 
+        let mmproj_index = if entry.mmproj.is_some() {
+            Some(1 + entry.extra_shards.len())
+        } else {
+            None
+        };
         let mut shard_plan: Vec<(String, String, String, Option<u64>)> =
-            Vec::with_capacity(1 + entry.extra_shards.len());
+            Vec::with_capacity(1 + entry.extra_shards.len() + usize::from(entry.mmproj.is_some()));
         let primary_expected_bytes = if entry.extra_shards.is_empty() {
             (entry.size_bytes > 0).then_some(entry.size_bytes)
         } else {
@@ -654,10 +684,21 @@ impl GgufDownloadManager {
                 (shard.size_bytes > 0).then_some(shard.size_bytes),
             ));
         }
+        if let Some(ref mmproj) = entry.mmproj {
+            shard_plan.push((
+                mmproj.filename.clone(),
+                mmproj.download_url.clone(),
+                mmproj.sha256.clone(),
+                (mmproj.size_bytes > 0).then_some(mmproj.size_bytes),
+            ));
+        }
 
-        let overall_total_bytes = (entry.size_bytes > 0).then_some(entry.size_bytes);
+        let mmproj_bytes = entry.mmproj.as_ref().map(|m| m.size_bytes).unwrap_or(0);
+        let overall_total_bytes = (entry.size_bytes + mmproj_bytes > 0)
+            .then_some(entry.size_bytes + mmproj_bytes);
         let mut completed_bytes: u64 = 0;
         let mut primary_final_path: Option<PathBuf> = None;
+        let mut mmproj_final_path: Option<PathBuf> = None;
         let mut used_source_url = entry.download_url.clone();
         let mut transferred_from_lan = false;
 
@@ -841,6 +882,8 @@ impl GgufDownloadManager {
             completed_bytes += shard_size;
             if idx == 0 {
                 primary_final_path = Some(final_path);
+            } else if mmproj_index == Some(idx) {
+                mmproj_final_path = Some(final_path);
             }
         }
 
@@ -848,6 +891,7 @@ impl GgufDownloadManager {
             SymphonyError::Inference(format!("no primary shard resolved for {}", entry.model_id))
         })?;
         let final_size = completed_bytes;
+        let has_mmproj = mmproj_final_path.is_some();
 
         let installed = InstalledModel {
             model_id: entry.model_id.clone(),
@@ -860,6 +904,9 @@ impl GgufDownloadManager {
             recommended_context: entry.recommended_context,
             source_url: Some(used_source_url),
             bench_tok_per_sec: None,
+            mmproj_path: mmproj_final_path.map(|p| p.display().to_string()),
+            supports_vision: has_mmproj && entry.supports_vision,
+            supports_audio: has_mmproj && entry.supports_audio,
             installed_at: Utc::now(),
         };
 

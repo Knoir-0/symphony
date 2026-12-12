@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
-    AgentMessage, Goal, GoalStatus, IdlePolicyConfig, InstalledModel, MessageRole, PlatformTarget,
-    ThinkingLevel,
+    AgentMessage, ChatAttachmentInput, Goal, GoalStatus, IdlePolicyConfig, InstalledModel,
+    MessageRole, PlatformTarget, ThinkingLevel,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
@@ -52,14 +52,8 @@ pub fn build_chat_title_messages(user_prompt: &str) -> Vec<ChatMessageInput> {
         trimmed.to_string()
     };
     vec![
-        ChatMessageInput {
-            role: "system".to_string(),
-            content: CHAT_TITLE_SYSTEM_PROMPT.to_string(),
-        },
-        ChatMessageInput {
-            role: "user".to_string(),
-            content: clipped,
-        },
+        ChatMessageInput::text("system", CHAT_TITLE_SYSTEM_PROMPT),
+        ChatMessageInput::text("user", clipped),
     ]
 }
 
@@ -622,6 +616,13 @@ impl LocalInferenceRuntime {
                     let _ = tokio::fs::remove_file(&canon_file).await;
                 }
             }
+            if let Some(ref mmproj_str) = removed.mmproj_path {
+                if let Ok(canon_mm) = Path::new(mmproj_str).canonicalize() {
+                    if canon_mm.starts_with(&canon_models_dir) {
+                        let _ = tokio::fs::remove_file(&canon_mm).await;
+                    }
+                }
+            }
             if let Some(entry) = find_catalog_entry(&removed.model_id) {
                 for shard in entry.extra_shards {
                     let shard_path = self.paths.models_dir.join(&shard.filename);
@@ -807,6 +808,35 @@ impl LocalInferenceRuntime {
                 "chat prompt cannot be empty".into(),
             ));
         }
+        self.send_chat_turn_with_attachments(
+            goal_id,
+            trimmed,
+            &[],
+            model_id_hint,
+            thinking_level,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn send_chat_turn_with_attachments<F>(
+        &self,
+        goal_id: Uuid,
+        content: &str,
+        attachments: &[ChatAttachmentInput],
+        model_id_hint: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let trimmed = content.trim();
+        if trimmed.is_empty() && attachments.is_empty() {
+            return Err(SymphonyError::Validation(
+                "chat prompt cannot be empty".into(),
+            ));
+        }
 
         // Ensure goal exists.
         if self.store.get_goal(goal_id)?.is_none() {
@@ -815,22 +845,36 @@ impl LocalInferenceRuntime {
 
         // Ensure a model is loaded in `llama-server` (or hot-swap if `model_id_hint` differs).
         self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        let sup_status = self.supervisor.status().await;
+        let (needs_vision, needs_audio) =
+            crate::attachments::required_modalities_for_inputs(attachments);
+        if needs_vision && !sup_status.supports_vision {
+            return Err(SymphonyError::Validation(
+                "The loaded model does not have vision (mmproj) enabled. Download its vision projector in Models or choose a vision-capable model/peer.".into(),
+            ));
+        }
+        if needs_audio && !sup_status.supports_audio {
+            return Err(SymphonyError::Validation(
+                "The loaded model does not support audio input. Select an audio-capable model (e.g. Gemma 4 E2B/E4B) with its projector installed.".into(),
+            ));
+        }
+
+        let persisted_attachments =
+            crate::attachments::persist_chat_attachments(&self.paths, attachments)?;
 
         let cfg = self.node_config()?;
-        let user_msg = self.store.append_message(
+        let user_msg = self.store.append_message_with_attachments(
             goal_id,
             None,
             MessageRole::User,
             Some(cfg.node_id.clone()),
             trimmed,
+            persisted_attachments,
         )?;
 
         let history = self.store.list_messages_for_goal(goal_id)?;
         let mut llm_messages = Vec::with_capacity(history.len() + 1);
-        llm_messages.push(ChatMessageInput {
-            role: "system".to_string(),
-            content: DEFAULT_SYSTEM_PROMPT.to_string(),
-        });
+        llm_messages.push(ChatMessageInput::text("system", DEFAULT_SYSTEM_PROMPT));
         for m in history {
             let role = match m.sender_role {
                 MessageRole::User => "user",
@@ -839,16 +883,20 @@ impl LocalInferenceRuntime {
             };
             if role == "assistant" {
                 if let Some(last) = llm_messages.last_mut().filter(|msg| msg.role == "assistant") {
-                    if !last.content.is_empty() && !m.content.is_empty() {
-                        last.content.push_str("\n\n");
-                    }
-                    last.content.push_str(&m.content);
+                    last.content.push_text_paragraph(&m.content);
                     continue;
                 }
             }
+            let include_media = sup_status.supports_vision || sup_status.supports_audio;
+            let msg_content = crate::attachments::build_message_content_with_attachments(
+                &self.paths,
+                &m.content,
+                &m.attachments,
+                include_media,
+            )?;
             llm_messages.push(ChatMessageInput {
                 role: role.to_string(),
-                content: m.content,
+                content: msg_content,
             });
         }
 

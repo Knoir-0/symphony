@@ -406,14 +406,8 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
         Box::pin(async move {
             let cfg = self.inner.runtime.node_config()?;
             let messages = vec![
-                ChatMessageInput {
-                    role: "system".into(),
-                    content: system_prompt,
-                },
-                ChatMessageInput {
-                    role: "user".into(),
-                    content: user_prompt,
-                },
+                ChatMessageInput::text("system", system_prompt),
+                ChatMessageInput::text("user", user_prompt),
             ];
 
             // Try local `llama-server` first if available, else fall back to best online inference peer!

@@ -66,6 +66,7 @@ import type {
   LiveStreamBlock,
   ModelsInventorySnapshot,
   PairingPreview,
+  PendingAttachment,
   QueuedPrompt,
   RegisteredWorkspace,
   ToolInvocationRecord,
@@ -214,6 +215,9 @@ export default function App() {
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [targetNodeId, setTargetNodeId] = useState<string>("auto");
   const [promptInput, setPromptInput] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<
+    PendingAttachment[]
+  >([]);
   const [generatingGoalIds, setGeneratingGoalIds] = useState<
     Record<string, boolean>
   >({});
@@ -1286,12 +1290,14 @@ export default function App() {
       composeMode?: "chat" | "plan" | "agent";
       targetNodeId?: string;
       thinkingLevel?: ThinkingLevel;
+      attachments?: PendingAttachment[];
       clearInput?: boolean;
     },
   ) {
     const effectiveMode = opts?.composeMode ?? composeMode;
     const effectiveTargetNode = opts?.targetNodeId ?? targetNodeId;
     const effectiveThinking = opts?.thinkingLevel ?? thinkingLevel;
+    const effectiveAttachments = opts?.attachments ?? [];
 
     setBannerError(null);
     setBannerSuccess(null);
@@ -1331,6 +1337,15 @@ export default function App() {
         sender_role: "user",
         sender_node_id: status.node_id,
         content: text,
+        attachments: effectiveAttachments.map((att) => ({
+          id: att.localId,
+          filename: att.filename,
+          mime_type: att.mimeType,
+          kind: att.kind,
+          size_bytes: att.sizeBytes,
+          sha256: "",
+          text_preview: null,
+        })),
         created_at: new Date().toISOString(),
       };
       setMessagesByGoal((prev) => ({
@@ -1339,6 +1354,7 @@ export default function App() {
       }));
       if (opts?.clearInput) {
         setPromptInput("");
+        setPendingAttachments([]);
       }
       setLiveStreamBlocksByGoal((prev) => ({ ...prev, [goalId]: [] }));
       locallyInitiatedGoalsRef.current.add(goalId);
@@ -1384,6 +1400,7 @@ export default function App() {
         effectiveTargetNode,
         effectiveMode,
         effectiveThinking,
+        effectiveAttachments.map((att) => att.input),
       );
       setLastTurnTps(turn.tok_per_sec);
       if (turn.routed_display_name) {
@@ -1441,13 +1458,21 @@ export default function App() {
 
   async function handleSendPrompt() {
     const text = promptInput.trim();
-    if (!text) return;
-    if (activeGoalId && generatingGoalIdsRef.current[activeGoalId]) {
+    if (!text && pendingAttachments.length === 0) return;
+    if (
+      activeGoalId &&
+      generatingGoalIdsRef.current[activeGoalId] &&
+      pendingAttachments.length === 0
+    ) {
       enqueuePromptForGoal(activeGoalId, text);
       setPromptInput("");
       return;
     }
-    await dispatchChatPrompt(activeGoalId, text, { clearInput: true });
+    const attachmentsToSend = pendingAttachments;
+    await dispatchChatPrompt(activeGoalId, text, {
+      attachments: attachmentsToSend,
+      clearInput: true,
+    });
   }
 
   async function handleRunNextQueuedPrompt(goalId: string) {
@@ -2128,6 +2153,15 @@ export default function App() {
             onSetTargetNodeId={setTargetNodeId}
             onSetSelectedModelId={setSelectedModelId}
             onSetPromptInput={setPromptInput}
+            pendingAttachments={pendingAttachments}
+            onAddAttachments={(items) =>
+              setPendingAttachments((prev) => [...prev, ...items].slice(0, 6))
+            }
+            onRemoveAttachment={(localId) =>
+              setPendingAttachments((prev) =>
+                prev.filter((a) => a.localId !== localId),
+              )
+            }
             onSetActiveGoalId={setActiveGoalId}
             onSetActiveProjectId={setActiveProjectId}
             onToggleProjectExpanded={toggleProjectExpanded}

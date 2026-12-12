@@ -393,7 +393,7 @@ where
             if let Some(content) = h.content.filter(|s| !s.trim().is_empty()) {
                 push_user_notice(&mut messages, format!("[System Notice] {content}"));
             }
-        } else if h.role == "user" && h.tool_calls.is_none() {
+        } else if h.role == "user" && h.tool_calls.is_none() && h.content_parts.is_none() {
             if let Some(content) = h.content {
                 push_user_notice(&mut messages, content);
             }
@@ -401,7 +401,11 @@ where
             messages.push(h);
         }
     }
-    push_user_notice(&mut messages, initial_user_prompt.to_string());
+    if !initial_user_prompt.trim().is_empty()
+        || !matches!(messages.last(), Some(last) if last.role == "user" && last.content_parts.is_some())
+    {
+        push_user_notice(&mut messages, initial_user_prompt.to_string());
+    }
 
     // Pre-turn-1 context guard: if long chat history already exceeds the active model's context
     // budget, trim the oldest history turns before sending Turn 1 so inference doesn't HTTP-400.
@@ -3353,6 +3357,8 @@ mod tests {
                         context_length: 16_384,
                         bench_tok_per_sec: 30.0,
                         free_mem_mb: 16_000,
+                        supports_vision: false,
+                        supports_audio: false,
                     },
                     capabilities: vec![NodeCapability::Inference, NodeCapability::CodeExec],
                 };

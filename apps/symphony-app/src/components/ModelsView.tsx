@@ -5,9 +5,11 @@ import {
   ChevronRight,
   Cpu,
   Download,
+  Eye,
   FolderOpen,
   HardDriveDownload,
   Loader2,
+  Mic,
   Play,
   Power,
   TerminalSquare,
@@ -539,6 +541,18 @@ export function ModelsView({
                           {fromLan && (
                             <MetaTag tone="violet">LAN Cached</MetaTag>
                           )}
+                          {m.supports_vision && (
+                            <MetaTag tone="violet">
+                              <Eye className="h-3 w-3 inline mr-0.5" />
+                              Vision
+                            </MetaTag>
+                          )}
+                          {m.supports_audio && (
+                            <MetaTag tone="emerald">
+                              <Mic className="h-3 w-3 inline mr-0.5" />
+                              Audio
+                            </MetaTag>
+                          )}
                         </div>
                         <div className="text-[11px] text-zinc-400 font-mono">
                           <span className="sm:hidden">{m.quantization} · </span>
@@ -552,6 +566,23 @@ export function ModelsView({
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                      {!m.mmproj_path &&
+                        !activeDownloadIds.has(m.model_id) &&
+                        inventory.catalog.some(
+                          (c) =>
+                            c.entry.model_id === m.model_id &&
+                            Boolean(c.entry.mmproj),
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() => onCatalogDownload(m.model_id)}
+                            title="Download multimodal vision/audio projector (keeps existing weights)"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-medium transition"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">Add Vision</span>
+                          </button>
+                        )}
                       <button
                         type="button"
                         disabled={isModelBusy === m.model_id || isDeleting}
@@ -733,6 +764,18 @@ export function ModelsView({
                         {entry.display_name}
                       </span>
                       <FitBadgePill badge={fit_badge} />
+                      {entry.supports_vision && (
+                        <MetaTag tone="violet">
+                          <Eye className="h-3 w-3 inline mr-0.5" />
+                          Vision
+                        </MetaTag>
+                      )}
+                      {entry.supports_audio && (
+                        <MetaTag tone="emerald">
+                          <Mic className="h-3 w-3 inline mr-0.5" />
+                          Audio
+                        </MetaTag>
+                      )}
                       {hasLanPeer && !is_installed && (
                         <StatusPill tone="emerald" className="text-[10px]">
                           <Wifi className="h-3 w-3" />

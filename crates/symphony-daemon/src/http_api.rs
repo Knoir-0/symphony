@@ -286,6 +286,9 @@ pub struct ChatCompletionRequest {
     /// Optional thinking/reasoning level override: `"auto"`, `"off"`, `"low"`, `"medium"`, or `"high"`.
     #[serde(default)]
     pub thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+    /// Optional file/image/audio attachments included with this chat turn.
+    #[serde(default)]
+    pub attachments: Vec<symphony_core::domain::ChatAttachmentInput>,
 }
 
 /// Streaming SSE envelope emitted by `POST /v1/chat/completions` when `stream: true`.
@@ -423,6 +426,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             let skills_state = Arc::new(SkillsRouterState::from_daemon(state));
             Router::new()
                 .route("/v1/chat/completions", post(handle_chat_completions))
+                .route("/v1/attachments/:sha256", get(handle_get_attachment_blob))
                 .route("/v1/skills", get(handle_list_skills).post(handle_save_skill))
                 .route(
                     "/v1/skills/:name",
@@ -1014,6 +1018,25 @@ async fn handle_list_messages(
     Ok(Json(msgs))
 }
 
+async fn handle_get_attachment_blob(
+    State(st): State<Arc<SkillsRouterState>>,
+    Path(sha256): Path<String>,
+) -> Response {
+    use base64::Engine as _;
+    match st.daemon.mesh.get_attachment_blob(&sha256).await {
+        Ok(Some(bytes)) => {
+            let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            Json(serde_json::json!({
+                "sha256": sha256,
+                "data_base64": data_base64,
+            }))
+            .into_response()
+        }
+        Ok(None) => api_err(StatusCode::NOT_FOUND, "attachment blob not found").into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
 async fn handle_chat_completions(
     State(st): State<Arc<SkillsRouterState>>,
     Json(req): Json<ChatCompletionRequest>,
@@ -1021,6 +1044,7 @@ async fn handle_chat_completions(
     let turn_req = SendChatTurnRequest {
         goal_id: req.goal_id,
         content: req.content,
+        attachments: req.attachments,
         model_id: req.model_id,
         target_node_id: req.target_node_id,
         agent_mode: req.agent_mode,

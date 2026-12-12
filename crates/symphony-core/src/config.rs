@@ -38,6 +38,8 @@ pub struct SymphonyPaths {
     pub certs_dir: PathBuf,
     pub worktrees_dir: PathBuf,
     pub logs_dir: PathBuf,
+    #[serde(default)]
+    pub attachments_dir: PathBuf,
     pub node_config_path: PathBuf,
 }
 
@@ -91,6 +93,7 @@ impl SymphonyPaths {
             certs_dir: config_dir.join("certs"),
             worktrees_dir: data_dir.join("worktrees"),
             logs_dir: data_dir.join("logs"),
+            attachments_dir: data_dir.join("attachments"),
             node_config_path: config_dir.join("node_config.json"),
             data_dir,
             config_dir,
@@ -106,10 +109,44 @@ impl SymphonyPaths {
             &self.certs_dir,
             &self.worktrees_dir,
             &self.logs_dir,
+            &self.attachments_dir,
         ] {
             std::fs::create_dir_all(dir)?;
         }
         Ok(())
+    }
+
+    /// Returns the content-addressed path for an attachment blob identified by its 64-hex SHA-256.
+    pub fn attachment_blob_path(&self, sha256: &str) -> Result<PathBuf> {
+        let trimmed = sha256.trim().to_ascii_lowercase();
+        if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(SymphonyError::Validation(
+                "attachment sha256 must be a 64-character hex digest".into(),
+            ));
+        }
+        Ok(self.attachments_dir.join(trimmed))
+    }
+
+    /// Persists raw attachment bytes into the content-addressed attachments directory and returns
+    /// the lowercase hex SHA-256 digest.
+    pub fn write_attachment_blob(&self, bytes: &[u8]) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        std::fs::create_dir_all(&self.attachments_dir)?;
+        let digest = hex::encode(Sha256::digest(bytes));
+        let path = self.attachments_dir.join(&digest);
+        if !path.is_file() {
+            std::fs::write(&path, bytes)?;
+        }
+        Ok(digest)
+    }
+
+    /// Reads raw attachment bytes by 64-hex SHA-256 digest if present locally.
+    pub fn read_attachment_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.attachment_blob_path(sha256)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(std::fs::read(path)?))
     }
 }
 

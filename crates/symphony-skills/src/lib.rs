@@ -163,7 +163,7 @@ mod tests {
         // Manifest detection finds Cargo.toml under crates/* and package.json under frontend/*.
         let conductor_index = catalog.format_skill_index_for_role(AgentRole::Conductor);
         assert!(conductor_index.contains("rust-systems-engineer"));
-        assert!(conductor_index.contains("typescript-react-engineer"));
+        assert!(conductor_index.contains("typescript-js-engineer"));
         assert!(!conductor_index.contains("python-backend-engineer"));
         assert!(!conductor_index.contains("go-backend-engineer"));
     }

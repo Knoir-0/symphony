@@ -27,6 +27,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "qwen3.5-2b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 668_227_264,
+                sha256: "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7".to_string(),
+                download_url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e2b-it-qat-ud-q4_k_xl".to_string(),
@@ -41,6 +49,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: Some(1_299_165_216),
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "gemma-4-e2b-it-qat-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 985_654_080,
+                sha256: "13c8966d1635d02e6727f27402880614906fa291850c07feda18dbcddf2291b6".to_string(),
+                download_url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: true,
         },
         ModelCatalogEntry {
             model_id: "qwen3.5-4b-ud-q4_k_xl".to_string(),
@@ -54,6 +70,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "qwen3.5-4b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 672_423_616,
+                sha256: "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864".to_string(),
+                download_url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e4b-it-qat-ud-q4_k_xl".to_string(),
@@ -68,6 +92,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: Some(2_630_248_864),
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "gemma-4-e4b-it-qat-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 990_372_672,
+                sha256: "6a255159ee4b01b304f633a57f017dd7d5a69d30fff52abb2614bf0813cef034".to_string(),
+                download_url: "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: true,
         },
         ModelCatalogEntry {
             model_id: "qwen3.5-9b-ud-q4_k_xl".to_string(),
@@ -81,6 +113,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "qwen3.5-9b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 918_166_080,
+                sha256: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f".to_string(),
+                download_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-12b-it-qat-ud-q4_k_xl".to_string(),
@@ -94,6 +134,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "gemma-4-12b-it-qat-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 175_115_840,
+                sha256: "ecc4e93128da8363b7dbf2193eab98cf1142353f52ceaa0c95c0872997aaadd3".to_string(),
+                download_url: "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-26b-a4b-it-qat-ud-q4_k_xl".to_string(),
@@ -107,6 +155,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "gemma-4-26b-a4b-it-qat-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 1_193_058_784,
+                sha256: "d00f211a7d4f7fb19bd9b75d8e9342eccffb5920b08fd9562167560fdfcc5dd1".to_string(),
+                download_url: "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3.8-27b-ud-q4_k_xl".to_string(),
@@ -120,6 +176,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "qwen3.8-27b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 927_607_488,
+                sha256: "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e".to_string(),
+                download_url: "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "qwen4-35b-a3b-ud-q4_k_xl".to_string(),
@@ -138,6 +202,14 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
                 sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4".to_string(),
                 download_url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf".to_string(),
             }],
+            mmproj: Some(ModelShardSpec {
+                filename: "qwen4-35b-a3b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 899_283_200,
+                sha256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6".to_string(),
+                download_url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3-coder-next-ud-q4_k_xl".to_string(),
@@ -151,6 +223,9 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
         },
     ]
 }

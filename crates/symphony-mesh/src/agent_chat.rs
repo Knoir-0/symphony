@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::Value;
 use symphony_core::domain::{
-    AgentRole, CapabilityManifest, GoalDetailBundle, MessageRole, NodeCapability, NodeId,
-    RegisteredWorkspace, ThinkingLevel,
+    AgentRole, CapabilityManifest, ChatAttachmentInput, GoalDetailBundle, MessageRole,
+    NodeCapability, NodeId, RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
@@ -21,9 +21,10 @@ use symphony_exec::{
     WorktreeDiffSummary, WorktreeProvisionResult,
 };
 use symphony_inference::{
-    parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ChatMessageInput,
-    ChatTurnResponse, LocalInferenceRuntime, SupervisorState, ToolChatCompletionOutput,
-    XmlToolCallStreamFilter, DEFAULT_SYSTEM_PROMPT,
+    build_message_content_with_attachments, parse_xml_tool_calls, persist_chat_attachments,
+    required_modalities_for_inputs, strip_xml_tool_calls, AgentChatMessage, ChatMessageInput,
+    ChatTurnResponse, LocalInferenceRuntime, MessageContent, SupervisorState,
+    ToolChatCompletionOutput, XmlToolCallStreamFilter, DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_orchestrator::{
     run_agent_loop_with_delegation, AgentLlmPort, AgentLoopConfig, AgentLoopEvent, BoxFuture,
@@ -47,6 +48,7 @@ use crate::{LivePeerEntry, MeshManager};
 pub struct SendChatTurnRequest {
     pub goal_id: Uuid,
     pub content: String,
+    pub attachments: Vec<ChatAttachmentInput>,
     pub model_id: Option<String>,
     pub target_node_id: Option<String>,
     pub agent_mode: Option<String>,
@@ -190,14 +192,66 @@ pub(crate) fn local_node_can_run_inference(
     has_models && runtime.resolve_llama_binary().is_some()
 }
 
-pub(crate) async fn resolve_inference_route(
+fn local_installed_supports_modalities(
+    runtime: &LocalInferenceRuntime,
+    model_id_hint: Option<&str>,
+    needs_vision: bool,
+    needs_audio: bool,
+) -> bool {
+    if !needs_vision && !needs_audio {
+        return true;
+    }
+    let Ok(installed) = runtime.store().list_installed_models() else {
+        return false;
+    };
+    let matches_caps = |m: &symphony_core::domain::InstalledModel| {
+        let has_mmproj = m
+            .mmproj_path
+            .as_deref()
+            .is_some_and(|p| std::path::Path::new(p).is_file());
+        has_mmproj && (!needs_vision || m.supports_vision) && (!needs_audio || m.supports_audio)
+    };
+    if let Some(hint) = model_id_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        installed
+            .iter()
+            .find(|m| m.model_id == hint)
+            .is_some_and(matches_caps)
+    } else {
+        installed.iter().any(matches_caps)
+    }
+}
+
+fn peer_supports_modalities(peer: &LivePeerEntry, needs_vision: bool, needs_audio: bool) -> bool {
+    if !peer.online
+        || !peer.manifest.compute.share_enabled
+        || !peer.manifest.has_capability(NodeCapability::Inference)
+    {
+        return false;
+    }
+    (!needs_vision || peer.manifest.compute.supports_vision)
+        && (!needs_audio || peer.manifest.compute.supports_audio)
+}
+
+pub(crate) async fn resolve_inference_route_for_modalities(
     mesh: &MeshManager,
     target_node_id: Option<&str>,
     model_id_hint: Option<&str>,
+    needs_vision: bool,
+    needs_audio: bool,
 ) -> Result<InferenceRoute> {
     let local_cfg = mesh.inner.runtime.node_config()?;
     let sup = mesh.inner.runtime.supervisor().status().await;
     let local_can_run = local_node_can_run_inference(&mesh.inner.runtime, sup.state);
+    let local_caps_ok = if sup.state == SupervisorState::Ready {
+        (!needs_vision || sup.supports_vision) && (!needs_audio || sup.supports_audio)
+    } else {
+        local_installed_supports_modalities(
+            &mesh.inner.runtime,
+            model_id_hint,
+            needs_vision,
+            needs_audio,
+        )
+    };
 
     let clean_target = target_node_id
         .map(str::trim)
@@ -222,8 +276,10 @@ pub(crate) async fn resolve_inference_route(
         return Ok(InferenceRoute::Remote(peer_id));
     }
 
-    // Auto routing: prefer local only when a real local model is already warm & matches the hint.
+    // Auto routing: prefer local only when a real local model is already warm, matches the hint,
+    // and supports any attached image/audio modalities.
     let local_warm_matches = sup.state == SupervisorState::Ready
+        && local_caps_ok
         && model_id_hint
             .map(|hint| sup.loaded_model_id.as_deref() == Some(hint))
             .unwrap_or(true);
@@ -231,8 +287,27 @@ pub(crate) async fn resolve_inference_route(
         return Ok(InferenceRoute::Local);
     }
 
-    if !local_can_run {
+    if !local_can_run || ((needs_vision || needs_audio) && !local_caps_ok) {
         let _ = mesh.sync_peers_now().await;
+    }
+
+    if needs_vision || needs_audio {
+        // When media is attached in Auto mode, prefer a peer advertising the needed modality.
+        let matching_peer = mesh.inner.live_peers.read().ok().and_then(|g| {
+            g.values()
+                .find(|p| peer_supports_modalities(p, needs_vision, needs_audio))
+                .map(|p| p.node_id.clone())
+        });
+        if let Some(peer_id) = matching_peer {
+            return Ok(InferenceRoute::Remote(peer_id));
+        }
+        if local_can_run && local_caps_ok {
+            return Ok(InferenceRoute::Local);
+        }
+        let kind_label = if needs_audio { "audio" } else { "vision/image" };
+        return Err(SymphonyError::Validation(format!(
+            "No local model or online peer currently has {kind_label} (mmproj) enabled. Download a multimodal model projector in Models or route to a capable desktop peer."
+        )));
     }
 
     let overview = mesh.fleet_overview().await?;
@@ -273,6 +348,13 @@ fn flatten_agent_messages_for_compat(messages: &[AgentChatMessage]) -> Vec<ChatM
             "assistant" => "assistant",
             _ => "user",
         };
+        if role == "user" && m.role != "tool" && m.content_parts.is_some() {
+            out.push(ChatMessageInput {
+                role: role.to_string(),
+                content: m.to_message_content(),
+            });
+            continue;
+        }
         let mut content = m.content.clone().unwrap_or_default();
         if m.role == "tool" {
             let tool_label = m.tool_call_id.as_deref().unwrap_or("tool");
@@ -300,17 +382,17 @@ fn flatten_agent_messages_for_compat(messages: &[AgentChatMessage]) -> Vec<ChatM
             }
         }
         if role == "assistant" {
-            if let Some(last) = out.last_mut().filter(|msg: &&mut ChatMessageInput| msg.role == "assistant") {
-                if !last.content.is_empty() && !content.is_empty() {
-                    last.content.push_str("\n\n");
-                }
-                last.content.push_str(&content);
+            if let Some(last) = out
+                .last_mut()
+                .filter(|msg: &&mut ChatMessageInput| msg.role == "assistant")
+            {
+                last.content.push_text_paragraph(&content);
                 continue;
             }
         }
         out.push(ChatMessageInput {
             role: role.to_string(),
-            content,
+            content: MessageContent::Text(content),
         });
     }
     out
@@ -740,6 +822,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     goal_id: Uuid,
     workspace: RegisteredWorkspace,
     prompt: String,
+    attachments: Vec<ChatAttachmentInput>,
     model_id_hint: Option<String>,
     target_node_id: Option<String>,
     thinking_level: Option<ThinkingLevel>,
@@ -748,26 +831,64 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     exec_port_override: Option<Arc<dyn WorkspaceExecPort>>,
 ) -> Result<ChatTurnResponse> {
     let trimmed = prompt.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(
             "chat prompt cannot be empty".into(),
         ));
     }
 
     let runtime = mesh.inner.runtime.clone();
-    let route = resolve_inference_route(mesh, target_node_id.as_deref(), model_id_hint.as_deref()).await?;
+    let (needs_vision, needs_audio) = required_modalities_for_inputs(&attachments);
+    let route = resolve_inference_route_for_modalities(
+        mesh,
+        target_node_id.as_deref(),
+        model_id_hint.as_deref(),
+        needs_vision,
+        needs_audio,
+    )
+    .await?;
 
-    if matches!(route, InferenceRoute::Local) {
-        runtime.ensure_model_ready(model_id_hint.as_deref()).await?;
-    }
+    let include_media = match &route {
+        InferenceRoute::Local => {
+            runtime.ensure_model_ready(model_id_hint.as_deref()).await?;
+            let sup = runtime.supervisor().status().await;
+            if needs_vision && !sup.supports_vision {
+                return Err(SymphonyError::Validation(
+                    "The loaded local model does not have vision (mmproj) enabled. Download its projector in Models or select a vision-capable model/peer.".into(),
+                ));
+            }
+            if needs_audio && !sup.supports_audio {
+                return Err(SymphonyError::Validation(
+                    "The loaded local model does not support audio input. Select an audio-capable model (e.g. Gemma 4 E2B/E4B) with its projector installed.".into(),
+                ));
+            }
+            sup.supports_vision || sup.supports_audio
+        }
+        InferenceRoute::Remote(peer_id) => {
+            let peer_caps = mesh
+                .inner
+                .live_peers
+                .read()
+                .ok()
+                .and_then(|g| {
+                    g.get(peer_id)
+                        .map(|p| (p.manifest.compute.supports_vision, p.manifest.compute.supports_audio))
+                })
+                .unwrap_or((false, false));
+            peer_caps.0 || peer_caps.1 || needs_vision || needs_audio
+        }
+    };
+
+    let persisted_attachments = persist_chat_attachments(runtime.paths(), &attachments)?;
 
     let cfg = runtime.node_config()?;
-    let user_msg = runtime.store().append_message(
+    let user_msg = runtime.store().append_message_with_attachments(
         goal_id,
         None,
         MessageRole::User,
         Some(cfg.node_id.clone()),
         trimmed,
+        persisted_attachments,
     )?;
 
     mesh.inner.publish_live_chat_event(
@@ -783,7 +904,15 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let mut history: Vec<AgentChatMessage> = Vec::new();
     for m in history_raw.into_iter().filter(|m| m.id != user_msg.id) {
         match m.sender_role {
-            MessageRole::User => history.push(AgentChatMessage::user(m.content)),
+            MessageRole::User => {
+                let mc = build_message_content_with_attachments(
+                    runtime.paths(),
+                    &m.content,
+                    &m.attachments,
+                    include_media,
+                )?;
+                history.push(AgentChatMessage::user_with_content(mc));
+            }
             MessageRole::Conductor | MessageRole::Worker => {
                 if let Some(last) = history.last_mut().filter(|msg| msg.role == "assistant") {
                     if let Some(existing) = last.content.as_mut() {
@@ -808,6 +937,20 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             }
         }
     }
+
+    let current_user_mc = build_message_content_with_attachments(
+        runtime.paths(),
+        trimmed,
+        &user_msg.attachments,
+        include_media,
+    )?;
+    let initial_prompt_for_loop = match current_user_mc {
+        MessageContent::Text(s) => s,
+        multimodal => {
+            history.push(AgentChatMessage::user_with_content(multimodal));
+            String::new()
+        }
+    };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = match exec_port_override {
         Some(port) => port,
@@ -902,7 +1045,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let loop_res = run_agent_loop_with_delegation(
         &loop_cfg,
         &sys_prompt,
-        trimmed,
+        &initial_prompt_for_loop,
         history,
         runtime.store(),
         &exec_port,
@@ -1067,6 +1210,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     workspace: RegisteredWorkspace,
     owner_id: &NodeId,
     prompt: String,
+    attachments: Vec<ChatAttachmentInput>,
     model_id_hint: Option<String>,
     target_node_id: Option<String>,
     thinking_level: Option<ThinkingLevel>,
@@ -1074,7 +1218,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
 ) -> Result<ChatTurnResponse> {
     let trimmed = prompt.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(
             "chat prompt cannot be empty".into(),
         ));
@@ -1215,6 +1359,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                 target_node_id: forwarded_target,
                 read_only,
                 thinking_level,
+                attachments: attachments.clone(),
             })
             .send() => r,
     };
@@ -1257,6 +1402,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             goal_id,
             workspace,
             prompt,
+            attachments,
             model_id_hint,
             fallback_target,
             thinking_level,

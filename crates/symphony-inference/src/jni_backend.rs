@@ -501,7 +501,8 @@ pub fn format_chatml_prompt(messages: &[ChatMessageInput]) -> String {
         out.push_str("<|im_start|>");
         out.push_str(msg.role.trim());
         out.push('\n');
-        out.push_str(msg.content.trim());
+        let text = msg.content.as_text_lossy();
+        out.push_str(text.trim());
         out.push_str("<|im_end|>\n");
     }
     out.push_str("<|im_start|>assistant\n");
@@ -537,7 +538,8 @@ pub fn format_prompt_for_model(
                 out.push_str("<|think|>\n");
                 injected_think = true;
             }
-            out.push_str(msg.content.trim());
+            let text = msg.content.as_text_lossy();
+            out.push_str(text.trim());
             out.push_str("<turn|>\n");
         }
 
@@ -849,6 +851,11 @@ impl InProcessLlamaEngine {
     where
         F: FnMut(&str) + Send,
     {
+        if messages.iter().any(|m| m.content.has_media()) {
+            return Err(SymphonyError::Validation(
+                "Local Android NDK inference does not support image or audio attachments yet. Route this turn to a vision-capable desktop peer on your mesh.".into(),
+            ));
+        }
         let ext = external_cancel.unwrap_or_default();
         let _gen_permit = tokio::select! {
             _ = ext.cancelled() => {
