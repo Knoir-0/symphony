@@ -795,7 +795,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Coder subtasks may opt into scoped file writes (`role: 'coder'`, `allow_writes: true`) when each write-enabled subtask owns disjoint `target_files`. Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Coder subtasks (`role: 'coder'`) automatically receive scoped `write_file`/`edit_file` access to their disjoint `target_files` in writable sessions (set `allow_writes: false` to keep a coder read-only). Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",

@@ -1527,6 +1527,55 @@ impl OrchestratorEngine {
             })
     }
 
+    /// Returns concise diagnostic reasons why non-excluded remote candidates were not eligible
+    /// for dispatch (e.g. `Android: state=ActiveUser`, `Android: busy 1/1`).
+    fn describe_ineligible_remote_workers(
+        &self,
+        remote_candidates: &[ElectionCandidate],
+        excluded: &[NodeId],
+    ) -> Vec<String> {
+        let slots = self
+            .in_flight_slots
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let mut notes = Vec::new();
+        for c in remote_candidates {
+            if excluded.contains(&c.manifest.node_id) {
+                continue;
+            }
+            let m = &c.manifest;
+            let in_flight = slots.get(&m.node_id).copied().unwrap_or(0);
+            let mut reasons = Vec::new();
+            if !m.compute.share_enabled {
+                reasons.push("sharing paused".to_string());
+            }
+            if !m.has_capability(symphony_core::domain::NodeCapability::Inference) {
+                reasons.push("no inference capability".to_string());
+            }
+            if m.compute.loaded_model.is_none() && !c.has_cached_models {
+                reasons.push("no loaded or cached model".to_string());
+            }
+            if !m.state.is_available_for_work() {
+                reasons.push(format!("state={:?}", m.state));
+            }
+            if matches!(
+                m.power.thermal,
+                symphony_core::domain::ThermalStatus::Serious
+                    | symphony_core::domain::ThermalStatus::Critical
+            ) {
+                reasons.push(format!("thermal={:?}", m.power.thermal));
+            }
+            if in_flight >= self.max_slots_per_worker {
+                reasons.push(format!("busy {in_flight}/{}", self.max_slots_per_worker));
+            }
+            if !reasons.is_empty() {
+                notes.push(format!("{} skipped ({})", m.display_name, reasons.join(", ")));
+            }
+        }
+        notes
+    }
+
     /// Executes an ad-hoc subagent inference subtask (e.g. from Workspace Chat's `delegate_subtasks`
     /// tool) across idle connected devices using the same per-worker slot reservation, role-aware
     /// ranking, and `<500ms` preemption handoff as Autonomous Coding Goals.
@@ -1645,6 +1694,7 @@ impl OrchestratorEngine {
         openai_tools: Vec<serde_json::Value>,
         allow_failover: bool,
         progress: Option<&SubagentProgressCtx>,
+        routing_notes: &mut Vec<String>,
     ) -> Result<WorkerCompletionPayload> {
         let (local_conductor_id, local_conductor_name) = self.mesh_port.local_node_identity()?;
         let mut excluded: Vec<NodeId> = Vec::new();
@@ -1682,6 +1732,15 @@ impl OrchestratorEngine {
                         &excluded,
                         preferred_worker.as_ref(),
                     ) else {
+                        if excluded.is_empty() && !remote_candidates.is_empty() {
+                            for note in
+                                self.describe_ineligible_remote_workers(&remote_candidates, &excluded)
+                            {
+                                if !routing_notes.contains(&note) {
+                                    routing_notes.push(note);
+                                }
+                            }
+                        }
                         break;
                     };
 
@@ -1736,6 +1795,10 @@ impl OrchestratorEngine {
                                 allow_failover,
                                 "ad-hoc tool subagent yielded"
                             );
+                            let note = format!("{worker_name} yielded ({:?})", ev.reason);
+                            if !routing_notes.contains(&note) {
+                                routing_notes.push(note);
+                            }
                             if let Some(p) = progress {
                                 p.emit_yielded(&worker_name, format!("{:?}", ev.reason));
                             }
@@ -1755,6 +1818,13 @@ impl OrchestratorEngine {
                                 allow_failover,
                                 "ad-hoc tool subagent failed"
                             );
+                            let note = format!("{worker_name} failed ({err})");
+                            if !routing_notes.contains(&note) {
+                                routing_notes.push(note);
+                            }
+                            if let Some(p) = progress {
+                                p.emit_failover(&worker_name, err.to_string());
+                            }
                             if !allow_failover {
                                 return Err(err);
                             }
@@ -1838,7 +1908,7 @@ impl OrchestratorEngine {
         allow_writes: bool,
         owned_target_files: Vec<String>,
         progress: Option<&SubagentProgressCtx>,
-    ) -> Result<(WorkerCompletionPayload, Vec<String>)> {
+    ) -> Result<(WorkerCompletionPayload, Vec<String>, Vec<String>)> {
         let task_id = Uuid::new_v4();
         let owned_set: HashSet<String> = owned_target_files
             .iter()
@@ -1876,6 +1946,7 @@ impl OrchestratorEngine {
         let mut total_tokens: u32 = 0;
         let mut last_payload: Option<WorkerCompletionPayload> = None;
         let mut mutated_files: Vec<String> = Vec::new();
+        let mut routing_notes: Vec<String> = Vec::new();
 
         for turn in 0..MAX_SUBAGENT_TOOL_TURNS {
             let is_final_turn = turn + 1 >= MAX_SUBAGENT_TOOL_TURNS;
@@ -1895,6 +1966,7 @@ impl OrchestratorEngine {
                     turn_tools,
                     allow_failover,
                     progress,
+                    &mut routing_notes,
                 )
                 .await;
 
@@ -1925,6 +1997,7 @@ impl OrchestratorEngine {
                                 ..base
                             },
                             mutated_files,
+                            routing_notes,
                         ));
                     }
                     return Err(err);
@@ -1947,6 +2020,7 @@ impl OrchestratorEngine {
                         ..completion
                     },
                     mutated_files,
+                    routing_notes,
                 ));
             }
 
@@ -2067,7 +2141,7 @@ impl OrchestratorEngine {
         }
 
         last_payload
-            .map(|p| (p, mutated_files))
+            .map(|p| (p, mutated_files, routing_notes))
             .ok_or_else(|| {
                 SymphonyError::Orchestration(format!(
                     "delegated subagent '{title}' completed without producing a response"
@@ -2548,10 +2622,10 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     spec.user_prompt,
                                 )
                                 .await
-                                .map(|p| (p, Vec::new()))
+                                .map(|p| (p, Vec::new(), Vec::new()))
                         }
                     } {
-                        Ok((payload, modified_files)) => {
+                        Ok((payload, modified_files, routing_notes)) => {
                             if let Some(ref p) = progress {
                                 let brief = strip_think_blocks(&payload.content);
                                 let preview: String = brief.chars().take(1_200).collect();
@@ -2571,6 +2645,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 model_id: payload.model_id,
                                 tok_per_sec: payload.tok_per_sec,
                                 modified_files,
+                                routing_notes,
                             })
                         }
                         Err(err) => {
@@ -2621,6 +2696,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         model_id: "none".into(),
                         tok_per_sec: 0.0,
                         modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
                     });
                 }
             }
@@ -2798,6 +2874,13 @@ impl SubagentProgressCtx {
         let mut ev = self.base("yielded");
         ev.worker_display_name = Some(from_worker.to_string());
         ev.handoff_note = Some(format!("{from_worker} yielded ({reason}) → failing over"));
+        let _ = self.tx.send(ev);
+    }
+
+    fn emit_failover(&self, from_worker: &str, reason: String) {
+        let mut ev = self.base("yielded");
+        ev.worker_display_name = Some(from_worker.to_string());
+        ev.handoff_note = Some(format!("{from_worker} failed ({reason}) → failing over"));
         let _ = self.tx.send(ev);
     }
 

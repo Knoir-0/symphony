@@ -201,6 +201,8 @@ pub struct SubagentTaskResult {
     pub tok_per_sec: f32,
     #[serde(default)]
     pub modified_files: Vec<String>,
+    #[serde(default)]
+    pub routing_notes: Vec<String>,
 }
 
 /// Snapshot of a single paired or online device in the Symphony LAN mesh.
@@ -3217,10 +3219,7 @@ async fn execute_delegate_subtasks(
         );
     }
 
-    let batch_allow_writes = clean_args
-        .get("allow_writes")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let batch_allow_writes = clean_args.get("allow_writes").and_then(Value::as_bool);
     let mut claimed_write_files: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
 
@@ -3261,9 +3260,8 @@ async fn execute_delegate_subtasks(
                 started.elapsed().as_millis() as u64,
             );
         }
-        let allow_writes = role == AgentRole::Coder
-            && explicit_item_writes.unwrap_or(batch_allow_writes);
-        if allow_writes && session_read_only {
+        let explicit_writes = explicit_item_writes.or(batch_allow_writes);
+        if explicit_writes == Some(true) && role == AgentRole::Coder && session_read_only {
             return ToolExecutionOutput::err(
                 "delegate_subtasks",
                 "write-enabled subagents are not permitted in a read-only session",
@@ -3273,6 +3271,7 @@ async fn execute_delegate_subtasks(
 
         let mut full_prompt = raw_prompt.to_string();
         let mut owned_target_files: Vec<String> = Vec::new();
+        let mut allow_writes = false;
         if let Some(files) = item.get("target_files").and_then(Value::as_array) {
             let paths: Vec<String> = files
                 .iter()
@@ -3281,7 +3280,8 @@ async fn execute_delegate_subtasks(
                 .take(SUBAGENT_MAX_TARGET_FILES)
                 .map(ToString::to_string)
                 .collect();
-            if allow_writes {
+            if role == AgentRole::Coder && explicit_writes == Some(true) {
+                allow_writes = true;
                 for p in &paths {
                     let Some(norm) = normalize_rel_path(p) else {
                         return ToolExecutionOutput::err(
@@ -3303,6 +3303,30 @@ async fn execute_delegate_subtasks(
                     }
                     claimed_write_files.insert(norm.clone(), title.clone());
                     owned_target_files.push(norm);
+                }
+            } else if role == AgentRole::Coder
+                && explicit_writes.is_none()
+                && !session_read_only
+                && !paths.is_empty()
+            {
+                // Auto-enable scoped writes for Coder subtasks that declare valid, disjoint
+                // target_files in a writable session (unless the caller opted out with allow_writes=false).
+                let normalized: Option<Vec<String>> = paths
+                    .iter()
+                    .map(|p| normalize_rel_path(p))
+                    .collect();
+                if let Some(norms) = normalized {
+                    let mut seen_local = HashSet::new();
+                    let all_disjoint = norms.iter().all(|n| {
+                        !claimed_write_files.contains_key(n) && seen_local.insert(n.clone())
+                    });
+                    if all_disjoint {
+                        allow_writes = true;
+                        for norm in norms {
+                            claimed_write_files.insert(norm.clone(), title.clone());
+                            owned_target_files.push(norm);
+                        }
+                    }
                 }
             }
             if !paths.is_empty() {
@@ -3360,7 +3384,9 @@ async fn execute_delegate_subtasks(
                 }
             }
         }
-        if allow_writes && owned_target_files.is_empty() {
+        if (allow_writes || (role == AgentRole::Coder && explicit_writes == Some(true)))
+            && owned_target_files.is_empty()
+        {
             return ToolExecutionOutput::err(
                 "delegate_subtasks",
                 format!(
@@ -3449,14 +3475,20 @@ async fn execute_delegate_subtasks(
                 } else {
                     trimmed.to_string()
                 };
+                let routing_line = if r.routing_notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("[Routing: {}]\n", r.routing_notes.join("; "))
+                };
                 rendered.push_str(&format!(
-                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}",
+                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}",
                     i + 1,
                     r.title,
                     r.role,
                     r.responder_display_name,
                     r.model_id,
                     r.tok_per_sec,
+                    routing_line,
                     body
                 ));
             }
@@ -4754,6 +4786,7 @@ mod tests {
                             model_id: "qwen-32b".into(),
                             tok_per_sec: 55.0,
                             modified_files: Vec::new(),
+                            routing_notes: Vec::new(),
                         })
                         .collect())
                 })
@@ -4907,6 +4940,7 @@ mod tests {
                             model_id: "qwen".into(),
                             tok_per_sec: 40.0,
                             modified_files: Vec::new(),
+                            routing_notes: Vec::new(),
                         })
                         .collect())
                 })
@@ -5948,6 +5982,7 @@ mod tests {
                             model_id: "qwen2.5-coder".into(),
                             tok_per_sec: 42.0,
                             modified_files: Vec::new(),
+                            routing_notes: Vec::new(),
                         })
                         .collect())
                 })
@@ -6105,6 +6140,7 @@ mod tests {
                             model_id: "qwen4-35b".into(),
                             tok_per_sec: 60.0,
                             modified_files: Vec::new(),
+                            routing_notes: Vec::new(),
                         });
                     }
                     Ok(results)
@@ -6256,5 +6292,108 @@ mod tests {
         .await;
         assert!(!ro_session.success);
         assert!(ro_session.output.contains("not permitted in a read-only session"));
+    }
+
+    #[tokio::test]
+    async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let ws = RegisteredWorkspace {
+            id: Uuid::new_v4(),
+            name: "arcade".into(),
+            root_path: repo.display().to_string(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(NodeId::new("node_local").unwrap()),
+            owner_display_name: Some("Local".into()),
+            created_at: Utc::now(),
+        };
+
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<SubagentTaskSpec>::new()));
+        struct CapturePort {
+            captured: Arc<std::sync::Mutex<Vec<SubagentTaskSpec>>>,
+        }
+        impl SubagentDelegationPort for CapturePort {
+            fn delegate_subtasks(
+                &self,
+                subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                let captured = Arc::clone(&self.captured);
+                Box::pin(async move {
+                    captured.lock().unwrap().extend(subtasks.clone());
+                    Ok(subtasks
+                        .into_iter()
+                        .map(|s| SubagentTaskResult {
+                            title: s.title,
+                            role: s.role,
+                            content: "Done.".into(),
+                            responder_display_name: "macOS".into(),
+                            model_id: "qwen4-35b".into(),
+                            tok_per_sec: 60.0,
+                            modified_files: Vec::new(),
+                            routing_notes: vec!["Android failed (HTTP 500)".into()],
+                        })
+                        .collect())
+                })
+            }
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                unimplemented!()
+            }
+        }
+
+        let port: Arc<dyn SubagentDelegationPort> = Arc::new(CapturePort {
+            captured: Arc::clone(&captured),
+        });
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+        let out = execute_delegate_subtasks(
+            port,
+            exec_port,
+            ws,
+            repo.display().to_string(),
+            json!({
+                "subtasks": [
+                    {
+                        "title": "Build game",
+                        "role": "coder",
+                        "prompt": "Create the game files",
+                        "target_files": ["games/gw/index.html", "games/gw/script.js"]
+                    },
+                    {
+                        "title": "Read-only coder",
+                        "role": "coder",
+                        "allow_writes": false,
+                        "prompt": "Review only",
+                        "target_files": ["games/gw/styles.css"]
+                    }
+                ]
+            }),
+            Some(32_768),
+            false,
+            "c-auto".into(),
+            None,
+        )
+        .await;
+
+        assert!(out.success);
+        assert!(out.output.contains("[Routing: Android failed (HTTP 500)]"));
+
+        let specs = captured.lock().unwrap();
+        assert_eq!(specs.len(), 2);
+        assert!(specs[0].allow_writes);
+        assert_eq!(
+            specs[0].owned_target_files,
+            vec!["games/gw/index.html", "games/gw/script.js"]
+        );
+        assert!(specs[0]
+            .user_prompt
+            .contains("new file — does not exist yet; create it with `write_file`"));
+        assert!(!specs[1].allow_writes);
+        assert!(specs[1].owned_target_files.is_empty());
     }
 }
