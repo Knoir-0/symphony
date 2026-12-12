@@ -889,6 +889,8 @@ async fn handle_mesh_set_preset(
         .mesh
         .set_share_preset(req.preset)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let _ = st.runtime.ensure_idle_engine().refresh_now().await;
+    let _ = st.mesh.sync_peers_now().await;
     Ok(Json(policy))
 }
 

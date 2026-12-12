@@ -177,11 +177,17 @@ pub struct SubagentTaskSpec {
     pub role: AgentRole,
     pub system_prompt: String,
     pub user_prompt: String,
-    /// Optional workspace + worktree context enabling bounded read-only tool calls inside the subagent.
+    /// Optional workspace + worktree context enabling bounded tool calls inside the subagent.
     #[serde(default)]
     pub workspace: Option<RegisteredWorkspace>,
     #[serde(default)]
     pub worktree_path: Option<String>,
+    /// Opt-in flag enabling scoped `edit_file`/`write_file` tools for `AgentRole::Coder` subagents.
+    #[serde(default)]
+    pub allow_writes: bool,
+    /// Normalized workspace-relative file paths this write-enabled Coder subagent exclusively owns.
+    #[serde(default)]
+    pub owned_target_files: Vec<String>,
 }
 
 /// Completed result returned by a subagent worker for `delegate_subtasks`.
@@ -193,6 +199,8 @@ pub struct SubagentTaskResult {
     pub responder_display_name: String,
     pub model_id: String,
     pub tok_per_sec: f32,
+    #[serde(default)]
+    pub modified_files: Vec<String>,
 }
 
 /// Snapshot of a single paired or online device in the Symphony LAN mesh.
@@ -688,6 +696,7 @@ where
                             let workspace = config.workspace.clone();
                             let worktree_path = config.worktree_path.clone();
                             let parent_context_length = config.context_length;
+                            let session_read_only = config.read_only;
                             let call_id = call.id.clone();
                             let progress_tx = Some(subagent_progress_tx.clone());
                             batch_futs.push(Box::pin(async move {
@@ -698,6 +707,7 @@ where
                                     worktree_path,
                                     clean_args,
                                     parent_context_length,
+                                    session_read_only,
                                     call_id,
                                     progress_tx,
                                 )
@@ -1473,6 +1483,7 @@ where
                 config.worktree_path.clone(),
                 strip_background_arg(&call.arguments),
                 config.context_length,
+                config.read_only,
                 call.id.clone(),
                 None,
             )
@@ -3150,6 +3161,28 @@ where
     }
 }
 
+/// Normalizes a workspace-relative path for disjoint subagent file-ownership checks.
+/// Returns `None` for empty, absolute, or parent-escaping (`..`) paths.
+pub(crate) fn normalize_rel_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => return None,
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
 /// Executes the `delegate_subtasks` tool by reading any optional `target_files` and fanning out
 /// subtasks across connected mesh workers via `SubagentDelegationPort`.
 #[allow(clippy::too_many_arguments)]
@@ -3160,6 +3193,7 @@ async fn execute_delegate_subtasks(
     worktree_path: String,
     clean_args: Value,
     parent_context_length: Option<u32>,
+    session_read_only: bool,
     call_id: String,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
 ) -> ToolExecutionOutput {
@@ -3178,6 +3212,13 @@ async fn execute_delegate_subtasks(
             started.elapsed().as_millis() as u64,
         );
     }
+
+    let batch_allow_writes = clean_args
+        .get("allow_writes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut claimed_write_files: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
 
     let skipped_count = items.len().saturating_sub(MAX_DELEGATED_SUBTASKS);
     let mut specs = Vec::with_capacity(items.len().min(MAX_DELEGATED_SUBTASKS));
@@ -3206,8 +3247,28 @@ async fn execute_delegate_subtasks(
             Some("coder") => AgentRole::Coder,
             _ => AgentRole::Researcher,
         };
+        let explicit_item_writes = item.get("allow_writes").and_then(Value::as_bool);
+        if explicit_item_writes == Some(true) && role != AgentRole::Coder {
+            return ToolExecutionOutput::err(
+                "delegate_subtasks",
+                format!(
+                    "subtask '{title}' requested allow_writes=true with role={role:?}; scoped writes are only permitted for role='coder'"
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        let allow_writes = role == AgentRole::Coder
+            && explicit_item_writes.unwrap_or(batch_allow_writes);
+        if allow_writes && session_read_only {
+            return ToolExecutionOutput::err(
+                "delegate_subtasks",
+                "write-enabled subagents are not permitted in a read-only session",
+                started.elapsed().as_millis() as u64,
+            );
+        }
 
         let mut full_prompt = raw_prompt.to_string();
+        let mut owned_target_files: Vec<String> = Vec::new();
         if let Some(files) = item.get("target_files").and_then(Value::as_array) {
             let paths: Vec<String> = files
                 .iter()
@@ -3216,6 +3277,30 @@ async fn execute_delegate_subtasks(
                 .take(SUBAGENT_MAX_TARGET_FILES)
                 .map(ToString::to_string)
                 .collect();
+            if allow_writes {
+                for p in &paths {
+                    let Some(norm) = normalize_rel_path(p) else {
+                        return ToolExecutionOutput::err(
+                            "delegate_subtasks",
+                            format!(
+                                "subtask '{title}' has invalid write target_file '{p}' (must be a relative path inside the workspace)"
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    };
+                    if let Some(other_title) = claimed_write_files.get(&norm) {
+                        return ToolExecutionOutput::err(
+                            "delegate_subtasks",
+                            format!(
+                                "overlapping write target_file '{norm}' claimed by both '{other_title}' and '{title}'; write-enabled coder subtasks must own disjoint target_files"
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
+                    claimed_write_files.insert(norm.clone(), title.clone());
+                    owned_target_files.push(norm);
+                }
+            }
             if !paths.is_empty() {
                 let per_file_budget =
                     (SUBAGENT_TARGET_FILES_TOTAL_BUDGET / paths.len().max(1)).clamp(6_000, 24_000);
@@ -3265,9 +3350,24 @@ async fn execute_delegate_subtasks(
                 }
             }
         }
+        if allow_writes && owned_target_files.is_empty() {
+            return ToolExecutionOutput::err(
+                "delegate_subtasks",
+                format!(
+                    "write-enabled coder subtask '{title}' must declare at least one target_file"
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
 
-        let sys_prompt = match role {
-            AgentRole::Coder => format!(
+        let sys_prompt = match (role, allow_writes) {
+            (AgentRole::Coder, true) => format!(
+                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                title,
+                workspace.name,
+                owned_target_files.join(", ")
+            ),
+            (AgentRole::Coder, false) => format!(
                 "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Provide concise, accurate code or technical analysis for your assigned subtask.",
                 title, workspace.name
             ),
@@ -3284,6 +3384,8 @@ async fn execute_delegate_subtasks(
             user_prompt: full_prompt,
             workspace: Some(workspace.clone()),
             worktree_path: Some(worktree_path.clone()),
+            allow_writes,
+            owned_target_files,
         });
     }
 
@@ -3319,9 +3421,15 @@ async fn execute_delegate_subtasks(
                     skipped_count
                 ));
             }
+            let mut all_modified_files: Vec<String> = Vec::new();
             for (i, r) in results.iter().enumerate() {
                 if i > 0 {
                     rendered.push_str("\n\n");
+                }
+                for f in &r.modified_files {
+                    if !all_modified_files.contains(f) {
+                        all_modified_files.push(f.clone());
+                    }
                 }
                 let cleaned = strip_think_blocks(&r.content);
                 let trimmed = cleaned.trim();
@@ -3342,10 +3450,11 @@ async fn execute_delegate_subtasks(
                     body
                 ));
             }
-            ToolExecutionOutput::ok(
+            ToolExecutionOutput::ok_with_files(
                 "delegate_subtasks",
                 rendered,
                 started.elapsed().as_millis() as u64,
+                all_modified_files,
             )
         }
         Err(e) => ToolExecutionOutput::err(
@@ -3374,6 +3483,7 @@ fn build_backgroundable_tool_future(
         let workspace = config.workspace.clone();
         let worktree_path = config.worktree_path.clone();
         let parent_context_length = config.context_length;
+        let session_read_only = config.read_only;
         let call_id = call.id.clone();
         return Some(Box::pin(execute_delegate_subtasks(
             port,
@@ -3382,6 +3492,7 @@ fn build_backgroundable_tool_future(
             worktree_path,
             clean_args,
             parent_context_length,
+            session_read_only,
             call_id,
             progress_tx,
         )));
@@ -4632,6 +4743,7 @@ mod tests {
                             responder_display_name: "Mac Studio".into(),
                             model_id: "qwen-32b".into(),
                             tok_per_sec: 55.0,
+                            modified_files: Vec::new(),
                         })
                         .collect())
                 })
@@ -4784,6 +4896,7 @@ mod tests {
                             responder_display_name: "Peer".into(),
                             model_id: "qwen".into(),
                             tok_per_sec: 40.0,
+                            modified_files: Vec::new(),
                         })
                         .collect())
                 })
@@ -5824,6 +5937,7 @@ mod tests {
                             responder_display_name: "Worker".into(),
                             model_id: "qwen2.5-coder".into(),
                             tok_per_sec: 42.0,
+                            modified_files: Vec::new(),
                         })
                         .collect())
                 })
@@ -5851,6 +5965,7 @@ mod tests {
             repo.display().to_string(),
             json!({ "subtasks": ten_items }),
             Some(16_384),
+            false,
             "call-10".into(),
             None,
         )
@@ -5872,6 +5987,7 @@ mod tests {
             repo.display().to_string(),
             json!({ "subtasks": twenty_six_items }),
             Some(8_192),
+            false,
             "call-26".into(),
             None,
         )
@@ -5960,6 +6076,7 @@ mod tests {
                             responder_display_name: "macOS".into(),
                             model_id: "qwen4-35b".into(),
                             tok_per_sec: 60.0,
+                            modified_files: Vec::new(),
                         });
                     }
                     Ok(results)
@@ -5992,6 +6109,7 @@ mod tests {
                 }]
             }),
             Some(8_192),
+            false,
             "call-audit".into(),
             None,
         )
@@ -6008,5 +6126,107 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         assert!(prompts[0].contains("const line_400 = 400;"));
         assert!(prompts[0].contains("`missing.css` (unavailable:"));
+    }
+
+    #[tokio::test]
+    async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a.js"), "const a = 1;\n").unwrap();
+        std::fs::write(repo.join("b.js"), "const b = 2;\n").unwrap();
+
+        let ws = RegisteredWorkspace {
+            id: Uuid::new_v4(),
+            name: "games".into(),
+            root_path: repo.display().to_string(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(NodeId::new("node_local").unwrap()),
+            owner_display_name: Some("Local".into()),
+            created_at: Utc::now(),
+        };
+
+        struct PanicPort;
+        impl SubagentDelegationPort for PanicPort {
+            fn delegate_subtasks(
+                &self,
+                _subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                panic!("validation should fail before dispatching to workers")
+            }
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                unimplemented!()
+            }
+        }
+
+        let port: Arc<dyn SubagentDelegationPort> = Arc::new(PanicPort);
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+        // 1. Overlapping target_files across two write-enabled Coder subagents must fail!
+        let overlap = execute_delegate_subtasks(
+            Arc::clone(&port),
+            Arc::clone(&exec_port),
+            ws.clone(),
+            repo.display().to_string(),
+            json!({
+                "allow_writes": true,
+                "subtasks": [
+                    { "title": "Fix A", "role": "coder", "prompt": "Edit a.js", "target_files": ["./a.js"] },
+                    { "title": "Fix A2", "role": "coder", "prompt": "Also edit a.js", "target_files": ["a.js"] }
+                ]
+            }),
+            Some(8_192),
+            false,
+            "c-overlap".into(),
+            None,
+        )
+        .await;
+        assert!(!overlap.success);
+        assert!(overlap.output.contains("overlapping write target_file 'a.js'"));
+
+        // 2. Researcher requesting allow_writes=true must fail!
+        let researcher_write = execute_delegate_subtasks(
+            Arc::clone(&port),
+            Arc::clone(&exec_port),
+            ws.clone(),
+            repo.display().to_string(),
+            json!({
+                "subtasks": [
+                    { "title": "Research A", "role": "researcher", "allow_writes": true, "prompt": "Edit a.js", "target_files": ["a.js"] }
+                ]
+            }),
+            Some(8_192),
+            false,
+            "c-res".into(),
+            None,
+        )
+        .await;
+        assert!(!researcher_write.success);
+        assert!(researcher_write.output.contains("only permitted for role='coder'"));
+
+        // 3. Read-only session rejects allow_writes=true!
+        let ro_session = execute_delegate_subtasks(
+            port,
+            exec_port,
+            ws,
+            repo.display().to_string(),
+            json!({
+                "allow_writes": true,
+                "subtasks": [
+                    { "title": "Fix A", "role": "coder", "prompt": "Edit a.js", "target_files": ["a.js"] }
+                ]
+            }),
+            Some(8_192),
+            true,
+            "c-ro".into(),
+            None,
+        )
+        .await;
+        assert!(!ro_session.success);
+        assert!(ro_session.output.contains("not permitted in a read-only session"));
     }
 }

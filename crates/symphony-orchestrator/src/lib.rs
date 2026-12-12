@@ -891,6 +891,8 @@ if __name__ == "__main__":
                     user_prompt: "A".into(),
                     workspace: None,
                     worktree_path: None,
+                    allow_writes: false,
+                    owned_target_files: Vec::new(),
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
@@ -899,6 +901,8 @@ if __name__ == "__main__":
                     user_prompt: "B".into(),
                     workspace: None,
                     worktree_path: None,
+                    allow_writes: false,
+                    owned_target_files: Vec::new(),
                 },
             ])
             .await
@@ -1052,6 +1056,8 @@ if __name__ == "__main__":
                     user_prompt: "slice-1".into(),
                     workspace: None,
                     worktree_path: None,
+                    allow_writes: false,
+                    owned_target_files: Vec::new(),
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
@@ -1060,6 +1066,8 @@ if __name__ == "__main__":
                     user_prompt: "slice-2".into(),
                     workspace: None,
                     worktree_path: None,
+                    allow_writes: false,
+                    owned_target_files: Vec::new(),
                 },
             ])
             .await
@@ -1384,6 +1392,8 @@ if __name__ == "__main__":
                 user_prompt: "Inspect script.js".into(),
                 workspace: Some(ws),
                 worktree_path: Some(repo.display().to_string()),
+                allow_writes: false,
+                owned_target_files: Vec::new(),
             }])
             .await
             .unwrap();
@@ -1396,5 +1406,211 @@ if __name__ == "__main__":
         assert!(mesh
             .saw_edit_blocked
             .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn coder_subagent_scoped_writes_confine_to_owned_files_and_halt_failover_after_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let local_id = NodeId::new("node_conductor").unwrap();
+        let worker_id = NodeId::new("node_worker_gpu").unwrap();
+
+        let repo = dir.path().join("scoped_write_repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("owned.js"), "const version = 1;\n").unwrap();
+        std::fs::write(repo.join("other.js"), "const secret = 42;\n").unwrap();
+
+        let ws = RegisteredWorkspace {
+            id: Uuid::new_v4(),
+            name: "games".into(),
+            root_path: repo.display().to_string(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(local_id.clone()),
+            owner_display_name: Some("Conductor".into()),
+            created_at: Utc::now(),
+        };
+
+        struct ScopedWriteMesh {
+            local_id: NodeId,
+            worker_manifest: CapabilityManifest,
+            turn_counter: std::sync::atomic::AtomicUsize,
+            saw_outside_blocked: std::sync::atomic::AtomicBool,
+        }
+
+        impl InferenceMeshPort for ScopedWriteMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "Conductor".into()))
+            }
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let c = ElectionCandidate::new(
+                    self.worker_manifest.clone(),
+                    PlatformTarget::LinuxX86_64,
+                )
+                .with_cached_models(true);
+                Box::pin(async move { Ok(vec![c]) })
+            }
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration(
+                        "expected structured tool turn".into(),
+                    ))
+                })
+            }
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration(
+                        "unexpected local fallback".into(),
+                    ))
+                })
+            }
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                worker_id: NodeId,
+                task_id: Uuid,
+                lease_id: Uuid,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                let turn = self
+                    .turn_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let has_edit = openai_tools.iter().any(|t| {
+                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("edit_file")
+                });
+                let has_delete = openai_tools.iter().any(|t| {
+                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("delete_file")
+                });
+                assert!(has_edit, "write-enabled coder subagent should receive edit_file");
+                assert!(!has_delete, "delete_file must not be exposed to scoped coder subagents");
+
+                if turn == 0 {
+                    // Turn 0: attempt to write owned.js (allowed) AND other.js (must be blocked)
+                    Box::pin(async move {
+                        Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: 12,
+                            tok_per_sec: 70.0,
+                            model_id: "qwen4-35b".into(),
+                            responder_node_id: worker_id,
+                            responder_display_name: "Linux GPU".into(),
+                            tool_calls: vec![
+                                symphony_inference::ToolCallRequest {
+                                    id: "w_ok".into(),
+                                    name: "edit_file".into(),
+                                    arguments: serde_json::json!({
+                                        "path": "owned.js",
+                                        "target": "const version = 1;",
+                                        "replacement": "const version = 2;"
+                                    }),
+                                },
+                                symphony_inference::ToolCallRequest {
+                                    id: "w_bad".into(),
+                                    name: "edit_file".into(),
+                                    arguments: serde_json::json!({
+                                        "path": "other.js",
+                                        "target": "const secret = 42;",
+                                        "replacement": "const secret = 0;"
+                                    }),
+                                },
+                            ],
+                        }))
+                    })
+                } else {
+                    for m in &messages {
+                        if m.role == "tool"
+                            && m.content
+                                .as_deref()
+                                .map(|t| t.contains("outside this subagent's owned target_files"))
+                                .unwrap_or(false)
+                        {
+                            self.saw_outside_blocked
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    // Turn 1: simulate worker yield AFTER owned.js was already written — failover must halt!
+                    Box::pin(async move {
+                        Ok(WorkerSubtaskStep::Yielded(
+                            symphony_core::protocol::YieldEvent {
+                                task_id,
+                                lease_id,
+                                worker_node_id: worker_id,
+                                reason: YieldReason::ScreenOn,
+                                generated_tokens: 0,
+                                partial_output: None,
+                                abort_latency_ms: 120,
+                                occurred_at: Utc::now(),
+                            },
+                        ))
+                    })
+                }
+            }
+        }
+
+        let mesh = Arc::new(ScopedWriteMesh {
+            local_id: local_id.clone(),
+            worker_manifest: make_manifest(
+                worker_id.as_str(),
+                "Linux GPU",
+                64,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+            turn_counter: std::sync::atomic::AtomicUsize::new(0),
+            saw_outside_blocked: std::sync::atomic::AtomicBool::new(false),
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                local_id.as_str(),
+                "Conductor",
+                32,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        let results = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Update owned.js".into(),
+                role: AgentRole::Coder,
+                system_prompt: "You are a scoped coder.".into(),
+                user_prompt: "Bump version in owned.js".into(),
+                workspace: Some(ws),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: true,
+                owned_target_files: vec!["owned.js".into()],
+            }])
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].modified_files, vec!["owned.js".to_string()]);
+        assert!(results[0].content.contains("Failover was halted to avoid duplicate writes"));
+        assert!(mesh
+            .saw_outside_blocked
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("owned.js")).unwrap(),
+            "const version = 2;\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("other.js")).unwrap(),
+            "const secret = 42;\n"
+        );
     }
 }

@@ -23,9 +23,9 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::agent_loop::{
-    run_agent_loop, strip_think_blocks, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
-    MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort, SubagentProgressUpdate,
-    SubagentTaskResult, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
+    normalize_rel_path, run_agent_loop, strip_think_blocks, AgentLlmPort, AgentLoopConfig,
+    AgentLoopEvent, MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort,
+    SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
 };
 use crate::packer::{
     build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
@@ -384,6 +384,7 @@ const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &[
     "find_files",
     "symbol_outline",
 ];
+const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["edit_file", "write_file"];
 
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.
 struct WorkerSlotGuard {
@@ -1632,6 +1633,8 @@ impl OrchestratorEngine {
 
     /// Executes a single structured inference turn for an ad-hoc delegated subagent with sticky
     /// worker KV-cache affinity, `<500ms` preemption handoff, and busy-worker slot waiting.
+    /// When `allow_failover` is `false` (i.e. after a scoped write has already mutated disk),
+    /// a yield or error returns immediately instead of blindly retrying on another peer.
     #[allow(clippy::too_many_arguments)]
     async fn execute_ad_hoc_turn(
         &self,
@@ -1640,16 +1643,27 @@ impl OrchestratorEngine {
         title: &str,
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<serde_json::Value>,
+        allow_failover: bool,
         progress: Option<&SubagentProgressCtx>,
     ) -> Result<WorkerCompletionPayload> {
         let (local_conductor_id, local_conductor_name) = self.mesh_port.local_node_identity()?;
         let mut excluded: Vec<NodeId> = Vec::new();
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let (flat_sys, flat_user) = flatten_agent_messages(&messages);
+        let max_wait_rounds = if allow_failover {
+            MAX_WORKER_HANDOFFS_PER_TASK
+        } else {
+            0
+        };
 
-        for _wait_round in 0..=MAX_WORKER_HANDOFFS_PER_TASK {
+        for _wait_round in 0..=max_wait_rounds {
             if role != AgentRole::Conductor {
-                for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                let max_attempts = if allow_failover {
+                    MAX_WORKER_HANDOFFS_PER_TASK
+                } else {
+                    1
+                };
+                for _attempt in 0..max_attempts {
                     let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
                     let remote_candidates: Vec<ElectionCandidate> = candidates
                         .into_iter()
@@ -1719,10 +1733,17 @@ impl OrchestratorEngine {
                                 task = %title,
                                 worker = %worker_id,
                                 reason = ?ev.reason,
-                                "ad-hoc tool subagent yielded; failing over to next eligible device"
+                                allow_failover,
+                                "ad-hoc tool subagent yielded"
                             );
                             if let Some(p) = progress {
                                 p.emit_yielded(&worker_name, format!("{:?}", ev.reason));
+                            }
+                            if !allow_failover {
+                                return Err(SymphonyError::Orchestration(format!(
+                                    "worker '{}' yielded ({:?}) after modifying files; halting failover to avoid duplicate edits",
+                                    worker_name, ev.reason
+                                )));
                             }
                             excluded.push(worker_id);
                         }
@@ -1731,8 +1752,12 @@ impl OrchestratorEngine {
                                 task = %title,
                                 worker = %worker_id,
                                 error = %err,
-                                "ad-hoc tool subagent failed; failing over"
+                                allow_failover,
+                                "ad-hoc tool subagent failed"
                             );
+                            if !allow_failover {
+                                return Err(err);
+                            }
                             excluded.push(worker_id);
                         }
                     }
@@ -1755,6 +1780,9 @@ impl OrchestratorEngine {
             match local_res {
                 Ok(done) => return Ok(done),
                 Err(local_err) => {
+                    if !allow_failover {
+                        return Err(local_err);
+                    }
                     let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
                     let remote_candidates: Vec<ElectionCandidate> = candidates
                         .into_iter()
@@ -1791,9 +1819,12 @@ impl OrchestratorEngine {
         }
     }
 
-    /// Executes an ad-hoc delegated subagent with a bounded read-only workspace tool loop
-    /// (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) so the subagent can
-    /// paginate past truncated attachments or inspect additional referenced files on demand.
+    /// Executes an ad-hoc delegated subagent with a bounded workspace tool loop:
+    /// - Always exposes read-only tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`).
+    /// - When `allow_writes` is true and `role == AgentRole::Coder` with non-empty `owned_target_files`,
+    ///   also exposes `edit_file` and `write_file` strictly confined to `owned_target_files`,
+    ///   serialized via `exec_port` (wrapped in `WorktreeWriteLockExecPort`), and halts blind
+    ///   preemption failover after any write occurs.
     #[allow(clippy::too_many_arguments)]
     async fn execute_ad_hoc_subtask_with_tools(
         &self,
@@ -1803,23 +1834,39 @@ impl OrchestratorEngine {
         user_prompt: String,
         workspace: RegisteredWorkspace,
         worktree_path: String,
+        exec_port: Arc<dyn WorkspaceExecPort>,
+        allow_writes: bool,
+        owned_target_files: Vec<String>,
         progress: Option<&SubagentProgressCtx>,
-    ) -> Result<WorkerCompletionPayload> {
+    ) -> Result<(WorkerCompletionPayload, Vec<String>)> {
         let task_id = Uuid::new_v4();
+        let owned_set: HashSet<String> = owned_target_files
+            .iter()
+            .filter_map(|p| normalize_rel_path(p))
+            .collect();
+        let writes_enabled = allow_writes && role == AgentRole::Coder && !owned_set.is_empty();
+
         let registry = ToolRegistry::with_builtins();
-        let read_only_defs: Vec<_> = registry
+        let tool_defs: Vec<_> = registry
             .tools_for_filter(&symphony_skills::ToolFilter {
-                role: Some(AgentRole::Researcher),
-                read_only: true,
+                role: Some(if writes_enabled {
+                    AgentRole::Coder
+                } else {
+                    AgentRole::Researcher
+                }),
+                read_only: !writes_enabled,
                 allow_web_tools: false,
                 allow_git_push: false,
                 allow_delegation: false,
                 preferred_tools: None,
             })
             .into_iter()
-            .filter(|t| SUBAGENT_READ_ONLY_TOOLS.contains(&t.name.as_str()))
+            .filter(|t| {
+                SUBAGENT_READ_ONLY_TOOLS.contains(&t.name.as_str())
+                    || (writes_enabled && SUBAGENT_SCOPED_WRITE_TOOLS.contains(&t.name.as_str()))
+            })
             .collect();
-        let openai_tools = ToolRegistry::to_openai_tools_json(&read_only_defs);
+        let openai_tools = ToolRegistry::to_openai_tools_json(&tool_defs);
 
         let mut messages = vec![
             AgentChatMessage::system(system_prompt),
@@ -1828,6 +1875,7 @@ impl OrchestratorEngine {
 
         let mut total_tokens: u32 = 0;
         let mut last_payload: Option<WorkerCompletionPayload> = None;
+        let mut mutated_files: Vec<String> = Vec::new();
 
         for turn in 0..MAX_SUBAGENT_TOOL_TURNS {
             let is_final_turn = turn + 1 >= MAX_SUBAGENT_TOOL_TURNS;
@@ -1837,8 +1885,17 @@ impl OrchestratorEngine {
                 openai_tools.clone()
             };
 
+            let allow_failover = mutated_files.is_empty();
             let completion = self
-                .execute_ad_hoc_turn(task_id, role, title, messages.clone(), turn_tools, progress)
+                .execute_ad_hoc_turn(
+                    task_id,
+                    role,
+                    title,
+                    messages.clone(),
+                    turn_tools,
+                    allow_failover,
+                    progress,
+                )
                 .await;
 
             let completion = match completion {
@@ -1846,6 +1903,29 @@ impl OrchestratorEngine {
                 Err(err) => {
                     if let Ok(mut aff) = self.task_worker_affinity.write() {
                         aff.remove(&task_id);
+                    }
+                    if !mutated_files.is_empty() {
+                        let base = last_payload.unwrap_or_else(|| WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: total_tokens,
+                            tok_per_sec: 0.0,
+                            model_id: "unknown".into(),
+                            responder_node_id: NodeId::new("node_unknown")
+                                .unwrap_or_else(|_| NodeId::new("node_fallback").unwrap()),
+                            responder_display_name: "interrupted".into(),
+                            tool_calls: Vec::new(),
+                        });
+                        return Ok((
+                            WorkerCompletionPayload {
+                                content: format!(
+                                    "[Subagent interrupted after modifying: {}. Failover was halted to avoid duplicate writes: {err}]",
+                                    mutated_files.join(", ")
+                                ),
+                                tokens_generated: total_tokens,
+                                ..base
+                            },
+                            mutated_files,
+                        ));
                     }
                     return Err(err);
                 }
@@ -1861,10 +1941,13 @@ impl OrchestratorEngine {
                 if let Ok(mut aff) = self.task_worker_affinity.write() {
                     aff.remove(&task_id);
                 }
-                return Ok(WorkerCompletionPayload {
-                    tokens_generated: total_tokens,
-                    ..completion
-                });
+                return Ok((
+                    WorkerCompletionPayload {
+                        tokens_generated: total_tokens,
+                        ..completion
+                    },
+                    mutated_files,
+                ));
             }
 
             let capped_calls: Vec<ToolCallRequest> = tool_calls
@@ -1887,9 +1970,13 @@ impl OrchestratorEngine {
                         detail,
                     );
                 }
-                let tool_output = if SUBAGENT_READ_ONLY_TOOLS.contains(&call.name.as_str()) {
-                    match self
-                        .exec_port
+
+                let is_read_only = SUBAGENT_READ_ONLY_TOOLS.contains(&call.name.as_str());
+                let is_scoped_write =
+                    writes_enabled && SUBAGENT_SCOPED_WRITE_TOOLS.contains(&call.name.as_str());
+
+                let tool_output = if is_read_only {
+                    match exec_port
                         .execute_tool(
                             workspace.clone(),
                             worktree_path.clone(),
@@ -1913,10 +2000,53 @@ impl OrchestratorEngine {
                         Ok(out) => format!("ERROR: {}", out.output),
                         Err(err) => format!("ERROR: {err}"),
                     }
+                } else if is_scoped_write {
+                    let raw_path = call
+                        .arguments
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match normalize_rel_path(raw_path) {
+                        Some(norm_path) if owned_set.contains(&norm_path) => {
+                            match exec_port
+                                .execute_tool(
+                                    workspace.clone(),
+                                    worktree_path.clone(),
+                                    call.name.clone(),
+                                    call.arguments.clone(),
+                                )
+                                .await
+                            {
+                                Ok(out) if out.success => {
+                                    if out.modified_files.is_empty() {
+                                        if !mutated_files.contains(&norm_path) {
+                                            mutated_files.push(norm_path);
+                                        }
+                                    } else {
+                                        for f in &out.modified_files {
+                                            if !mutated_files.contains(f) {
+                                                mutated_files.push(f.clone());
+                                            }
+                                        }
+                                    }
+                                    out.output
+                                }
+                                Ok(out) => format!("ERROR: {}", out.output),
+                                Err(err) => format!("ERROR: {err}"),
+                            }
+                        }
+                        _ => format!(
+                            "ERROR: write tool '{}' on '{}' is outside this subagent's owned target_files: [{}].",
+                            call.name,
+                            raw_path,
+                            owned_target_files.join(", ")
+                        ),
+                    }
                 } else {
                     format!(
-                        "ERROR: tool '{}' is not permitted for delegated read-only subagents.",
-                        call.name
+                        "ERROR: tool '{}' is not permitted for delegated {} subagents.",
+                        call.name,
+                        if writes_enabled { "coder" } else { "read-only" }
                     )
                 };
 
@@ -1925,7 +2055,7 @@ impl OrchestratorEngine {
 
             if turn + 2 >= MAX_SUBAGENT_TOOL_TURNS {
                 messages.push(AgentChatMessage::user(
-                    "Tool inspection budget reached. Provide your concise final answer now based on everything you inspected.",
+                    "Tool budget reached. Provide your concise final answer now summarizing everything you inspected and modified.",
                 ));
             }
 
@@ -1936,11 +2066,13 @@ impl OrchestratorEngine {
             aff.remove(&task_id);
         }
 
-        last_payload.ok_or_else(|| {
-            SymphonyError::Orchestration(format!(
-                "delegated subagent '{title}' completed without producing a response"
-            ))
-        })
+        last_payload
+            .map(|p| (p, mutated_files))
+            .ok_or_else(|| {
+                SymphonyError::Orchestration(format!(
+                    "delegated subagent '{title}' completed without producing a response"
+                ))
+            })
     }
 
     /// Schedules a single-turn inference `TaskNode` across eligible idle LAN workers.
@@ -2365,8 +2497,19 @@ impl SubagentDelegationPort for OrchestratorEngine {
                 .clamp(2, MAX_DELEGATED_SUBTASKS)
                 .min(capped.len());
 
+            let has_any_writer = capped.iter().any(|s| s.allow_writes);
+            let shared_exec_port: Arc<dyn WorkspaceExecPort> = if has_any_writer {
+                Arc::new(WorktreeWriteLockExecPort {
+                    inner: Arc::clone(&self.exec_port),
+                    write_lock: Arc::new(AsyncMutex::new(())),
+                })
+            } else {
+                Arc::clone(&self.exec_port)
+            };
+
             let futs = capped.into_iter().enumerate().map(|(idx, spec)| {
                 let engine = self.clone();
+                let exec_port = Arc::clone(&shared_exec_port);
                 let progress = progress_tx.as_ref().map(|tx| SubagentProgressCtx {
                     tx: tx.clone(),
                     call_id: call_id.clone(),
@@ -2389,6 +2532,9 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     spec.user_prompt,
                                     ws,
                                     wt,
+                                    exec_port,
+                                    spec.allow_writes,
+                                    spec.owned_target_files,
                                     progress.as_ref(),
                                 )
                                 .await
@@ -2402,9 +2548,10 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     spec.user_prompt,
                                 )
                                 .await
+                                .map(|p| (p, Vec::new()))
                         }
                     } {
-                        Ok(payload) => {
+                        Ok((payload, modified_files)) => {
                             if let Some(ref p) = progress {
                                 let brief = strip_think_blocks(&payload.content);
                                 let preview: String = brief.chars().take(1_200).collect();
@@ -2423,6 +2570,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 responder_display_name: payload.responder_display_name,
                                 model_id: payload.model_id,
                                 tok_per_sec: payload.tok_per_sec,
+                                modified_files,
                             })
                         }
                         Err(err) => {
@@ -2472,6 +2620,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         responder_display_name: "unavailable".into(),
                         model_id: "none".into(),
                         tok_per_sec: 0.0,
+                        modified_files: Vec::new(),
                     });
                 }
             }
@@ -2711,7 +2860,7 @@ fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::Value) -> St
                 None => format!("\"{q}\""),
             }
         }
-        "list_dir" | "symbol_outline" => args
+        "list_dir" | "symbol_outline" | "edit_file" | "write_file" => args
             .get("path")
             .and_then(|v| v.as_str())
             .unwrap_or(".")

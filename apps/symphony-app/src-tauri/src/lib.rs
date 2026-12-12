@@ -636,6 +636,14 @@ async fn set_share_idle_compute(
             "",
         );
     }
+    let _ = state
+        .embedded_runtime
+        .ensure_idle_engine()
+        .refresh_now()
+        .await;
+    if let Ok(mesh) = state.ensure_embedded_mesh().await {
+        let _ = mesh.sync_peers_now().await;
+    }
     Ok(res)
 }
 
@@ -703,6 +711,12 @@ async fn set_idle_share_preset(
             "",
         );
     }
+    let _ = state
+        .embedded_runtime
+        .ensure_idle_engine()
+        .refresh_now()
+        .await;
+    let _ = mesh.sync_peers_now().await;
     Ok(policy)
 }
 

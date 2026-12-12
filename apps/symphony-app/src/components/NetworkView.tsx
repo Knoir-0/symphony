@@ -129,11 +129,17 @@ export function NetworkView({
   const localNode = fleet.local_node;
   const pairedPeers = fleet.paired_peers;
   const onlinePeers = pairedPeers.filter((p) => p.online);
+  const sharingPeers = onlinePeers.filter(
+    (p) => p.manifest?.compute.share_enabled,
+  );
   const discoveredUnpaired = fleet.discovered_unpaired;
   const staticPeers = localNode.static_peers;
 
   const sortedPeers = [...pairedPeers].sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
+    const aShare = a.manifest?.compute.share_enabled ? 1 : 0;
+    const bShare = b.manifest?.compute.share_enabled ? 1 : 0;
+    if (aShare !== bShare) return bShare - aShare;
     const aCond = electedConductor?.node_id === a.node_id ? 1 : 0;
     const bCond = electedConductor?.node_id === b.node_id ? 1 : 0;
     if (aCond !== bCond) return bCond - aCond;
@@ -141,8 +147,10 @@ export function NetworkView({
   });
 
   const onlineFreeMemMb =
-    localNode.manifest.compute.free_mem_mb +
-    onlinePeers.reduce(
+    (localNode.manifest.compute.share_enabled
+      ? localNode.manifest.compute.free_mem_mb
+      : 0) +
+    sharingPeers.reduce(
       (acc, p) => acc + (p.manifest?.compute.free_mem_mb ?? 0),
       0,
     );
@@ -650,6 +658,9 @@ export function NetworkView({
             </span>
             <span className="text-[11px] font-mono text-zinc-400">
               {onlinePeers.length}/{pairedPeers.length} online
+              {onlinePeers.length > 0 &&
+                sharingPeers.length < onlinePeers.length &&
+                ` · ${sharingPeers.length} sharing`}
             </span>
           </div>
           {!pairingPanelOpen && (
@@ -713,15 +724,21 @@ export function NetworkView({
                   ? Laptop
                   : Server;
 
+            const isSharing = Boolean(peer.online && m?.compute.share_enabled);
+            const isSharingOff = Boolean(
+              peer.online && m && !m.compute.share_enabled,
+            );
             const summaryLine =
               peer.online && m
-                ? `${
-                    m.compute.loaded_model
-                      ? `${m.compute.loaded_model}${m.compute.bench_tok_per_sec > 0 ? ` (${m.compute.bench_tok_per_sec.toFixed(1)} tok/s)` : ""}`
-                      : "No model loaded"
-                  } · ${(m.compute.free_mem_mb / 1024).toFixed(1)} GB free · ${
-                    m.power.on_ac ? "AC" : `${m.power.battery_pct}%`
-                  } · ${friendlyLifecycle(m.state)}`
+                ? isSharingOff
+                  ? `Sharing off · Mesh sync active${peer.latency_ms != null ? ` · ${peer.latency_ms}ms` : ""}`
+                  : `${
+                      m.compute.loaded_model
+                        ? `${m.compute.loaded_model}${m.compute.bench_tok_per_sec > 0 ? ` (${m.compute.bench_tok_per_sec.toFixed(1)} tok/s)` : ""}`
+                        : "No model loaded"
+                    } · ${(m.compute.free_mem_mb / 1024).toFixed(1)} GB free · ${
+                      m.power.on_ac ? "AC" : `${m.power.battery_pct}%`
+                    } · ${friendlyLifecycle(m.state)}`
                 : `Last seen ${new Date(peer.last_seen_at).toLocaleTimeString()} · ${peer.endpoint ?? "mDNS"}`;
 
             return (
@@ -730,9 +747,11 @@ export function NetworkView({
                   <div className="flex items-start gap-3 min-w-0 flex-1">
                     <div
                       className={`h-8 w-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
-                        peer.online
+                        isSharing
                           ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                          : "border-zinc-800 bg-zinc-950/70 text-zinc-500"
+                          : isSharingOff
+                            ? "border-amber-500/25 bg-amber-500/10 text-amber-300"
+                            : "border-zinc-800 bg-zinc-950/70 text-zinc-500"
                       }`}
                     >
                       <PeerIcon className="h-4 w-4" />
@@ -759,16 +778,30 @@ export function NetworkView({
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <StatusPill
-                      tone={peer.online ? "emerald" : "neutral"}
+                      tone={
+                        isSharing
+                          ? "emerald"
+                          : isSharingOff
+                            ? "amber"
+                            : "neutral"
+                      }
                       bordered={false}
                       mono
-                      dotColor={peer.online ? "bg-emerald-400" : "bg-zinc-500"}
+                      dotColor={
+                        isSharing
+                          ? "bg-emerald-400"
+                          : isSharingOff
+                            ? "bg-amber-400"
+                            : "bg-zinc-500"
+                      }
                     >
-                      {peer.online
-                        ? peer.latency_ms != null
-                          ? `${peer.latency_ms}ms`
-                          : "Online"
-                        : "Offline"}
+                      {!peer.online
+                        ? "Offline"
+                        : isSharingOff
+                          ? "Sharing Off"
+                          : peer.latency_ms != null
+                            ? `${peer.latency_ms}ms`
+                            : "Online"}
                     </StatusPill>
 
                     {peer.online && m?.compute.share_enabled && (
@@ -809,11 +842,13 @@ export function NetworkView({
                             className={`text-xs font-mono font-medium mt-0.5 truncate ${
                               m.compute.share_enabled
                                 ? "text-emerald-300"
-                                : "text-zinc-300"
+                                : "text-amber-300"
                             }`}
                           >
                             {m.state} ·{" "}
-                            {m.compute.share_enabled ? "Sharing" : "Paused"}
+                            {m.compute.share_enabled
+                              ? "Sharing"
+                              : "Sharing Off"}
                           </div>
                         </div>
                         <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">

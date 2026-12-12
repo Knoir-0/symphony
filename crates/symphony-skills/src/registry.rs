@@ -795,7 +795,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Coder subtasks may opt into scoped file writes (`role: 'coder'`, `allow_writes: true`) when each write-enabled subtask owns disjoint `target_files`. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -804,6 +804,10 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "background": {
                         "type": "boolean",
                         "description": "If true, immediately start subagents in the background and return a job_id so you can continue working."
+                    },
+                    "allow_writes": {
+                        "type": "boolean",
+                        "description": "Optional batch default (default false). When true, 'coder' subtasks in this batch may edit/write ONLY their own disjoint target_files."
                     },
                     "subtasks": {
                         "type": "array",
@@ -814,11 +818,15 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                             "properties": {
                                 "title": { "type": "string", "description": "Short subtask title." },
                                 "role": { "type": "string", "description": "Optional role: 'researcher' (default) or 'coder'." },
+                                "allow_writes": {
+                                    "type": "boolean",
+                                    "description": "Optional (default false). Only valid when role is 'coder' and target_files is non-empty and disjoint from other write-enabled subtasks."
+                                },
                                 "prompt": { "type": "string", "description": "Self-contained instructions for the subagent." },
                                 "target_files": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "Optional workspace-relative file paths to read and attach as context."
+                                    "description": "Optional workspace-relative file paths to read and attach as context (required and must be disjoint across write-enabled coder subtasks)."
                                 }
                             }
                         }
