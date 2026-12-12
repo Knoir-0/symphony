@@ -1,4 +1,11 @@
-import { isValidElement, memo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  isValidElement,
+  memo,
+  useContext,
+  useState,
+  type ReactNode,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -8,14 +15,26 @@ import {
   Code2,
   Copy,
   Eye,
+  Maximize2,
   RotateCcw,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { HtmlPreviewFrame } from "./HtmlPreviewFrame";
+import {
+  HtmlPreviewFrame,
+  PREVIEWABLE_HTML_LANGUAGES,
+} from "./HtmlPreviewFrame";
 
 const REMARK_PLUGINS = [remarkGfm];
-const PREVIEWABLE_LANGUAGES = new Set(["html", "htm", "svg", "html-preview"]);
+
+export interface ExpandPreviewPayload {
+  code: string;
+  language: string;
+}
+
+const ExpandPreviewContext = createContext<
+  ((payload: ExpandPreviewPayload) => void) | undefined
+>(undefined);
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
@@ -42,6 +61,7 @@ function CodeBlock({
   const [copied, setCopied] = useState(false);
   const [userMode, setUserMode] = useState<"preview" | "code" | null>(null);
   const [resetCounter, setResetCounter] = useState(0);
+  const onExpandPreview = useContext(ExpandPreviewContext);
 
   let language = "";
   let codeText = "";
@@ -60,7 +80,7 @@ function CodeBlock({
 
   const trimmed = codeText.replace(/\n$/, "");
   const isPreviewable =
-    PREVIEWABLE_LANGUAGES.has(language) && trimmed.trim().length > 0;
+    PREVIEWABLE_HTML_LANGUAGES.has(language) && trimmed.trim().length > 0;
   const defaultMode: "preview" | "code" =
     isPreviewable && !isStreaming && !compact ? "preview" : "code";
   const activeMode: "preview" | "code" =
@@ -135,6 +155,18 @@ function CodeBlock({
                 <span>Code</span>
               </button>
             </div>
+          )}
+
+          {isPreviewable && !isStreaming && onExpandPreview && (
+            <button
+              type="button"
+              onClick={() => onExpandPreview({ code: trimmed, language })}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
+              title="Expand to Canvas Focus"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>Expand</span>
+            </button>
           )}
 
           {activeMode === "preview" && (
@@ -329,6 +361,7 @@ interface MarkdownContentProps {
   content: string;
   compact?: boolean;
   isStreaming?: boolean;
+  onExpandPreview?: (payload: ExpandPreviewPayload) => void;
   className?: string;
 }
 
@@ -442,6 +475,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   content,
   compact = false,
   isStreaming = false,
+  onExpandPreview,
   className = "",
 }: MarkdownContentProps) {
   const segments = splitThinkingSegments(content);
@@ -454,27 +488,29 @@ export const MarkdownContent = memo(function MarkdownContent({
       : DEFAULT_COMPONENTS;
 
   return (
-    <div
-      className={`min-w-0 break-words ${compact ? "text-xs" : "text-sm"} text-zinc-100 ${className}`}
-    >
-      {segments.map((seg, idx) =>
-        seg.kind === "thinking" ? (
-          <ThinkingBlock
-            key={`think-${idx}`}
-            text={seg.text}
-            isStreaming={seg.isStreaming}
-            compact={compact}
-          />
-        ) : (
-          <ReactMarkdown
-            key={`md-${idx}`}
-            remarkPlugins={REMARK_PLUGINS}
-            components={components}
-          >
-            {seg.text}
-          </ReactMarkdown>
-        ),
-      )}
-    </div>
+    <ExpandPreviewContext.Provider value={onExpandPreview}>
+      <div
+        className={`min-w-0 break-words ${compact ? "text-xs" : "text-sm"} text-zinc-100 ${className}`}
+      >
+        {segments.map((seg, idx) =>
+          seg.kind === "thinking" ? (
+            <ThinkingBlock
+              key={`think-${idx}`}
+              text={seg.text}
+              isStreaming={seg.isStreaming}
+              compact={compact}
+            />
+          ) : (
+            <ReactMarkdown
+              key={`md-${idx}`}
+              remarkPlugins={REMARK_PLUGINS}
+              components={components}
+            >
+              {seg.text}
+            </ReactMarkdown>
+          ),
+        )}
+      </div>
+    </ExpandPreviewContext.Provider>
   );
 });

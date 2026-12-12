@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -50,7 +51,15 @@ import type {
   ThinkingLevel,
   ToolInvocationRecord,
 } from "../types";
-import { MarkdownContent } from "./MarkdownContent";
+import {
+  MarkdownContent,
+  type ExpandPreviewPayload,
+} from "./MarkdownContent";
+import { CanvasFocusPane } from "./CanvasFocusPane";
+import {
+  extractHtmlPreviewsFromMarkdown,
+  type HtmlPreviewItem,
+} from "./HtmlPreviewFrame";
 import { ToolCallsPanel } from "./ToolCallsPanel";
 import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 
@@ -287,6 +296,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [confirmRemoveProjectId, setConfirmRemoveProjectId] = useState<
     string | null
   >(null);
+  const [canvasPreviewIndex, setCanvasPreviewIndex] = useState<number | null>(
+    null,
+  );
 
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -294,6 +306,69 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     () => buildOrchestrateTimeline(messages, toolInvocations),
     [messages, toolInvocations],
   );
+
+  const sessionPreviews = useMemo<HtmlPreviewItem[]>(() => {
+    const items: HtmlPreviewItem[] = [];
+    for (const entry of timeline) {
+      if (entry.kind === "user") continue;
+      for (const block of entry.blocks) {
+        if (block.kind === "tools") continue;
+        const extracted = extractHtmlPreviewsFromMarkdown(
+          block.message.content,
+        );
+        extracted.forEach((ex, idx) => {
+          items.push({
+            id: `${block.id}-preview-${idx}`,
+            code: ex.code,
+            language: ex.language,
+            title: ex.title,
+          });
+        });
+      }
+    }
+    return items;
+  }, [timeline]);
+
+  // Close Canvas Focus when switching chat sessions.
+  const activeSessionId = activeSession?.id ?? null;
+  useEffect(() => {
+    setCanvasPreviewIndex(null);
+  }, [activeSessionId]);
+
+  // Auto-advance Canvas Focus when a follow-up prompt produces a new HTML mockup.
+  const prevPreviewCountRef = useRef(sessionPreviews.length);
+  useEffect(() => {
+    const prevCount = prevPreviewCountRef.current;
+    prevPreviewCountRef.current = sessionPreviews.length;
+    if (canvasPreviewIndex === null) {
+      return;
+    }
+    if (sessionPreviews.length === 0) {
+      setCanvasPreviewIndex(null);
+    } else if (sessionPreviews.length > prevCount) {
+      setCanvasPreviewIndex(sessionPreviews.length - 1);
+    } else if (canvasPreviewIndex >= sessionPreviews.length) {
+      setCanvasPreviewIndex(sessionPreviews.length - 1);
+    }
+  }, [sessionPreviews.length, canvasPreviewIndex]);
+
+  const sessionPreviewsRef = useRef(sessionPreviews);
+  sessionPreviewsRef.current = sessionPreviews;
+
+  const handleExpandPreview = useCallback((payload: ExpandPreviewPayload) => {
+    const list = sessionPreviewsRef.current;
+    const targetTrimmed = payload.code.trim();
+    const matchIdx = list.findIndex(
+      (item) =>
+        item.language === payload.language &&
+        item.code.trim() === targetTrimmed,
+    );
+    if (matchIdx !== -1) {
+      setCanvasPreviewIndex(matchIdx);
+    } else if (list.length > 0) {
+      setCanvasPreviewIndex(list.length - 1);
+    }
+  }, []);
 
   // Keep projectFilter synced with available projects and activeProjectId
   useEffect(() => {
@@ -1347,7 +1422,16 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </header>
 
           {/* Borderless Editorial Messages Stream */}
-          <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
+          {canvasPreviewIndex !== null && sessionPreviews.length > 0 ? (
+            <CanvasFocusPane
+              items={sessionPreviews}
+              activeIndex={canvasPreviewIndex}
+              isGenerating={isGenerating}
+              onSelectIndex={setCanvasPreviewIndex}
+              onClose={() => setCanvasPreviewIndex(null)}
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
             <div className="max-w-3xl mx-auto h-full flex flex-col">
               {timeline.length === 0 &&
               liveStreamBlocks.length === 0 &&
@@ -1492,7 +1576,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               key={block.id}
                               className="px-1 py-0.5 text-zinc-100 leading-relaxed"
                             >
-                              <MarkdownContent content={block.message.content} />
+                              <MarkdownContent
+                                content={block.message.content}
+                                onExpandPreview={handleExpandPreview}
+                              />
                             </div>
                           );
                         })}
@@ -1560,6 +1647,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               )}
             </div>
           </div>
+          )}
 
           {/* Streamlined Adaptive Composer */}
           <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">

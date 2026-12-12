@@ -1,4 +1,4 @@
-/// Returns all 18 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
+/// Returns all 19 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
 pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
     vec![
         // --- Core Engineering & Planning (7) ---
@@ -375,6 +375,26 @@ min_model_tier: small
 1. **Read the Source of Truth**: Never invent flags, endpoints, or signatures. Inspect the real code using `symbol_outline`, `grep_search`, and `read_file`.
 2. **Structure for Clarity**: Lead with a 2-sentence overview, concrete quick-start examples, parameter tables, and error cases.
 3. **Verify Examples**: Confirm every file path, CLI flag, and API route matches the codebase verbatim.
+"#,
+        ),
+        (
+            "ui-mockup-designer",
+            r#"---
+name: ui-mockup-designer
+description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
+domain: core_engineering
+roles: [conductor, coder, researcher]
+tools: [read_file, find_files, grep_search]
+auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
+min_model_tier: small
+---
+# UI Mockup Designer Playbook
+
+1. **Emit Standard Fenced `html` or `svg` Blocks**: Symphony automatically renders completed `html` and `svg` fenced blocks inline with a Preview/Code toggle and an Expand button for full-height Canvas Focus.
+2. **Stay 100% Self-Contained & Offline**: Symphony's preview iframe enforces an offline CSP (`default-src 'none'`). Never load external CDNs, remote stylesheets, web fonts, or network `fetch()` calls — keep all CSS inside `<style>` and all interactivity inside inline `<script>`.
+3. **Use Symphony Theme Variables**: Style surfaces and controls with the injected CSS variables (`--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent`, `--accent-fg`, `--success`, `--warning`, `--danger`) so mockups automatically match dark and light themes.
+4. **Fit Both Desktop & Mobile (380px)**: Use fluid layouts (`flex-wrap`, responsive CSS Grid), include a concise `<title>` or `<h1>`–`<h3>` (shown in Symphony's Canvas Focus dock), and keep inline widgets compact (`<= 420px` tall) unless designing a full-screen expandable layout.
+5. **Respect Sandbox Isolation**: The preview runs in an opaque-origin sandbox (`allow-scripts allow-forms`, no `allow-same-origin`). Keep interactive state in memory and never depend on `localStorage`, cookies, or `window.__TAURI__`.
 "#,
         ),
     ]

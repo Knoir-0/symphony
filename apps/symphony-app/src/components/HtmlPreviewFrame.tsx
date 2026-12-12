@@ -3,9 +3,82 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 const PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none';";
 
+export const PREVIEWABLE_HTML_LANGUAGES = new Set([
+  "html",
+  "htm",
+  "svg",
+  "html-preview",
+]);
+
+export interface HtmlPreviewItem {
+  id: string;
+  code: string;
+  language: string;
+  title: string;
+}
+
 const MIN_FRAME_HEIGHT = 88;
 const MAX_FRAME_HEIGHT = 460;
 const COMPACT_MAX_FRAME_HEIGHT = 320;
+
+export function extractPreviewTitle(
+  code: string,
+  language: string,
+  fallbackIndex: number,
+): string {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(code);
+  if (titleMatch) {
+    const clean = titleMatch[1].replace(/\s+/g, " ").trim();
+    if (clean.length > 0) {
+      return clean.slice(0, 48);
+    }
+  }
+  const headingMatch = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(code);
+  if (headingMatch) {
+    const clean = headingMatch[1]
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (clean.length > 0) {
+      return clean.slice(0, 48);
+    }
+  }
+  return language === "svg"
+    ? `SVG Graphic #${fallbackIndex}`
+    : `Mockup #${fallbackIndex}`;
+}
+
+/**
+ * Extracts previewable HTML/SVG fenced code blocks from assistant markdown,
+ * ignoring `<think>...</think>` and `<|channel>thought...<channel|>` reasoning blocks.
+ */
+export function extractHtmlPreviewsFromMarkdown(
+  raw: string,
+): Array<{ code: string; language: string; title: string }> {
+  const withoutThinking = raw
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "")
+    .replace(/<\|channel>thought[\s\S]*?(?:<channel\|>|$)/g, "");
+
+  const results: Array<{ code: string; language: string; title: string }> = [];
+  const fenceRegex = /```([\w-]+)[ \t]*\r?\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(withoutThinking)) !== null) {
+    const language = match[1].toLowerCase();
+    if (!PREVIEWABLE_HTML_LANGUAGES.has(language)) {
+      continue;
+    }
+    const code = match[2].replace(/\n$/, "");
+    if (code.trim().length === 0) {
+      continue;
+    }
+    results.push({
+      code,
+      language,
+      title: extractPreviewTitle(code, language, results.length + 1),
+    });
+  }
+  return results;
+}
 
 function getResolvedTheme(): "dark" | "light" {
   if (typeof document === "undefined") {
@@ -148,6 +221,7 @@ export interface HtmlPreviewFrameProps {
   code: string;
   language: string;
   compact?: boolean;
+  fillHeight?: boolean;
   resetCounter?: number;
 }
 
@@ -155,6 +229,7 @@ export function HtmlPreviewFrame({
   code,
   language,
   compact = false,
+  fillHeight = false,
   resetCounter = 0,
 }: HtmlPreviewFrameProps) {
   const rawId = useId();
@@ -178,8 +253,11 @@ export function HtmlPreviewFrame({
     return () => observer.disconnect();
   }, []);
 
-  // Listen for auto-height messages strictly from this iframe instance.
+  // Listen for auto-height messages strictly from this iframe instance (inline mode only).
   useEffect(() => {
+    if (fillHeight) {
+      return;
+    }
     function handleMessage(event: MessageEvent) {
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) {
@@ -207,7 +285,7 @@ export function HtmlPreviewFrame({
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [frameId, maxHeight]);
+  }, [fillHeight, frameId, maxHeight]);
 
   const srcDoc = useMemo(
     () => buildSandboxedSrcDoc(code, language, theme, frameId),
@@ -215,15 +293,23 @@ export function HtmlPreviewFrame({
   );
 
   return (
-    <div className="w-full bg-zinc-950/80">
+    <div
+      className={
+        fillHeight ? "w-full h-full bg-zinc-950/90" : "w-full bg-zinc-950/80"
+      }
+    >
       <iframe
         key={frameId}
         ref={iframeRef}
         title="Interactive HTML preview"
         sandbox="allow-scripts allow-forms"
         srcDoc={srcDoc}
-        style={{ height: `${height}px` }}
-        className="block w-full border-0 bg-transparent transition-[height] duration-150"
+        style={fillHeight ? undefined : { height: `${height}px` }}
+        className={
+          fillHeight
+            ? "block w-full h-full border-0 bg-transparent"
+            : "block w-full border-0 bg-transparent transition-[height] duration-150"
+        }
       />
     </div>
   );

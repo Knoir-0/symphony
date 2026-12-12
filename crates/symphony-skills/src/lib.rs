@@ -1,5 +1,5 @@
 //! `symphony-skills` — Unified agent Tool Registry, 3-tier `SKILL.md` playbook loader,
-//! 18 built-in engineering playbooks, and persistent MCP client integration.
+//! 19 built-in engineering playbooks, and persistent MCP client integration.
 
 pub mod builtin_skills;
 pub mod loader;
@@ -20,7 +20,7 @@ mod tests {
     use symphony_core::domain::AgentRole;
 
     #[test]
-    fn discovers_all_18_builtin_skills_and_respects_workspace_override_and_manifests() {
+    fn discovers_all_19_builtin_skills_and_respects_workspace_override_and_manifests() {
         let tmp = tempfile::tempdir().unwrap();
         let global_dir = tmp.path().join("global_skills");
         let ws_root = tmp.path().join("workspace");
@@ -34,7 +34,8 @@ mod tests {
         .unwrap();
 
         let catalog = SkillCatalog::discover(Some(&global_dir), Some(&ws_root));
-        assert_eq!(catalog.list().len(), 18);
+        assert_eq!(catalog.list().len(), 19);
+        assert!(catalog.get("ui-mockup-designer").is_some());
 
         let overridden = catalog.get("bug-hunter-debugger").unwrap();
         assert_eq!(overridden.scope, SkillScope::Workspace);
