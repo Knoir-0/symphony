@@ -1107,6 +1107,128 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
     }
 
     #[test]
+    fn reasoning_stream_bridge_and_android_prompt_formatting() {
+        use crate::jni_backend::format_prompt_for_model;
+        use crate::supervisor::ReasoningStreamBridge;
+        use symphony_core::domain::ThinkingLevel;
+
+        // 1. ReasoningStreamBridge wraps `reasoning_content` in `<think>...</think>` before content.
+        let mut bridge = ReasoningStreamBridge::default();
+        assert_eq!(bridge.push_reasoning("Step 1. "), "<think>Step 1. ");
+        assert_eq!(bridge.push_reasoning("Step 2."), "Step 2.");
+        assert_eq!(bridge.push_content("Final answer."), "</think>\n\nFinal answer.");
+        assert_eq!(bridge.push_content(" More."), " More.");
+        assert_eq!(bridge.finish(), None);
+
+        // Reasoning-only stream closes cleanly on finish().
+        let mut only_think = ReasoningStreamBridge::default();
+        assert_eq!(only_think.push_reasoning("Thinking"), "<think>Thinking");
+        assert_eq!(only_think.finish(), Some("</think>\n\n"));
+
+        // Content-only stream passes through unchanged.
+        let mut only_content = ReasoningStreamBridge::default();
+        assert_eq!(only_content.push_content("Hello"), "Hello");
+        assert_eq!(only_content.finish(), None);
+
+        // 2. Android prompt formatting for Gemma 4 & Qwen thinking modes.
+        let msgs = vec![
+            ChatMessageInput {
+                role: "system".into(),
+                content: "Be concise.".into(),
+            },
+            ChatMessageInput {
+                role: "user".into(),
+                content: "Hi".into(),
+            },
+        ];
+
+        let gemma_think = format_prompt_for_model(
+            "gemma-4-e4b-it-qat-ud-q4_k_xl",
+            &msgs,
+            Some(ThinkingLevel::High),
+        );
+        assert!(gemma_think.contains("<|turn>system\n<|think|>\nBe concise.<turn|>"));
+        assert!(gemma_think.ends_with("<|turn>model\n"));
+
+        let gemma_off = format_prompt_for_model(
+            "gemma-4-e2b-it-qat-ud-q4_k_xl",
+            &msgs,
+            Some(ThinkingLevel::Off),
+        );
+        assert!(!gemma_off.contains("<|think|>"));
+        assert!(gemma_off.ends_with("<|turn>model\n<|channel>thought\n<channel|>"));
+
+        let qwen_off = format_prompt_for_model(
+            "qwen3.5-4b-ud-q4_k_xl",
+            &msgs,
+            Some(ThinkingLevel::Off),
+        );
+        assert!(qwen_off.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
+
+        let qwen_low = format_prompt_for_model(
+            "qwen3.5-4b-ud-q4_k_xl",
+            &msgs,
+            Some(ThinkingLevel::Low),
+        );
+        assert!(qwen_low.ends_with("<|im_start|>assistant\n<think>\n"));
+    }
+
+    #[tokio::test]
+    async fn android_jni_allows_gemma4_e4b_via_resident_size_budget() {
+        use crate::jni_backend::{FallbackEmbeddedLlamaDriver, InProcessLlamaEngine};
+        use std::sync::Arc;
+        use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
+
+        let hw = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "Snapdragon 8 Gen 3".into(),
+            cpu_cores: 8,
+            gpu_name: "Adreno 750".into(),
+            total_ram_mb: 8_192,
+            // 3,000 MB usable + 512 MB margin = 3,512 MB ceiling:
+            // raw Gemma 4 E4B disk size (4,020 MB) would fail, but resident size (2,508 MB) fits!
+            usable_mem_mb: 3_000,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Vulkan,
+            recommended_tier: ModelTier::Small,
+        };
+        let engine = InProcessLlamaEngine::new(
+            Arc::new(FallbackEmbeddedLlamaDriver::new(
+                InferenceBackend::Vulkan,
+                std::time::Duration::from_millis(1),
+            )),
+            &hw,
+        );
+        let e4b = curated_gguf_catalog()
+            .into_iter()
+            .find(|m| m.model_id == "gemma-4-e4b-it-qat-ud-q4_k_xl")
+            .expect("Gemma 4 E4B in catalog");
+        let tmp = tempfile::tempdir().unwrap();
+        let gguf_path = tmp.path().join("gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf");
+        std::fs::write(&gguf_path, b"GGUF\x03\x00\x00\x00").unwrap();
+        let installed = InstalledModel {
+            model_id: e4b.model_id,
+            display_name: e4b.display_name,
+            file_path: gguf_path.to_string_lossy().into_owned(),
+            size_bytes: e4b.size_bytes,
+            sha256: e4b.sha256,
+            quantization: e4b.quantization,
+            param_billions: e4b.param_billions,
+            recommended_context: e4b.recommended_context,
+            source_url: Some(e4b.download_url),
+            bench_tok_per_sec: None,
+            installed_at: chrono::Utc::now(),
+        };
+        let status = engine
+            .load_model(&installed, None)
+            .await
+            .expect("Gemma 4 E4B should fit Android 3GB usable RAM via SSD PLE resident size");
+        assert_eq!(status.state, SupervisorState::Ready);
+    }
+
+    #[test]
     fn per_goal_cancellation_isolates_concurrent_chats() {
         use symphony_core::config::{NodeConfig, SymphonyPaths};
         use symphony_core::domain::PlatformTarget;

@@ -8,6 +8,7 @@
 //    `ACTION_SCREEN_ON` / `onTrimMemory` decode eviction.
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+#include "ggml-backend.h"
 #include "ggml.h"
 #include "llama.h"
 #endif
@@ -444,6 +446,21 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_is_real_inference(void) {
 #endif
 }
 
+static bool supports_ssd_ple_offload_path(const char* model_path) {
+    if (!model_path) {
+        return false;
+    }
+    std::string lower(model_path);
+    for (char& ch : lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return lower.find("qwen4") != std::string::npos ||
+           lower.find("gemma-4-e2b") != std::string::npos ||
+           lower.find("gemma4-e2b") != std::string::npos ||
+           lower.find("gemma-4-e4b") != std::string::npos ||
+           lower.find("gemma4-e4b") != std::string::npos;
+}
+
 SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
     const char* model_path,
     uint32_t n_ctx,
@@ -467,6 +484,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
     const uint32_t effective_ctx = n_ctx > 0 ? n_ctx : 4096;
     const uint32_t effective_threads = n_threads > 0 ? n_threads : 4;
 
+    const bool ssd_ple_offload = supports_ssd_ple_offload_path(model_path);
 #ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
     ensure_llama_backend_initialized();
     free_llama_handles_locked(st);
@@ -476,6 +494,15 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = effective_ngl;
+    const llama_model_tensor_buft_override ple_overrides[] = {
+        { "per_layer_token_embd", ggml_backend_cpu_buffer_type() },
+        { nullptr, nullptr },
+    };
+    if (ssd_ple_offload) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+        mparams.lazy_mode = LLAMA_LAZY_MODE_ON;
+        mparams.tensor_buft_overrides = ple_overrides;
+    }
 
     llama_model* new_model = llama_model_load_from_file(model_path, mparams);
     if (new_model == nullptr) {
@@ -522,12 +549,13 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
     st.model_loaded.store(true, std::memory_order_release);
 
     SYM_LOGI(
-        "Loaded GGUF v%u model '%s' (ctx=%u, ngl=%u, threads=%u)",
+        "Loaded GGUF v%u model '%s' (ctx=%u, ngl=%u, threads=%u, ssd_ple=%s)",
         version,
         model_path,
         st.context_length,
         st.gpu_layers,
-        st.cpu_threads
+        st.cpu_threads,
+        ssd_ple_offload ? "on" : "off"
     );
     return 0;
 }

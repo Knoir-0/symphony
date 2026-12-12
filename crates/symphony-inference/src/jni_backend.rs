@@ -13,14 +13,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use symphony_core::domain::{InferenceBackend, InstalledModel, PlatformTarget};
+use symphony_core::domain::{InferenceBackend, InstalledModel, PlatformTarget, ThinkingLevel};
 use symphony_core::{Result, SymphonyError};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::profiler::HardwareProfile;
 use crate::supervisor::{
-    ChatCompletionOutput, ChatMessageInput, SupervisorState, SupervisorStatus,
+    sampling_preset_for_model, ChatCompletionOutput, ChatMessageInput, SupervisorState,
+    SupervisorStatus,
 };
 use crate::ResolvedLlamaBinary;
 
@@ -507,6 +508,61 @@ pub fn format_chatml_prompt(messages: &[ChatMessageInput]) -> String {
     out
 }
 
+/// Formats `ChatMessageInput` turns using the loaded model family's native chat template
+/// (Gemma 4 `<|turn>...<turn|>` with `<|think|>` / `<|channel>thought` controls, or ChatML
+/// `<|im_start|>...<|im_end|>` with `<think>` controls for Qwen / generic GGUFs).
+pub fn format_prompt_for_model(
+    model_id: &str,
+    messages: &[ChatMessageInput],
+    thinking_level: Option<ThinkingLevel>,
+) -> String {
+    let id = model_id.to_ascii_lowercase();
+    let is_gemma4 = id.contains("gemma-4") || id.contains("gemma4");
+    let enable_thinking = thinking_level.and_then(|l| l.enable_thinking());
+
+    if is_gemma4 {
+        let mut out = String::new();
+        let mut injected_think = false;
+        let want_think = enable_thinking == Some(true);
+
+        for msg in messages {
+            let role = match msg.role.trim() {
+                "assistant" => "model",
+                other => other,
+            };
+            out.push_str("<|turn>");
+            out.push_str(role);
+            out.push('\n');
+            if role == "system" && want_think && !injected_think {
+                out.push_str("<|think|>\n");
+                injected_think = true;
+            }
+            out.push_str(msg.content.trim());
+            out.push_str("<turn|>\n");
+        }
+
+        if want_think && !injected_think {
+            let mut prefix = String::from("<|turn>system\n<|think|><turn|>\n");
+            prefix.push_str(&out);
+            out = prefix;
+        }
+
+        out.push_str("<|turn>model\n");
+        if enable_thinking == Some(false) {
+            out.push_str("<|channel>thought\n<channel|>");
+        }
+        return out;
+    }
+
+    let mut out = format_chatml_prompt(messages);
+    match enable_thinking {
+        Some(false) => out.push_str("<think>\n\n</think>\n\n"),
+        Some(true) => out.push_str("<think>\n"),
+        None => {}
+    }
+    out
+}
+
 /// High-level in-process supervisor mirroring `LlamaServerSupervisor` semantics for Android NDK/JNI.
 #[derive(Clone)]
 pub struct InProcessLlamaEngine {
@@ -655,13 +711,17 @@ impl InProcessLlamaEngine {
         model: &InstalledModel,
         context_override: Option<u32>,
     ) -> Result<SupervisorStatus> {
-        // Enforce mobile memory safety ceiling (`PLAN.md` §7: 2–4 GB safe ceiling / 1.5B–4B tier on Android).
+        // Enforce mobile memory safety ceiling (`PLAN.md` §7: 2–4 GB safe ceiling / 1.5B–4B tier on Android),
+        // using resident RAM footprint for SSD-PLE models (e.g. Gemma 4 E2B/E4B) whose lookup tables stream via mmap.
         if self.platform == PlatformTarget::Android {
-            let model_mb = model.size_bytes / (1024 * 1024);
+            let resident_bytes = crate::catalog::find_catalog_entry(&model.model_id)
+                .map(|entry| entry.effective_resident_bytes())
+                .unwrap_or(model.size_bytes);
+            let model_mb = resident_bytes / (1024 * 1024);
             let max_safe_mb = self.usable_mem_mb.saturating_add(512);
             if model_mb > max_safe_mb || model.param_billions > 8 {
                 let msg = format!(
-                    "model '{}' ({}B, {} MB) exceeds Android safe memory ceiling ({} MB usable; 1.5B–4B Small tier recommended)",
+                    "model '{}' ({}B, {} MB resident) exceeds Android safe memory ceiling ({} MB usable; 1.5B–4B Small tier recommended)",
                     model.display_name, model.param_billions, model_mb, self.usable_mem_mb
                 );
                 self.mutate_status(|s| {
@@ -761,6 +821,29 @@ impl InProcessLlamaEngine {
         temperature: Option<f32>,
         max_tok_per_sec: Option<f32>,
         external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_cancellable_with_thinking(
+            messages,
+            temperature,
+            None,
+            max_tok_per_sec,
+            external_cancel,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn stream_chat_completion_cancellable_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        max_tok_per_sec: Option<f32>,
+        external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatCompletionOutput>
     where
@@ -815,7 +898,7 @@ impl InProcessLlamaEngine {
             }
         });
 
-        let prompt = format_chatml_prompt(messages);
+        let prompt = format_prompt_for_model(&model_id, messages, thinking_level);
         let min_interval = max_tok_per_sec
             .filter(|&tps| tps > 0.5)
             .map(|tps| Duration::from_secs_f32(1.0 / tps));
@@ -823,7 +906,9 @@ impl InProcessLlamaEngine {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let driver = self.driver.clone();
         let model_id_clone = model_id.clone();
-        let temp = temperature.unwrap_or(0.3);
+        let temp = temperature.unwrap_or_else(|| {
+            sampling_preset_for_model(&model_id, thinking_level, false).temperature as f32
+        });
         let gen_cancel = combined_cancel.clone();
 
         let blocking_fut = tokio::task::spawn_blocking(move || {

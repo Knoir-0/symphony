@@ -355,7 +355,7 @@ impl LlamaServerSupervisor {
             cmd.arg("--load-mode")
                 .arg("mmap")
                 .arg("--lazy-mode")
-                .arg("auto")
+                .arg("on")
                 .arg("-ot")
                 .arg("per_layer_token_embd=CPU");
         }
@@ -671,9 +671,10 @@ impl LlamaServerSupervisor {
         let throttle_tps = self.current_thermal_throttle_tps();
         if let Some(ref jni) = self.embedded_jni {
             return jni
-                .stream_chat_completion_cancellable(
+                .stream_chat_completion_cancellable_with_thinking(
                     messages,
                     temperature,
+                    thinking_level,
                     throttle_tps,
                     external_cancel,
                     on_delta,
@@ -773,6 +774,7 @@ impl LlamaServerSupervisor {
         let mut token_pieces: u32 = 0;
         let mut server_reported_tps: Option<f32> = None;
         let mut sse_buffer = String::new();
+        let mut reasoning_bridge = ReasoningStreamBridge::default();
         let mut byte_stream = resp.bytes_stream();
 
         loop {
@@ -799,14 +801,34 @@ impl LlamaServerSupervisor {
                                         continue;
                                     }
                                     if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload) {
+                                        if let Some(reasoning) = json_val
+                                            .pointer("/choices/0/delta/reasoning_content")
+                                            .and_then(|v| v.as_str())
+                                        {
+                                            if !reasoning.is_empty() {
+                                                let emitted = reasoning_bridge.push_reasoning(reasoning);
+                                                full_content.push_str(&emitted);
+                                                token_pieces += 1;
+                                                on_delta(&emitted);
+                                                if let Some(cap_tps) = throttle_tps {
+                                                    let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
+                                                    tokio::select! {
+                                                        _ = cancel_token.cancelled() => break,
+                                                        _ = ext_token.cancelled() => break,
+                                                        _ = tokio::time::sleep(pace_dur) => {}
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if let Some(delta) = json_val
                                             .pointer("/choices/0/delta/content")
                                             .and_then(|v| v.as_str())
                                         {
                                             if !delta.is_empty() {
-                                                full_content.push_str(delta);
+                                                let emitted = reasoning_bridge.push_content(delta);
+                                                full_content.push_str(&emitted);
                                                 token_pieces += 1;
-                                                on_delta(delta);
+                                                on_delta(&emitted);
                                                 if let Some(cap_tps) = throttle_tps {
                                                     let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
                                                     tokio::select! {
@@ -846,6 +868,11 @@ impl LlamaServerSupervisor {
                     }
                 }
             }
+        }
+
+        if let Some(closing) = reasoning_bridge.finish() {
+            full_content.push_str(closing);
+            on_delta(closing);
         }
 
         if let Ok(mut guard) = self.active_generation_cancel.lock() {
@@ -921,9 +948,10 @@ impl LlamaServerSupervisor {
                 })
                 .collect();
             let out = jni
-                .stream_chat_completion_cancellable(
+                .stream_chat_completion_cancellable_with_thinking(
                     &flat_msgs,
                     temperature,
+                    thinking_level,
                     throttle_tps,
                     external_cancel,
                     on_delta,
@@ -1034,6 +1062,7 @@ impl LlamaServerSupervisor {
         let mut token_pieces: u32 = 0;
         let mut server_reported_tps: Option<f32> = None;
         let mut sse_buffer = String::new();
+        let mut reasoning_bridge = ReasoningStreamBridge::default();
         let mut byte_stream = resp.bytes_stream();
         // Accumulate chunked OpenAI `delta.tool_calls` by index: (id, name, raw_args_json)
         let mut partial_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
@@ -1058,20 +1087,36 @@ impl LlamaServerSupervisor {
                                         continue;
                                     }
                                     if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload) {
+                                        if let Some(reasoning) = json_val
+                                            .pointer("/choices/0/delta/reasoning_content")
+                                            .and_then(|v| v.as_str())
+                                        {
+                                            if !reasoning.is_empty() {
+                                                let emitted = reasoning_bridge.push_reasoning(reasoning);
+                                                full_content.push_str(&emitted);
+                                                token_pieces += 1;
+                                                on_delta(&emitted);
+                                            }
+                                        }
                                         if let Some(delta) = json_val
                                             .pointer("/choices/0/delta/content")
                                             .and_then(|v| v.as_str())
                                         {
                                             if !delta.is_empty() {
-                                                full_content.push_str(delta);
+                                                let emitted = reasoning_bridge.push_content(delta);
+                                                full_content.push_str(&emitted);
                                                 token_pieces += 1;
-                                                on_delta(delta);
+                                                on_delta(&emitted);
                                             }
                                         }
                                         if let Some(tc_arr) = json_val
                                             .pointer("/choices/0/delta/tool_calls")
                                             .and_then(|v| v.as_array())
                                         {
+                                            if let Some(closing) = reasoning_bridge.finish() {
+                                                full_content.push_str(closing);
+                                                on_delta(closing);
+                                            }
                                             for tc in tc_arr {
                                                 let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                                                 let entry = partial_calls.entry(idx).or_insert_with(|| {
@@ -1120,6 +1165,11 @@ impl LlamaServerSupervisor {
                     }
                 }
             }
+        }
+
+        if let Some(closing) = reasoning_bridge.finish() {
+            full_content.push_str(closing);
+            on_delta(closing);
         }
 
         if let Ok(mut guard) = self.active_generation_cancel.lock() {
@@ -1195,6 +1245,43 @@ pub fn apply_thinking_level(body: &mut serde_json::Value, level: Option<Thinking
     }
     if let Some(budget) = level.reasoning_budget() {
         obj.insert("reasoning_budget".to_string(), serde_json::json!(budget));
+    }
+}
+
+/// Bridges `llama-server` OpenAI `delta.reasoning_content` SSE chunks into inline
+/// `<think>...</think>` blocks so downstream consumers (desktop, mobile, and remote SSE)
+/// display live reasoning progress without breaking existing text/markdown transports.
+#[derive(Debug, Default)]
+pub struct ReasoningStreamBridge {
+    in_reasoning: bool,
+}
+
+impl ReasoningStreamBridge {
+    pub fn push_reasoning(&mut self, chunk: &str) -> String {
+        if !self.in_reasoning {
+            self.in_reasoning = true;
+            format!("<think>{chunk}")
+        } else {
+            chunk.to_string()
+        }
+    }
+
+    pub fn push_content(&mut self, chunk: &str) -> String {
+        if self.in_reasoning {
+            self.in_reasoning = false;
+            format!("</think>\n\n{chunk}")
+        } else {
+            chunk.to_string()
+        }
+    }
+
+    pub fn finish(&mut self) -> Option<&'static str> {
+        if self.in_reasoning {
+            self.in_reasoning = false;
+            Some("</think>\n\n")
+        } else {
+            None
+        }
     }
 }
 

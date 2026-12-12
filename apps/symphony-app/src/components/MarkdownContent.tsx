@@ -1,7 +1,7 @@
 import { isValidElement, memo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Sparkles } from "lucide-react";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -217,21 +217,142 @@ interface MarkdownContentProps {
   className?: string;
 }
 
+type ContentSegment =
+  | { kind: "markdown"; text: string }
+  | { kind: "thinking"; text: string; isStreaming: boolean };
+
+/**
+ * Splits assistant text into normal markdown segments and reasoning blocks
+ * (`<think>...</think>` from `llama-server` / Qwen, or `<|channel>thought...<channel|>` from Gemma 4).
+ */
+function splitThinkingSegments(raw: string): ContentSegment[] {
+  const segments: ContentSegment[] = [];
+  let rest = raw;
+
+  while (rest.length > 0) {
+    const thinkIdx = rest.indexOf("<think>");
+    const gemmaIdx = rest.indexOf("<|channel>thought");
+
+    let openIdx = -1;
+    let openTagLen = 0;
+    let closeTag = "";
+
+    if (thinkIdx !== -1 && (gemmaIdx === -1 || thinkIdx < gemmaIdx)) {
+      openIdx = thinkIdx;
+      openTagLen = "<think>".length;
+      closeTag = "</think>";
+    } else if (gemmaIdx !== -1) {
+      openIdx = gemmaIdx;
+      openTagLen = "<|channel>thought".length;
+      closeTag = "<channel|>";
+    }
+
+    if (openIdx === -1) {
+      if (rest.trim().length > 0) {
+        segments.push({ kind: "markdown", text: rest });
+      }
+      break;
+    }
+
+    const before = rest.slice(0, openIdx);
+    if (before.trim().length > 0) {
+      segments.push({ kind: "markdown", text: before });
+    }
+
+    const afterOpen = rest.slice(openIdx + openTagLen);
+    const closeIdx = afterOpen.indexOf(closeTag);
+    if (closeIdx === -1) {
+      const thought = afterOpen.replace(/^\n+/, "");
+      if (thought.length > 0) {
+        segments.push({ kind: "thinking", text: thought, isStreaming: true });
+      }
+      break;
+    }
+
+    const thought = afterOpen.slice(0, closeIdx).trim();
+    if (thought.length > 0) {
+      segments.push({ kind: "thinking", text: thought, isStreaming: false });
+    }
+    rest = afterOpen.slice(closeIdx + closeTag.length);
+  }
+
+  return segments;
+}
+
+function ThinkingBlock({
+  text,
+  isStreaming,
+  compact,
+}: {
+  text: string;
+  isStreaming: boolean;
+  compact: boolean;
+}) {
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const isOpen = userExpanded ?? isStreaming;
+
+  return (
+    <div className="my-2 first:mt-0 last:mb-0 rounded-xl border border-zinc-800/80 bg-zinc-900/50 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setUserExpanded(!isOpen)}
+        className="w-full flex items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 transition"
+      >
+        {isOpen ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+        )}
+        <Sparkles
+          className={`h-3 w-3 shrink-0 ${
+            isStreaming ? "text-violet-400 animate-pulse" : "text-zinc-500"
+          }`}
+        />
+        <span>{isStreaming ? "Thinking…" : "Thought process"}</span>
+      </button>
+      {isOpen && (
+        <div
+          className={`px-3 pb-2.5 pt-1 border-t border-zinc-800/60 whitespace-pre-wrap leading-relaxed text-zinc-400 ${
+            compact ? "text-[11px]" : "text-xs"
+          }`}
+        >
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const MarkdownContent = memo(function MarkdownContent({
   content,
   compact = false,
   className = "",
 }: MarkdownContentProps) {
+  const segments = splitThinkingSegments(content);
+  const components = compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS;
+
   return (
     <div
       className={`min-w-0 break-words ${compact ? "text-xs" : "text-sm"} text-zinc-100 ${className}`}
     >
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
-      >
-        {content}
-      </ReactMarkdown>
+      {segments.map((seg, idx) =>
+        seg.kind === "thinking" ? (
+          <ThinkingBlock
+            key={`think-${idx}`}
+            text={seg.text}
+            isStreaming={seg.isStreaming}
+            compact={compact}
+          />
+        ) : (
+          <ReactMarkdown
+            key={`md-${idx}`}
+            remarkPlugins={REMARK_PLUGINS}
+            components={components}
+          >
+            {seg.text}
+          </ReactMarkdown>
+        ),
+      )}
     </div>
   );
 });
