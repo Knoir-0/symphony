@@ -9,8 +9,8 @@ name: codebase-explorer
 description: Rapidly map an unfamiliar repository's architecture, entrypoints, data flow, and test harness.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [list_dir, find_files, grep_search, symbol_outline, read_file, git_log]
-auto_match: [explore, architecture, understand, overview, where is, how does]
+tools: [list_dir, find_files, grep_search, symbol_outline, read_file, git_log, recall_memory]
+auto_match: [explore, architecture, understand codebase, overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
 ---
 # Codebase Explorer Playbook
@@ -30,7 +30,7 @@ description: Produce a concrete, file-level architecture and implementation plan
 domain: core_engineering
 roles: [researcher, conductor]
 tools: [list_dir, find_files, grep_search, symbol_outline, read_file, git_log, git_diff, git_show]
-auto_match: [plan, design, architect, proposal, spec, approach, breakdown]
+auto_match: [plan, design, architect, proposal, spec, breakdown, implementation plan, architecture plan]
 min_model_tier: small
 ---
 # Implementation Planner Playbook
@@ -52,7 +52,7 @@ description: Proactively orchestrate work across connected Symphony LAN devices 
 domain: core_engineering
 roles: [conductor, researcher, coder]
 tools: [get_mesh_status, get_goal_status, get_workspace_context, delegate_subtasks, escalate_to_coding_goal, revise_coding_goal, run_queued_goals, manage_job, find_files, grep_search, read_file]
-auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet, coding goal, queued goals]
+auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet, coding goal, queued goal]
 min_model_tier: small
 ---
 # Mesh Orchestration Playbook
@@ -62,7 +62,7 @@ Default to parallelizing and escalating multi-part work instead of grinding thro
 ## 1. Pick the Right Execution Mode
 - **Handle Locally**: Single-file questions, quick targeted edits, or when no remote peers are online.
 - **Fan Out (`delegate_subtasks`)**: Any exploration, audit, review, comparison, or research spanning 2+ independent files, crates, or angles whenever idle peers are available.
-- **Escalate (`escalate_to_coding_goal`)**: Substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval.
+- **Escalate (`escalate_to_coding_goal`)**: Substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval. In read-only/Plan mode, mutating goal tools are hidden — use `delegate_subtasks` and read-only inspection (`get_mesh_status`, `get_goal_status`, `get_workspace_context`), and recommend escalating to a Coding Goal in your plan.
 - **Iterate (`revise_coding_goal`)**: Follow-up fixes or review feedback on an existing goal — never spawn a duplicate goal for the same work.
 
 ## 2. Check Live Fleet Capacity
@@ -91,15 +91,15 @@ description: Systematically reproduce, root-cause, and fix software bugs, CI bui
 domain: core_engineering
 roles: [researcher, coder, conductor, verifier]
 tools: [grep_search, read_file, git_log, git_show, git_blame, run_tests, run_linter, run_shell, edit_file]
-auto_match: [bug, fix, crash, panic, error, failing, broken, regression, debug, compile error, lint error, build failed, clippy error, typecheck failed]
+auto_match: [bug, fix, crash, panic, error, failing, broken, regression, debug, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
 
-1. **Reproduce First**: Run `run_tests`, `run_linter`, or a targeted `run_shell` command to observe the exact failure, compiler diagnostic, or stack trace.
+1. **Reproduce First**: Run `run_tests`, `run_linter`, or a targeted `run_shell` command to observe the exact failure, compiler diagnostic, or stack trace. (In read-only/Plan mode where shell/edit tools are unavailable, skip execution and trace the failure statically.)
 2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `grep_search`, `read_file`, and `git_log` / `git_show` / `git_blame` if a recent commit introduced the regression.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
-4. **Apply Surgical Fix**: Use `edit_file` to fix the root cause (avoid masking errors or broad rewrites).
+4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `edit_file` to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
 6. **Verify Cleanly**: Run `run_tests` and `run_linter` until both pass with zero warnings.
 "#,
@@ -111,8 +111,8 @@ name: tdd-feature-builder
 description: Implement new features cleanly using test-driven development, incremental edits, and full verification.
 domain: core_engineering
 roles: [conductor, coder]
-tools: [find_files, grep_search, read_file, edit_file, write_file, run_tests, run_linter]
-auto_match: [implement, add feature, build, create, support, endpoint, command]
+tools: [find_files, grep_search, read_file, edit_file, write_file, run_tests, run_linter, run_shell]
+auto_match: [implement, add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd]
 min_model_tier: small
 ---
 # TDD Feature Builder Playbook
@@ -149,9 +149,9 @@ min_model_tier: small
 name: test-coverage-expander
 description: Identify untested branches, edge cases, and error paths and add fast, deterministic tests.
 domain: core_engineering
-roles: [researcher, coder, verifier]
+roles: [conductor, researcher, coder, verifier]
 tools: [find_files, read_file, symbol_outline, edit_file, write_file, run_tests]
-auto_match: [test, tests, coverage, unit test, integration test, edge case]
+auto_match: [add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
 ---
 # Test Coverage Expander Playbook
@@ -169,8 +169,8 @@ min_model_tier: small
 name: rust-systems-engineer
 description: Idiomatic Rust development covering ownership, async Tokio, error handling, Cargo workspaces, and Clippy.
 domain: language_stack
-roles: [coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter, lookup_package_docs]
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell, lookup_package_docs]
 detect_files: [Cargo.toml]
 auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde]
 min_model_tier: small
@@ -191,8 +191,8 @@ min_model_tier: small
 name: typescript-react-engineer
 description: Modern TypeScript, React 19, Vite, and Tailwind CSS engineering with strict type safety.
 domain: language_stack
-roles: [coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_linter, run_tests, lookup_package_docs]
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, write_file, run_linter, run_tests, run_shell, lookup_package_docs]
 detect_files: [package.json, tsconfig.json]
 auto_match: [react, typescript, tsx, vite, tailwind, frontend, component, css]
 min_model_tier: small
@@ -211,8 +211,8 @@ min_model_tier: small
 name: python-backend-engineer
 description: Clean Python 3.10+ engineering with type hints, pytest/unittest, ruff linting, and virtual environment awareness.
 domain: language_stack
-roles: [coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter, lookup_package_docs]
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell, lookup_package_docs]
 detect_files: [pyproject.toml, requirements.txt, setup.py]
 auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip]
 min_model_tier: small
@@ -230,8 +230,8 @@ min_model_tier: small
 name: go-backend-engineer
 description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
 domain: language_stack
-roles: [coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter]
+roles: [conductor, coder, researcher, verifier]
+tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell]
 detect_files: [go.mod]
 auto_match: [golang, go.mod, goroutine, channel, go test, go vet]
 min_model_tier: small
@@ -251,9 +251,9 @@ min_model_tier: small
 name: shell-devops-engineer
 description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
 domain: language_stack
-roles: [coder, verifier]
+roles: [conductor, coder, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
-auto_match: [bash, shell, script, docker, ci, github actions, systemd, packaging, deploy]
+auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
 min_model_tier: small
 ---
 # Shell & DevOps Engineer Playbook
@@ -272,7 +272,7 @@ description: Conduct a thorough, actionable code review of diffs focusing on cor
 domain: quality_security
 roles: [verifier, conductor, researcher]
 tools: [git_diff, git_status, read_file, grep_search, run_tests, run_linter]
-auto_match: [review, audit diff, code review, check pr, inspect changes]
+auto_match: [code review, review diff, review pr, audit diff, check pr, inspect changes, review changes]
 min_model_tier: small
 ---
 # PR Code Reviewer Playbook
@@ -291,7 +291,7 @@ description: Audit code and diffs for injection, path traversal, auth bypass, se
 domain: quality_security
 roles: [verifier, researcher, conductor]
 tools: [grep_search, read_file, git_diff, find_files]
-auto_match: [security, vulnerability, audit, auth, injection, traversal, tls, secret, cve]
+auto_match: [security, vulnerability, security audit, auth bypass, injection, path traversal, tls, secret leak, cve, xss, csrf]
 min_model_tier: small
 ---
 # Security Auditor Playbook
@@ -308,14 +308,14 @@ min_model_tier: small
 name: performance-profiler
 description: Identify algorithmic bottlenecks, excessive allocations, blocking I/O on async threads, and N+1 queries.
 domain: quality_security
-roles: [researcher, coder, verifier]
+roles: [conductor, researcher, coder, verifier]
 tools: [grep_search, read_file, run_shell, run_tests, edit_file]
-auto_match: [performance, slow, optimize, latency, memory, benchmark, bottleneck, profile]
+auto_match: [performance, slow, optimize, latency, memory leak, memory usage, benchmark, bottleneck, profile]
 min_model_tier: small
 ---
 # Performance Profiler Playbook
 
-1. **Measure Before Optimizing**: Establish a reproducible timing or benchmark command via `run_shell` or `run_tests`.
+1. **Measure Before Optimizing**: Establish a reproducible timing or benchmark command via `run_shell` or `run_tests`. (In read-only/Plan mode where shell/edit tools are unavailable, perform static hot-path analysis and cite exact `file:line` findings.)
 2. **Hunt Hot-Path Anti-Patterns**: Look for O(N^2) loops, repeated disk/DB reads inside loops, unnecessary cloning of large buffers, and synchronous I/O blocking async executors.
 3. **Optimize Surgically**: Apply the highest-leverage fix with `edit_file` and re-measure to prove improvement without breaking correctness.
 "#,
@@ -329,7 +329,7 @@ description: Prepare clean, review-ready diffs, commit messages, and structured 
 domain: git_docs_ops
 roles: [conductor, coder]
 tools: [git_status, git_diff, git_log, git_show, git_commit, run_tests]
-auto_match: [pull request, open pr, create pr, commit, ship, prepare pr]
+auto_match: [pull request, open pr, create pr, prepare pr, commit changes, write commit, commit message, ship pr]
 min_model_tier: small
 ---
 # Git & PR Author Playbook
@@ -346,15 +346,15 @@ min_model_tier: small
 name: dependency-upgrader
 description: Safely check and upgrade project dependencies using package registries, changelog research, and test verification.
 domain: git_docs_ops
-roles: [coder, researcher]
+roles: [conductor, coder, researcher]
 tools: [read_file, lookup_package_docs, web_search, edit_file, run_shell, run_tests, run_linter]
-auto_match: [upgrade, update dependency, bump version, outdated, crate version, npm update]
+auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
 min_model_tier: small
 ---
 # Dependency Upgrader Playbook
 
 1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, or `pyproject.toml`.
-2. **Check Latest Versions**: Use `lookup_package_docs` (and `web_search` for breaking changes/migration guides) before bumping versions.
+2. **Check Latest Versions**: If web tools are enabled, use `lookup_package_docs` (and `web_search` for breaking changes/migration guides) before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`) or note the offline limitation.
 3. **Apply Minimal Upgrades**: Update versions with `edit_file` and regenerate lockfiles via `run_shell`.
 4. **Fix Breaking Changes & Verify**: Run `run_tests` and `run_linter` until everything builds and passes cleanly.
 "#,
@@ -365,9 +365,9 @@ min_model_tier: small
 name: api-docs-writer
 description: Write accurate, concise READMEs, API docs, architecture notes, and inline doc comments grounded in actual code.
 domain: git_docs_ops
-roles: [coder, researcher]
+roles: [conductor, coder, researcher]
 tools: [find_files, symbol_outline, read_file, grep_search, edit_file, write_file]
-auto_match: [document, docs, readme, docstring, api docs, guide, changelog]
+auto_match: [write docs, update docs, documentation, readme, docstring, api docs, changelog, doc comment]
 min_model_tier: small
 ---
 # API & Documentation Writer Playbook

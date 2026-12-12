@@ -32,7 +32,8 @@ pub struct SkillDocument {
     pub auto_match: Vec<String>,
     /// Optional workspace manifest files (e.g. `Cargo.toml`, `package.json`, `go.mod`).
     /// When non-empty and a workspace root is known, this skill is only active if at least one
-    /// listed file exists at the workspace root (or inside `apps/`/`crates/`).
+    /// listed file exists at the workspace root or one level down in common monorepo subdirs
+    /// (`apps/`, `packages/`, `crates/`, `services/`, `backend/`, `frontend/`).
     #[serde(default)]
     pub detect_files: Vec<String>,
     #[serde(default)]
@@ -163,8 +164,10 @@ impl SkillCatalog {
             if ws_root.join(rel).exists() {
                 return true;
             }
-            // Also check one level down inside common monorepo subdirs (`apps/*`, `packages/*`).
-            for sub in ["apps", "packages"] {
+            // Also check one level down inside common monorepo subdirs.
+            for sub in [
+                "apps", "packages", "crates", "services", "backend", "frontend",
+            ] {
                 let sub_dir = ws_root.join(sub);
                 if let Ok(entries) = std::fs::read_dir(sub_dir) {
                     for entry in entries.flatten() {
@@ -180,34 +183,67 @@ impl SkillCatalog {
 
     /// Automatically selects up to `limit` high-confidence skills whose `auto_match` keywords
     /// appear at word boundaries in `goal_text` and match `role` + workspace manifests.
+    ///
+    /// Scoring prefers multi-word phrases over single-word matches, deduplicates shorter keywords
+    /// subsumed by a longer matched phrase in the same skill, and breaks ties by specificity
+    /// (multi-word match count, longest matched keyword), scope precedence (`Workspace > Global > Builtin`),
+    /// and finally skill name.
     pub fn auto_match(&self, goal_text: &str, role: AgentRole, limit: usize) -> Vec<SkillDocument> {
         let lower = goal_text.to_ascii_lowercase();
-        let mut scored: Vec<(&SkillDocument, usize)> = self
+        let mut scored: Vec<(&SkillDocument, usize, usize, usize)> = self
             .skills
             .values()
             .filter(|s| s.roles.is_empty() || s.roles.contains(&role))
             .filter(|s| self.matches_workspace(s))
             .filter_map(|s| {
-                let hits = s
+                let matched_kws: Vec<String> = s
                     .auto_match
                     .iter()
-                    .filter(|kw| {
-                        let k = kw.trim().to_ascii_lowercase();
-                        !k.is_empty() && contains_word_phrase(&lower, &k)
-                    })
-                    .count();
-                if hits > 0 {
-                    Some((s, hits))
-                } else {
-                    None
+                    .map(|kw| kw.trim().to_ascii_lowercase())
+                    .filter(|k| !k.is_empty() && matches_keyword_phrase(&lower, k))
+                    .collect();
+                if matched_kws.is_empty() {
+                    return None;
                 }
+                // Avoid double-counting a shorter keyword that is already part of a longer matched
+                // phrase in the same skill (e.g. "error" subsumed by "compile error").
+                let distinct: Vec<&str> = matched_kws
+                    .iter()
+                    .filter(|k| {
+                        !matched_kws
+                            .iter()
+                            .any(|other| other.len() > k.len() && contains_word_phrase(other, k))
+                    })
+                    .map(String::as_str)
+                    .collect();
+
+                let mut score = 0usize;
+                let mut phrase_hits = 0usize;
+                let mut max_kw_len = 0usize;
+                for kw in distinct {
+                    if kw.contains(char::is_whitespace) {
+                        score += 3;
+                        phrase_hits += 1;
+                    } else {
+                        score += 2;
+                    }
+                    max_kw_len = max_kw_len.max(kw.len());
+                }
+                Some((s, score, phrase_hits, max_kw_len))
             })
             .collect();
-        scored.sort_by(|(a, ha), (b, hb)| hb.cmp(ha).then_with(|| a.name.cmp(&b.name)));
+
+        scored.sort_by(|(a, sa, pa, la), (b, sb, pb, lb)| {
+            sb.cmp(sa)
+                .then_with(|| pb.cmp(pa))
+                .then_with(|| lb.cmp(la))
+                .then_with(|| scope_priority(b.scope).cmp(&scope_priority(a.scope)))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         scored
             .into_iter()
             .take(limit)
-            .map(|(doc, _)| doc.clone())
+            .map(|(doc, _, _, _)| doc.clone())
             .collect()
     }
 
@@ -395,6 +431,54 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
         .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn scope_priority(scope: SkillScope) -> u8 {
+    match scope {
+        SkillScope::Workspace => 2,
+        SkillScope::Global => 1,
+        SkillScope::Builtin => 0,
+    }
+}
+
+/// Matches a normalized lowercase keyword or phrase against `haystack` at word boundaries,
+/// allowing common English plural/verb inflections on the final word (for words >= 3 chars).
+fn matches_keyword_phrase(haystack: &str, needle: &str) -> bool {
+    if contains_word_phrase(haystack, needle) {
+        return true;
+    }
+    let last_token = needle.rsplit(char::is_whitespace).next().unwrap_or(needle);
+    if last_token.len() < 3 || !last_token.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    for suffix in ["s", "es", "ed", "ing"] {
+        let candidate = format!("{needle}{suffix}");
+        if contains_word_phrase(haystack, &candidate) {
+            return true;
+        }
+    }
+    if last_token.len() >= 4 && last_token.ends_with('e') {
+        let stem = &needle[..needle.len() - 1];
+        for suffix in ["ed", "ing"] {
+            let candidate = format!("{stem}{suffix}");
+            if contains_word_phrase(haystack, &candidate) {
+                return true;
+            }
+        }
+    }
+    if last_token.len() >= 4 && last_token.ends_with('y') {
+        let prev = last_token.as_bytes()[last_token.len() - 2];
+        if !matches!(prev, b'a' | b'e' | b'i' | b'o' | b'u') {
+            let stem = &needle[..needle.len() - 1];
+            for suffix in ["ies", "ied"] {
+                let candidate = format!("{stem}{suffix}");
+                if contains_word_phrase(haystack, &candidate) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Checks whether `needle` appears in `haystack` bounded by non-alphanumeric characters

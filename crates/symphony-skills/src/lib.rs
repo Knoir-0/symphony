@@ -123,4 +123,91 @@ mod tests {
         assert!(xml_prompt.contains("<tool_call name="));
         assert!(xml_prompt.contains("grep_search"));
     }
+
+    #[test]
+    fn builtin_skills_reference_only_valid_registry_tools_and_conductor_sees_stack_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_root = tmp.path().join("monorepo");
+        std::fs::create_dir_all(ws_root.join("crates/core")).unwrap();
+        std::fs::create_dir_all(ws_root.join("frontend/web")).unwrap();
+        std::fs::write(
+            ws_root.join("crates/core/Cargo.toml"),
+            "[package]\nname = \"core\"\n",
+        )
+        .unwrap();
+        std::fs::write(ws_root.join("frontend/web/package.json"), "{}").unwrap();
+
+        let catalog = SkillCatalog::discover(None, Some(&ws_root));
+        let reg = ToolRegistry::with_builtins();
+
+        for skill in catalog.list() {
+            for tool_name in &skill.recommended_tools {
+                assert!(
+                    reg.get(tool_name).is_some(),
+                    "builtin skill '{}' references unknown tool '{}'",
+                    skill.name,
+                    tool_name
+                );
+            }
+        }
+
+        // Manifest detection finds Cargo.toml under crates/* and package.json under frontend/*.
+        let conductor_index = catalog.format_skill_index_for_role(AgentRole::Conductor);
+        assert!(conductor_index.contains("rust-systems-engineer"));
+        assert!(conductor_index.contains("typescript-react-engineer"));
+        assert!(!conductor_index.contains("python-backend-engineer"));
+        assert!(!conductor_index.contains("go-backend-engineer"));
+    }
+
+    #[test]
+    fn auto_match_avoids_noisy_false_positives_and_ranks_phrases_and_inflections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_root = tmp.path().join("rust_repo");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::write(ws_root.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+        let catalog = SkillCatalog::discover(None, Some(&ws_root));
+
+        // Noisy prompts should not pull in unrelated playbooks.
+        let build_fail = catalog.auto_match("why did the build fail?", AgentRole::Coder, 2);
+        assert!(
+            !build_fail.iter().any(|s| s.name == "tdd-feature-builder"),
+            "unexpected tdd-feature-builder match: {:?}",
+            build_fail.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+
+        let failing_test = catalog.auto_match("fix the failing rust test", AgentRole::Coder, 2);
+        let names: Vec<&str> = failing_test.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"bug-hunter-debugger"));
+        assert!(names.contains(&"rust-systems-engineer"));
+        assert!(!names.contains(&"test-coverage-expander"));
+
+        let which_commit = catalog.auto_match("which commit broke this?", AgentRole::Coder, 2);
+        assert!(!which_commit.iter().any(|s| s.name == "git-pr-author"));
+
+        let design_doc = catalog.auto_match("read the design document", AgentRole::Researcher, 2);
+        assert!(!design_doc.iter().any(|s| s.name == "api-docs-writer"));
+
+        let ws_mem = catalog.auto_match("save this note to workspace memory", AgentRole::Coder, 2);
+        assert!(!ws_mem.iter().any(|s| s.name == "performance-profiler"));
+
+        // Plural and verb inflection matching works at word boundaries.
+        let inflected = catalog.auto_match(
+            "fix these bugs across multiple crates while refactoring",
+            AgentRole::Coder,
+            3,
+        );
+        let inflected_names: Vec<&str> = inflected.iter().map(|s| s.name.as_str()).collect();
+        assert!(inflected_names.contains(&"bug-hunter-debugger"));
+        assert!(inflected_names.contains(&"rust-systems-engineer"));
+        assert!(inflected_names.contains(&"safe-refactor"));
+
+        let vulns =
+            catalog.auto_match("scan for security vulnerabilities", AgentRole::Verifier, 2);
+        assert_eq!(vulns[0].name, "security-auditor");
+
+        // Multi-word phrase outranks a single-word match.
+        let add_unit = catalog.auto_match("write unit tests for parser", AgentRole::Coder, 2);
+        assert_eq!(add_unit[0].name, "test-coverage-expander");
+    }
 }
