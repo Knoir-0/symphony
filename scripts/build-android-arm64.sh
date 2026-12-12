@@ -106,6 +106,14 @@ echo "    ANDROID_HOME=${ANDROID_HOME}"
 echo "    NDK_HOME=${NDK_HOME}"
 echo "    JAVA_HOME=${JAVA_HOME:-system}"
 
+LLAMA_CPP_TAG="${SYMPHONY_LLAMA_CPP_TAG:-v1.1.1}"
+LLAMA_CPP_CHECKOUT="${ROOT_DIR}/third_party/llama.cpp"
+if [[ -z "${LLAMA_CPP_DIR:-}" && ! -f "${LLAMA_CPP_CHECKOUT}/CMakeLists.txt" ]]; then
+  echo "==> Fetching upstream llama.cpp (${LLAMA_CPP_TAG}) into third_party/llama.cpp..."
+  mkdir -p "${ROOT_DIR}/third_party"
+  git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp.git "${LLAMA_CPP_CHECKOUT}"
+fi
+
 TAURI_DEBUG_FLAG="--debug"
 if [[ "${BUILD_MODE}" == "release" ]]; then
   TAURI_DEBUG_FLAG=""

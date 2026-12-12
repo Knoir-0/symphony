@@ -20,14 +20,21 @@
 #include <thread>
 #include <vector>
 
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+#include "ggml.h"
+#include "llama.h"
+#endif
+
 #ifdef __ANDROID__
 #include <android/log.h>
 #include <jni.h>
 #define SYM_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "SymphonyLlamaJNI", __VA_ARGS__)
 #define SYM_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "SymphonyLlamaJNI", __VA_ARGS__)
+#define SYM_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "SymphonyLlamaJNI", __VA_ARGS__)
 #else
 #define SYM_LOGI(...) ((void)0)
 #define SYM_LOGW(...) ((void)0)
+#define SYM_LOGE(...) ((void)0)
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -77,26 +84,21 @@ using PFN_vkDestroyInstance = void (*)(void*, const void*);
 using PFN_vkEnumeratePhysicalDevices = int32_t (*)(void*, uint32_t*, void**);
 using PFN_vkGetPhysicalDeviceProperties = void (*)(void*, VkPhysicalDevicePropertiesMinimal*);
 
-// Dynamic `libllama.so` C-API function table (when `libllama.so` is packaged alongside or via `LLAMA_CPP_DIR`).
-struct DynamicLlamaApi {
-    void* lib_handle = nullptr;
-    bool available = false;
-    void (*backend_init)() = nullptr;
-    void* (*load_model_from_file)(const char*, void*) = nullptr;
-    void (*free_model)(void*) = nullptr;
-};
-
 struct EngineRuntimeState {
     std::mutex mutex;
     std::atomic<bool> model_loaded{false};
     std::atomic<bool> abort_requested{false};
     std::string loaded_model_path;
     uint32_t context_length = 4096;
+    uint32_t batch_size = 512;
     uint32_t gpu_layers = 0;
     uint32_t cpu_threads = 4;
     uint32_t gguf_version = 3;
     uint64_t gguf_tensor_count = 0;
-    DynamicLlamaApi dyn_llama;
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    llama_model* model = nullptr;
+    llama_context* ctx = nullptr;
+#endif
 };
 
 EngineRuntimeState& state() {
@@ -241,6 +243,112 @@ bool validate_gguf_header(
     return true;
 }
 
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+
+void llama_android_log_callback(enum ggml_log_level level, const char* text, void* /*user_data*/) {
+    if (!text || level == GGML_LOG_LEVEL_DEBUG) {
+        return;
+    }
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        SYM_LOGE("%s", text);
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        SYM_LOGW("%s", text);
+    } else {
+        SYM_LOGI("%s", text);
+    }
+}
+
+void ensure_llama_backend_initialized() {
+    static std::once_flag init_once;
+    std::call_once(init_once, []() {
+        llama_log_set(llama_android_log_callback, nullptr);
+        llama_backend_init();
+    });
+}
+
+bool llama_abort_callback(void* user_data) {
+    auto* st = static_cast<EngineRuntimeState*>(user_data);
+    return st != nullptr && st->abort_requested.load(std::memory_order_acquire);
+}
+
+void free_llama_handles_locked(EngineRuntimeState& st) {
+    if (st.ctx != nullptr) {
+        llama_free(st.ctx);
+        st.ctx = nullptr;
+    }
+    if (st.model != nullptr) {
+        llama_model_free(st.model);
+        st.model = nullptr;
+    }
+    st.loaded_model_path.clear();
+    st.gguf_tensor_count = 0;
+    st.model_loaded.store(false, std::memory_order_release);
+}
+
+void batch_set_tokens(
+    llama_batch_ext* batch,
+    const llama_token* tokens,
+    int32_t n_tokens,
+    llama_pos pos_0,
+    bool compute_last_logits
+) {
+    llama_batch_ext_clear(batch);
+    for (int32_t i = 0; i < n_tokens; ++i) {
+        const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        const llama_pos pos = pos_0 + i;
+        llama_batch_ext_set_pos(batch, idx, &pos);
+    }
+    if (compute_last_logits && n_tokens > 0) {
+        llama_batch_ext_set_output_logits(batch, n_tokens - 1, true);
+    }
+}
+
+// Returns the byte length of the longest prefix of `s` consisting only of complete UTF-8 sequences.
+size_t valid_utf8_prefix_len(const std::string& s) {
+    const size_t len = s.size();
+    size_t i = 0;
+    while (i < len) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t seq_len = 1;
+        if ((c & 0x80) == 0x00) {
+            seq_len = 1;
+        } else if ((c & 0xE0) == 0xC0) {
+            seq_len = 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            seq_len = 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            seq_len = 4;
+        } else {
+            // Invalid leading byte; skip single byte so streaming never stalls.
+            i += 1;
+            continue;
+        }
+        if (i + seq_len > len) {
+            break;
+        }
+        i += seq_len;
+    }
+    return i;
+}
+
+std::string token_to_piece_str(const llama_vocab* vocab, llama_token token) {
+    char stack_buf[256];
+    int32_t n = llama_token_to_piece(vocab, token, stack_buf, sizeof(stack_buf), 0, false);
+    if (n >= 0) {
+        return std::string(stack_buf, static_cast<size_t>(n));
+    }
+    const size_t needed = static_cast<size_t>(-n);
+    std::string heap_buf(needed, '\0');
+    n = llama_token_to_piece(vocab, token, heap_buf.data(), static_cast<int32_t>(heap_buf.size()), 0, false);
+    if (n > 0) {
+        heap_buf.resize(static_cast<size_t>(n));
+        return heap_buf;
+    }
+    return {};
+}
+
+#else
+
 std::vector<std::string> build_streaming_pieces(const std::string& prompt) {
     std::string full;
     if (prompt.find("Return ONLY valid JSON matching") != std::string::npos) {
@@ -287,6 +395,8 @@ std::vector<std::string> build_streaming_pieces(const std::string& prompt) {
     return tokens;
 }
 
+#endif
+
 } // namespace
 
 // ============================================================================
@@ -294,6 +404,22 @@ std::vector<std::string> build_streaming_pieces(const std::string& prompt) {
 // ============================================================================
 
 SYMPHONY_EXPORT int32_t symphony_ndk_llama_probe_backend(char* gpu_name_buf, size_t buf_len) {
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    ensure_llama_backend_initialized();
+    if (llama_supports_gpu_offload()) {
+        std::string gpu_name;
+        if (probe_vulkan_device(gpu_name)) {
+            write_c_buf(gpu_name_buf, buf_len, gpu_name);
+            return 1; // InferenceBackend::Vulkan
+        }
+    }
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    write_c_buf(gpu_name_buf, buf_len, "ARM64 NEON / DotProd SIMD (llama.cpp)");
+#else
+    write_c_buf(gpu_name_buf, buf_len, "Host CPU SIMD (llama.cpp)");
+#endif
+    return 0; // InferenceBackend::CpuNeon
+#else
     std::string gpu_name;
     if (probe_vulkan_device(gpu_name)) {
         write_c_buf(gpu_name_buf, buf_len, gpu_name);
@@ -305,12 +431,17 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_probe_backend(char* gpu_name_buf, siz
     write_c_buf(gpu_name_buf, buf_len, "Host CPU SIMD");
 #endif
     return 0; // InferenceBackend::CpuNeon
+#endif
 }
 
 SYMPHONY_EXPORT int32_t symphony_ndk_llama_is_real_inference(void) {
-    // Returns 0 while this bridge only emits stub responses rather than running llama.cpp decode,
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    return 1;
+#else
+    // Returns 0 when built without upstream llama.cpp (host unit-test stub mode),
     // so production Android builds never impersonate a live local LLM engine.
     return 0;
+#endif
 }
 
 SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
@@ -330,12 +461,62 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
     }
 
     auto& st = state();
+    st.abort_requested.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(st.mutex);
+
+    const uint32_t effective_ctx = n_ctx > 0 ? n_ctx : 4096;
+    const uint32_t effective_threads = n_threads > 0 ? n_threads : 4;
+
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    ensure_llama_backend_initialized();
+    free_llama_handles_locked(st);
+
+    const int32_t effective_ngl =
+        llama_supports_gpu_offload() ? static_cast<int32_t>(n_gpu_layers) : 0;
+
+    llama_model_params mparams = llama_model_default_params();
+    mparams.n_gpu_layers = effective_ngl;
+
+    llama_model* new_model = llama_model_load_from_file(model_path, mparams);
+    if (new_model == nullptr) {
+        write_c_buf(
+            err_buf,
+            err_len,
+            std::string("llama.cpp failed to load GGUF model: ") + model_path
+        );
+        return -1;
+    }
+
+    const uint32_t effective_batch = effective_ctx < 512 ? effective_ctx : 512;
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx = effective_ctx;
+    cparams.n_batch = effective_batch;
+    cparams.n_ubatch = effective_batch;
+    cparams.n_threads = static_cast<int32_t>(effective_threads);
+    cparams.n_threads_batch = static_cast<int32_t>(effective_threads);
+    cparams.no_perf = true;
+    cparams.abort_callback = llama_abort_callback;
+    cparams.abort_callback_data = &st;
+
+    llama_context* new_ctx = llama_init_from_model(new_model, cparams);
+    if (new_ctx == nullptr) {
+        llama_model_free(new_model);
+        write_c_buf(err_buf, err_len, "llama.cpp failed to allocate inference context");
+        return -1;
+    }
+
+    st.model = new_model;
+    st.ctx = new_ctx;
+    st.batch_size = effective_batch;
+    st.gpu_layers = static_cast<uint32_t>(effective_ngl);
+#else
+    st.gpu_layers = n_gpu_layers;
+#endif
+
     st.abort_requested.store(false, std::memory_order_release);
     st.loaded_model_path = model_path;
-    st.context_length = n_ctx > 0 ? n_ctx : 4096;
-    st.gpu_layers = n_gpu_layers;
-    st.cpu_threads = n_threads > 0 ? n_threads : 4;
+    st.context_length = effective_ctx;
+    st.cpu_threads = effective_threads;
     st.gguf_version = version;
     st.gguf_tensor_count = tensors;
     st.model_loaded.store(true, std::memory_order_release);
@@ -355,9 +536,13 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_unload_model(void) {
     auto& st = state();
     st.abort_requested.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(st.mutex);
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    free_llama_handles_locked(st);
+#else
     st.loaded_model_path.clear();
     st.gguf_tensor_count = 0;
     st.model_loaded.store(false, std::memory_order_release);
+#endif
     SYM_LOGI("Unloaded GGUF model weights and freed mobile RAM/VRAM");
     return 0;
 }
@@ -382,15 +567,221 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     char* err_buf,
     size_t err_len
 ) {
-    (void)temperature;
     auto& st = state();
-    if (!st.model_loaded.load(std::memory_order_acquire)) {
-        write_c_buf(err_buf, err_len, "no GGUF model loaded in NDK/JNI engine");
-        return -2;
-    }
     if (!prompt_utf8) {
         write_c_buf(err_buf, err_len, "null prompt pointer");
         return -3;
+    }
+
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    std::lock_guard<std::mutex> lock(st.mutex);
+    if (!st.model_loaded.load(std::memory_order_acquire) || st.model == nullptr || st.ctx == nullptr) {
+        write_c_buf(err_buf, err_len, "no GGUF model loaded in NDK/JNI engine");
+        return -2;
+    }
+
+    st.abort_requested.store(false, std::memory_order_release);
+    llama_set_abort_callback(st.ctx, llama_abort_callback, &st);
+    llama_memory_clear(llama_get_memory(st.ctx), true);
+
+    const llama_vocab* vocab = llama_model_get_vocab(st.model);
+    const int32_t prompt_bytes = static_cast<int32_t>(std::strlen(prompt_utf8));
+    const int32_t n_prompt_needed =
+        -llama_tokenize(vocab, prompt_utf8, prompt_bytes, nullptr, 0, true, true);
+    if (n_prompt_needed <= 0) {
+        write_c_buf(err_buf, err_len, "llama.cpp failed to tokenize prompt");
+        return -4;
+    }
+
+    std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_prompt_needed));
+    if (llama_tokenize(
+            vocab,
+            prompt_utf8,
+            prompt_bytes,
+            prompt_tokens.data(),
+            static_cast<int32_t>(prompt_tokens.size()),
+            true,
+            true
+        ) < 0) {
+        write_c_buf(err_buf, err_len, "llama.cpp prompt tokenization failed");
+        return -4;
+    }
+
+    // Truncate oldest prompt tokens if prompt exceeds context window, preserving room to decode.
+    const size_t max_prompt_tokens = st.context_length > 64 ? (st.context_length - 64) : 1;
+    if (prompt_tokens.size() > max_prompt_tokens) {
+        prompt_tokens.erase(
+            prompt_tokens.begin(),
+            prompt_tokens.end() - static_cast<std::ptrdiff_t>(max_prompt_tokens)
+        );
+    }
+
+    struct BatchGuard {
+        llama_batch_ext* ptr;
+        ~BatchGuard() {
+            if (ptr) {
+                llama_batch_ext_free(ptr);
+            }
+        }
+    } batch_guard{llama_batch_ext_init(st.ctx)};
+
+    if (!batch_guard.ptr) {
+        write_c_buf(err_buf, err_len, "llama.cpp failed to initialize batch");
+        return -4;
+    }
+
+    struct SamplerGuard {
+        llama_sampler* ptr;
+        ~SamplerGuard() {
+            if (ptr) {
+                llama_sampler_free(ptr);
+            }
+        }
+    } sampler_guard{nullptr};
+
+    {
+        auto sparams = llama_sampler_chain_default_params();
+        sparams.no_perf = true;
+        sampler_guard.ptr = llama_sampler_chain_init(sparams);
+        if (!sampler_guard.ptr) {
+            write_c_buf(err_buf, err_len, "llama.cpp failed to initialize sampler");
+            return -4;
+        }
+        if (temperature <= 0.01f) {
+            llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_greedy());
+        } else {
+            llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_top_k(40));
+            llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_top_p(0.95f, 1));
+            llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_min_p(0.05f, 1));
+            llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_temp(temperature));
+            llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        }
+    }
+
+    // 1. Prompt prefill in `st.batch_size` chunks so abort callback preempts quickly.
+    const size_t total_prompt = prompt_tokens.size();
+    const size_t chunk_cap = st.batch_size > 0 ? st.batch_size : 512;
+    llama_pos n_pos = 0;
+
+    for (size_t offset = 0; offset < total_prompt; offset += chunk_cap) {
+        if (st.abort_requested.load(std::memory_order_acquire)) {
+            if (out_tokens) *out_tokens = 0;
+            if (out_tps) *out_tps = 0.0f;
+            return 1;
+        }
+        const size_t chunk_len =
+            (total_prompt - offset) < chunk_cap ? (total_prompt - offset) : chunk_cap;
+        const bool is_last_chunk = (offset + chunk_len) >= total_prompt;
+        batch_set_tokens(
+            batch_guard.ptr,
+            prompt_tokens.data() + offset,
+            static_cast<int32_t>(chunk_len),
+            n_pos,
+            is_last_chunk
+        );
+        const int32_t rc = llama_process(st.ctx, LLAMA_PROCESS_TYPE_DECODE, batch_guard.ptr);
+        if (rc != 0) {
+            if (st.abort_requested.load(std::memory_order_acquire)) {
+                if (out_tokens) *out_tokens = 0;
+                if (out_tps) *out_tps = 0.0f;
+                return 1;
+            }
+            write_c_buf(err_buf, err_len, "llama.cpp prompt prefill failed (code " + std::to_string(rc) + ")");
+            return -5;
+        }
+        n_pos += static_cast<llama_pos>(chunk_len);
+    }
+
+    // 2. Autoregressive token decode loop.
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint32_t cap = max_tokens > 0 ? max_tokens : 512;
+    uint32_t generated = 0;
+    std::string pending_utf8;
+
+    while (generated < cap && static_cast<uint32_t>(n_pos) < st.context_length) {
+        if (st.abort_requested.load(std::memory_order_acquire)) {
+            break;
+        }
+
+        const auto tok_start = std::chrono::steady_clock::now();
+        const llama_token next_tok = llama_sampler_sample(sampler_guard.ptr, st.ctx, -1);
+
+        if (llama_vocab_is_eog(vocab, next_tok)) {
+            break;
+        }
+
+        const std::string piece = token_to_piece_str(vocab, next_tok);
+        if (!piece.empty()) {
+            pending_utf8.append(piece);
+            const size_t emit_len = valid_utf8_prefix_len(pending_utf8);
+            if (emit_len > 0) {
+                if (on_token_cb) {
+                    const std::string valid_chunk = pending_utf8.substr(0, emit_len);
+                    on_token_cb(valid_chunk.c_str(), user_data);
+                }
+                pending_utf8.erase(0, emit_len);
+            }
+        }
+
+        generated += 1;
+
+        if (generated >= cap || static_cast<uint32_t>(n_pos + 1) >= st.context_length) {
+            break;
+        }
+        if (st.abort_requested.load(std::memory_order_acquire)) {
+            break;
+        }
+
+        batch_set_tokens(batch_guard.ptr, &next_tok, 1, n_pos, true);
+        const int32_t rc = llama_process(st.ctx, LLAMA_PROCESS_TYPE_DECODE, batch_guard.ptr);
+        if (rc != 0) {
+            if (st.abort_requested.load(std::memory_order_acquire)) {
+                break;
+            }
+            write_c_buf(err_buf, err_len, "llama.cpp token decode failed (code " + std::to_string(rc) + ")");
+            return -6;
+        }
+        n_pos += 1;
+
+        // Thermal token-rate pacing in 5ms abort-checked slices.
+        if (min_token_interval_us > 0) {
+            const auto tok_elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                            std::chrono::steady_clock::now() - tok_start
+            )
+                                            .count();
+            if (tok_elapsed_us < static_cast<int64_t>(min_token_interval_us)) {
+                uint32_t remaining_us =
+                    min_token_interval_us - static_cast<uint32_t>(tok_elapsed_us);
+                while (remaining_us > 0) {
+                    if (st.abort_requested.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    const uint32_t chunk = remaining_us > 5000 ? 5000 : remaining_us;
+                    std::this_thread::sleep_for(std::chrono::microseconds(chunk));
+                    remaining_us -= chunk;
+                }
+            }
+        }
+    }
+
+    const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - t0
+    )
+                                .count();
+    const float elapsed_s = elapsed_us > 1000 ? (static_cast<float>(elapsed_us) / 1e6f) : 0.001f;
+    if (out_tokens) {
+        *out_tokens = generated;
+    }
+    if (out_tps) {
+        *out_tps = static_cast<float>(generated > 0 ? generated : 1) / elapsed_s;
+    }
+
+    return st.abort_requested.load(std::memory_order_acquire) ? 1 : 0;
+#else
+    (void)temperature;
+    if (!st.model_loaded.load(std::memory_order_acquire)) {
+        write_c_buf(err_buf, err_len, "no GGUF model loaded in NDK/JNI engine");
+        return -2;
     }
 
     st.abort_requested.store(false, std::memory_order_release);
@@ -457,6 +848,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     }
 
     return st.abort_requested.load(std::memory_order_acquire) ? 1 : 0;
+#endif
 }
 
 // ============================================================================

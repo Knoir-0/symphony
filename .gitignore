@@ -29,3 +29,6 @@ Thumbs.db
 
 # Flatpak Builder
 .flatpak-builder
+
+# Vendored / fetched native build dependencies
+third_party/llama.cpp/
