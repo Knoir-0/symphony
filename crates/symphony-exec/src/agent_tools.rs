@@ -803,7 +803,8 @@ async fn tool_grep_search(
     rg_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     if let Ok(output) = rg_cmd.output().await {
         if output.status.success() || output.status.code() == Some(1) {
@@ -1044,6 +1045,7 @@ async fn tool_create_pr(
     }
     let output = cmd
         .stdin(Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| SymphonyError::Exec(format!("failed invoking `gh` CLI (ensure GitHub CLI is installed & authenticated): {e}")))?;

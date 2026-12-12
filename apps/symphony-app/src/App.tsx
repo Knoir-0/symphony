@@ -112,9 +112,11 @@ type NavSection =
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
 const THINKING_LEVEL_STORAGE_KEY = "symphony.thinkingLevel";
+const NEW_CHAT_STATE_KEY = "__new__";
 const EMPTY_MESSAGES: AgentMessage[] = [];
 const EMPTY_TOOL_INVOCATIONS: ToolInvocationRecord[] = [];
 const EMPTY_LIVE_STREAM_BLOCKS: LiveStreamBlock[] = [];
+const EMPTY_PENDING_ATTACHMENTS: PendingAttachment[] = [];
 
 function loadThinkingLevel(): ThinkingLevel {
   try {
@@ -218,14 +220,41 @@ export default function App() {
     Record<string, LiveStreamBlock[]>
   >({});
   const [selectedModelId, setSelectedModelId] = useState<string>("");
-  const [targetNodeId, setTargetNodeId] = useState<string>("auto");
-  const [promptInput, setPromptInput] = useState("");
-  const [pendingAttachments, setPendingAttachments] = useState<
-    PendingAttachment[]
-  >([]);
+  const [defaultTargetNodeId, setDefaultTargetNodeId] =
+    useState<string>("auto");
+  const [targetNodeByGoal, setTargetNodeByGoal] = useState<
+    Record<string, string>
+  >({});
+  const [promptInputByGoal, setPromptInputByGoal] = useState<
+    Record<string, string>
+  >({});
+  const [pendingAttachmentsByGoal, setPendingAttachmentsByGoal] = useState<
+    Record<string, PendingAttachment[]>
+  >({});
   const [generatingGoalIds, setGeneratingGoalIds] = useState<
     Record<string, boolean>
   >({});
+  const [chatErrorByGoal, setChatErrorByGoal] = useState<
+    Record<string, string>
+  >({});
+  const [lastTurnTpsByGoal, setLastTurnTpsByGoal] = useState<
+    Record<string, number>
+  >({});
+  const [lastRoutedLabelByGoal, setLastRoutedLabelByGoal] = useState<
+    Record<string, string>
+  >({});
+  const [defaultComposeMode, setDefaultComposeMode] =
+    useState<OrchestrateComposeMode>("agent");
+  const [composeModeByGoal, setComposeModeByGoal] = useState<
+    Record<string, OrchestrateComposeMode>
+  >({});
+  const [defaultThinkingLevel, setDefaultThinkingLevel] =
+    useState<ThinkingLevel>(loadThinkingLevel);
+  const [thinkingLevelByGoal, setThinkingLevelByGoal] = useState<
+    Record<string, ThinkingLevel>
+  >({});
+
+  const activeChatKey = activeGoalId ?? NEW_CHAT_STATE_KEY;
   const messages =
     (activeGoalId ? messagesByGoal[activeGoalId] : undefined) ?? EMPTY_MESSAGES;
   const toolInvocations =
@@ -234,16 +263,76 @@ export default function App() {
   const liveStreamBlocks =
     (activeGoalId ? liveStreamBlocksByGoal[activeGoalId] : undefined) ??
     EMPTY_LIVE_STREAM_BLOCKS;
+  const promptInput = promptInputByGoal[activeChatKey] ?? "";
+  const pendingAttachments =
+    pendingAttachmentsByGoal[activeChatKey] ?? EMPTY_PENDING_ATTACHMENTS;
+  const targetNodeId =
+    (activeGoalId ? targetNodeByGoal[activeGoalId] : undefined) ??
+    defaultTargetNodeId;
+  const composeMode =
+    (activeGoalId ? composeModeByGoal[activeGoalId] : undefined) ??
+    defaultComposeMode;
+  const thinkingLevel =
+    (activeGoalId ? thinkingLevelByGoal[activeGoalId] : undefined) ??
+    defaultThinkingLevel;
+  const activeChatError =
+    (activeGoalId ? chatErrorByGoal[activeGoalId] : undefined) ?? null;
+  const activeChatTps =
+    (activeGoalId ? lastTurnTpsByGoal[activeGoalId] : undefined) ?? null;
+  const lastRoutedLabel =
+    (activeGoalId ? lastRoutedLabelByGoal[activeGoalId] : undefined) ?? null;
   const isGenerating = Boolean(activeGoalId && generatingGoalIds[activeGoalId]);
   const isAnyGenerating = Object.keys(generatingGoalIds).length > 0;
   const [lastTurnTps, setLastTurnTps] = useState<number | null>(null);
-  const [lastRoutedLabel, setLastRoutedLabel] = useState<string | null>(null);
   const [orchestrateRailOpen, setOrchestrateRailOpen] = useState(true);
-  const [composeMode, setComposeMode] = useState<OrchestrateComposeMode>("agent");
-  const [thinkingLevel, setThinkingLevelState] =
-    useState<ThinkingLevel>(loadThinkingLevel);
+
+  const setPromptInput = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const key = activeGoalRef.current ?? NEW_CHAT_STATE_KEY;
+      setPromptInputByGoal((prev) => {
+        const current = prev[key] ?? "";
+        const resolved = typeof next === "function" ? next(current) : next;
+        if (resolved === current) return prev;
+        if (!resolved) {
+          if (!(key in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[key];
+          return copy;
+        }
+        return { ...prev, [key]: resolved };
+      });
+    },
+    [],
+  );
+
+  const setComposeMode = useCallback((mode: OrchestrateComposeMode) => {
+    setDefaultComposeMode(mode);
+    const gid = activeGoalRef.current;
+    if (gid) {
+      setComposeModeByGoal((prev) =>
+        prev[gid] === mode ? prev : { ...prev, [gid]: mode },
+      );
+    }
+  }, []);
+
+  const setTargetNodeId = useCallback((id: string) => {
+    setDefaultTargetNodeId(id);
+    const gid = activeGoalRef.current;
+    if (gid) {
+      setTargetNodeByGoal((prev) =>
+        prev[gid] === id ? prev : { ...prev, [gid]: id },
+      );
+    }
+  }, []);
+
   const setThinkingLevel = useCallback((level: ThinkingLevel) => {
-    setThinkingLevelState(level);
+    setDefaultThinkingLevel(level);
+    const gid = activeGoalRef.current;
+    if (gid) {
+      setThinkingLevelByGoal((prev) =>
+        prev[gid] === level ? prev : { ...prev, [gid]: level },
+      );
+    }
     try {
       window.localStorage.setItem(THINKING_LEVEL_STORAGE_KEY, level);
     } catch {
@@ -453,9 +542,21 @@ export default function App() {
       const streams = await listActiveChatStreams();
       const activeIds = new Set(streams.map((s) => s.goal_id));
 
+      // Prune aborted markers once the backend confirms the stream is gone.
+      for (const gid of Array.from(abortedGoalIdsRef.current)) {
+        if (!activeIds.has(gid) && !locallyInitiatedGoalsRef.current.has(gid)) {
+          abortedGoalIdsRef.current.delete(gid);
+        }
+      }
+
       // Hydrate any in-flight remote turns not yet tracked locally (e.g. opened Orchestrate mid-turn).
       for (const snap of streams) {
-        if (pendingDeleteGoalIdsRef.current.has(snap.goal_id)) continue;
+        if (
+          pendingDeleteGoalIdsRef.current.has(snap.goal_id) ||
+          abortedGoalIdsRef.current.has(snap.goal_id)
+        ) {
+          continue;
+        }
         if (!locallyInitiatedGoalsRef.current.has(snap.goal_id)) {
           recentlyFinishedGoalAtRef.current.delete(snap.goal_id);
           const alreadyTracked = Boolean(generatingGoalIdsRef.current[snap.goal_id]);
@@ -599,6 +700,7 @@ export default function App() {
     let unlistenState: (() => void) | null = null;
 
     const isStaleTrailingEvent = (goalId: string) => {
+      if (abortedGoalIdsRef.current.has(goalId)) return true;
       if (generatingGoalIdsRef.current[goalId]) return false;
       const finishedAt = recentlyFinishedGoalAtRef.current.get(goalId);
       return finishedAt != null && Date.now() - finishedAt < 5_000;
@@ -684,6 +786,7 @@ export default function App() {
       }
       const gid = payload.goal_id;
       if (payload.kind === "turn_started") {
+        abortedGoalIdsRef.current.delete(gid);
         recentlyFinishedGoalAtRef.current.delete(gid);
         if (!locallyInitiatedGoalsRef.current.has(gid)) {
           generatingGoalIdsRef.current = {
@@ -976,9 +1079,20 @@ export default function App() {
     setBannerError(null);
     try {
       await removePairedPeer(nodeId);
-      if (targetNodeId === nodeId) {
-        setTargetNodeId("auto");
+      if (defaultTargetNodeId === nodeId) {
+        setDefaultTargetNodeId("auto");
       }
+      setTargetNodeByGoal((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [gid, nid] of Object.entries(next)) {
+          if (nid === nodeId) {
+            delete next[gid];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       setBannerSuccess(`Unpaired ${name} and revoked its mTLS certificate.`);
       await refreshAll();
     } catch (err) {
@@ -1182,13 +1296,45 @@ export default function App() {
     }
   }
 
+  const clearGoalGeneratingState = useCallback((goalId: string) => {
+    recentlyFinishedGoalAtRef.current.set(goalId, Date.now());
+    const nextGen = { ...generatingGoalIdsRef.current };
+    delete nextGen[goalId];
+    generatingGoalIdsRef.current = nextGen;
+    setGeneratingGoalIds((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setLiveStreamBlocksByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+  }, []);
+
+  const handleSelectActiveGoal = useCallback((goalId: string | null) => {
+    setRoutePopoverOpen(false);
+    setModelPopoverOpen(false);
+    setActiveGoalId(goalId);
+  }, []);
+
   async function handleCreateSession(projectId?: string | null) {
     try {
       setBannerError(null);
+      setRoutePopoverOpen(false);
+      setModelPopoverOpen(false);
+      sessionsEpochRef.current += 1;
       const targetProjectId =
         projectId !== undefined ? projectId : activeProjectId;
       const created = await createChatSession("New Chat", targetProjectId);
-      setSessions((prev) => [created, ...prev]);
+      sessionsEpochRef.current += 1;
+      setSessions((prev) => [
+        created,
+        ...prev.filter((s) => s.id !== created.id),
+      ]);
       setMessagesByGoal((prev) => ({ ...prev, [created.id]: [] }));
       setToolInvocationsByGoal((prev) => ({ ...prev, [created.id]: [] }));
       setLiveStreamBlocksByGoal((prev) => ({ ...prev, [created.id]: [] }));
@@ -1243,18 +1389,7 @@ export default function App() {
       delete next[goalId];
       return next;
     });
-    setLiveStreamBlocksByGoal((prev) => {
-      if (!(goalId in prev)) return prev;
-      const next = { ...prev };
-      delete next[goalId];
-      return next;
-    });
-    setGeneratingGoalIds((prev) => {
-      if (!(goalId in prev)) return prev;
-      const next = { ...prev };
-      delete next[goalId];
-      return next;
-    });
+    clearGoalGeneratingState(goalId);
     setQueuedPromptsByGoal((prev) => {
       if (!(goalId in prev)) return prev;
       const next = { ...prev };
@@ -1262,6 +1397,56 @@ export default function App() {
       queuedPromptsByGoalRef.current = next;
       return next;
     });
+    setPromptInputByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setPendingAttachmentsByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setComposeModeByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setTargetNodeByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setThinkingLevelByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setChatErrorByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setLastTurnTpsByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    setLastRoutedLabelByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+    locallyInitiatedGoalsRef.current.delete(goalId);
+    recentlyFinishedGoalAtRef.current.delete(goalId);
     abortedGoalIdsRef.current.delete(goalId);
 
     if (nextGoalId !== undefined) {
@@ -1375,9 +1560,18 @@ export default function App() {
     const effectiveTargetNode = opts?.targetNodeId ?? targetNodeId;
     const effectiveThinking = opts?.thinkingLevel ?? thinkingLevel;
     const effectiveAttachments = opts?.attachments ?? [];
+    const draftKey = initialGoalId ?? NEW_CHAT_STATE_KEY;
 
     setBannerError(null);
     setBannerSuccess(null);
+    if (initialGoalId) {
+      setChatErrorByGoal((prev) => {
+        if (!(initialGoalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[initialGoalId];
+        return next;
+      });
+    }
     setRoutePopoverOpen(false);
     setModelPopoverOpen(false);
 
@@ -1390,11 +1584,27 @@ export default function App() {
             ? `${text.slice(0, 44)}…`
             : text;
         const targetProjectId = activeProjectId ?? projects[0]?.id ?? null;
+        sessionsEpochRef.current += 1;
         const created = await createChatSession(initialTitle, targetProjectId);
-        setSessions((prev) => [created, ...prev]);
+        sessionsEpochRef.current += 1;
+        setSessions((prev) => [
+          created,
+          ...prev.filter((s) => s.id !== created.id),
+        ]);
         setMessagesByGoal((prev) => ({ ...prev, [created.id]: [] }));
         setToolInvocationsByGoal((prev) => ({ ...prev, [created.id]: [] }));
-        setActiveGoalId(created.id);
+        setComposeModeByGoal((prev) => ({ ...prev, [created.id]: effectiveMode }));
+        setTargetNodeByGoal((prev) => ({
+          ...prev,
+          [created.id]: effectiveTargetNode,
+        }));
+        setThinkingLevelByGoal((prev) => ({
+          ...prev,
+          [created.id]: effectiveThinking,
+        }));
+        if (activeGoalRef.current === null) {
+          setActiveGoalId(created.id);
+        }
         if (targetProjectId) {
           setActiveProjectId(targetProjectId);
           setExpandedProjectIds((prev) => ({
@@ -1430,8 +1640,18 @@ export default function App() {
         [goalId]: [...(prev[goalId] ?? []), optimisticUser],
       }));
       if (opts?.clearInput) {
-        setPromptInput("");
-        setPendingAttachments([]);
+        setPromptInputByGoal((prev) => {
+          if (!(draftKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[draftKey];
+          return next;
+        });
+        setPendingAttachmentsByGoal((prev) => {
+          if (!(draftKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[draftKey];
+          return next;
+        });
       }
       setLiveStreamBlocksByGoal((prev) => ({ ...prev, [goalId]: [] }));
       recentlyFinishedGoalAtRef.current.delete(goalId);
@@ -1481,8 +1701,12 @@ export default function App() {
         effectiveAttachments.map((att) => att.input),
       );
       setLastTurnTps(turn.tok_per_sec);
+      setLastTurnTpsByGoal((prev) => ({ ...prev, [goalId]: turn.tok_per_sec }));
       if (turn.routed_display_name) {
-        setLastRoutedLabel(`${turn.routed_display_name} · ${turn.model_id}`);
+        setLastRoutedLabelByGoal((prev) => ({
+          ...prev,
+          [goalId]: `${turn.routed_display_name} · ${turn.model_id}`,
+        }));
       }
       if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
         const [freshMessages, freshTools] = await Promise.all([
@@ -1498,46 +1722,25 @@ export default function App() {
       }
       // Clear the streaming indicator as soon as persisted messages are loaded,
       // before awaiting background status/fleet refresh.
-      recentlyFinishedGoalAtRef.current.set(goalId, Date.now());
       locallyInitiatedGoalsRef.current.delete(goalId);
-      const clearedGen = { ...generatingGoalIdsRef.current };
-      delete clearedGen[goalId];
-      generatingGoalIdsRef.current = clearedGen;
-      setGeneratingGoalIds((prev) => {
-        if (!(goalId in prev)) return prev;
-        const next = { ...prev };
-        delete next[goalId];
-        return next;
-      });
-      setLiveStreamBlocksByGoal((prev) => {
-        if (!(goalId in prev)) return prev;
-        const next = { ...prev };
-        delete next[goalId];
-        return next;
-      });
+      clearGoalGeneratingState(goalId);
       await refreshAll();
     } catch (err) {
-      setBannerError(String(err));
+      const wasUserAborted = Boolean(
+        targetGoalId && abortedGoalIdsRef.current.has(targetGoalId),
+      );
+      if (wasUserAborted && targetGoalId) {
+        void refreshGoalHistory(targetGoalId);
+      } else if (targetGoalId) {
+        setChatErrorByGoal((prev) => ({ ...prev, [targetGoalId!]: String(err) }));
+      } else {
+        setBannerError(String(err));
+      }
     } finally {
       if (targetGoalId) {
         const finishedGoalId = targetGoalId;
-        recentlyFinishedGoalAtRef.current.set(finishedGoalId, Date.now());
         locallyInitiatedGoalsRef.current.delete(finishedGoalId);
-        const nextGenerating = { ...generatingGoalIdsRef.current };
-        delete nextGenerating[finishedGoalId];
-        generatingGoalIdsRef.current = nextGenerating;
-        setGeneratingGoalIds((prev) => {
-          if (!(finishedGoalId in prev)) return prev;
-          const next = { ...prev };
-          delete next[finishedGoalId];
-          return next;
-        });
-        setLiveStreamBlocksByGoal((prev) => {
-          if (!(finishedGoalId in prev)) return prev;
-          const next = { ...prev };
-          delete next[finishedGoalId];
-          return next;
-        });
+        clearGoalGeneratingState(finishedGoalId);
 
         const wasAborted = abortedGoalIdsRef.current.delete(finishedGoalId);
         if (!wasAborted && !pendingDeleteGoalIdsRef.current.has(finishedGoalId)) {
@@ -1588,27 +1791,10 @@ export default function App() {
     if (!activeGoalId) return;
     const targetGoalId = activeGoalId;
     abortedGoalIdsRef.current.add(targetGoalId);
-    const aborted = await abortChatGeneration(targetGoalId).catch(() => false);
-    if (!aborted && !locallyInitiatedGoalsRef.current.has(targetGoalId)) {
-      recentlyFinishedGoalAtRef.current.set(targetGoalId, Date.now());
-      const nextGen = { ...generatingGoalIdsRef.current };
-      delete nextGen[targetGoalId];
-      generatingGoalIdsRef.current = nextGen;
-      setGeneratingGoalIds((prev) => {
-        if (!(targetGoalId in prev)) return prev;
-        const next = { ...prev };
-        delete next[targetGoalId];
-        return next;
-      });
-      setLiveStreamBlocksByGoal((prev) => {
-        if (!(targetGoalId in prev)) return prev;
-        const next = { ...prev };
-        delete next[targetGoalId];
-        return next;
-      });
-      void refreshGoalHistory(targetGoalId);
-      void hydrateActiveChatStreams();
-    }
+    clearGoalGeneratingState(targetGoalId);
+    await abortChatGeneration(targetGoalId).catch(() => false);
+    void refreshGoalHistory(targetGoalId);
+    void hydrateActiveChatStreams();
   }
 
   async function handleLoadModel(modelId: string) {
@@ -2222,11 +2408,22 @@ export default function App() {
 
         {isOrchestrate ? (
           <>
-            {bannerError && (
+            {(activeChatError || bannerError) && (
               <Banner
                 variant="error"
-                message={bannerError}
-                onDismiss={() => setBannerError(null)}
+                message={activeChatError ?? bannerError ?? ""}
+                onDismiss={() => {
+                  if (activeChatError && activeGoalId) {
+                    setChatErrorByGoal((prev) => {
+                      if (!(activeGoalId in prev)) return prev;
+                      const next = { ...prev };
+                      delete next[activeGoalId];
+                      return next;
+                    });
+                  } else {
+                    setBannerError(null);
+                  }
+                }}
                 className="mx-3 sm:mx-4 mt-3 shrink-0"
               />
             )}
@@ -2252,7 +2449,7 @@ export default function App() {
             canCreateProjects={canCreateProjects}
             isTauri={isTauriRuntime()}
             isServingRemoteCompute={isServingRemoteCompute}
-            activeTps={activeTps}
+            activeTps={activeChatTps}
             lastRoutedLabel={lastRoutedLabel}
             projects={projects}
             expandedProjectIds={expandedProjectIds}
@@ -2304,15 +2501,28 @@ export default function App() {
             onSetSelectedModelId={setSelectedModelId}
             onSetPromptInput={setPromptInput}
             pendingAttachments={pendingAttachments}
-            onAddAttachments={(items) =>
-              setPendingAttachments((prev) => [...prev, ...items].slice(0, 6))
-            }
-            onRemoveAttachment={(localId) =>
-              setPendingAttachments((prev) =>
-                prev.filter((a) => a.localId !== localId),
-              )
-            }
-            onSetActiveGoalId={setActiveGoalId}
+            onAddAttachments={(items) => {
+              const key = activeGoalRef.current ?? NEW_CHAT_STATE_KEY;
+              setPendingAttachmentsByGoal((prev) => ({
+                ...prev,
+                [key]: [...(prev[key] ?? []), ...items].slice(0, 6),
+              }));
+            }}
+            onRemoveAttachment={(localId) => {
+              const key = activeGoalRef.current ?? NEW_CHAT_STATE_KEY;
+              setPendingAttachmentsByGoal((prev) => {
+                const existing = prev[key];
+                if (!existing) return prev;
+                const filtered = existing.filter((a) => a.localId !== localId);
+                if (filtered.length === 0) {
+                  const next = { ...prev };
+                  delete next[key];
+                  return next;
+                }
+                return { ...prev, [key]: filtered };
+              });
+            }}
+            onSetActiveGoalId={handleSelectActiveGoal}
             onSetActiveProjectId={setActiveProjectId}
             onToggleProjectExpanded={toggleProjectExpanded}
             onSelectProjectFolder={() => void handleSelectProjectFolder()}

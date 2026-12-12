@@ -123,6 +123,9 @@ pub struct RemoteChatRequest {
     /// Optional OpenAI-format `tools` JSON schemas passed to `llama-server`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<serde_json::Value>,
+    /// Optional chat goal ID so `POST /mesh/v1/chat/abort` can cancel this specific stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<Uuid>,
 }
 
 fn default_true() -> bool {
@@ -872,7 +875,13 @@ async fn handle_remote_chat(
     }
 
     let (tx, rx) = mpsc::unbounded_channel::<RemoteChatSseEvent>();
-    let client_cancel = CancellationToken::new();
+    let (client_cancel, goal_cancel_guard) = match req.goal_id {
+        Some(gid) => {
+            let (tok, guard) = inner.runtime.begin_goal_turn(gid);
+            (tok, Some(guard))
+        }
+        None => (CancellationToken::new(), None),
+    };
     let worker_client_cancel = client_cancel.clone();
     let runtime = inner.runtime.clone();
     let responder_node_id = cfg.node_id.to_string();
@@ -894,6 +903,7 @@ async fn handle_remote_chat(
         let tools_opt = (!req.tools.is_empty()).then_some(req.tools);
 
         tokio::spawn(async move {
+            let _goal_cancel_guard = goal_cancel_guard;
             let tx_delta = tx.clone();
             let res = runtime
                 .stream_peer_chat_with_tools_preemptible_with_thinking(
@@ -937,6 +947,7 @@ async fn handle_remote_chat(
         });
     } else {
         tokio::spawn(async move {
+            let _goal_cancel_guard = goal_cancel_guard;
             let tx_delta = tx.clone();
             let res = runtime
                 .stream_peer_chat_preemptible_cancellable_with_thinking(
@@ -1078,8 +1089,11 @@ async fn handle_remote_agent_chat(
     };
     let goal_id = req.goal_id;
     let runtime_for_guard = inner.runtime.clone();
+    let (cancel_token, cancel_guard) = inner.runtime.begin_goal_turn(goal_id);
+    let cancel_for_guard = cancel_token.clone();
 
     tokio::spawn(async move {
+        let _cancel_guard = cancel_guard;
         let mcp = mesh.mcp_manager().clone();
         let res = crate::agent_chat::run_workspace_agent_turn_on_node(
             &mesh,
@@ -1094,6 +1108,7 @@ async fn handle_remote_agent_chat(
             req.read_only,
             Some(tx.clone()),
             None,
+            Some(cancel_token),
         )
         .await;
 
@@ -1113,9 +1128,11 @@ async fn handle_remote_agent_chat(
     struct AgentSseDisconnectGuard {
         runtime: symphony_inference::LocalInferenceRuntime,
         goal_id: Uuid,
+        cancel: CancellationToken,
     }
     impl Drop for AgentSseDisconnectGuard {
         fn drop(&mut self) {
+            self.cancel.cancel();
             self.runtime.abort_goal_generation(self.goal_id);
         }
     }
@@ -1123,6 +1140,7 @@ async fn handle_remote_agent_chat(
     let guard = AgentSseDisconnectGuard {
         runtime: runtime_for_guard,
         goal_id,
+        cancel: cancel_for_guard,
     };
     let stream = futures_util::stream::unfold((rx, guard), |(mut receiver, guard)| async move {
         let evt = receiver.recv().await?;

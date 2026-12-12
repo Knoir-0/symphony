@@ -626,11 +626,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     return items;
   }, [timeline]);
 
-  // Close Canvas Focus when switching chat sessions.
-  const activeSessionId = activeSession?.id ?? null;
+  // Reset transient per-chat UI state when switching chat sessions.
   useEffect(() => {
     setCanvasPreviewIndex(null);
-  }, [activeSessionId]);
+    setAttachmentError(null);
+    setIsDraggingFiles(false);
+    setModePopoverOpen(false);
+    setMobileRuntimeSheetOpen(false);
+    setConfirmDeleteSessionId(null);
+  }, [activeGoalId]);
 
   // Auto-advance Canvas Focus when a follow-up prompt produces a new HTML mockup.
   const prevPreviewCountRef = useRef(sessionPreviews.length);
@@ -1728,7 +1732,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               onClose={() => setCanvasPreviewIndex(null)}
             />
           ) : (
-            <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
+            <div
+              key={activeGoalId ?? "__new__"}
+              className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6"
+            >
             <div className="max-w-3xl mx-auto h-full flex flex-col">
               {timeline.length === 0 &&
               liveStreamBlocks.length === 0 &&

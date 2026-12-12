@@ -488,6 +488,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     thinking_level: None,
                     agent_messages: Vec::new(),
                     tools: Vec::new(),
+                    goal_id: None,
                 })
                 .send()
                 .await

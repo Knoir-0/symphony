@@ -184,6 +184,8 @@ pub async fn run_sandboxed_verification(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     if !canon_wt.join(".git").exists() {
         if let Some(parent) = canon_wt.parent() {
             cmd.env("GIT_CEILING_DIRECTORIES", parent);
@@ -192,6 +194,40 @@ pub async fn run_sandboxed_verification(
     let mut child = cmd
         .spawn()
         .map_err(|e| SymphonyError::Exec(format!("failed spawning verification runner: {e}")))?;
+
+    #[cfg(unix)]
+    struct ProcessGroupKillGuard {
+        pgid: Option<i32>,
+    }
+    #[cfg(unix)]
+    impl ProcessGroupKillGuard {
+        fn new(pid: Option<u32>) -> Self {
+            Self {
+                pgid: pid.and_then(|p| i32::try_from(p).ok()),
+            }
+        }
+        fn kill_now(&mut self) {
+            if let Some(pgid) = self.pgid.take() {
+                if pgid > 0 {
+                    // SAFETY: `pgid` was created via `process_group(0)` for this child.
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+        fn disarm(&mut self) {
+            self.pgid = None;
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for ProcessGroupKillGuard {
+        fn drop(&mut self) {
+            self.kill_now();
+        }
+    }
+    #[cfg(unix)]
+    let mut pg_guard = ProcessGroupKillGuard::new(child.id());
 
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
@@ -216,13 +252,21 @@ pub async fn run_sandboxed_verification(
     let duration_ms = started.elapsed().as_millis() as u64;
 
     let (timed_out, exit_code, passed) = match wait_res {
-        Ok(Ok(status)) => (false, status.code(), status.success()),
+        Ok(Ok(status)) => {
+            #[cfg(unix)]
+            pg_guard.disarm();
+            (false, status.code(), status.success())
+        }
         Ok(Err(e)) => {
+            #[cfg(unix)]
+            pg_guard.kill_now();
             return Err(SymphonyError::Exec(format!(
                 "verification process wait failed: {e}"
             )));
         }
         Err(_) => {
+            #[cfg(unix)]
+            pg_guard.kill_now();
             let _ = child.kill().await;
             (true, None, false)
         }

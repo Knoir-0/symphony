@@ -532,7 +532,14 @@ impl RoutedChatLlmAdapter {
                 if let Ok(mut active) = self.mesh.inner.active_remote_chat_peers.lock() {
                     active.remove(&self.goal_id);
                 }
-                let _ = self.mesh.send_remote_abort_to_peer(peer_id, Some(self.goal_id)).await;
+                let mesh_abort = self.mesh.clone();
+                let peer_abort = peer_id.clone();
+                let gid_abort = self.goal_id;
+                tokio::spawn(async move {
+                    let _ = mesh_abort
+                        .send_remote_abort_to_peer(&peer_abort, Some(gid_abort))
+                        .await;
+                });
                 return Ok(ToolChatCompletionOutput {
                     content: String::new(),
                     tool_calls: Vec::new(),
@@ -551,6 +558,7 @@ impl RoutedChatLlmAdapter {
                     thinking_level: self.thinking_level,
                     agent_messages: messages,
                     tools: openai_tools,
+                    goal_id: Some(self.goal_id),
                 })
                 .send() => r,
         };
@@ -594,7 +602,14 @@ impl RoutedChatLlmAdapter {
                     if let Ok(mut active) = self.mesh.inner.active_remote_chat_peers.lock() {
                         active.remove(&self.goal_id);
                     }
-                    let _ = self.mesh.send_remote_abort_to_peer(peer_id, Some(self.goal_id)).await;
+                    let mesh_abort = self.mesh.clone();
+                    let peer_abort = peer_id.clone();
+                    let gid_abort = self.goal_id;
+                    tokio::spawn(async move {
+                        let _ = mesh_abort
+                            .send_remote_abort_to_peer(&peer_abort, Some(gid_abort))
+                            .await;
+                    });
                     let tail = xml_filter.flush();
                     if !tail.is_empty() {
                         emit_agent_event(
@@ -835,6 +850,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     read_only: bool,
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     exec_port_override: Option<Arc<dyn WorkspaceExecPort>>,
+    external_cancel: Option<CancellationToken>,
 ) -> Result<ChatTurnResponse> {
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
@@ -844,19 +860,41 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     }
 
     let runtime = mesh.inner.runtime.clone();
+    let (cancel_token, _cancel_guard) = match external_cancel {
+        Some(tok) => (tok, None),
+        None => {
+            let (tok, guard) = runtime.begin_goal_turn(goal_id);
+            (tok, Some(guard))
+        }
+    };
+    if cancel_token.is_cancelled() {
+        return Err(SymphonyError::Inference("generation cancelled".into()));
+    }
+
     let (needs_vision, needs_audio) = required_modalities_for_inputs(&attachments);
-    let route = resolve_inference_route_for_modalities(
-        mesh,
-        target_node_id.as_deref(),
-        model_id_hint.as_deref(),
-        needs_vision,
-        needs_audio,
-    )
-    .await?;
+    let route = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => {
+            return Err(SymphonyError::Inference("generation cancelled".into()));
+        }
+        res = resolve_inference_route_for_modalities(
+            mesh,
+            target_node_id.as_deref(),
+            model_id_hint.as_deref(),
+            needs_vision,
+            needs_audio,
+        ) => res?,
+    };
 
     let include_media = match &route {
         InferenceRoute::Local => {
-            runtime.ensure_model_ready(model_id_hint.as_deref()).await?;
+            tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    return Err(SymphonyError::Inference("generation cancelled".into()));
+                }
+                res = runtime.ensure_model_ready(model_id_hint.as_deref()) => res?,
+            }
             let sup = runtime.supervisor().status().await;
             if needs_vision && !sup.supports_vision {
                 return Err(SymphonyError::Validation(
@@ -960,7 +998,14 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let exec_port: Arc<dyn WorkspaceExecPort> = match exec_port_override {
         Some(port) => port,
         None => {
-            let mut manifest = mesh.inner.build_local_capability_manifest().await?;
+            let mut manifest = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    live_turn_guard.finish(Some("generation cancelled".into()));
+                    return Err(SymphonyError::Inference("generation cancelled".into()));
+                }
+                res = mesh.inner.build_local_capability_manifest() => res?,
+            };
             if !manifest.capabilities.contains(&NodeCapability::CodeExec) && read_only {
                 manifest.capabilities.push(NodeCapability::CodeExec);
             }
@@ -968,7 +1013,11 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         }
     };
 
-    let (cancel_token, _cancel_guard) = runtime.begin_goal_turn(goal_id);
+    if cancel_token.is_cancelled() {
+        live_turn_guard.finish(Some("generation cancelled".into()));
+        return Err(SymphonyError::Inference("generation cancelled".into()));
+    }
+
     let last_responder = Arc::new(Mutex::new(None::<(String, String)>));
     let llm_port = RoutedChatLlmAdapter {
         mesh: mesh.clone(),
@@ -1059,7 +1108,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         &catalog,
         Some(mcp),
         Some(delegation_port),
-        Some(cancel_token),
+        Some(cancel_token.clone()),
         move |ev| {
             if let AgentLoopEvent::TextDelta { ref delta } = ev {
                 let trimmed_prose = delta.trim();
@@ -1161,6 +1210,12 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         }
     };
 
+    if cancel_token.is_cancelled() && res.final_content.trim().is_empty() {
+        mesh.broadcast_goal_bundle(goal_id).await;
+        live_turn_guard.finish(Some("generation cancelled".into()));
+        return Err(SymphonyError::Inference("generation cancelled".into()));
+    }
+
     let (routed_node_id, routed_display_name) = last_responder
         .lock()
         .ok()
@@ -1213,12 +1268,24 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     thinking_level: Option<ThinkingLevel>,
     read_only: bool,
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
+    external_cancel: Option<CancellationToken>,
 ) -> Result<ChatTurnResponse> {
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(
             "chat prompt cannot be empty".into(),
         ));
+    }
+
+    let (cancel_token, _cancel_guard) = match external_cancel {
+        Some(tok) => (tok, None),
+        None => {
+            let (tok, guard) = mesh.inner.runtime.begin_goal_turn(goal_id);
+            (tok, Some(guard))
+        }
+    };
+    if cancel_token.is_cancelled() {
+        return Err(SymphonyError::Inference("generation cancelled".into()));
     }
 
     let local_cfg = mesh.inner.runtime.node_config()?;
@@ -1318,7 +1385,6 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         goal_id,
     };
 
-    let (cancel_token, _cancel_guard) = mesh.inner.runtime.begin_goal_turn(goal_id);
     if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
         active.insert(goal_id, owner_id.clone());
     }
@@ -1335,7 +1401,13 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                 active.remove(&goal_id);
             }
-            let _ = mesh.send_remote_abort_to_peer(owner_id, Some(goal_id)).await;
+            let mesh_abort = mesh.clone();
+            let owner_abort = owner_id.clone();
+            tokio::spawn(async move {
+                let _ = mesh_abort
+                    .send_remote_abort_to_peer(&owner_abort, Some(goal_id))
+                    .await;
+            });
             live_turn_guard.finish(Some("generation cancelled".into()));
             return Err(SymphonyError::Inference("generation cancelled".into()));
         }
@@ -1375,7 +1447,6 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             active.remove(&goal_id);
         }
         live_turn_guard.disarm();
-        drop(_cancel_guard);
         drop(_sse_owned_guard);
         let remote_exec: Arc<dyn WorkspaceExecPort> = Arc::new(MeshWorkspaceExecAdapter {
             inner: mesh.inner.clone(),
@@ -1394,6 +1465,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             read_only,
             tx,
             Some(remote_exec),
+            Some(cancel_token),
         )
         .await;
     }
@@ -1423,8 +1495,15 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                 if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                     active.remove(&goal_id);
                 }
-                let _ = mesh.send_remote_abort_to_peer(owner_id, Some(goal_id)).await;
-                break;
+                let mesh_abort = mesh.clone();
+                let owner_abort = owner_id.clone();
+                tokio::spawn(async move {
+                    let _ = mesh_abort
+                        .send_remote_abort_to_peer(&owner_abort, Some(goal_id))
+                        .await;
+                });
+                live_turn_guard.finish(Some("generation cancelled".into()));
+                return Err(SymphonyError::Inference("generation cancelled".into()));
             }
             c = stream.next() => c,
         };

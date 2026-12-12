@@ -831,6 +831,32 @@ impl LocalInferenceRuntime {
     where
         F: FnMut(&str) + Send,
     {
+        self.send_chat_turn_with_attachments_cancellable(
+            goal_id,
+            content,
+            attachments,
+            model_id_hint,
+            thinking_level,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_chat_turn_with_attachments_cancellable<F>(
+        &self,
+        goal_id: Uuid,
+        content: &str,
+        attachments: &[ChatAttachmentInput],
+        model_id_hint: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
         let trimmed = content.trim();
         if trimmed.is_empty() && attachments.is_empty() {
             return Err(SymphonyError::Validation(
@@ -843,8 +869,25 @@ impl LocalInferenceRuntime {
             return Err(SymphonyError::NotFound(format!("chat session {goal_id}")));
         }
 
+        let (cancel_token, _cancel_guard) = match external_cancel {
+            Some(tok) => (tok, None),
+            None => {
+                let (tok, guard) = self.begin_goal_turn(goal_id);
+                (tok, Some(guard))
+            }
+        };
+        if cancel_token.is_cancelled() {
+            return Err(SymphonyError::Inference("generation cancelled".into()));
+        }
+
         // Ensure a model is loaded in `llama-server` (or hot-swap if `model_id_hint` differs).
-        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                return Err(SymphonyError::Inference("generation cancelled".into()));
+            }
+            res = self.ensure_model_ready(model_id_hint.as_deref()) => res?,
+        }
         let sup_status = self.supervisor.status().await;
         let (needs_vision, needs_audio) =
             crate::attachments::required_modalities_for_inputs(attachments);
@@ -901,17 +944,20 @@ impl LocalInferenceRuntime {
         }
 
         self.sync_thermal_throttle();
-        let (cancel_token, _cancel_guard) = self.begin_goal_turn(goal_id);
         let completion = self
             .supervisor
             .stream_chat_completion_cancellable_with_thinking(
                 &llm_messages,
                 None,
                 thinking_level,
-                Some(cancel_token),
+                Some(cancel_token.clone()),
                 on_delta,
             )
             .await?;
+
+        if cancel_token.is_cancelled() && completion.content.trim().is_empty() {
+            return Err(SymphonyError::Inference("generation cancelled".into()));
+        }
 
         let _ = self
             .store

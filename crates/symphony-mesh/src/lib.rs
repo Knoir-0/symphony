@@ -774,38 +774,22 @@ impl MeshInner {
                     // Metadata / sync notifications do not create or mutate active stream blocks.
                 }
                 MeshLiveChatEvent::Delta { delta, .. } => {
-                    let entry = map.entry(goal_id).or_insert_with(|| ActiveChatStreamSnapshot {
-                        goal_id,
-                        origin_node_id: self
-                            .runtime
-                            .node_config()
-                            .map(|c| c.node_id.to_string())
-                            .unwrap_or_default(),
-                        started_at: Utc::now(),
-                        events: Vec::new(),
-                    });
-                    if let Some(MeshLiveChatEvent::Delta {
-                        delta: ref mut prev,
-                        ..
-                    }) = entry.events.last_mut()
-                    {
-                        prev.push_str(delta);
-                    } else {
-                        entry.events.push(evt.clone());
+                    if let Some(entry) = map.get_mut(&goal_id) {
+                        if let Some(MeshLiveChatEvent::Delta {
+                            delta: ref mut prev,
+                            ..
+                        }) = entry.events.last_mut()
+                        {
+                            prev.push_str(delta);
+                        } else {
+                            entry.events.push(evt.clone());
+                        }
                     }
                 }
                 _ => {
-                    let entry = map.entry(goal_id).or_insert_with(|| ActiveChatStreamSnapshot {
-                        goal_id,
-                        origin_node_id: self
-                            .runtime
-                            .node_config()
-                            .map(|c| c.node_id.to_string())
-                            .unwrap_or_default(),
-                        started_at: Utc::now(),
-                        events: Vec::new(),
-                    });
-                    entry.events.push(evt.clone());
+                    if let Some(entry) = map.get_mut(&goal_id) {
+                        entry.events.push(evt.clone());
+                    }
                 }
             }
         }
@@ -2290,6 +2274,7 @@ impl MeshManager {
         mcp_override: Option<&symphony_skills::McpClientManager>,
         tx: Option<tokio::sync::mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     ) -> Result<ChatTurnResponse> {
+        let (cancel_token, _cancel_guard) = self.inner.runtime.begin_goal_turn(req.goal_id);
         let needs_title_summary = self
             .inner
             .runtime
@@ -2300,21 +2285,29 @@ impl MeshManager {
             .is_some_and(|g| is_default_chat_title(&g.title));
 
         if needs_title_summary && !req.content.trim().is_empty() {
-            if let Err(err) = self
-                .summarize_chat_session_title(
+            let summary_res = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    return Err(SymphonyError::Inference("generation cancelled".into()));
+                }
+                res = self.summarize_chat_session_title(
                     req.goal_id,
                     &req.content,
                     req.model_id.clone(),
                     req.target_node_id.clone(),
-                )
-                .await
-            {
+                ) => res,
+            };
+            if let Err(err) = summary_res {
                 debug!(
                     goal_id = %req.goal_id,
                     error = %err,
                     "chat title summarization skipped"
                 );
             }
+        }
+
+        if cancel_token.is_cancelled() {
+            return Err(SymphonyError::Inference("generation cancelled".into()));
         }
 
         let normalized_mode = req
@@ -2366,6 +2359,7 @@ impl MeshManager {
                         req.thinking_level,
                         read_only,
                         tx,
+                        Some(cancel_token),
                     )
                     .await
                 } else {
@@ -2382,6 +2376,7 @@ impl MeshManager {
                         read_only,
                         tx,
                         None,
+                        Some(cancel_token),
                     )
                     .await
                 };
@@ -2389,13 +2384,14 @@ impl MeshManager {
         }
 
         let tx_delta = tx.clone();
-        self.send_routed_chat_streaming_with_attachments(
+        self.send_routed_chat_streaming_with_attachments_cancellable(
             req.goal_id,
             req.content,
             req.attachments,
             req.model_id,
             req.target_node_id,
             req.thinking_level,
+            Some(cancel_token),
             move |delta| {
                 if let Some(ref sender) = tx_delta {
                     let _ = sender.send(RemoteAgentChatSseEvent::Delta {
@@ -2448,6 +2444,7 @@ impl MeshManager {
                 thinking_level: Some(symphony_core::domain::ThinkingLevel::Off),
                 agent_messages: Vec::new(),
                 tools: Vec::new(),
+                goal_id: None,
             })
             .send()
             .await
@@ -2529,6 +2526,34 @@ impl MeshManager {
         model_id_hint: Option<String>,
         target_node_id: Option<String>,
         thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+        on_delta: F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.send_routed_chat_streaming_with_attachments_cancellable(
+            goal_id,
+            content,
+            attachments,
+            model_id_hint,
+            target_node_id,
+            thinking_level,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_routed_chat_streaming_with_attachments_cancellable<F>(
+        &self,
+        goal_id: Uuid,
+        content: String,
+        attachments: Vec<symphony_core::domain::ChatAttachmentInput>,
+        model_id_hint: Option<String>,
+        target_node_id: Option<String>,
+        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatTurnResponse>
     where
@@ -2545,17 +2570,33 @@ impl MeshManager {
             return Err(SymphonyError::NotFound(format!("chat session {goal_id}")));
         }
 
+        let (cancel_token, _cancel_guard) = match external_cancel {
+            Some(tok) => (tok, None),
+            None => {
+                let (tok, guard) = self.inner.runtime.begin_goal_turn(goal_id);
+                (tok, Some(guard))
+            }
+        };
+        if cancel_token.is_cancelled() {
+            return Err(SymphonyError::Inference("generation cancelled".into()));
+        }
+
         let local_cfg = self.inner.runtime.node_config()?;
         let (needs_vision, needs_audio) =
             symphony_inference::required_modalities_for_inputs(&attachments);
-        let route = agent_chat::resolve_inference_route_for_modalities(
-            self,
-            target_node_id.as_deref(),
-            model_id_hint.as_deref(),
-            needs_vision,
-            needs_audio,
-        )
-        .await?;
+        let route = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                return Err(SymphonyError::Inference("generation cancelled".into()));
+            }
+            res = agent_chat::resolve_inference_route_for_modalities(
+                self,
+                target_node_id.as_deref(),
+                model_id_hint.as_deref(),
+                needs_vision,
+                needs_audio,
+            ) => res?,
+        };
 
         let live_turn_guard = LiveTurnGuard::start(
             self.inner.clone(),
@@ -2582,12 +2623,13 @@ impl MeshManager {
             agent_chat::InferenceRoute::Local => {
                 self.inner
                     .runtime
-                    .send_chat_turn_with_attachments(
+                    .send_chat_turn_with_attachments_cancellable(
                         goal_id,
                         &trimmed,
                         &attachments,
                         model_id_hint,
                         thinking_level,
+                        Some(cancel_token),
                         &mut forward_delta,
                     )
                     .await
@@ -2600,6 +2642,7 @@ impl MeshManager {
                     model_id_hint,
                     thinking_level,
                     &peer_id,
+                    cancel_token,
                     &mut forward_delta,
                 )
                 .await
@@ -2628,6 +2671,7 @@ impl MeshManager {
         model_id_hint: Option<String>,
         thinking_level: Option<symphony_core::domain::ThinkingLevel>,
         peer_id: &NodeId,
+        cancel_token: CancellationToken,
         on_delta: &mut F,
     ) -> Result<ChatTurnResponse>
     where
@@ -2723,19 +2767,35 @@ impl MeshManager {
             active.insert(goal_id, peer_id.clone());
         }
 
-        let resp_res = client
-            .post(format!("{base_url}/mesh/v1/chat/completions"))
-            .json(&RemoteChatRequest {
-                messages: llm_messages,
-                model_id: sanitized_model,
-                temperature: Some(0.3),
-                stream: true,
-                thinking_level,
-                agent_messages: Vec::new(),
-                tools: Vec::new(),
-            })
-            .send()
-            .await;
+        let resp_res = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
+                    active.remove(&goal_id);
+                }
+                let mesh_abort = self.clone();
+                let peer_abort = peer_id.clone();
+                tokio::spawn(async move {
+                    let _ = mesh_abort
+                        .send_remote_abort_to_peer(&peer_abort, Some(goal_id))
+                        .await;
+                });
+                return Err(SymphonyError::Inference("generation cancelled".into()));
+            }
+            r = client
+                .post(format!("{base_url}/mesh/v1/chat/completions"))
+                .json(&RemoteChatRequest {
+                    messages: llm_messages,
+                    model_id: sanitized_model,
+                    temperature: Some(0.3),
+                    stream: true,
+                    thinking_level,
+                    agent_messages: Vec::new(),
+                    tools: Vec::new(),
+                    goal_id: Some(goal_id),
+                })
+                .send() => r,
+        };
 
         let resp = match resp_res {
             Ok(r) => r,
@@ -2766,10 +2826,23 @@ impl MeshManager {
         }
 
         let mut sse_buf = String::new();
+        let mut partial_content = String::new();
         let mut final_done: Option<RemoteChatDonePayload> = None;
+        let mut was_cancelled = false;
         let mut stream = resp.bytes_stream();
 
-        while let Some(chunk_res) = stream.next().await {
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    was_cancelled = true;
+                    break;
+                }
+                c = stream.next() => c,
+            };
+            let Some(chunk_res) = next_chunk else {
+                break;
+            };
             let chunk = match chunk_res {
                 Ok(c) => c,
                 Err(e) => {
@@ -2792,7 +2865,10 @@ impl MeshManager {
                     }
                     if let Ok(evt) = serde_json::from_str::<RemoteChatSseEvent>(payload) {
                         match evt {
-                            RemoteChatSseEvent::Delta { delta } => on_delta(&delta),
+                            RemoteChatSseEvent::Delta { delta } => {
+                                partial_content.push_str(&delta);
+                                on_delta(&delta);
+                            }
                             RemoteChatSseEvent::Done { payload } => {
                                 final_done = Some(payload);
                             }
@@ -2819,9 +2895,45 @@ impl MeshManager {
                 }
             }
         }
+        drop(stream);
 
         if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
             active.remove(&goal_id);
+        }
+
+        if was_cancelled {
+            let mesh_abort = self.clone();
+            let peer_abort = peer_id.clone();
+            tokio::spawn(async move {
+                let _ = mesh_abort
+                    .send_remote_abort_to_peer(&peer_abort, Some(goal_id))
+                    .await;
+            });
+            if partial_content.trim().is_empty() {
+                return Err(SymphonyError::Inference("generation cancelled".into()));
+            }
+            let assistant_msg = self.inner.runtime.store().append_message(
+                goal_id,
+                None,
+                MessageRole::Conductor,
+                Some(peer_id.clone()),
+                &partial_content,
+            )?;
+            return Ok(ChatTurnResponse {
+                goal_id,
+                user_message: user_msg,
+                assistant_message: assistant_msg,
+                tokens_generated: 0,
+                tok_per_sec: 0.0,
+                model_id: peer_entry
+                    .manifest
+                    .compute
+                    .loaded_model
+                    .clone()
+                    .unwrap_or_else(|| "remote".into()),
+                routed_node_id: Some(peer_id.to_string()),
+                routed_display_name: Some(peer_entry.manifest.display_name.clone()),
+            });
         }
 
         let done = final_done.ok_or_else(|| {
@@ -2882,7 +2994,41 @@ impl MeshManager {
 
         if let Some(peer_id) = remote_peer {
             let remote_aborted = self.send_remote_abort_to_peer(&peer_id, Some(gid)).await;
+            if !local_aborted && !remote_aborted {
+                let had_stale = self
+                    .inner
+                    .active_chat_streams
+                    .read()
+                    .ok()
+                    .is_some_and(|g| g.contains_key(&gid));
+                if had_stale {
+                    self.inner.publish_live_chat_event(
+                        MeshLiveChatEvent::TurnFinished {
+                            goal_id: gid,
+                            error: Some("generation cancelled".into()),
+                        },
+                        false,
+                    );
+                }
+            }
             return local_aborted || remote_aborted;
+        }
+        if !local_aborted {
+            let had_stale = self
+                .inner
+                .active_chat_streams
+                .read()
+                .ok()
+                .is_some_and(|g| g.contains_key(&gid));
+            if had_stale {
+                self.inner.publish_live_chat_event(
+                    MeshLiveChatEvent::TurnFinished {
+                        goal_id: gid,
+                        error: Some("generation cancelled".into()),
+                    },
+                    true,
+                );
+            }
         }
         local_aborted
     }
@@ -2904,6 +3050,7 @@ impl MeshManager {
             {
                 if let Ok(resp) = client
                     .post(format!("{base_url}/mesh/v1/chat/abort"))
+                    .timeout(Duration::from_secs(3))
                     .json(&RemoteAbortRequest { goal_id })
                     .send()
                     .await
@@ -4924,6 +5071,57 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
             finished_evt,
             MeshLiveChatEvent::TurnFinished { goal_id: gid, error: None } if gid == goal_id
         ));
+
+        mesh.shutdown();
+    }
+
+    #[tokio::test]
+    async fn pre_cancelled_agent_turn_exits_immediately_before_model_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let mesh = spawn_test_mesh_node(
+            &dir.path().join("host"),
+            "Host",
+            PlatformTarget::Macos,
+            None,
+        )
+        .await;
+
+        let ws = mesh
+            .register_workspace(&ws_dir.to_string_lossy(), Some("TestWS".to_string()), None)
+            .await
+            .unwrap();
+        let goal = mesh
+            .create_chat_session(Some(ws.id), Some("Cancel Test".into()))
+            .await
+            .unwrap();
+
+        let token = CancellationToken::new();
+        token.cancel();
+
+        let mcp = mesh.mcp_manager().clone();
+        let err = crate::agent_chat::run_workspace_agent_turn_on_node(
+            &mesh,
+            &mcp,
+            goal.id,
+            ws,
+            "Hello agent".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            Some(token),
+        )
+        .await
+        .expect_err("pre-cancelled agent turn should abort immediately");
+        assert!(
+            err.to_string().contains("generation cancelled"),
+            "unexpected error: {err}"
+        );
 
         mesh.shutdown();
     }

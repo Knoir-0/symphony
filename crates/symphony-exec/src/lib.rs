@@ -425,4 +425,57 @@ class RingBuffer {
         assert!(!tools::should_skip_repo_path("src/bin/symphony.rs"));
         assert!(!tools::should_skip_repo_path("src/Main.kt"));
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_verification_command_kills_entire_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let manifest = test_manifest(true);
+
+        let cmd_str = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let handle = tokio::spawn({
+            let wt = dir.path().to_path_buf();
+            async move {
+                run_sandboxed_verification(
+                    &manifest,
+                    &wt,
+                    &wt,
+                    Some(&cmd_str),
+                    Duration::from_secs(30),
+                )
+                .await
+            }
+        });
+
+        let mut child_pid: Option<i32> = None;
+        for _ in 0..50 {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = raw.trim().parse::<i32>() {
+                    child_pid = Some(pid);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pid = child_pid.expect("expected grandchild sleep PID to be recorded");
+
+        handle.abort();
+        let _ = handle.await;
+
+        let mut exited = false;
+        for _ in 0..25 {
+            // SAFETY: signal 0 checks process existence without sending a signal.
+            let rc = unsafe { libc::kill(pid, 0) };
+            if rc != 0 {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            exited,
+            "grandchild process {pid} should be killed when verification runner is dropped"
+        );
+    }
 }
