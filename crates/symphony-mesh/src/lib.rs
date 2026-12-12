@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use rustls::ServerConfig;
@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 use uuid::Uuid;
 
-use crate::peer_sync::{fanout_live_events_to_peers, push_coalesced_live_event};
+use crate::peer_sync::{push_coalesced_live_event, LiveEventFanoutDispatcher};
 
 pub use agent_chat::SendChatTurnRequest;
 pub use discovery::{detect_primary_lan_ip, MdnsDiscoveryService};
@@ -225,6 +225,7 @@ impl LiveTurnGuard {
         origin_node_id: String,
         fanout_to_peers: bool,
     ) -> Self {
+        inner.clear_goal_aborted(goal_id);
         inner.publish_live_chat_event(
             MeshLiveChatEvent::TurnStarted {
                 goal_id,
@@ -270,6 +271,13 @@ impl Drop for LiveTurnGuard {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct AbortedGoalRecord {
+    pub(crate) remote_origin: String,
+    pub(crate) aborted_at: Instant,
+    pub(crate) saw_turn_finished: bool,
+}
+
 pub struct MeshInner {
     pub(crate) runtime: LocalInferenceRuntime,
     pub(crate) cred_store: MeshCredentialStore,
@@ -282,6 +290,7 @@ pub struct MeshInner {
     pub(crate) recent_yield_events: RwLock<VecDeque<YieldEvent>>,
     pub(crate) active_remote_chat_peers: Mutex<BTreeMap<Uuid, NodeId>>,
     pub(crate) sse_owned_goals: Mutex<BTreeSet<Uuid>>,
+    pub(crate) recently_aborted_goals: Mutex<BTreeMap<Uuid, AbortedGoalRecord>>,
     pub(crate) active_chat_streams: RwLock<BTreeMap<Uuid, ActiveChatStreamSnapshot>>,
     pub(crate) live_chat_tx: tokio::sync::broadcast::Sender<MeshLiveChatEvent>,
     pub(crate) outbound_live_tx: tokio::sync::mpsc::UnboundedSender<MeshLiveChatEvent>,
@@ -587,6 +596,7 @@ impl MeshManager {
             recent_yield_events: RwLock::new(VecDeque::with_capacity(32)),
             active_remote_chat_peers: Mutex::new(BTreeMap::new()),
             sse_owned_goals: Mutex::new(BTreeSet::new()),
+            recently_aborted_goals: Mutex::new(BTreeMap::new()),
             active_chat_streams: RwLock::new(BTreeMap::new()),
             live_chat_tx,
             outbound_live_tx,
@@ -596,12 +606,13 @@ impl MeshManager {
         });
 
         // Single coalescing live-event fanout worker: merges rapid token deltas over ~35ms windows
-        // and immediately flushes tool/lifecycle events to all online paired peers so every device's
-        // Orchestrate view stays identically in sync in real time.
+        // and delivers tool/lifecycle events strictly in-order per peer so every device's
+        // Orchestrate view stays identically in sync without out-of-order TurnStarted/TurnFinished races.
         let fanout_inner = inner.clone();
         let fanout_stop = shutdown.clone();
         tokio::spawn(async move {
             let mut pending: Vec<MeshLiveChatEvent> = Vec::new();
+            let mut dispatcher = LiveEventFanoutDispatcher::new();
             let mut flush_timer = tokio::time::interval(Duration::from_millis(35));
             flush_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -624,7 +635,7 @@ impl MeshManager {
 
                 if flush_now && !pending.is_empty() {
                     let events = std::mem::take(&mut pending);
-                    fanout_live_events_to_peers(&fanout_inner, events).await;
+                    dispatcher.dispatch(&fanout_inner, events);
                 }
             }
         });

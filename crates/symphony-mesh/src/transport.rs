@@ -9,7 +9,7 @@ use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event, Sse};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -1018,7 +1018,9 @@ async fn handle_remote_chat(
             (receiver, guard),
         ))
     });
-    Sse::new(stream).into_response()
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+        .into_response()
 }
 
 async fn handle_get_attachment_blob(
@@ -1164,15 +1166,17 @@ async fn handle_remote_agent_chat(
             (receiver, guard),
         ))
     });
-    Sse::new(stream).into_response()
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+        .into_response()
 }
 
 async fn handle_remote_live_chat_events(
     State(inner): State<Arc<MeshInner>>,
-    Extension(_peer): Extension<AuthenticatedPeer>,
+    Extension(peer): Extension<AuthenticatedPeer>,
     Json(batch): Json<RemoteLiveChatEventsBatch>,
 ) -> MeshApiResult<BundleSyncAck> {
-    inner.ingest_remote_live_chat_events(batch);
+    inner.ingest_remote_live_chat_events(&peer.node_id, batch);
     Ok(Json(BundleSyncAck { synced: true }))
 }
 
@@ -1184,11 +1188,14 @@ async fn handle_mesh_get_live_streams(
 
 async fn handle_remote_abort(
     State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
     req: Option<Json<RemoteAbortRequest>>,
 ) -> MeshApiResult<RemoteAbortResponse> {
     let goal_id = req.and_then(|Json(r)| r.goal_id);
     let mesh = crate::MeshManager { inner };
-    let aborted = mesh.abort_chat_for_goal(goal_id).await;
+    let aborted = mesh
+        .abort_chat_for_goal_from_peer(goal_id, Some(&peer.node_id))
+        .await;
     Ok(Json(RemoteAbortResponse { aborted }))
 }
 
@@ -1350,7 +1357,9 @@ async fn handle_remote_subtask(
             (receiver, guard),
         ))
     });
-    Sse::new(stream).into_response()
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+        .into_response()
 }
 
 async fn handle_remote_yield(
@@ -1641,6 +1650,24 @@ fn parse_byte_range(header: &str, total_size: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+/// Formats a `reqwest::Error` with its full `std::error::Error::source()` chain so TCP connect,
+/// TLS handshake, HTTP/2, and timeout root causes are preserved instead of only the opaque
+/// `"error sending request for url (...)"` top-level wrapper.
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+
+    let mut parts = vec![err.to_string()];
+    let mut current = err.source();
+    while let Some(src) = current {
+        let msg = src.to_string();
+        if !msg.is_empty() && parts.last() != Some(&msg) {
+            parts.push(msg);
+        }
+        current = src.source();
+    }
+    parts.join(": ")
+}
+
 /// Builds an HTTP/2-enabled mTLS 1.3 `reqwest::Client` pinned to `identity`'s Mesh Root CA
 /// and resolving `peer_dns` (or `localhost` when probing static IPs) to `peer_addr`.
 pub fn build_mtls_http_client(
@@ -1655,9 +1682,14 @@ pub fn build_mtls_http_client(
     let base_url = format!("https://{sni_host}:{}", peer_addr.port());
 
     let client = reqwest::Client::builder()
+        .no_proxy()
         .use_preconfigured_tls((*tls_cfg).clone())
         .resolve(&sni_host, peer_addr)
-        .connect_timeout(Duration::from_secs(4))
+        .connect_timeout(Duration::from_secs(6))
+        .tcp_keepalive(Some(Duration::from_secs(15)))
+        .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .build()
         .map_err(|e| SymphonyError::Network(format!("mTLS HTTP client build error: {e}")))?;
 
@@ -1673,9 +1705,10 @@ pub fn build_pairing_http_client(
     let base_url = format!("https://localhost:{}", target_addr.port());
 
     let client = reqwest::Client::builder()
+        .no_proxy()
         .use_preconfigured_tls((*tls_cfg).clone())
         .resolve("localhost", target_addr)
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| SymphonyError::Network(format!("pairing TLS client build error: {e}")))?;

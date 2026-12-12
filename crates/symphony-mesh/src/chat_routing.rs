@@ -14,6 +14,7 @@ use tracing::{debug, info};
 use uuid::Uuid;
 
 use crate::agent_chat;
+use crate::transport::format_reqwest_error;
 use crate::{
     build_mtls_http_client, LivePeerEntry, LiveTurnGuard, MeshLiveChatEvent, MeshManager,
     RemoteAbortRequest, RemoteAbortResponse, RemoteAgentChatSseEvent, RemoteChatDonePayload,
@@ -393,7 +394,11 @@ impl MeshManager {
             .send()
             .await
             .map_err(|e| {
-                SymphonyError::Network(format!("remote title summary request failed: {e}"))
+                SymphonyError::Network(format!(
+                    "remote title summary request to {} failed: {}",
+                    peer_entry.endpoint,
+                    format_reqwest_error(&e)
+                ))
             })?;
 
         if !resp.status().is_success() {
@@ -674,7 +679,9 @@ impl MeshManager {
                     active.remove(&goal_id);
                 }
                 return Err(SymphonyError::Network(format!(
-                    "remote peer chat request failed: {e}"
+                    "remote peer chat request to {} failed: {}",
+                    peer_entry.endpoint,
+                    format_reqwest_error(&e)
                 )));
             }
         };
@@ -834,10 +841,33 @@ impl MeshManager {
 
     /// Aborts active generation for a specific chat goal (if provided) or all active chats.
     pub async fn abort_chat_for_goal(&self, goal_id: Option<Uuid>) -> bool {
+        self.abort_chat_for_goal_from_peer(goal_id, None).await
+    }
+
+    /// Aborts active generation for `goal_id`, avoiding bouncing the abort RPC back to `caller_peer`.
+    pub(crate) async fn abort_chat_for_goal_from_peer(
+        &self,
+        goal_id: Option<Uuid>,
+        caller_peer: Option<&NodeId>,
+    ) -> bool {
         let Some(gid) = goal_id else {
-            return self.abort_active_chat().await;
+            return self.abort_active_chat_from_peer(caller_peer).await;
         };
+        let local_id = self
+            .inner
+            .runtime
+            .node_config()
+            .ok()
+            .map(|c| c.node_id.to_string());
         let local_aborted = self.inner.runtime.abort_goal_generation(gid);
+
+        let stream_origin = self
+            .inner
+            .active_chat_streams
+            .read()
+            .ok()
+            .and_then(|g| g.get(&gid).map(|snap| snap.origin_node_id.clone()));
+
         let remote_peer = self
             .inner
             .active_remote_chat_peers
@@ -845,58 +875,57 @@ impl MeshManager {
             .ok()
             .and_then(|mut g| g.remove(&gid))
             .or_else(|| {
-                let local_id = self
-                    .inner
-                    .runtime
-                    .node_config()
-                    .ok()
-                    .map(|c| c.node_id.to_string());
-                self.inner.active_chat_streams.read().ok().and_then(|g| {
-                    g.get(&gid).and_then(|snap| {
-                        if local_id.as_deref() == Some(snap.origin_node_id.as_str()) {
-                            None
-                        } else {
-                            NodeId::new(&snap.origin_node_id).ok()
-                        }
-                    })
+                stream_origin.as_deref().and_then(|origin| {
+                    if local_id.as_deref() == Some(origin) {
+                        None
+                    } else {
+                        NodeId::new(origin).ok()
+                    }
                 })
-            });
+            })
+            .filter(|peer_id| caller_peer != Some(peer_id));
 
         if let Some(peer_id) = remote_peer {
+            self.inner.record_remote_goal_aborted(gid, peer_id.as_str());
             let remote_aborted = self.send_remote_abort_to_peer(&peer_id, Some(gid)).await;
-            if !local_aborted && !remote_aborted {
-                let had_stale = self
-                    .inner
-                    .active_chat_streams
-                    .read()
-                    .ok()
-                    .is_some_and(|g| g.contains_key(&gid));
-                if had_stale {
-                    self.inner.publish_live_chat_event(
-                        MeshLiveChatEvent::TurnFinished {
-                            goal_id: gid,
-                            error: Some("generation cancelled".into()),
-                        },
-                        false,
-                    );
-                }
-            }
-            return local_aborted || remote_aborted;
-        }
-        if !local_aborted {
+
+            // If this node was mirroring a remote-origin stream (or had a stale stream entry after
+            // both local and remote reported no active turn), immediately clear it locally so
+            // `list_active_chat_streams()` and UI hydration don't keep showing it as active while
+            // waiting for the peer's `TurnFinished`.
+            let is_mirrored_remote = stream_origin
+                .as_deref()
+                .is_some_and(|origin| local_id.as_deref() != Some(origin));
             let had_stale = self
                 .inner
                 .active_chat_streams
                 .read()
                 .ok()
                 .is_some_and(|g| g.contains_key(&gid));
-            if had_stale {
+            if had_stale && (is_mirrored_remote || (!local_aborted && !remote_aborted)) {
                 self.inner.publish_live_chat_event(
                     MeshLiveChatEvent::TurnFinished {
                         goal_id: gid,
                         error: Some("generation cancelled".into()),
                     },
-                    true,
+                    false,
+                );
+            }
+            return local_aborted || remote_aborted;
+        }
+
+        if !local_aborted {
+            if let Some(origin) = stream_origin {
+                let is_local_origin = local_id.as_deref() == Some(origin.as_str());
+                if !is_local_origin {
+                    self.inner.record_remote_goal_aborted(gid, &origin);
+                }
+                self.inner.publish_live_chat_event(
+                    MeshLiveChatEvent::TurnFinished {
+                        goal_id: gid,
+                        error: Some("generation cancelled".into()),
+                    },
+                    is_local_origin,
                 );
             }
         }
@@ -936,6 +965,10 @@ impl MeshManager {
 
     /// Aborts active local generation or forwards an abort RPC over mTLS 1.3 to active remote peers.
     pub async fn abort_active_chat(&self) -> bool {
+        self.abort_active_chat_from_peer(None).await
+    }
+
+    async fn abort_active_chat_from_peer(&self, caller_peer: Option<&NodeId>) -> bool {
         let local_aborted = self.inner.runtime.abort_generation();
         let remote_peers: Vec<(Uuid, NodeId)> = self
             .inner
@@ -952,6 +985,10 @@ impl MeshManager {
 
         let mut any_remote_aborted = false;
         for (gid, peer_id) in remote_peers {
+            if caller_peer == Some(&peer_id) {
+                continue;
+            }
+            self.inner.record_remote_goal_aborted(gid, peer_id.as_str());
             if self.send_remote_abort_to_peer(&peer_id, Some(gid)).await {
                 any_remote_aborted = true;
             }
@@ -1148,7 +1185,13 @@ impl MeshManager {
             })
             .send()
             .await
-            .map_err(|e| SymphonyError::Network(format!("subtask RPC failed: {e}")))?;
+            .map_err(|e| {
+                SymphonyError::Network(format!(
+                    "subtask RPC to {} failed: {}",
+                    peer_entry.endpoint,
+                    format_reqwest_error(&e)
+                ))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -1162,8 +1205,13 @@ impl MeshManager {
         let mut stream = resp.bytes_stream();
 
         while let Some(chunk_res) = stream.next().await {
-            let chunk =
-                chunk_res.map_err(|e| SymphonyError::Network(format!("subtask SSE error: {e}")))?;
+            let chunk = chunk_res.map_err(|e| {
+                SymphonyError::Network(format!(
+                    "subtask SSE error from {}: {}",
+                    peer_entry.endpoint,
+                    format_reqwest_error(&e)
+                ))
+            })?;
             sse_buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(idx) = sse_buf.find('\n') {
                 let line = sse_buf[..idx].trim().to_string();

@@ -1205,3 +1205,298 @@ async fn pre_cancelled_agent_turn_exits_immediately_before_model_loading() {
 
     mesh.shutdown();
 }
+
+#[tokio::test]
+async fn remote_tool_subtask_rpc_surfaces_endpoint_and_root_cause_chain() {
+    use symphony_inference::AgentChatMessage;
+    use symphony_orchestrator::InferenceMeshPort;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let host = spawn_test_mesh_node(
+        &tmp.path().join("host"),
+        "MacBook Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+
+    // Bind and immediately drop a loopback listener to obtain a closed port.
+    let closed_addr = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+
+    let android_id = NodeId::new("node_android_af32505c").unwrap();
+    let ident = host.inner.current_identity().unwrap();
+    let (client, base_url) =
+        build_mtls_http_client(&ident, Some(&android_id), closed_addr).unwrap();
+    let req_err = client
+        .post(format!("{base_url}/mesh/v1/subtasks/execute"))
+        .send()
+        .await
+        .expect_err("closed port must fail");
+    let formatted = crate::transport::format_reqwest_error(&req_err);
+    assert!(
+        formatted.len() > req_err.to_string().len() + 5,
+        "expected source error chain beyond top-level message, got: {formatted}"
+    );
+    assert!(
+        formatted.to_ascii_lowercase().contains("connect")
+            || formatted.to_ascii_lowercase().contains("refused"),
+        "expected TCP connect cause in formatted error, got: {formatted}"
+    );
+
+    // Seed a live_peers entry pointing at the closed endpoint and exercise the orchestrator bridge.
+    let mut manifest = host.inner.build_local_capability_manifest().await.unwrap();
+    manifest.node_id = android_id.clone();
+    manifest.display_name = "Android".into();
+    if let Ok(mut guard) = host.inner.live_peers.write() {
+        guard.insert(
+            android_id.clone(),
+            LivePeerEntry {
+                node_id: android_id.clone(),
+                cert_sha256: "deadbeef".into(),
+                endpoint: closed_addr,
+                platform: PlatformTarget::Android,
+                is_ca_issuer: false,
+                manifest,
+                cached_models: Vec::new(),
+                online: true,
+                latency_ms: None,
+                last_seen_at: Utc::now(),
+                last_inbound_at: Some(Utc::now()),
+            },
+        );
+    }
+
+    let adapter = crate::orchestrator_bridge::MeshOrchestratorInferenceAdapter {
+        inner: host.inner.clone(),
+    };
+    let err = adapter
+        .execute_on_remote_worker_with_tools(
+            android_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            vec![AgentChatMessage::user("scan for bugs")],
+            Vec::new(),
+        )
+        .await
+        .expect_err("subtask RPC to closed endpoint must fail");
+    let err_str = err.to_string();
+    assert!(
+        err_str.contains(&closed_addr.to_string()),
+        "error should include resolved endpoint {closed_addr}, got: {err_str}"
+    );
+    assert!(
+        err_str.to_ascii_lowercase().contains("connect")
+            || err_str.to_ascii_lowercase().contains("refused"),
+        "error should include root TCP cause, got: {err_str}"
+    );
+
+    host.shutdown();
+}
+
+#[tokio::test]
+async fn peer_announce_never_echoes_or_resurrects_stopped_local_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let node_a = spawn_test_mesh_node(
+        &dir.path().join("node_a"),
+        "Node A",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let node_b = spawn_test_mesh_node(
+        &dir.path().join("node_b"),
+        "Node B",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    let id_a = node_a.runtime().node_config().unwrap().node_id;
+    let id_b = node_b.runtime().node_config().unwrap().node_id;
+    let id_c = NodeId::new("node_third_peer_c").unwrap();
+    let goal_id = Uuid::new_v4();
+
+    // Node B mirrors Node A's stream via live events.
+    node_b.inner.ingest_remote_live_chat_events(
+        &id_a,
+        RemoteLiveChatEventsBatch {
+            events: vec![
+                MeshLiveChatEvent::TurnStarted {
+                    goal_id,
+                    origin_node_id: id_a.to_string(),
+                },
+                MeshLiveChatEvent::Delta {
+                    goal_id,
+                    delta: "partial output".into(),
+                },
+            ],
+            bundles: Vec::new(),
+        },
+    );
+    assert_eq!(node_b.list_active_chat_streams().len(), 1);
+
+    // Node B's announcement must NOT re-advertise streams originated by Node A.
+    let ann_b = node_b.inner.build_local_announcement().await.unwrap();
+    assert!(
+        ann_b.active_chat_streams.is_empty(),
+        "peer announcement must only include locally originated streams, got: {:?}",
+        ann_b.active_chat_streams
+    );
+
+    // Even if an older peer echoes Node A's stopped stream (or a 3rd peer's stream) back to Node A,
+    // Node A must ignore non-authoritative snapshots and never emit TurnStarted / resurrect it.
+    let mut rx_a = node_a.subscribe_live_chat_events();
+    let echoed_local = ActiveChatStreamSnapshot {
+        goal_id,
+        origin_node_id: id_a.to_string(),
+        started_at: Utc::now(),
+        events: vec![MeshLiveChatEvent::Delta {
+            goal_id,
+            delta: "partial output".into(),
+        }],
+    };
+    let echoed_third = ActiveChatStreamSnapshot {
+        goal_id: Uuid::new_v4(),
+        origin_node_id: id_c.to_string(),
+        started_at: Utc::now(),
+        events: Vec::new(),
+    };
+    node_a
+        .inner
+        .reconcile_peer_live_streams(&id_b, vec![echoed_local, echoed_third]);
+    assert!(
+        node_a.list_active_chat_streams().is_empty(),
+        "echoed streams must never resurrect in active_chat_streams"
+    );
+    assert!(
+        rx_a.try_recv().is_err(),
+        "echoed streams must not emit TurnStarted or Delta events"
+    );
+
+    node_a.shutdown();
+    node_b.shutdown();
+}
+
+#[tokio::test]
+async fn aborting_remote_stream_suppresses_teardown_echo_and_accepts_subsequent_new_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let observer = spawn_test_mesh_node(
+        &dir.path().join("observer"),
+        "Observer",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let mut rx = observer.subscribe_live_chat_events();
+
+    let peer_b = NodeId::new("node_remote_host_b").unwrap();
+    let goal_id = Uuid::new_v4();
+
+    // Peer B starts a turn and streams a delta to Observer.
+    observer.inner.ingest_remote_live_chat_events(
+        &peer_b,
+        RemoteLiveChatEventsBatch {
+            events: vec![
+                MeshLiveChatEvent::TurnStarted {
+                    goal_id,
+                    origin_node_id: peer_b.to_string(),
+                },
+                MeshLiveChatEvent::Delta {
+                    goal_id,
+                    delta: "hello ".into(),
+                },
+            ],
+            bundles: Vec::new(),
+        },
+    );
+    assert_eq!(observer.list_active_chat_streams().len(), 1);
+    while rx.try_recv().is_ok() {}
+
+    // User presses Stop on Observer.
+    let _ = observer.abort_chat_for_goal(Some(goal_id)).await;
+    assert!(
+        observer.list_active_chat_streams().is_empty(),
+        "mirrored remote stream should clear immediately on local Stop"
+    );
+    let stopped_evt = rx.try_recv().expect("expected local TurnFinished on Stop");
+    assert!(matches!(
+        stopped_evt,
+        MeshLiveChatEvent::TurnFinished { goal_id: gid, .. } if gid == goal_id
+    ));
+
+    // Stale in-flight announce snapshot and trailing deltas from Peer B during teardown must be suppressed.
+    observer.inner.reconcile_peer_live_streams(
+        &peer_b,
+        vec![ActiveChatStreamSnapshot {
+            goal_id,
+            origin_node_id: peer_b.to_string(),
+            started_at: Utc::now(),
+            events: vec![MeshLiveChatEvent::Delta {
+                goal_id,
+                delta: "hello ".into(),
+            }],
+        }],
+    );
+    observer.inner.ingest_remote_live_chat_events(
+        &peer_b,
+        RemoteLiveChatEventsBatch {
+            events: vec![
+                MeshLiveChatEvent::Delta {
+                    goal_id,
+                    delta: "stale tail".into(),
+                },
+                MeshLiveChatEvent::TurnStarted {
+                    goal_id,
+                    origin_node_id: peer_b.to_string(),
+                },
+            ],
+            bundles: Vec::new(),
+        },
+    );
+    assert!(
+        observer.list_active_chat_streams().is_empty(),
+        "stale teardown events/announces must not resurrect aborted remote stream"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "no TurnStarted/Delta should be emitted during teardown suppression"
+    );
+
+    // Once Peer B's ordered TurnFinished arrives, a genuinely new TurnStarted + Delta IS accepted.
+    observer.inner.ingest_remote_live_chat_events(
+        &peer_b,
+        RemoteLiveChatEventsBatch {
+            events: vec![
+                MeshLiveChatEvent::TurnFinished {
+                    goal_id,
+                    error: Some("generation cancelled".into()),
+                },
+                MeshLiveChatEvent::TurnStarted {
+                    goal_id,
+                    origin_node_id: peer_b.to_string(),
+                },
+                MeshLiveChatEvent::Delta {
+                    goal_id,
+                    delta: "fresh turn".into(),
+                },
+            ],
+            bundles: Vec::new(),
+        },
+    );
+    assert_eq!(observer.list_active_chat_streams().len(), 1);
+    let mut seen_new_delta = false;
+    while let Ok(evt) = rx.try_recv() {
+        if matches!(evt, MeshLiveChatEvent::Delta { delta, .. } if delta == "fresh turn") {
+            seen_new_delta = true;
+        }
+    }
+    assert!(
+        seen_new_delta,
+        "new turn started after TurnFinished must stream normally"
+    );
+
+    observer.shutdown();
+}

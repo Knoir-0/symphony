@@ -10,6 +10,7 @@ use symphony_orchestrator::{
 };
 use uuid::Uuid;
 
+use crate::transport::format_reqwest_error;
 use crate::{build_mtls_http_client, MeshManager, QueuedGoalsRunResponse};
 
 impl MeshManager {
@@ -276,7 +277,10 @@ impl MeshManager {
                 .send()
                 .await
                 .map_err(|e| {
-                    SymphonyError::Network(format!("remote Conductor goal submit failed: {e}"))
+                    SymphonyError::Network(format!(
+                        "remote Conductor goal submit to {addr} failed: {}",
+                        format_reqwest_error(&e)
+                    ))
                 })?;
             if !resp.status().is_success() {
                 let raw = resp.text().await.unwrap_or_default();
@@ -388,7 +392,12 @@ impl MeshManager {
                 .json(&serde_json::json!({}))
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(format!("remote merge RPC failed: {e}")))?;
+                .map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "remote merge RPC to {addr} failed: {}",
+                        format_reqwest_error(&e)
+                    ))
+                })?;
             if !resp.status().is_success() {
                 let raw = resp.text().await.unwrap_or_default();
                 return Err(SymphonyError::Exec(raw));
@@ -419,7 +428,12 @@ impl MeshManager {
                 .json(&req)
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(format!("remote revise RPC failed: {e}")))?;
+                .map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "remote revise RPC to {addr} failed: {}",
+                        format_reqwest_error(&e)
+                    ))
+                })?;
             if !resp.status().is_success() {
                 let raw = resp.text().await.unwrap_or_default();
                 return Err(SymphonyError::Orchestration(raw));
@@ -444,7 +458,12 @@ impl MeshManager {
                 .json(&serde_json::json!({}))
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(format!("remote discard RPC failed: {e}")))?;
+                .map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "remote discard RPC to {addr} failed: {}",
+                        format_reqwest_error(&e)
+                    ))
+                })?;
             if !resp.status().is_success() {
                 let raw = resp.text().await.unwrap_or_default();
                 return Err(SymphonyError::Exec(raw));
@@ -473,7 +492,10 @@ impl MeshManager {
                 .send()
                 .await
                 .map_err(|e| {
-                    SymphonyError::Network(format!("remote run-queued RPC failed: {e}"))
+                    SymphonyError::Network(format!(
+                        "remote run-queued RPC to {addr} failed: {}",
+                        format_reqwest_error(&e)
+                    ))
                 })?;
             if resp.status().is_success() {
                 if let Ok(r) = resp.json::<QueuedGoalsRunResponse>().await {

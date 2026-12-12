@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use futures_util::stream::{self, StreamExt};
 use rustls::pki_types::ServerName;
 use symphony_core::crypto::{
     build_pairing_tls_client_config, sha256_hex, verify_signed_manifest, NodeIdentity,
@@ -24,14 +25,18 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::orchestrator_bridge;
+use crate::transport::format_reqwest_error;
 use crate::{
     build_local_txt_record, build_mtls_http_client, build_pairing_http_client,
-    detect_primary_lan_ip, probe_mtls_websocket_roundtrip, ActiveChatStreamSnapshot,
-    ChatSyncDigest, ElectedConductorView, FleetLocalNodeView, FleetOverviewSnapshot,
-    IdleSharePreset, JoinAuthMethod, JoinMeshRequest, LanCachedModelBlob, LivePeerEntry, MeshInner,
-    MeshLiveChatEvent, MeshManager, NodeAnnouncementBundle, PairJoinRequest, PairJoinResponse,
-    PairedPeerStatusView, PairingTicketWithQr, RemoteLiveChatEventsBatch,
+    detect_primary_lan_ip, probe_mtls_websocket_roundtrip, AbortedGoalRecord,
+    ActiveChatStreamSnapshot, ChatSyncDigest, ElectedConductorView, FleetLocalNodeView,
+    FleetOverviewSnapshot, IdleSharePreset, JoinAuthMethod, JoinMeshRequest, LanCachedModelBlob,
+    LivePeerEntry, MeshInner, MeshLiveChatEvent, MeshManager, NodeAnnouncementBundle,
+    PairJoinRequest, PairJoinResponse, PairedPeerStatusView, PairingTicketWithQr,
+    RemoteLiveChatEventsBatch,
 };
+
+const ABORTED_GOAL_GRACE_WINDOW: Duration = Duration::from_secs(8);
 
 impl MeshInner {
     pub(crate) async fn build_local_capability_manifest(&self) -> Result<CapabilityManifest> {
@@ -362,6 +367,72 @@ impl MeshInner {
             .unwrap_or_default()
     }
 
+    /// Returns only active chat streams originated and broadcast authoritatively by THIS node
+    /// (excluding mirrored remote streams and direct-SSE client mirrors whose workspace host is
+    /// the authoritative broadcaster). Used in `/mesh/v1/announce` so peers never echo another
+    /// device's stream back to its originator after it has stopped.
+    pub(crate) fn list_local_active_chat_streams(&self) -> Vec<ActiveChatStreamSnapshot> {
+        let Some(local_id) = self
+            .runtime
+            .node_config()
+            .ok()
+            .map(|c| c.node_id.to_string())
+        else {
+            return Vec::new();
+        };
+        let sse_owned = self
+            .sse_owned_goals
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        self.active_chat_streams
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|s| s.origin_node_id == local_id && !sse_owned.contains(&s.goal_id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Records that this node just requested an abort for a remote-originated stream on `remote_origin`,
+    /// suppressing stale in-flight live events or announce snapshots from that peer during teardown.
+    pub(crate) fn record_remote_goal_aborted(&self, goal_id: Uuid, remote_origin: &str) {
+        if let Ok(mut guard) = self.recently_aborted_goals.lock() {
+            guard.retain(|_, rec| rec.aborted_at.elapsed() < ABORTED_GOAL_GRACE_WINDOW);
+            guard.insert(
+                goal_id,
+                AbortedGoalRecord {
+                    remote_origin: remote_origin.to_string(),
+                    aborted_at: Instant::now(),
+                    saw_turn_finished: false,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn clear_goal_aborted(&self, goal_id: Uuid) {
+        if let Ok(mut guard) = self.recently_aborted_goals.lock() {
+            guard.remove(&goal_id);
+        }
+    }
+
+    fn is_remote_goal_recently_aborted(&self, goal_id: Uuid, peer_id: &str) -> bool {
+        let Ok(mut guard) = self.recently_aborted_goals.lock() else {
+            return false;
+        };
+        let Some(rec) = guard.get(&goal_id) else {
+            return false;
+        };
+        if rec.aborted_at.elapsed() >= ABORTED_GOAL_GRACE_WINDOW {
+            guard.remove(&goal_id);
+            return false;
+        }
+        rec.remote_origin == peer_id
+    }
+
     /// Records `evt` in the local in-memory active chat stream table, publishes it to all local
     /// subscribers (`live_chat_tx`), and optionally fans it out to all online paired peers over mTLS.
     pub(crate) fn publish_live_chat_event(&self, evt: MeshLiveChatEvent, fanout_to_peers: bool) {
@@ -412,7 +483,18 @@ impl MeshInner {
         }
     }
 
-    pub(crate) fn ingest_remote_live_chat_events(&self, batch: RemoteLiveChatEventsBatch) {
+    pub(crate) fn ingest_remote_live_chat_events(
+        &self,
+        sender_peer_id: &NodeId,
+        batch: RemoteLiveChatEventsBatch,
+    ) {
+        let local_node_id = self
+            .runtime
+            .node_config()
+            .ok()
+            .map(|c| c.node_id.to_string());
+        let sender_str = sender_peer_id.as_str();
+
         for bundle in batch.bundles {
             let gid = bundle.goal.id;
             if self.runtime.store().sync_goal_bundle(&bundle).is_ok() {
@@ -424,21 +506,85 @@ impl MeshInner {
         }
         for evt in batch.events {
             let gid = evt.goal_id();
+            if matches!(
+                evt,
+                MeshLiveChatEvent::TitleUpdated { .. } | MeshLiveChatEvent::BundleSynced { .. }
+            ) {
+                self.publish_live_chat_event(evt, false);
+                continue;
+            }
+
             // Avoid duplicating events for a goal we are already receiving directly via `/mesh/v1/chat/agent` SSE.
             let owned_by_direct_sse = self
                 .sse_owned_goals
                 .lock()
                 .ok()
                 .is_some_and(|g| g.contains(&gid));
-            if owned_by_direct_sse
-                && !matches!(
-                    evt,
-                    MeshLiveChatEvent::TitleUpdated { .. } | MeshLiveChatEvent::BundleSynced { .. }
-                )
-            {
+            if owned_by_direct_sse {
                 continue;
             }
-            self.publish_live_chat_event(evt, false);
+
+            match &evt {
+                MeshLiveChatEvent::TurnStarted { origin_node_id, .. } => {
+                    // Only accept TurnStarted authoritatively from its originator, and never our own echoed ID.
+                    if origin_node_id != sender_str
+                        || local_node_id.as_deref() == Some(origin_node_id.as_str())
+                    {
+                        continue;
+                    }
+                    if let Ok(mut aborted) = self.recently_aborted_goals.lock() {
+                        if let Some(rec) = aborted.get(&gid) {
+                            let expired = rec.aborted_at.elapsed() >= ABORTED_GOAL_GRACE_WINDOW;
+                            if !expired && rec.remote_origin == sender_str && !rec.saw_turn_finished
+                            {
+                                // Stale TurnStarted from the aborted turn before TurnFinished arrived.
+                                continue;
+                            }
+                            // Either expired, from a different peer, or a genuinely new turn after TurnFinished.
+                            aborted.remove(&gid);
+                        }
+                    }
+                    self.publish_live_chat_event(evt, false);
+                }
+                MeshLiveChatEvent::TurnFinished { .. } => {
+                    if let Ok(mut aborted) = self.recently_aborted_goals.lock() {
+                        if let Some(rec) = aborted.get_mut(&gid) {
+                            if rec.remote_origin == sender_str {
+                                rec.saw_turn_finished = true;
+                            }
+                        }
+                    }
+                    // Do not let a stale TurnFinished from `sender_peer_id` tear down an active stream
+                    // currently owned by a different originator (e.g. a brand-new local turn).
+                    let owned_by_other_origin = self
+                        .active_chat_streams
+                        .read()
+                        .ok()
+                        .and_then(|g| g.get(&gid).map(|s| s.origin_node_id != sender_str))
+                        .unwrap_or(false);
+                    if owned_by_other_origin {
+                        continue;
+                    }
+                    self.publish_live_chat_event(evt, false);
+                }
+                _ => {
+                    if self.is_remote_goal_recently_aborted(gid, sender_str) {
+                        continue;
+                    }
+                    // Only accept streaming deltas/tool updates for streams actively owned by `sender_peer_id`
+                    // so stale trailing deltas after a stop/finish cannot re-trigger generating UI state.
+                    let tracked_for_sender = self
+                        .active_chat_streams
+                        .read()
+                        .ok()
+                        .and_then(|g| g.get(&gid).map(|s| s.origin_node_id == sender_str))
+                        .unwrap_or(false);
+                    if !tracked_for_sender {
+                        continue;
+                    }
+                    self.publish_live_chat_event(evt, false);
+                }
+            }
         }
     }
 
@@ -447,12 +593,29 @@ impl MeshInner {
         peer_id: &NodeId,
         remote_streams: Vec<ActiveChatStreamSnapshot>,
     ) {
-        let remote_ids: BTreeSet<Uuid> = remote_streams.iter().map(|s| s.goal_id).collect();
+        let local_node_id = self
+            .runtime
+            .node_config()
+            .ok()
+            .map(|c| c.node_id.to_string());
+        let peer_str = peer_id.as_str();
+
+        // A peer is only authoritative for streams it originated itself; ignore any streams
+        // echoed from other devices (or from this local node) so stopped turns never resurrect.
+        let authoritative_streams: Vec<ActiveChatStreamSnapshot> = remote_streams
+            .into_iter()
+            .filter(|s| {
+                s.origin_node_id == peer_str
+                    && local_node_id.as_deref() != Some(s.origin_node_id.as_str())
+            })
+            .collect();
+
+        let remote_ids: BTreeSet<Uuid> = authoritative_streams.iter().map(|s| s.goal_id).collect();
         let mut stale_finished: Vec<Uuid> = Vec::new();
         if let Ok(mut map) = self.active_chat_streams.write() {
             let sse_owned = self.sse_owned_goals.lock().ok();
             map.retain(|gid, snap| {
-                if snap.origin_node_id == peer_id.as_str() && !remote_ids.contains(gid) {
+                if snap.origin_node_id == peer_str && !remote_ids.contains(gid) {
                     let is_sse = sse_owned.as_ref().is_some_and(|g| g.contains(gid));
                     if !is_sse {
                         stale_finished.push(*gid);
@@ -469,7 +632,7 @@ impl MeshInner {
             });
         }
 
-        for snap in remote_streams {
+        for snap in authoritative_streams {
             let gid = snap.goal_id;
             let owned_by_direct_sse = self
                 .sse_owned_goals
@@ -477,6 +640,9 @@ impl MeshInner {
                 .ok()
                 .is_some_and(|g| g.contains(&gid));
             if owned_by_direct_sse {
+                continue;
+            }
+            if self.is_remote_goal_recently_aborted(gid, peer_str) {
                 continue;
             }
             let already_tracked = self
@@ -524,7 +690,7 @@ impl MeshInner {
             workspaces: self.list_local_owned_workspaces(),
             chat_digests: self.build_local_chat_digests(),
             deleted_goal_ids,
-            active_chat_streams: self.list_active_chat_streams(),
+            active_chat_streams: self.list_local_active_chat_streams(),
         })
     }
 
@@ -727,7 +893,7 @@ impl MeshManager {
                 .json(&serde_json::json!({}))
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
+                .map_err(|e| SymphonyError::Network(format_reqwest_error(&e)))?;
             if resp.status().is_success() {
                 return resp
                     .json::<PairingTicketWithQr>()
@@ -811,7 +977,12 @@ impl MeshManager {
             .json(&join_payload)
             .send()
             .await
-            .map_err(|e| SymphonyError::Pairing(format!("pairing TLS connection failed: {e}")))?;
+            .map_err(|e| {
+                SymphonyError::Pairing(format!(
+                    "pairing TLS connection to {target_addr} failed: {}",
+                    format_reqwest_error(&e)
+                ))
+            })?;
 
         if !http_resp.status().is_success() {
             let status = http_resp.status().as_u16();
@@ -959,32 +1130,41 @@ impl MeshManager {
             }
         }
 
-        let mut succeeded_peers: BTreeSet<NodeId> = BTreeSet::new();
-        let mut failed_peers: BTreeSet<NodeId> = BTreeSet::new();
+        let local_lan_ip = detect_primary_lan_ip();
+        let probe_targets: Vec<(Option<NodeId>, SocketAddr)> = targets
+            .into_iter()
+            .filter(|(_, addr)| {
+                !(addr.port() == self_bound.port()
+                    && (addr.ip() == self_bound.ip()
+                        || addr.ip().is_loopback() && self_bound.ip().is_unspecified()
+                        || addr.ip() == local_lan_ip))
+            })
+            .collect();
 
-        for (known_id, addr) in targets {
-            if addr.port() == self_bound.port()
-                && (addr.ip() == self_bound.ip()
-                    || addr.ip().is_loopback() && self_bound.ip().is_unspecified()
-                    || addr.ip() == detect_primary_lan_ip())
-            {
-                continue;
-            }
-            if let Some(ref pid) = known_id {
-                if succeeded_peers.contains(pid) {
-                    continue;
+        let probe_results = stream::iter(probe_targets)
+            .map(|(known_id, addr)| {
+                let local_identity = &local_identity;
+                let local_announcement = &local_announcement;
+                async move {
+                    let res = self
+                        .probe_single_peer(
+                            local_identity,
+                            known_id.as_ref(),
+                            addr,
+                            local_announcement,
+                        )
+                        .await;
+                    (known_id, addr, res)
                 }
-            }
+            })
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
 
-            let probe_res = self
-                .probe_single_peer(
-                    &local_identity,
-                    known_id.as_ref(),
-                    addr,
-                    &local_announcement,
-                )
-                .await;
+        let mut succeeded_peers: BTreeSet<NodeId> = BTreeSet::new();
+        let mut failed_peers: BTreeMap<NodeId, (SocketAddr, String)> = BTreeMap::new();
 
+        for (known_id, addr, probe_res) in probe_results {
             match probe_res {
                 Ok(remote_id) => {
                     succeeded_peers.insert(remote_id);
@@ -992,7 +1172,7 @@ impl MeshManager {
                 Err(err) => {
                     debug!(peer_addr = %addr, error = %err, "mTLS peer sync probe unreachable");
                     if let Some(pid) = known_id {
-                        failed_peers.insert(pid);
+                        failed_peers.entry(pid).or_insert((addr, err.to_string()));
                     }
                 }
             }
@@ -1002,12 +1182,21 @@ impl MeshManager {
         let now = Utc::now();
         let mut went_offline: Vec<NodeId> = Vec::new();
         if let Ok(mut guard) = self.inner.live_peers.write() {
-            for pid in failed_peers {
+            for (pid, (failed_addr, err_msg)) in failed_peers {
                 if !succeeded_peers.contains(&pid) {
                     if let Some(entry) = guard.get_mut(&pid) {
                         let recently_announced_inbound = entry.last_inbound_at.is_some_and(|ts| {
                             now.signed_duration_since(ts).num_seconds() < INBOUND_ALIVE_GRACE_SECS
                         });
+                        if entry.online {
+                            warn!(
+                                peer_id = %pid,
+                                peer_addr = %failed_addr,
+                                inbound_alive = recently_announced_inbound,
+                                error = %err_msg,
+                                "outbound mTLS probe to online peer failed"
+                            );
+                        }
                         if !recently_announced_inbound {
                             if entry.online {
                                 went_offline.push(pid.clone());
@@ -1036,11 +1225,11 @@ impl MeshManager {
         let (client, base_url) = build_mtls_http_client(local_identity, known_id, addr)?;
         let resp = client
             .post(format!("{base_url}/mesh/v1/announce"))
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(6))
             .json(local_announcement)
             .send()
             .await
-            .map_err(|e| SymphonyError::Network(e.to_string()))?;
+            .map_err(|e| SymphonyError::Network(format_reqwest_error(&e)))?;
 
         if !resp.status().is_success() {
             return Err(SymphonyError::Network(format!(
@@ -1357,44 +1546,94 @@ pub(crate) fn push_coalesced_live_event(
     pending.push(evt);
 }
 
-pub(crate) async fn fanout_live_events_to_peers(
-    inner: &Arc<MeshInner>,
-    events: Vec<MeshLiveChatEvent>,
-) {
-    let Ok(identity) = inner.current_identity() else {
-        return;
-    };
-    let peers: Vec<(NodeId, SocketAddr)> = inner
-        .live_peers
-        .read()
-        .map(|g| {
-            g.values()
-                .filter(|p| p.online)
-                .map(|p| (p.node_id.clone(), p.endpoint))
-                .collect()
-        })
-        .unwrap_or_default();
+/// Per-peer sequential dispatcher for outbound `/mesh/v1/chat/live-events` batches.
+///
+/// Each online peer gets its own FIFO worker so:
+/// 1. Lifecycle events (`TurnStarted -> Delta/Tool -> TurnFinished`) can never overtake each other
+///    on the wire and resurrect a stopped turn.
+/// 2. One slow or unreachable peer never blocks live delivery to healthy peers.
+pub(crate) struct LiveEventFanoutDispatcher {
+    peer_queues:
+        BTreeMap<NodeId, tokio::sync::mpsc::UnboundedSender<(SocketAddr, Vec<MeshLiveChatEvent>)>>,
+}
 
-    if peers.is_empty() {
-        return;
+impl LiveEventFanoutDispatcher {
+    pub(crate) fn new() -> Self {
+        Self {
+            peer_queues: BTreeMap::new(),
+        }
     }
 
-    let batch = RemoteLiveChatEventsBatch {
-        events,
-        bundles: Vec::new(),
-    };
-    tokio::spawn(async move {
-        for (pid, addr) in peers {
-            if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr) {
-                let _ = client
-                    .post(format!("{base_url}/mesh/v1/chat/live-events"))
-                    .timeout(Duration::from_secs(3))
-                    .json(&batch)
-                    .send()
-                    .await;
-            }
+    pub(crate) fn dispatch(&mut self, inner: &Arc<MeshInner>, events: Vec<MeshLiveChatEvent>) {
+        if events.is_empty() {
+            return;
         }
-    });
+        let peers: Vec<(NodeId, SocketAddr)> = inner
+            .live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.online)
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if peers.is_empty() {
+            return;
+        }
+
+        let online_ids: BTreeSet<NodeId> = peers.iter().map(|(pid, _)| pid.clone()).collect();
+        self.peer_queues
+            .retain(|pid, tx| online_ids.contains(pid) && !tx.is_closed());
+
+        for (pid, addr) in peers {
+            let tx = self.peer_queues.entry(pid.clone()).or_insert_with(|| {
+                let (peer_tx, mut peer_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<(SocketAddr, Vec<MeshLiveChatEvent>)>();
+                let worker_inner = inner.clone();
+                let worker_pid = pid.clone();
+                let stop = inner.shutdown.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let first = tokio::select! {
+                            _ = stop.cancelled() => break,
+                            msg = peer_rx.recv() => msg,
+                        };
+                        let Some((mut target_addr, mut merged_events)) = first else {
+                            break;
+                        };
+                        // Drain any queued batches while coalescing consecutive deltas in FIFO order.
+                        while let Ok((next_addr, next_events)) = peer_rx.try_recv() {
+                            target_addr = next_addr;
+                            for evt in next_events {
+                                push_coalesced_live_event(&mut merged_events, evt);
+                            }
+                        }
+                        let Ok(identity) = worker_inner.current_identity() else {
+                            continue;
+                        };
+                        if let Ok((client, base_url)) =
+                            build_mtls_http_client(&identity, Some(&worker_pid), target_addr)
+                        {
+                            let batch = RemoteLiveChatEventsBatch {
+                                events: merged_events,
+                                bundles: Vec::new(),
+                            };
+                            let _ = client
+                                .post(format!("{base_url}/mesh/v1/chat/live-events"))
+                                .timeout(Duration::from_secs(3))
+                                .json(&batch)
+                                .send()
+                                .await;
+                        }
+                    }
+                });
+                peer_tx
+            });
+            let _ = tx.send((addr, events.clone()));
+        }
+    }
 }
 
 pub(crate) async fn resolve_endpoint_addr(raw: &str) -> Result<SocketAddr> {

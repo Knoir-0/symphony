@@ -32,8 +32,8 @@ use uuid::Uuid;
 
 use crate::orchestrator_bridge::MeshWorkspaceExecAdapter;
 use crate::transport::{
-    build_mtls_http_client, MeshLiveChatEvent, RemoteAgentChatRequest, RemoteAgentChatSseEvent,
-    RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
+    build_mtls_http_client, format_reqwest_error, MeshLiveChatEvent, RemoteAgentChatRequest,
+    RemoteAgentChatSseEvent, RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
 };
 use crate::{LivePeerEntry, LiveTurnGuard, MeshManager};
 
@@ -48,6 +48,19 @@ pub struct SendChatTurnRequest {
     pub target_node_id: Option<String>,
     pub agent_mode: Option<String>,
     pub thinking_level: Option<ThinkingLevel>,
+}
+
+struct ActiveRemotePeerGuard {
+    mesh: MeshManager,
+    goal_id: Uuid,
+}
+
+impl Drop for ActiveRemotePeerGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.mesh.inner.active_remote_chat_peers.lock() {
+            active.remove(&self.goal_id);
+        }
+    }
 }
 
 struct SseOwnedGoalGuard {
@@ -518,6 +531,10 @@ impl RoutedChatLlmAdapter {
         if let Ok(mut active) = self.mesh.inner.active_remote_chat_peers.lock() {
             active.insert(self.goal_id, peer_id.clone());
         }
+        let _remote_peer_guard = ActiveRemotePeerGuard {
+            mesh: self.mesh.clone(),
+            goal_id: self.goal_id,
+        };
 
         let resp_res = tokio::select! {
             _ = self.cancel_token.cancelled() => {
@@ -562,7 +579,9 @@ impl RoutedChatLlmAdapter {
                     active.remove(&self.goal_id);
                 }
                 return Err(SymphonyError::Network(format!(
-                    "remote peer agent inference request failed: {e}"
+                    "remote peer agent inference request to {} failed: {}",
+                    peer_entry.endpoint,
+                    format_reqwest_error(&e)
                 )));
             }
         };
@@ -1118,8 +1137,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     };
 
     if cancel_token.is_cancelled() && res.final_content.trim().is_empty() {
-        mesh.broadcast_goal_bundle(goal_id).await;
         live_turn_guard.finish(Some("generation cancelled".into()));
+        mesh.broadcast_goal_bundle(goal_id).await;
         return Err(SymphonyError::Inference("generation cancelled".into()));
     }
 
@@ -1290,6 +1309,10 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
         active.insert(goal_id, owner_id.clone());
     }
+    let _remote_peer_guard = ActiveRemotePeerGuard {
+        mesh: mesh.clone(),
+        goal_id,
+    };
 
     let live_turn_guard = LiveTurnGuard::start(
         mesh.inner.clone(),
@@ -1334,9 +1357,11 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                 active.remove(&goal_id);
             }
-            live_turn_guard.finish(Some(e.to_string()));
+            let err_msg = format_reqwest_error(&e);
+            live_turn_guard.finish(Some(err_msg.clone()));
             return Err(SymphonyError::Network(format!(
-                "remote workspace agent chat request failed: {e}"
+                "remote workspace agent chat request to {} failed: {err_msg}",
+                peer_entry.endpoint
             )));
         }
     };
@@ -1349,6 +1374,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             active.remove(&goal_id);
         }
         live_turn_guard.disarm();
+        drop(_remote_peer_guard);
         drop(_sse_owned_guard);
         let remote_exec: Arc<dyn WorkspaceExecPort> = Arc::new(MeshWorkspaceExecAdapter {
             inner: mesh.inner.clone(),

@@ -18,7 +18,9 @@ use symphony_orchestrator::{
 };
 use uuid::Uuid;
 
-use crate::transport::{build_mtls_http_client, RemoteSubtaskRequest, RemoteSubtaskSseEvent};
+use crate::transport::{
+    build_mtls_http_client, format_reqwest_error, RemoteSubtaskRequest, RemoteSubtaskSseEvent,
+};
 use crate::MeshInner;
 
 /// Authenticated mTLS 1.3 RPC sent from the elected Conductor to a paired `code_exec` dev host
@@ -282,7 +284,13 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 })
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(format!("subtask RPC failed: {e}")))?;
+                .map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "subtask RPC to {} failed: {}",
+                        peer_entry.endpoint,
+                        format_reqwest_error(&e)
+                    ))
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status().as_u16();
@@ -295,8 +303,13 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
             let mut sse_buf = String::new();
             let mut stream = resp.bytes_stream();
             while let Some(chunk_res) = stream.next().await {
-                let chunk = chunk_res
-                    .map_err(|e| SymphonyError::Network(format!("subtask SSE error: {e}")))?;
+                let chunk = chunk_res.map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "subtask SSE error from {}: {}",
+                        peer_entry.endpoint,
+                        format_reqwest_error(&e)
+                    ))
+                })?;
                 sse_buf.push_str(&String::from_utf8_lossy(&chunk));
                 while let Some(idx) = sse_buf.find('\n') {
                     let line = sse_buf[..idx].trim().to_string();
@@ -442,7 +455,11 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 .send()
                 .await
                 .map_err(|e| {
-                    SymphonyError::Network(format!("remote conductor fallback failed: {e}"))
+                    SymphonyError::Network(format!(
+                        "remote conductor fallback to {} failed: {}",
+                        fallback_peer.endpoint,
+                        format_reqwest_error(&e)
+                    ))
                 })?;
             if !resp.status().is_success() {
                 let raw = resp.text().await.unwrap_or_default();
@@ -508,7 +525,13 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 })
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(format!("tool subtask RPC failed: {e}")))?;
+                .map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "tool subtask RPC to {} failed: {}",
+                        peer_entry.endpoint,
+                        format_reqwest_error(&e)
+                    ))
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status().as_u16();
@@ -521,8 +544,13 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
             let mut sse_buf = String::new();
             let mut stream = resp.bytes_stream();
             while let Some(chunk_res) = stream.next().await {
-                let chunk = chunk_res
-                    .map_err(|e| SymphonyError::Network(format!("subtask SSE error: {e}")))?;
+                let chunk = chunk_res.map_err(|e| {
+                    SymphonyError::Network(format!(
+                        "subtask SSE error from {}: {}",
+                        peer_entry.endpoint,
+                        format_reqwest_error(&e)
+                    ))
+                })?;
                 sse_buf.push_str(&String::from_utf8_lossy(&chunk));
                 while let Some(idx) = sse_buf.find('\n') {
                     let line = sse_buf[..idx].trim().to_string();
@@ -724,7 +752,13 @@ impl MeshWorkspaceExecAdapter {
             .json(&req)
             .send()
             .await
-            .map_err(|e| SymphonyError::Network(format!("remote code_exec RPC failed: {e}")))?;
+            .map_err(|e| {
+                SymphonyError::Network(format!(
+                    "remote code_exec RPC to {} failed: {}",
+                    peer_entry.endpoint,
+                    format_reqwest_error(&e)
+                ))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
