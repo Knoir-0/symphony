@@ -387,7 +387,7 @@ export function SkillsView({
     tab === "playbooks" && mobileDetailOpen && Boolean(selectedSkill);
 
   return (
-    <div className="mt-5 flex flex-col gap-4">
+    <div className="flex flex-col gap-4">
       {/* Top Controls (hidden on mobile when drilled into a playbook detail) */}
       <div
         className={`space-y-3 ${isMobilePlaybookDetail ? "hidden lg:block" : ""}`}

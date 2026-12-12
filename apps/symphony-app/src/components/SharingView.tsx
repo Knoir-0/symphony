@@ -330,7 +330,7 @@ export function SharingView({
         : "Standby";
 
   return (
-    <section className="mt-5 space-y-4 max-w-4xl">
+    <section className="mx-auto w-full max-w-4xl space-y-4">
       {/* 1. Hero & On / Idle / Off Selector Card */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 md:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">

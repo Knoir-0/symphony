@@ -1692,14 +1692,10 @@ export default function App() {
   }
 
   return (
-    <div
-      className={`${
-        isOrchestrate ? "h-[100dvh] overflow-hidden" : "min-h-screen"
-      } flex flex-col md:flex-row bg-zinc-950 text-zinc-100`}
-    >
+    <div className="h-[100dvh] overflow-hidden flex flex-col md:flex-row bg-zinc-950 text-zinc-100">
       {/* Desktop Sidebar (auto-collapses to slim icon strip on Orchestrate) */}
       <aside
-        className={`hidden md:flex md:border-r border-zinc-800/80 bg-zinc-900/50 flex-col justify-between shrink-0 transition-[width] duration-200 ${
+        className={`hidden md:flex md:border-r border-zinc-800/80 bg-zinc-900/50 flex-col justify-between shrink-0 overflow-y-auto transition-[width] duration-200 ${
           effectiveSidebarCollapsed ? "md:w-14 p-2" : "md:w-68 p-4"
         }`}
       >
@@ -1973,7 +1969,7 @@ export default function App() {
 
       {/* Mobile Safe-Area Top Header (hidden on Orchestrate, which renders its own unified top bar) */}
       {!isOrchestrate && (
-        <div className="md:hidden sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-4 pb-2.5 safe-top flex items-center justify-between gap-2">
+        <div className="md:hidden shrink-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-4 pb-2.5 safe-top flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
               <Radio className="h-4 w-4" />
@@ -2027,15 +2023,9 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main
-        className={
-          isOrchestrate
-            ? "flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden pb-[calc(60px+env(safe-area-inset-bottom))] md:pb-0"
-            : "flex-1 flex flex-col min-w-0 md:max-h-screen md:overflow-y-auto px-4 pt-4 pb-24 md:p-7"
-        }
-      >
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         {!isOrchestrate && (
-          <header className="flex flex-wrap items-center justify-between gap-3 pb-4 md:pb-5 border-b border-zinc-800/80 shrink-0">
+          <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 md:px-7 md:pt-7 md:pb-5 border-b border-zinc-800/80">
             <div>
               <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
                 <ShieldCheck className="h-4 w-4" />
@@ -2071,31 +2061,28 @@ export default function App() {
           </header>
         )}
 
-        {bannerError && (
-          <Banner
-            variant="error"
-            message={bannerError}
-            onDismiss={() => setBannerError(null)}
-            className={
-              isOrchestrate ? "mx-3 sm:mx-4 mt-3 shrink-0" : "mt-4"
-            }
-          />
-        )}
+        {isOrchestrate ? (
+          <>
+            {bannerError && (
+              <Banner
+                variant="error"
+                message={bannerError}
+                onDismiss={() => setBannerError(null)}
+                className="mx-3 sm:mx-4 mt-3 shrink-0"
+              />
+            )}
 
-        {bannerSuccess && (
-          <Banner
-            variant="success"
-            message={bannerSuccess}
-            onDismiss={() => setBannerSuccess(null)}
-            className={
-              isOrchestrate ? "mx-3 sm:mx-4 mt-3 shrink-0" : "mt-4"
-            }
-          />
-        )}
+            {bannerSuccess && (
+              <Banner
+                variant="success"
+                message={bannerSuccess}
+                onDismiss={() => setBannerSuccess(null)}
+                className="mx-3 sm:mx-4 mt-3 shrink-0"
+              />
+            )}
 
-        {/* 1. ORCHESTRATE VIEW (Calm Studio · Quiet Composer-First) */}
-        {section === "orchestrate" && (
-          <OrchestrateView
+            {/* 1. ORCHESTRATE VIEW (Calm Studio · Quiet Composer-First) */}
+            <OrchestrateView
             status={status}
             fleet={fleet}
             inventory={inventory}
@@ -2185,9 +2172,47 @@ export default function App() {
             }}
             onTriggerFastYield={() => void handleTriggerFastYield()}
           />
-        )}
+          </>
+        ) : (
+          <div
+            key={section}
+            className="flex-1 min-h-0 overflow-y-auto px-4 py-5 md:px-7 md:py-6"
+          >
+            {bannerError && (
+              <Banner
+                variant="error"
+                message={bannerError}
+                onDismiss={() => setBannerError(null)}
+                className={`mb-4 ${
+                  section === "sharing"
+                    ? "mx-auto w-full max-w-4xl"
+                    : section === "models" ||
+                        section === "network" ||
+                        section === "settings"
+                      ? "mx-auto w-full max-w-3xl"
+                      : ""
+                }`}
+              />
+            )}
 
-        {section === "skills" && (
+            {bannerSuccess && (
+              <Banner
+                variant="success"
+                message={bannerSuccess}
+                onDismiss={() => setBannerSuccess(null)}
+                className={`mb-4 ${
+                  section === "sharing"
+                    ? "mx-auto w-full max-w-4xl"
+                    : section === "models" ||
+                        section === "network" ||
+                        section === "settings"
+                      ? "mx-auto w-full max-w-3xl"
+                      : ""
+                }`}
+              />
+            )}
+
+            {section === "skills" && (
           <SkillsView
             daemonPort={status.daemon_port}
             activeWorkspaceId={activeProjectId}
@@ -2289,10 +2314,12 @@ export default function App() {
             status={status}
           />
         )}
+          </div>
+        )}
       </main>
 
       {/* Mobile Bottom Tab Navigation Bar (Android / Narrow Viewports) */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-2 pt-1.5 safe-bottom grid grid-cols-5 gap-1">
+      <nav className="md:hidden shrink-0 z-40 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-2 pt-1.5 safe-bottom grid grid-cols-5 gap-1">
         <MobileTabButton
           active={section === "orchestrate"}
           onClick={() => setSection("orchestrate")}
