@@ -307,6 +307,12 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_probe_backend(char* gpu_name_buf, siz
     return 0; // InferenceBackend::CpuNeon
 }
 
+SYMPHONY_EXPORT int32_t symphony_ndk_llama_is_real_inference(void) {
+    // Returns 0 while this bridge only emits stub responses rather than running llama.cpp decode,
+    // so production Android builds never impersonate a live local LLM engine.
+    return 0;
+}
+
 SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
     const char* model_path,
     uint32_t n_ctx,

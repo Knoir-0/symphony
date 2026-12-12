@@ -23,8 +23,9 @@ use symphony_inference::{
     LocalInferenceRuntime, ModelsInventorySnapshot, ResolvedLlamaBinary, SupervisorStatus,
 };
 use symphony_mesh::{
-    ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset, JoinMeshRequest, MeshManager,
-    PairedPeerStatusView, PairingTicketWithQr, QueuedGoalsRunResponse, SubtaskDispatchRequest,
+    ActiveChatStreamSnapshot, ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset,
+    JoinMeshRequest, MeshManager, PairedPeerStatusView, PairingTicketWithQr,
+    QueuedGoalsRunResponse, RemoteAgentChatSseEvent, SendChatTurnRequest, SubtaskDispatchRequest,
     SubtaskDispatchResult,
 };
 use symphony_orchestrator::{
@@ -38,8 +39,7 @@ use crate::skills_api::{
     handle_delete_mcp_server, handle_delete_skill, handle_delete_workspace_memory,
     handle_get_skill, handle_list_goal_tool_invocations, handle_list_mcp_servers,
     handle_list_skills, handle_list_tools, handle_list_workspace_memories,
-    handle_refresh_mcp_server, handle_save_skill, handle_upsert_mcp_server,
-    run_workspace_chat_agent_turn, SkillsRouterState,
+    handle_refresh_mcp_server, handle_save_skill, handle_upsert_mcp_server, SkillsRouterState,
 };
 
 /// Monotonic HTTP API revision bumped whenever required daemon endpoints change.
@@ -405,6 +405,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route("/v1/models/load", post(handle_load_model))
         .route("/v1/models/unload", post(handle_unload_model))
         .route("/v1/chat/abort", post(handle_abort_chat))
+        .route("/v1/chat/live", get(handle_list_active_chat_streams))
         .route(
             "/v1/chat/sessions",
             get(handle_list_sessions).post(handle_create_session),
@@ -964,6 +965,12 @@ async fn handle_abort_chat(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<
     }))
 }
 
+async fn handle_list_active_chat_streams(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<Vec<ActiveChatStreamSnapshot>> {
+    Ok(Json(st.mesh.list_active_chat_streams()))
+}
+
 async fn handle_list_sessions(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Vec<Goal>> {
     let goals = st
         .runtime
@@ -1011,116 +1018,20 @@ async fn handle_chat_completions(
     State(st): State<Arc<SkillsRouterState>>,
     Json(req): Json<ChatCompletionRequest>,
 ) -> Response {
-    let needs_title_summary = st
-        .daemon
-        .runtime
-        .store()
-        .get_goal(req.goal_id)
-        .ok()
-        .flatten()
-        .is_some_and(|g| symphony_inference::is_default_chat_title(&g.title));
-    if needs_title_summary {
-        if let Err(err) = st
-            .daemon
-            .mesh
-            .summarize_chat_session_title(
-                req.goal_id,
-                &req.content,
-                req.model_id.clone(),
-                req.target_node_id.clone(),
-            )
-            .await
-        {
-            tracing::warn!(goal_id = %req.goal_id, "chat title summarization failed: {err}");
-        }
-    }
-
-    let mode = req
-        .agent_mode
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("chat")
-        .to_ascii_lowercase();
-
-    // If `agent_mode` is `"plan"` (read-only) or `"agent"` (full autonomous) and the session is
-    // attached to a registered workspace, execute the multi-turn ReAct tool/skill agent loop!
-    let agent_workspace = if matches!(mode.as_str(), "plan" | "agent") {
-        st.daemon
-            .runtime
-            .store()
-            .get_goal(req.goal_id)
-            .ok()
-            .flatten()
-            .and_then(|g| g.workspace_id)
-            .and_then(|wid| st.daemon.runtime.store().get_workspace(wid).ok().flatten())
-    } else {
-        None
+    let turn_req = SendChatTurnRequest {
+        goal_id: req.goal_id,
+        content: req.content,
+        model_id: req.model_id,
+        target_node_id: req.target_node_id,
+        agent_mode: req.agent_mode,
+        thinking_level: req.thinking_level,
     };
-
-    if let Some(workspace) = agent_workspace {
-        let read_only = mode == "plan";
-        if !req.stream {
-            return match run_workspace_chat_agent_turn(
-                st.clone(),
-                req.goal_id,
-                workspace,
-                req.content,
-                req.model_id,
-                req.thinking_level,
-                read_only,
-                None,
-            )
-            .await
-            {
-                Ok(resp) => {
-                    st.daemon.mesh.broadcast_goal_bundle(req.goal_id).await;
-                    Json(resp).into_response()
-                }
-                Err(e) => api_err(StatusCode::BAD_REQUEST, e).into_response(),
-            };
-        }
-
-        let (tx, rx) = mpsc::unbounded_channel::<DaemonChatSseEvent>();
-        let st_clone = st.clone();
-        tokio::spawn(async move {
-            let res = run_workspace_chat_agent_turn(
-                st_clone.clone(),
-                req.goal_id,
-                workspace,
-                req.content,
-                req.model_id,
-                req.thinking_level,
-                read_only,
-                Some(tx.clone()),
-            )
-            .await;
-            match res {
-                Ok(response) => {
-                    st_clone.daemon.mesh.broadcast_goal_bundle(req.goal_id).await;
-                    let _ = tx.send(DaemonChatSseEvent::Done { response });
-                }
-                Err(err) => {
-                    let _ = tx.send(DaemonChatSseEvent::Error {
-                        error: err.to_string(),
-                    });
-                }
-            }
-        });
-        return Sse::new(make_sse_stream(rx)).into_response();
-    }
 
     if !req.stream {
         return match st
             .daemon
             .mesh
-            .send_routed_chat_streaming_with_thinking(
-                req.goal_id,
-                req.content,
-                req.model_id,
-                req.target_node_id,
-                req.thinking_level,
-                |_| {},
-            )
+            .send_chat_turn(turn_req, Some(&st.mcp), None)
             .await
         {
             Ok(resp) => Json(resp).into_response(),
@@ -1129,24 +1040,89 @@ async fn handle_chat_completions(
     }
 
     let (tx, rx) = mpsc::unbounded_channel::<DaemonChatSseEvent>();
-    let mesh = st.daemon.mesh.clone();
-    tokio::spawn(async move {
-        let tx_delta = tx.clone();
-        let res = mesh
-            .send_routed_chat_streaming_with_thinking(
-                req.goal_id,
-                req.content,
-                req.model_id,
-                req.target_node_id,
-                req.thinking_level,
-                move |delta| {
-                    let _ = tx_delta.send(DaemonChatSseEvent::Delta {
-                        delta: delta.to_string(),
-                    });
-                },
-            )
-            .await;
+    let (mesh_tx, mut mesh_rx) = mpsc::unbounded_channel::<RemoteAgentChatSseEvent>();
+    let tx_forward = tx.clone();
+    let forwarder = tokio::spawn(async move {
+        while let Some(evt) = mesh_rx.recv().await {
+            let mapped = match evt {
+                RemoteAgentChatSseEvent::Delta { delta } => {
+                    Some(DaemonChatSseEvent::Delta { delta })
+                }
+                RemoteAgentChatSseEvent::SkillLoaded { skill_name, scope } => {
+                    Some(DaemonChatSseEvent::SkillLoaded { skill_name, scope })
+                }
+                RemoteAgentChatSseEvent::ToolStart {
+                    turn,
+                    call_id,
+                    tool_name,
+                    arguments,
+                } => Some(DaemonChatSseEvent::ToolStart {
+                    turn,
+                    call_id,
+                    tool_name,
+                    arguments,
+                }),
+                RemoteAgentChatSseEvent::ToolEnd {
+                    turn,
+                    call_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                } => Some(DaemonChatSseEvent::ToolEnd {
+                    turn,
+                    call_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                }),
+                RemoteAgentChatSseEvent::ToolBackgrounded {
+                    turn,
+                    call_id,
+                    job_id,
+                    tool_name,
+                } => Some(DaemonChatSseEvent::ToolBackgrounded {
+                    turn,
+                    call_id,
+                    job_id,
+                    tool_name,
+                }),
+                RemoteAgentChatSseEvent::BackgroundJobCompleted {
+                    job_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                } => Some(DaemonChatSseEvent::BackgroundJobCompleted {
+                    job_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                }),
+                RemoteAgentChatSseEvent::Done { .. } | RemoteAgentChatSseEvent::Error { .. } => {
+                    None
+                }
+            };
+            if let Some(ev) = mapped {
+                let _ = tx_forward.send(ev);
+            }
+        }
+    });
 
+    let st_clone = st.clone();
+    tokio::spawn(async move {
+        let res = st_clone
+            .daemon
+            .mesh
+            .send_chat_turn(turn_req, Some(&st_clone.mcp), Some(mesh_tx))
+            .await;
+        let _ = forwarder.await;
         match res {
             Ok(response) => {
                 let _ = tx.send(DaemonChatSseEvent::Done { response });

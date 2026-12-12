@@ -1,6 +1,7 @@
 //! `symphony-mesh` — mDNS `_symphony._tcp.local` discovery, QR/PIN pairing ceremony,
 //! mutual TLS 1.3 HTTP/2 + WebSocket peer transport, remote chat routing, and LAN Peer Model Cache (Phase 2).
 
+pub mod agent_chat;
 pub mod discovery;
 pub mod orchestrator_bridge;
 pub mod pairing;
@@ -48,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+pub use agent_chat::SendChatTurnRequest;
 pub use discovery::{detect_primary_lan_ip, MdnsDiscoveryService};
 pub use pairing::{
     render_pairing_qr_svg, JoinAuthMethod, JoinMeshRequest, PairJoinRequest, PairJoinResponse,
@@ -56,10 +58,11 @@ pub use pairing::{
 pub use orchestrator_bridge::{RemoteExecRpcRequest, RemoteExecRpcResponse};
 pub use transport::{
     build_mtls_http_client, build_pairing_http_client, probe_mtls_websocket_roundtrip,
-    spawn_mtls_mesh_server, AuthenticatedPeer, BundleSyncAck, ChatSyncDigest, LanCachedModelBlob,
-    NodeAnnouncementBundle, QueuedGoalsRunResponse, RemoteAbortResponse, RemoteChatDonePayload,
-    RemoteChatRequest, RemoteChatSseEvent, RemoteSubtaskRequest, RemoteSubtaskSseEvent,
-    YieldAckResponse,
+    spawn_mtls_mesh_server, ActiveChatStreamSnapshot, AuthenticatedPeer, BundleSyncAck,
+    ChatSyncDigest, LanCachedModelBlob, MeshLiveChatEvent, NodeAnnouncementBundle,
+    QueuedGoalsRunResponse, RemoteAbortRequest, RemoteAbortResponse, RemoteAgentChatRequest,
+    RemoteAgentChatSseEvent, RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
+    RemoteLiveChatEventsBatch, RemoteSubtaskRequest, RemoteSubtaskSseEvent, YieldAckResponse,
 };
 
 /// Discovered LAN peer before or after mutual TLS pairing.
@@ -227,7 +230,11 @@ pub struct MeshInner {
     bound_addr: RwLock<SocketAddr>,
     pub(crate) live_peers: RwLock<BTreeMap<NodeId, LivePeerEntry>>,
     recent_yield_events: RwLock<VecDeque<YieldEvent>>,
-    active_remote_chat_peers: Mutex<BTreeMap<Uuid, NodeId>>,
+    pub(crate) active_remote_chat_peers: Mutex<BTreeMap<Uuid, NodeId>>,
+    pub(crate) sse_owned_goals: Mutex<BTreeSet<Uuid>>,
+    active_chat_streams: RwLock<BTreeMap<Uuid, ActiveChatStreamSnapshot>>,
+    live_chat_tx: tokio::sync::broadcast::Sender<MeshLiveChatEvent>,
+    outbound_live_tx: tokio::sync::mpsc::UnboundedSender<MeshLiveChatEvent>,
     mcp_manager: symphony_skills::McpClientManager,
     orchestrator: OnceLock<OrchestratorEngine>,
     shutdown: CancellationToken,
@@ -653,6 +660,138 @@ impl MeshInner {
         }
     }
 
+    pub(crate) fn list_active_chat_streams(&self) -> Vec<ActiveChatStreamSnapshot> {
+        self.active_chat_streams
+            .read()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Records `evt` in the local in-memory active chat stream table, publishes it to all local
+    /// subscribers (`live_chat_tx`), and optionally fans it out to all online paired peers over mTLS.
+    pub(crate) fn publish_live_chat_event(&self, evt: MeshLiveChatEvent, fanout_to_peers: bool) {
+        let goal_id = evt.goal_id();
+        if let Ok(mut map) = self.active_chat_streams.write() {
+            match &evt {
+                MeshLiveChatEvent::TurnStarted { origin_node_id, .. } => {
+                    map.insert(
+                        goal_id,
+                        ActiveChatStreamSnapshot {
+                            goal_id,
+                            origin_node_id: origin_node_id.clone(),
+                            started_at: Utc::now(),
+                            events: Vec::new(),
+                        },
+                    );
+                }
+                MeshLiveChatEvent::TurnFinished { .. } => {
+                    map.remove(&goal_id);
+                }
+                MeshLiveChatEvent::TitleUpdated { .. } | MeshLiveChatEvent::BundleSynced { .. } => {
+                    // Metadata / sync notifications do not create or mutate active stream blocks.
+                }
+                MeshLiveChatEvent::Delta { delta, .. } => {
+                    let entry = map.entry(goal_id).or_insert_with(|| ActiveChatStreamSnapshot {
+                        goal_id,
+                        origin_node_id: self
+                            .runtime
+                            .node_config()
+                            .map(|c| c.node_id.to_string())
+                            .unwrap_or_default(),
+                        started_at: Utc::now(),
+                        events: Vec::new(),
+                    });
+                    if let Some(MeshLiveChatEvent::Delta {
+                        delta: ref mut prev,
+                        ..
+                    }) = entry.events.last_mut()
+                    {
+                        prev.push_str(delta);
+                    } else {
+                        entry.events.push(evt.clone());
+                    }
+                }
+                _ => {
+                    let entry = map.entry(goal_id).or_insert_with(|| ActiveChatStreamSnapshot {
+                        goal_id,
+                        origin_node_id: self
+                            .runtime
+                            .node_config()
+                            .map(|c| c.node_id.to_string())
+                            .unwrap_or_default(),
+                        started_at: Utc::now(),
+                        events: Vec::new(),
+                    });
+                    entry.events.push(evt.clone());
+                }
+            }
+        }
+
+        let _ = self.live_chat_tx.send(evt.clone());
+        if fanout_to_peers {
+            let _ = self.outbound_live_tx.send(evt);
+        }
+    }
+
+    pub(crate) fn ingest_remote_live_chat_events(&self, batch: RemoteLiveChatEventsBatch) {
+        for bundle in batch.bundles {
+            let gid = bundle.goal.id;
+            if self.runtime.store().sync_goal_bundle(&bundle).is_ok() {
+                self.publish_live_chat_event(MeshLiveChatEvent::BundleSynced { goal_id: gid }, false);
+            }
+        }
+        for evt in batch.events {
+            let gid = evt.goal_id();
+            // Avoid duplicating events for a goal we are already receiving directly via `/mesh/v1/chat/agent` SSE.
+            let owned_by_direct_sse = self
+                .sse_owned_goals
+                .lock()
+                .ok()
+                .is_some_and(|g| g.contains(&gid));
+            if owned_by_direct_sse
+                && !matches!(
+                    evt,
+                    MeshLiveChatEvent::TitleUpdated { .. } | MeshLiveChatEvent::BundleSynced { .. }
+                )
+            {
+                continue;
+            }
+            self.publish_live_chat_event(evt, false);
+        }
+    }
+
+    pub(crate) fn reconcile_peer_live_streams(&self, remote_streams: Vec<ActiveChatStreamSnapshot>) {
+        for snap in remote_streams {
+            let gid = snap.goal_id;
+            let owned_by_direct_sse = self
+                .sse_owned_goals
+                .lock()
+                .ok()
+                .is_some_and(|g| g.contains(&gid));
+            if owned_by_direct_sse {
+                continue;
+            }
+            let already_tracked = self
+                .active_chat_streams
+                .read()
+                .ok()
+                .is_some_and(|g| g.contains_key(&gid));
+            if already_tracked {
+                continue;
+            }
+            if let Ok(mut map) = self.active_chat_streams.write() {
+                map.insert(gid, snap.clone());
+            }
+            let _ = self.live_chat_tx.send(MeshLiveChatEvent::TurnStarted {
+                goal_id: gid,
+                origin_node_id: snap.origin_node_id,
+            });
+            for ev in snap.events {
+                let _ = self.live_chat_tx.send(ev);
+            }
+        }
+    }
+
     pub(crate) async fn build_local_announcement(&self) -> Result<NodeAnnouncementBundle> {
         let cfg = self.runtime.node_config()?;
         let manifest = self.build_local_capability_manifest().await?;
@@ -677,6 +816,7 @@ impl MeshInner {
             workspaces: self.list_local_owned_workspaces(),
             chat_digests: self.build_local_chat_digests(),
             deleted_goal_ids,
+            active_chat_streams: self.list_active_chat_streams(),
         })
     }
 
@@ -986,6 +1126,10 @@ impl MeshManager {
             }
         }
 
+        let (live_chat_tx, _) = tokio::sync::broadcast::channel::<MeshLiveChatEvent>(512);
+        let (outbound_live_tx, mut outbound_live_rx) =
+            tokio::sync::mpsc::unbounded_channel::<MeshLiveChatEvent>();
+
         let inner = Arc::new(MeshInner {
             runtime: runtime.clone(),
             cred_store,
@@ -997,9 +1141,47 @@ impl MeshManager {
             live_peers: RwLock::new(seeded_peers),
             recent_yield_events: RwLock::new(VecDeque::with_capacity(32)),
             active_remote_chat_peers: Mutex::new(BTreeMap::new()),
+            sse_owned_goals: Mutex::new(BTreeSet::new()),
+            active_chat_streams: RwLock::new(BTreeMap::new()),
+            live_chat_tx,
+            outbound_live_tx,
             mcp_manager,
             orchestrator: OnceLock::new(),
             shutdown: shutdown.clone(),
+        });
+
+        // Single coalescing live-event fanout worker: merges rapid token deltas over ~35ms windows
+        // and immediately flushes tool/lifecycle events to all online paired peers so every device's
+        // Orchestrate view stays identically in sync in real time.
+        let fanout_inner = inner.clone();
+        let fanout_stop = shutdown.clone();
+        tokio::spawn(async move {
+            let mut pending: Vec<MeshLiveChatEvent> = Vec::new();
+            let mut flush_timer = tokio::time::interval(Duration::from_millis(35));
+            flush_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                let mut flush_now = false;
+                tokio::select! {
+                    _ = fanout_stop.cancelled() => break,
+                    maybe_evt = outbound_live_rx.recv() => {
+                        let Some(evt) = maybe_evt else { break; };
+                        let urgent = !matches!(evt, MeshLiveChatEvent::Delta { .. });
+                        push_coalesced_live_event(&mut pending, evt);
+                        if urgent || pending.len() >= 16 {
+                            flush_now = true;
+                        }
+                    }
+                    _ = flush_timer.tick(), if !pending.is_empty() => {
+                        flush_now = true;
+                    }
+                }
+
+                if flush_now && !pending.is_empty() {
+                    let events = std::mem::take(&mut pending);
+                    fanout_live_events_to_peers(&fanout_inner, events).await;
+                }
+            }
         });
 
         let bound_addr = spawn_mtls_mesh_server(
@@ -1087,6 +1269,18 @@ impl MeshManager {
 
     pub fn mcp_manager(&self) -> &symphony_skills::McpClientManager {
         &self.inner.mcp_manager
+    }
+
+    /// Subscribes to live chat stream events across all goals (both locally initiated and synced
+    /// in real time from paired mesh devices).
+    pub fn subscribe_live_chat_events(&self) -> tokio::sync::broadcast::Receiver<MeshLiveChatEvent> {
+        self.inner.live_chat_tx.subscribe()
+    }
+
+    /// Returns snapshots of all currently active/streaming chat turns across the mesh so a device
+    /// opening Orchestrate mid-turn immediately renders the exact live text and running tool state.
+    pub fn list_active_chat_streams(&self) -> Vec<ActiveChatStreamSnapshot> {
+        self.inner.list_active_chat_streams()
     }
 
     pub fn bound_addr(&self) -> SocketAddr {
@@ -1524,6 +1718,7 @@ impl MeshManager {
         let remote_endpoint = SocketAddr::new(addr.ip(), remote_bundle.mesh_port);
         let remote_digests = remote_bundle.chat_digests;
         let remote_deleted = remote_bundle.deleted_goal_ids;
+        let remote_live_streams = remote_bundle.active_chat_streams;
 
         self.inner.record_authenticated_peer(
             &remote_id,
@@ -1537,6 +1732,10 @@ impl MeshManager {
             true,
             rtt_ms,
         )?;
+
+        if !remote_live_streams.is_empty() {
+            self.inner.reconcile_peer_live_streams(remote_live_streams);
+        }
 
         self.inner
             .reconcile_peer_chats(
@@ -1763,6 +1962,18 @@ impl MeshManager {
         if let Ok(mut guard) = self.inner.live_peers.write() {
             guard.remove(&node_id);
         }
+        if let Err(err) = self
+            .inner
+            .runtime
+            .store()
+            .prune_peer_workspaces(&node_id, &[])
+        {
+            warn!(
+                peer_id = %node_id,
+                error = %err,
+                "failed pruning workspaces for removed peer"
+            );
+        }
         Ok(removed.is_some())
     }
 
@@ -1902,9 +2113,142 @@ impl MeshManager {
 
         if let Some(ref title) = maybe_title {
             self.inner.runtime.store().update_goal_title(goal_id, title)?;
+            self.inner.publish_live_chat_event(
+                MeshLiveChatEvent::TitleUpdated {
+                    goal_id,
+                    title: title.clone(),
+                },
+                true,
+            );
             self.inner.broadcast_goal_bundle(goal_id).await;
         }
         Ok(maybe_title)
+    }
+
+    /// Single unified chat execution pipeline shared identically across Tauri (macOS, Linux,
+    /// Android) and `symphony-daemon` HTTP API.
+    ///
+    /// Handles title summarization, routed workspace Plan/Agent execution (running on the
+    /// workspace owner while honoring `target_node_id` for LLM inference), and routed plain chat
+    /// — publishing every live event onto the mesh-wide sync bus so all devices stay in sync.
+    pub async fn send_chat_turn(
+        &self,
+        req: SendChatTurnRequest,
+        mcp_override: Option<&symphony_skills::McpClientManager>,
+        tx: Option<tokio::sync::mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
+    ) -> Result<ChatTurnResponse> {
+        let needs_title_summary = self
+            .inner
+            .runtime
+            .store()
+            .get_goal(req.goal_id)
+            .ok()
+            .flatten()
+            .is_some_and(|g| is_default_chat_title(&g.title));
+
+        if needs_title_summary {
+            if let Err(err) = self
+                .summarize_chat_session_title(
+                    req.goal_id,
+                    &req.content,
+                    req.model_id.clone(),
+                    req.target_node_id.clone(),
+                )
+                .await
+            {
+                debug!(
+                    goal_id = %req.goal_id,
+                    error = %err,
+                    "chat title summarization skipped"
+                );
+            }
+        }
+
+        let normalized_mode = req
+            .agent_mode
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("chat")
+            .to_ascii_lowercase();
+
+        if matches!(normalized_mode.as_str(), "plan" | "agent") {
+            let maybe_workspace = self
+                .inner
+                .runtime
+                .store()
+                .get_goal(req.goal_id)
+                .ok()
+                .flatten()
+                .and_then(|g| g.workspace_id)
+                .and_then(|wid| {
+                    self.inner
+                        .runtime
+                        .store()
+                        .get_workspace(wid)
+                        .ok()
+                        .flatten()
+                });
+
+            if let Some(workspace) = maybe_workspace {
+                let read_only = normalized_mode == "plan";
+                let local_cfg = self.inner.runtime.node_config()?;
+                let mcp = mcp_override.unwrap_or(&self.inner.mcp_manager);
+                let remote_owner = workspace
+                    .owner_node_id
+                    .as_ref()
+                    .filter(|owner| **owner != local_cfg.node_id)
+                    .cloned();
+
+                return if let Some(owner_id) = remote_owner {
+                    agent_chat::run_remote_workspace_agent_turn(
+                        self,
+                        mcp,
+                        req.goal_id,
+                        workspace,
+                        &owner_id,
+                        req.content,
+                        req.model_id,
+                        req.target_node_id,
+                        req.thinking_level,
+                        read_only,
+                        tx,
+                    )
+                    .await
+                } else {
+                    agent_chat::run_workspace_agent_turn_on_node(
+                        self,
+                        mcp,
+                        req.goal_id,
+                        workspace,
+                        req.content,
+                        req.model_id,
+                        req.target_node_id,
+                        req.thinking_level,
+                        read_only,
+                        tx,
+                        None,
+                    )
+                    .await
+                };
+            }
+        }
+
+        let tx_delta = tx.clone();
+        self.send_routed_chat_streaming_with_thinking(
+            req.goal_id,
+            req.content,
+            req.model_id,
+            req.target_node_id,
+            req.thinking_level,
+            move |delta| {
+                if let Some(ref sender) = tx_delta {
+                    let _ = sender.send(RemoteAgentChatSseEvent::Delta {
+                        delta: delta.to_string(),
+                    });
+                }
+            },
+        )
+        .await
     }
 
     async fn summarize_title_from_remote_peer(
@@ -1935,15 +2279,19 @@ impl MeshManager {
         let local_identity = self.inner.current_identity()?;
         let (client, base_url) =
             build_mtls_http_client(&local_identity, Some(peer_id), peer_entry.endpoint)?;
+        let sanitized_model =
+            agent_chat::sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref());
 
         let resp = client
             .post(format!("{base_url}/mesh/v1/chat/completions"))
             .json(&RemoteChatRequest {
                 messages: build_chat_title_messages(prompt),
-                model_id: model_id_hint,
+                model_id: sanitized_model,
                 temperature: Some(0.2),
                 stream: false,
                 thinking_level: Some(symphony_core::domain::ThinkingLevel::Off),
+                agent_messages: Vec::new(),
+                tools: Vec::new(),
             })
             .send()
             .await
@@ -2016,147 +2364,84 @@ impl MeshManager {
         }
 
         let local_cfg = self.inner.runtime.node_config()?;
-        let sup = self.inner.runtime.supervisor().status().await;
-        let local_installed = self.inner.runtime.store().list_installed_models()?;
-        let local_can_run = sup.state == SupervisorState::Ready
-            || (!local_installed.is_empty() && self.inner.runtime.resolve_llama_binary().is_some());
+        let route = agent_chat::resolve_inference_route(
+            self,
+            target_node_id.as_deref(),
+            model_id_hint.as_deref(),
+        )
+        .await?;
 
-        let clean_target = target_node_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "auto");
+        self.inner.publish_live_chat_event(
+            MeshLiveChatEvent::TurnStarted {
+                goal_id,
+                origin_node_id: local_cfg.node_id.to_string(),
+            },
+            true,
+        );
 
-        // 1. Explicit local target
-        if clean_target == Some("local") || clean_target == Some(local_cfg.node_id.as_str()) {
-            let res = self
-                .inner
-                .runtime
-                .send_chat_message_streaming_with_thinking(
-                    goal_id,
-                    trimmed,
-                    model_id_hint,
-                    thinking_level,
-                    on_delta,
-                )
-                .await?;
-            self.inner.broadcast_goal_bundle(goal_id).await;
-            return Ok(res);
-        }
-
-        // 2. Explicit remote peer target
-        if let Some(explicit_peer_str) = clean_target {
-            let peer_id = NodeId::new(explicit_peer_str)?;
-            let res = self
-                .stream_chat_from_remote_peer(
-                    goal_id,
-                    &trimmed,
-                    model_id_hint,
-                    thinking_level,
-                    &peer_id,
-                    &mut on_delta,
-                )
-                .await?;
-            self.inner.broadcast_goal_bundle(goal_id).await;
-            return Ok(res);
-        }
-
-        // 3. Automatic routing: prefer local if model is already warm & matches hint;
-        //    otherwise route to elected remote Conductor or fallback to any online inference peer when local has no model!
-        let local_warm_matches = sup.state == SupervisorState::Ready
-            && model_id_hint
-                .as_deref()
-                .map(|hint| sup.loaded_model_id.as_deref() == Some(hint))
-                .unwrap_or(true);
-
-        if local_warm_matches {
-            let res = self
-                .inner
-                .runtime
-                .send_chat_message_streaming_with_thinking(
-                    goal_id,
-                    trimmed,
-                    model_id_hint,
-                    thinking_level,
-                    on_delta,
-                )
-                .await?;
-            self.inner.broadcast_goal_bundle(goal_id).await;
-            return Ok(res);
-        }
-
-        // Refresh peer status if we have no local model ready so newly paired/started peers are caught immediately.
-        if !local_can_run {
-            let _ = self.sync_peers_now().await;
-        }
-
-        let overview = self.fleet_overview().await?;
-        if let Some(ref elected) = overview.elected_conductor {
-            if !elected.is_local {
-                let remote_id = NodeId::new(&elected.node_id)?;
-                // Only pass `model_id_hint` if that hint wasn't just a stale local dropdown ID.
-                let res = self
-                    .stream_chat_from_remote_peer(
+        let inner_delta = self.inner.clone();
+        let mut forward_delta = |delta: &str| {
+            if !delta.is_empty() {
+                inner_delta.publish_live_chat_event(
+                    MeshLiveChatEvent::Delta {
                         goal_id,
-                        &trimmed,
-                        model_id_hint,
-                        thinking_level,
-                        &remote_id,
-                        &mut on_delta,
-                    )
-                    .await?;
-                self.inner.broadcast_goal_bundle(goal_id).await;
-                return Ok(res);
+                        delta: delta.to_string(),
+                    },
+                    true,
+                );
             }
-        }
-
-        if local_can_run {
-            let res = self
-                .inner
-                .runtime
-                .send_chat_message_streaming_with_thinking(
-                    goal_id,
-                    trimmed,
-                    model_id_hint,
-                    thinking_level,
-                    on_delta,
-                )
-                .await?;
-            self.inner.broadcast_goal_bundle(goal_id).await;
-            return Ok(res);
-        }
-
-        // Fallback: check any online paired peer advertising `Inference` + `share_enabled`.
-        let fallback_peer = {
-            let guard = self.inner.live_peers.read().ok();
-            guard.and_then(|g| {
-                g.values()
-                    .find(|p| {
-                        p.online
-                            && p.manifest.compute.share_enabled
-                            && p.manifest.has_capability(NodeCapability::Inference)
-                    })
-                    .map(|p| p.node_id.clone())
-            })
+            on_delta(delta);
         };
 
-        if let Some(peer_id) = fallback_peer {
-            let res = self
-                .stream_chat_from_remote_peer(
+        let result = match route {
+            agent_chat::InferenceRoute::Local => {
+                self.inner
+                    .runtime
+                    .send_chat_message_streaming_with_thinking(
+                        goal_id,
+                        trimmed,
+                        model_id_hint,
+                        thinking_level,
+                        &mut forward_delta,
+                    )
+                    .await
+            }
+            agent_chat::InferenceRoute::Remote(peer_id) => {
+                self.stream_chat_from_remote_peer(
                     goal_id,
                     &trimmed,
                     model_id_hint,
                     thinking_level,
                     &peer_id,
-                    &mut on_delta,
+                    &mut forward_delta,
                 )
-                .await?;
-            self.inner.broadcast_goal_bundle(goal_id).await;
-            return Ok(res);
-        }
+                .await
+            }
+        };
 
-        Err(SymphonyError::Validation(
-            "No local GGUF model is installed and no online paired LAN peer has an active shared model. Download a model in Models or pair a peer device in Network.".into(),
-        ))
+        match result {
+            Ok(res) => {
+                self.inner.broadcast_goal_bundle(goal_id).await;
+                self.inner.publish_live_chat_event(
+                    MeshLiveChatEvent::TurnFinished {
+                        goal_id,
+                        error: None,
+                    },
+                    true,
+                );
+                Ok(res)
+            }
+            Err(err) => {
+                self.inner.publish_live_chat_event(
+                    MeshLiveChatEvent::TurnFinished {
+                        goal_id,
+                        error: Some(err.to_string()),
+                    },
+                    true,
+                );
+                Err(err)
+            }
+        }
     }
 
     async fn stream_chat_from_remote_peer<F>(
@@ -2233,6 +2518,8 @@ impl MeshManager {
         let local_identity = self.inner.current_identity()?;
         let (client, base_url) =
             build_mtls_http_client(&local_identity, Some(peer_id), peer_entry.endpoint)?;
+        let sanitized_model =
+            agent_chat::sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref());
 
         if let Ok(mut active) = self.inner.active_remote_chat_peers.lock() {
             active.insert(goal_id, peer_id.clone());
@@ -2242,10 +2529,12 @@ impl MeshManager {
             .post(format!("{base_url}/mesh/v1/chat/completions"))
             .json(&RemoteChatRequest {
                 messages: llm_messages,
-                model_id: model_id_hint,
+                model_id: sanitized_model,
                 temperature: Some(0.3),
                 stream: true,
                 thinking_level,
+                agent_messages: Vec::new(),
+                tools: Vec::new(),
             })
             .send()
             .await;
@@ -2374,16 +2663,37 @@ impl MeshManager {
             .active_remote_chat_peers
             .lock()
             .ok()
-            .and_then(|mut g| g.remove(&gid));
+            .and_then(|mut g| g.remove(&gid))
+            .or_else(|| {
+                let local_id = self
+                    .inner
+                    .runtime
+                    .node_config()
+                    .ok()
+                    .map(|c| c.node_id.to_string());
+                self.inner.active_chat_streams.read().ok().and_then(|g| {
+                    g.get(&gid).and_then(|snap| {
+                        if local_id.as_deref() == Some(snap.origin_node_id.as_str()) {
+                            None
+                        } else {
+                            NodeId::new(&snap.origin_node_id).ok()
+                        }
+                    })
+                })
+            });
 
         if let Some(peer_id) = remote_peer {
-            let remote_aborted = self.send_remote_abort_to_peer(&peer_id).await;
+            let remote_aborted = self.send_remote_abort_to_peer(&peer_id, Some(gid)).await;
             return local_aborted || remote_aborted;
         }
         local_aborted
     }
 
-    async fn send_remote_abort_to_peer(&self, peer_id: &NodeId) -> bool {
+    pub(crate) async fn send_remote_abort_to_peer(
+        &self,
+        peer_id: &NodeId,
+        goal_id: Option<Uuid>,
+    ) -> bool {
         let entry = self
             .inner
             .live_peers
@@ -2396,7 +2706,7 @@ impl MeshManager {
             {
                 if let Ok(resp) = client
                     .post(format!("{base_url}/mesh/v1/chat/abort"))
-                    .json(&serde_json::json!({}))
+                    .json(&RemoteAbortRequest { goal_id })
                     .send()
                     .await
                 {
@@ -2412,21 +2722,22 @@ impl MeshManager {
     /// Aborts active local generation or forwards an abort RPC over mTLS 1.3 to active remote peers.
     pub async fn abort_active_chat(&self) -> bool {
         let local_aborted = self.inner.runtime.abort_generation();
-        let remote_peers: Vec<NodeId> = self
+        let remote_peers: Vec<(Uuid, NodeId)> = self
             .inner
             .active_remote_chat_peers
             .lock()
             .ok()
             .map(|mut g| {
-                let peers: Vec<NodeId> = g.values().cloned().collect();
+                let peers: Vec<(Uuid, NodeId)> =
+                    g.iter().map(|(gid, pid)| (*gid, pid.clone())).collect();
                 g.clear();
                 peers
             })
             .unwrap_or_default();
 
         let mut any_remote_aborted = false;
-        for peer_id in remote_peers {
-            if self.send_remote_abort_to_peer(&peer_id).await {
+        for (gid, peer_id) in remote_peers {
+            if self.send_remote_abort_to_peer(&peer_id, Some(gid)).await {
                 any_remote_aborted = true;
             }
         }
@@ -2766,6 +3077,12 @@ impl MeshManager {
             Some(cfg.node_id),
             Some(cfg.display_name),
         )?;
+
+        // Explicitly registering a local project folder on a desktop/laptop host
+        // opts this node into `code_exec` so agent tools can operate inside it.
+        if cfg.platform.supports_code_exec_host() && !self.inner.runtime.code_exec_enabled() {
+            let _ = self.inner.runtime.set_code_exec_enabled(true);
+        }
 
         let _ = self.sync_peers_now().await;
         Ok(ws)
@@ -3158,6 +3475,59 @@ impl MeshManager {
 enum PreemptibleSubtaskStep {
     Completed(RemoteChatDonePayload),
     Yielded(YieldEvent),
+}
+
+fn push_coalesced_live_event(pending: &mut Vec<MeshLiveChatEvent>, evt: MeshLiveChatEvent) {
+    if let MeshLiveChatEvent::Delta { goal_id, ref delta } = evt {
+        if let Some(MeshLiveChatEvent::Delta {
+            goal_id: prev_gid,
+            delta: ref mut prev_delta,
+        }) = pending.last_mut()
+        {
+            if *prev_gid == goal_id {
+                prev_delta.push_str(delta);
+                return;
+            }
+        }
+    }
+    pending.push(evt);
+}
+
+async fn fanout_live_events_to_peers(inner: &Arc<MeshInner>, events: Vec<MeshLiveChatEvent>) {
+    let Ok(identity) = inner.current_identity() else {
+        return;
+    };
+    let peers: Vec<(NodeId, SocketAddr)> = inner
+        .live_peers
+        .read()
+        .map(|g| {
+            g.values()
+                .filter(|p| p.online)
+                .map(|p| (p.node_id.clone(), p.endpoint))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if peers.is_empty() {
+        return;
+    }
+
+    let batch = RemoteLiveChatEventsBatch {
+        events,
+        bundles: Vec::new(),
+    };
+    tokio::spawn(async move {
+        for (pid, addr) in peers {
+            if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr) {
+                let _ = client
+                    .post(format!("{base_url}/mesh/v1/chat/live-events"))
+                    .timeout(Duration::from_secs(3))
+                    .json(&batch)
+                    .send()
+                    .await;
+            }
+        }
+    });
 }
 
 fn derive_repo_folder_name(url: &str) -> String {
@@ -3944,6 +4314,35 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             "Unremoved project Beta must remain on Android"
         );
 
+        // 6. Remove MacBook's last/only remaining project (Beta) -> zero MacBook projects locally & on Android.
+        assert!(macbook.remove_workspace(beta.id).await.unwrap());
+        macbook.sync_peers_now().await.unwrap();
+        android.sync_peers_now().await.unwrap();
+
+        let mac_ws_after_last = macbook.list_workspaces().unwrap();
+        let android_ws_after_last = android.list_workspaces().unwrap();
+        assert!(
+            !mac_ws_after_last.iter().any(|w| w.id == beta.id),
+            "Last local project must stay deleted on owner MacBook, got: {mac_ws_after_last:?}"
+        );
+        assert!(
+            !android_ws_after_last.iter().any(|w| w.id == beta.id),
+            "Deleting owner's last project must prune it on Android, got: {android_ws_after_last:?}"
+        );
+
+        // 7. Unpairing Linux Desktop on MacBook immediately prunes Linux's synced project so none are orphaned.
+        let linux_node_id = linux_alpha
+            .owner_node_id
+            .as_ref()
+            .expect("linux workspace owner_node_id")
+            .to_string();
+        assert!(macbook.remove_paired_peer(&linux_node_id).unwrap());
+        let mac_ws_after_unpair = macbook.list_workspaces().unwrap();
+        assert!(
+            mac_ws_after_unpair.is_empty(),
+            "Unpairing peer must prune its synced projects, got: {mac_ws_after_unpair:?}"
+        );
+
         macbook.shutdown();
         android.shutdown();
         linux_pc.shutdown();
@@ -3981,7 +4380,308 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         let canon_sub = subfolder.canonicalize().unwrap();
         assert_eq!(ws.name, "playground");
         assert_eq!(ws.root_path, canon_sub.display().to_string());
+        assert!(
+            node.inner.runtime.code_exec_enabled(),
+            "registering a local workspace on a desktop host should enable code_exec"
+        );
 
         node.shutdown();
+    }
+
+    #[tokio::test]
+    async fn android_agent_chat_routes_to_workspace_owner_streams_tools_and_syncs_all_peers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("demo-project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(proj_dir.join("hello.txt"), "symphony_sync_verified_42\n").unwrap();
+
+        // Mock llama-server on Desktop that emits a native `read_file` tool call on turn 1
+        // and reads the tool output to produce the final answer on turn 2.
+        let mock_bin = tmp.path().join("mock-agent-llama");
+        let script = r#"#!/usr/bin/env python3
+import http.server, json, sys
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        msgs = body.get("messages", [])
+        sys_text = " ".join(m.get("content", "") or "" for m in msgs if m.get("role") == "system")
+        has_tool_result = any(m.get("role") == "tool" for m in msgs)
+
+        if "Generate a concise 3 to 6 word title" in sys_text:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            chunk = {"choices": [{"delta": {"content": "Inspect Hello File"}}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        if not has_tool_result:
+            # Turn 1: stream brief prose + request `read_file` tool on hello.txt
+            c1 = {"choices": [{"delta": {"content": "Checking hello.txt... "}}]}
+            c2 = {"choices": [{"delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_read_hello",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"hello.txt\"}"}
+            }]}}]}
+            self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode())
+            self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+        else:
+            tool_out = " ".join(m.get("content", "") or "" for m in msgs if m.get("role") == "tool")
+            marker = "symphony_sync_verified_42" if "symphony_sync_verified_42" in tool_out else "missing"
+            c1 = {"choices": [{"delta": {"content": f"File contains: {marker}"}}]}
+            self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+        std::fs::write(&mock_bin, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&mock_bin, perms).unwrap();
+        }
+
+        let desktop = spawn_test_mesh_node(
+            &tmp.path().join("desktop"),
+            "MacBook Pro",
+            PlatformTarget::Macos,
+            Some(mock_bin),
+        )
+        .await;
+        let gguf = tmp.path().join("qwen-desktop-9b.gguf");
+        std::fs::write(&gguf, b"GGUF-desktop-9b").unwrap();
+        desktop
+            .runtime()
+            .import_local_gguf(gguf, Some("Qwen 9B Desktop".into()))
+            .await
+            .unwrap();
+
+        let ws = desktop
+            .register_workspace(&proj_dir.display().to_string(), Some("Demo".into()), None)
+            .await
+            .unwrap();
+
+        // Android node has NO real local inference binary (mimicking production APK without native llama.cpp)
+        let android = spawn_test_mesh_node(
+            &tmp.path().join("android"),
+            "Android Phone",
+            PlatformTarget::Android,
+            None,
+        )
+        .await;
+
+        // Third passive observer device (Linux Laptop) watching Orchestrate
+        let observer = spawn_test_mesh_node(
+            &tmp.path().join("observer"),
+            "Linux Laptop",
+            PlatformTarget::LinuxX86_64,
+            None,
+        )
+        .await;
+
+        // Pair both Android and Observer with Desktop
+        let t_android = desktop.generate_pairing_ticket().await.unwrap();
+        android
+            .join_mesh(JoinMeshRequest::EndpointPin {
+                endpoint: format!("127.0.0.1:{}", desktop.mesh_port()),
+                pin_code: t_android.pin_code,
+                expected_mesh_fingerprint: Some(t_android.mesh_fingerprint),
+            })
+            .await
+            .unwrap();
+
+        let t_obs = desktop.generate_pairing_ticket().await.unwrap();
+        observer
+            .join_mesh(JoinMeshRequest::EndpointPin {
+                endpoint: format!("127.0.0.1:{}", desktop.mesh_port()),
+                pin_code: t_obs.pin_code,
+                expected_mesh_fingerprint: Some(t_obs.mesh_fingerprint),
+            })
+            .await
+            .unwrap();
+
+        desktop.sync_peers_now().await.unwrap();
+        android.sync_peers_now().await.unwrap();
+        observer.sync_peers_now().await.unwrap();
+
+        // Subscribe to live events on BOTH Android (initiator) and Observer (passive viewer)
+        let mut android_rx = android.subscribe_live_chat_events();
+        let mut observer_rx = observer.subscribe_live_chat_events();
+
+        let desktop_node_id = desktop.runtime().node_config().unwrap().node_id.to_string();
+
+        // Android creates a new chat inside Desktop's synced workspace and sends an Agent-mode prompt
+        // passing a stale local model hint that Desktop does NOT have!
+        let session = android
+            .create_chat_session(Some(ws.id), Some("New Chat".into()))
+            .await
+            .unwrap();
+
+        let turn = android
+            .send_chat_turn(
+                SendChatTurnRequest {
+                    goal_id: session.id,
+                    content: "Read hello.txt and tell me what is inside".into(),
+                    model_id: Some("stale-android-2b-model".into()),
+                    target_node_id: Some(desktop_node_id.clone()),
+                    agent_mode: Some("agent".into()),
+                    thinking_level: None,
+                },
+                None,
+                None,
+            )
+            .await
+            .expect("Android agent turn should route to Desktop and complete");
+
+        assert_eq!(turn.routed_node_id.as_deref(), Some(desktop_node_id.as_str()));
+        assert!(
+            turn.assistant_message
+                .content
+                .contains("symphony_sync_verified_42"),
+            "Expected Desktop tool execution result in reply, got: {}",
+            turn.assistant_message.content
+        );
+
+        // Collect live events received on Android
+        let mut android_events = Vec::new();
+        while let Ok(ev) = android_rx.try_recv() {
+            if ev.goal_id() == session.id {
+                android_events.push(ev);
+            }
+        }
+        assert!(
+            android_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolStart { tool_name, .. } if tool_name == "read_file")),
+            "Android must receive live ToolStart for read_file, got: {android_events:?}"
+        );
+        assert!(
+            android_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolEnd { tool_name, success: true, .. } if tool_name == "read_file")),
+            "Android must receive live ToolEnd for read_file, got: {android_events:?}"
+        );
+        assert!(
+            android_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::Delta { delta, .. } if delta.contains("symphony_sync_verified_42"))),
+            "Android must receive live streamed output deltas, got: {android_events:?}"
+        );
+
+        // Verify Android SQLite DB immediately has both messages AND tool invocation records
+        let android_tools = android
+            .runtime()
+            .store()
+            .list_tool_invocations_for_goal(session.id)
+            .unwrap();
+        assert!(
+            android_tools
+                .iter()
+                .any(|t| t.tool_name == "read_file" && t.success && t.output_preview.contains("symphony_sync_verified_42")),
+            "Android SQLite must contain synced tool invocations, got: {android_tools:?}"
+        );
+
+        // Verify passive Linux Observer ALSO received live events in real time via mesh fanout!
+        let mut observer_events = Vec::new();
+        let obs_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < obs_deadline {
+            match tokio::time::timeout(Duration::from_millis(200), observer_rx.recv()).await {
+                Ok(Ok(ev)) if ev.goal_id() == session.id => {
+                    let is_done = matches!(ev, MeshLiveChatEvent::TurnFinished { .. });
+                    observer_events.push(ev);
+                    if is_done {
+                        break;
+                    }
+                }
+                _ => {
+                    if observer_events
+                        .iter()
+                        .any(|e| matches!(e, MeshLiveChatEvent::TurnFinished { .. }))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(
+            observer_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolStart { tool_name, .. } if tool_name == "read_file")),
+            "Passive Observer must receive live ToolStart via mesh sync, got: {observer_events:?}"
+        );
+        assert!(
+            observer_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolEnd { tool_name, success: true, .. } if tool_name == "read_file")),
+            "Passive Observer must receive live ToolEnd via mesh sync, got: {observer_events:?}"
+        );
+
+        // Verify explicit `"local"` on Android without native inference returns a clear error (never stub text)
+        let local_err = android
+            .send_chat_turn(
+                SendChatTurnRequest {
+                    goal_id: session.id,
+                    content: "Hello local".into(),
+                    model_id: None,
+                    target_node_id: Some("local".into()),
+                    agent_mode: Some("agent".into()),
+                    thinking_level: None,
+                },
+                None,
+                None,
+            )
+            .await;
+        assert!(
+            local_err.is_err(),
+            "Explicit local execution on Android without native llama.cpp must error instead of emitting stub text"
+        );
+
+        // Verify Auto mode on Android (with workspace + stale local model hint) also routes cleanly to Desktop!
+        let auto_turn = android
+            .send_chat_turn(
+                SendChatTurnRequest {
+                    goal_id: session.id,
+                    content: "Check hello.txt again".into(),
+                    model_id: Some("stale-android-2b-model".into()),
+                    target_node_id: None,
+                    agent_mode: Some("agent".into()),
+                    thinking_level: None,
+                },
+                None,
+                None,
+            )
+            .await
+            .expect("Auto mode on Android should route cleanly to Desktop");
+        assert_eq!(
+            auto_turn.routed_node_id.as_deref(),
+            Some(desktop_node_id.as_str())
+        );
+
+        let _ = desktop.runtime().unload_model().await;
+        desktop.shutdown();
+        android.shutdown();
+        observer.shutdown();
     }
 }

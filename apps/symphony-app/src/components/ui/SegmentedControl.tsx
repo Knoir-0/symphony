@@ -1,0 +1,89 @@
+import type { ReactNode } from "react";
+
+export interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+  icon?: ReactNode;
+  badge?: string | number;
+  title?: string;
+}
+
+interface SegmentedControlProps<T extends string> {
+  options: Array<SegmentedOption<T>>;
+  value: T;
+  onChange: (value: T) => void;
+  size?: "sm" | "md";
+  mono?: boolean;
+  fullWidthMobile?: boolean;
+  ariaLabel?: string;
+  className?: string;
+}
+
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  size = "md",
+  mono = false,
+  fullWidthMobile = false,
+  ariaLabel,
+  className = "",
+}: SegmentedControlProps<T>) {
+  const trackClasses = fullWidthMobile
+    ? `grid lg:inline-flex rounded-xl border border-zinc-800 bg-zinc-950 ${
+        size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
+      }`
+    : `inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-950 ${
+        size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
+      }`;
+
+  const gridStyle = fullWidthMobile
+    ? { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }
+    : undefined;
+
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      style={gridStyle}
+      className={`${trackClasses} ${className}`}
+    >
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            title={opt.title}
+            onClick={() => onChange(opt.value)}
+            className={`inline-flex items-center justify-center gap-1.5 transition min-w-0 ${
+              size === "sm"
+                ? "px-2 py-0.5 rounded-lg text-[11px]"
+                : "px-2.5 py-1 rounded-lg text-xs"
+            } ${mono ? "font-mono" : ""} ${
+              active
+                ? "bg-violet-500/25 text-violet-200 border border-violet-400/35 font-semibold"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent font-medium"
+            }`}
+          >
+            {opt.icon}
+            <span className="truncate">{opt.label}</span>
+            {opt.badge !== undefined && (
+              <span
+                className={`text-[11px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                  active
+                    ? "bg-violet-500/25 text-violet-100"
+                    : "bg-zinc-800 text-zinc-400"
+                }`}
+              >
+                {opt.badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

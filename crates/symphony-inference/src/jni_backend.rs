@@ -29,6 +29,7 @@ pub const IN_PROCESS_JNI_SENTINEL_PATH: &str = "in-process://libsymphony_llama_j
 type TokenStreamCallback = unsafe extern "C" fn(*const c_char, *mut c_void);
 
 type FnProbeBackend = unsafe extern "C" fn(*mut c_char, usize) -> i32;
+type FnIsRealInference = unsafe extern "C" fn() -> i32;
 type FnLoadModel =
     unsafe extern "C" fn(*const c_char, u32, u32, u32, *mut c_char, usize) -> i32;
 type FnUnloadModel = unsafe extern "C" fn() -> i32;
@@ -52,6 +53,11 @@ type FnGenerateStream = unsafe extern "C" fn(
 pub trait EmbeddedLlamaDriver: Send + Sync {
     fn backend_kind(&self) -> InferenceBackend;
     fn backend_description(&self) -> String;
+    /// Returns `true` when this driver only emits canned/stubbed responses (test/soak harness)
+    /// rather than executing real GGUF token decode.
+    fn is_mock_stub(&self) -> bool {
+        false
+    }
     fn load_model(
         &self,
         model: &InstalledModel,
@@ -84,6 +90,7 @@ pub struct DynamicNdkLlamaDriver {
     fn_generate: FnGenerateStream,
     detected_backend: InferenceBackend,
     gpu_label: String,
+    has_real_inference: bool,
 }
 
 // Safety: Function pointers resolved from a resident shared library (`RTLD_NODELETE` / process lifetime)
@@ -138,6 +145,12 @@ impl DynamicNdkLlamaDriver {
                 resolve_sym(lookup_handle, b"symphony_ndk_llama_is_loaded\0")?;
             let fn_generate: FnGenerateStream =
                 resolve_sym(lookup_handle, b"symphony_ndk_llama_generate_stream\0")?;
+            let has_real_inference = resolve_sym::<FnIsRealInference>(
+                lookup_handle,
+                b"symphony_ndk_llama_is_real_inference\0",
+            )
+            .map(|f| f() != 0)
+            .unwrap_or(false);
 
             let mut gpu_buf = vec![0u8; 128];
             let backend_code = fn_probe(gpu_buf.as_mut_ptr() as *mut c_char, gpu_buf.len());
@@ -164,6 +177,7 @@ impl DynamicNdkLlamaDriver {
                 } else {
                     gpu_label
                 },
+                has_real_inference,
             })
         }
     }
@@ -209,6 +223,10 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
 
     fn backend_description(&self) -> String {
         self.gpu_label.clone()
+    }
+
+    fn is_mock_stub(&self) -> bool {
+        !self.has_real_inference
     }
 
     fn load_model(
@@ -372,6 +390,10 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
             InferenceBackend::Vulkan => "Android Vulkan Embedded Engine".into(),
             _ => "Android ARM64 NEON Embedded Engine".into(),
         }
+    }
+
+    fn is_mock_stub(&self) -> bool {
+        true
     }
 
     fn load_model(
@@ -547,7 +569,7 @@ impl InProcessLlamaEngine {
         #[cfg(target_os = "android")]
         if !force_mock {
             match DynamicNdkLlamaDriver::open(None) {
-                Ok(drv) => {
+                Ok(drv) if !drv.is_mock_stub() => {
                     info!(
                         backend = ?drv.backend_kind(),
                         gpu = %drv.backend_description(),
@@ -555,24 +577,34 @@ impl InProcessLlamaEngine {
                     );
                     return Some(Self::new(Arc::new(drv), hw));
                 }
+                Ok(_) => {
+                    warn!(
+                        "libsymphony_llama_jni.so was built without native llama.cpp inference; disabling local Android inference so chat routes to paired mesh hosts"
+                    );
+                }
                 Err(err) => {
                     warn!(
                         error = %err,
-                        "libsymphony_llama_jni.so not yet attached; activating embedded ARM64 NEON fallback"
+                        "libsymphony_llama_jni.so not available; disabling local Android inference so chat routes to paired mesh hosts"
                     );
                 }
             }
+            return None;
         }
 
-        let delay_ms = std::env::var("SYMPHONY_ANDROID_JNI_TOKEN_DELAY_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(12);
-        let fallback = FallbackEmbeddedLlamaDriver::new(
-            hw.recommended_backend,
-            Duration::from_millis(delay_ms),
-        );
-        Some(Self::new(Arc::new(fallback), hw))
+        if force_mock {
+            let delay_ms = std::env::var("SYMPHONY_ANDROID_JNI_TOKEN_DELAY_MS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(12);
+            let fallback = FallbackEmbeddedLlamaDriver::new(
+                hw.recommended_backend,
+                Duration::from_millis(delay_ms),
+            );
+            return Some(Self::new(Arc::new(fallback), hw));
+        }
+
+        None
     }
 
     pub fn resolved_binary_descriptor(&self) -> ResolvedLlamaBinary {

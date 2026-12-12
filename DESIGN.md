@@ -1,0 +1,220 @@
+# Symphony Design System
+
+This document outlines the current design language, visual tokens, layout architecture, and component patterns implemented in the Symphony application (`apps/symphony-app`).
+
+---
+
+## 1. Design Philosophy & Aesthetic Direction
+
+Symphony follows a **"Calm Studio / Quiet Card Stack"** aesthetic tailored for local-first AI orchestration and peer-to-peer compute mesh management:
+
+- **Dark-first, neutral chrome**: Built on Tailwind CSS v4's `zinc` neutral scale so technical telemetry, code, and conversation content remain primary, accented sparingly with `violet` for brand identity and interactive focus.
+- **Border-defined hierarchy**: Depth is communicated through `1px` hairline borders (`border-zinc-800`) and subtle surface opacity steps (`bg-zinc-950` vs. `bg-zinc-900/50`) rather than heavy drop shadows. Shadows are reserved for floating surfaces (composer, popovers, drawers, sheets).
+- **Information-dense, scannable telemetry**: High-signal status dots, compact `11px–12px` labels, monospace technical values, and progressive disclosure (collapsible detail drawers for hardware, certificates, sensors, and tool calls) keep views calm by default while preserving engineering depth.
+- **Cross-platform adaptive**: Designed in a single React + Tauri v2 frontend targeting desktop (`1240×820` default window, `380×600` minimum) and mobile/Android (safe-area insets, bottom tab bar, slide-over drawers, and bottom sheets).
+
+---
+
+## 2. Color System & Theming
+
+Symphony supports three theme preferences (`dark`, `light`, `auto`), defaulting to `dark` (`apps/symphony-app/src/theme.ts`, persisted under `localStorage["symphony.theme"]`). A pre-hydration inline script in `apps/symphony-app/index.html` applies `.dark` or `.light` to `<html>` before first paint to prevent flash of unstyled content.
+
+### Theme Token Architecture
+
+Rather than duplicating `dark:` utility classes across every component, Symphony authors components using dark-mode Tailwind v4 tokens and remaps the underlying CSS custom properties under `html:not(.dark)` in `apps/symphony-app/src/index.css`.
+
+#### Neutral Surface & Ink Scale (`zinc`)
+
+| Token | Role | Dark Mode (Default) | Light Mode (`html:not(.dark)`) |
+| --- | --- | --- | --- |
+| `zinc-950` | App canvas, recessed wells, code blocks | Tailwind `zinc-950` (`#09090b`) | `#f4f4f5` |
+| `zinc-900` | Primary cards, sidebar chrome, popovers, drawers | Tailwind `zinc-900` (`#18181b`) | `#ffffff` |
+| `zinc-800` | Hairline borders, dividers, secondary buttons, neutral chips | Tailwind `zinc-800` (`#27272a`) | `#e4e4e7` |
+| `zinc-700` | Input borders, hover borders, elevated separators | Tailwind `zinc-700` (`#3f3f46`) | `#d4d4d8` |
+| `zinc-600` | Subtle delimiters, inactive radio rings | Tailwind `zinc-600` (`#52525b`) | `#a1a1aa` |
+| `zinc-500` | Muted metadata, timestamps, placeholders | Tailwind `zinc-500` (`#71717a`) | `#71717a` |
+| `zinc-400` | Secondary body copy, subtitles, inactive icons | Tailwind `zinc-400` (`#a1a1aa`) | `#52525b` |
+| `zinc-300` | Secondary interactive labels, table cells | Tailwind `zinc-300` (`#d4d4d8`) | `#3f3f46` |
+| `zinc-200` | Emphasized labels, active neutral text | Tailwind `zinc-200` (`#e4e4e7`) | `#27272a` |
+| `zinc-100` | Primary body & heading ink | Tailwind `zinc-100` (`#f4f4f5`) | `#18181b` |
+| `zinc-50` | High-emphasis headings, bold markdown, PIN display | Tailwind `zinc-50` (`#fafafa`) | `#09090b` |
+
+#### Brand & Semantic Accent Palettes
+
+Only four chromatic palettes are used across the entire app:
+
+| Palette | Semantic Role | Solid Fill (Buttons / Dots) | Tinted Surface & Text (Light-mode remapped) |
+| --- | --- | --- | --- |
+| **Violet** | Primary brand, active nav/selection, links, focus, remote compute serving, Plan mode | `bg-violet-600 hover:bg-violet-500 text-white` | `bg-violet-500/15`, `border-violet-400/35` or `border-violet-500/50`, `text-violet-300`/`text-violet-200`/`text-violet-100` |
+| **Emerald** | Online, ready, warm model, active local compute, LAN peer pull, fast hardware fit, read-only tools, Agent mode | `bg-emerald-600` / `bg-emerald-500` / `bg-emerald-400` | `bg-emerald-500/15`, `border-emerald-400/35`, `text-emerald-300`/`text-emerald-200` |
+| **Amber** | Warning, loading/starting, balanced fit, thermal pacing, read/write tools, review status, missing binary | `bg-amber-400` | `bg-amber-500/15`, `border-amber-400/35`, `text-amber-300`/`text-amber-200` |
+| **Rose** | Destructive actions, errors, stop/yield generation, failed tool calls, too-large models, expired pairing | `bg-rose-600 hover:bg-rose-500 text-white` | `bg-rose-500/15`, `border-rose-400/35` or `border-rose-500/30`, `text-rose-300`/`text-rose-200` |
+
+> **Selection highlight**: Global text selection uses `selection:bg-violet-500/30` (`index.html`).
+
+---
+
+## 3. Typography
+
+Symphony uses Tailwind v4's native system sans-serif and monospace font stacks with `antialiased` rendering on `<body>`. No external web fonts are bundled, keeping startup instant and offline-first.
+
+### Type Scale
+
+| Level | Classes | Usage |
+| --- | --- | --- |
+| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level view header (`Models`, `Intelligence`, `Sharing`, `Network`, `Settings`) |
+| Hero / Pairing Display | `text-base md:text-lg font-semibold tracking-tight` (`text-2xl font-mono font-bold tracking-widest` for 6-digit PIN) | Hero status headlines, 6-digit pairing PIN |
+| Section / Card Heading | `text-sm font-semibold` (or `text-xs font-semibold` in compact card headers) | Card titles, drawer headers, loaded model name |
+| Conversational Body | `text-sm leading-relaxed` | User chat bubbles, assistant `MarkdownContent` prose, composer textarea |
+| UI Body & Controls | `text-xs` (`12px`) | Primary UI scale: buttons, form inputs, list rows, descriptions, banners, nav items (`text-sm` on desktop sidebar) |
+| Metadata & Subtitles | `text-[11px]` | Card subtitles, timestamps, token counts, mono telemetry, status pills, uppercase section eyebrows (`uppercase tracking-wider`) |
+| Micro Badges | `text-[10px]` / `text-[9px]` | Quantization chips, scope tags (`custom`/`global`), capability pills, collapsed/mobile nav badges |
+
+### Monospace (`font-mono`) Convention
+
+`font-mono` is systematically applied to machine-readable or quantitative data:
+- Network addresses, ports, mDNS service names (`_symphony._tcp.local`), and endpoints
+- Model identifiers, quantization tags (`Q4_K_M`), parameter counts, context lengths, and file sizes
+- SHA-256 digests and certificate fingerprints
+- Live telemetry (`tok/s`, latency `ms`, temperatures, memory ratios, countdowns, and numeric steppers with `tabular-nums`)
+- Code blocks, inline code, tool names, and `SKILL.md` slugs
+
+---
+
+## 4. Layout, Spacing & Responsive Architecture
+
+### Application Shell (`apps/symphony-app/src/App.tsx`)
+
+- **Desktop (`md:` ≥ 768px)**:
+  - Horizontal flex shell with a persistent collapsible left `<aside>` (`md:w-68 p-4` expanded, `md:w-16 p-2.5` collapsed, animated via `transition-[width] duration-200`, persisted in `localStorage["symphony.sidebarCollapsed"]`).
+  - Contains the Symphony brand lockup, a flat 6-item primary navigation list (**Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget.
+  - Main content pane scrolls independently (`md:max-h-screen md:overflow-y-auto md:p-7`) for standard views, or locks to the viewport (`h-[100dvh] overflow-hidden`) for `Orchestrate`.
+- **Mobile (`< md`)**:
+  - Sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with brand/conductor summary, active compute pill, and 1-tap Settings shortcut (`Orchestrate` renders its own compact single-row top bar that also includes the 1-tap Settings gear button).
+  - Fixed 5-tab bottom navigation bar (`safe-bottom`, `grid-cols-5`, `min-h-[48px]` touch targets) with unified violet badges (`bg-violet-500/25 border-violet-400/35 text-violet-200`) and pulse states matching desktop.
+
+### View Layout Archetypes
+
+1. **Edge-to-Edge Split Studio (`OrchestrateView`)**:
+   - Full-height canvas (`h-[100dvh]`) with a collapsible desktop project rail (`lg:w-64`, `bg-zinc-900/35`), unified breadcrumb header, centered message stream (`max-w-3xl mx-auto`), and adaptive bottom composer (flush on mobile, floating card on desktop).
+2. **Quiet Card Stack (`Models`, `Network`, `Sharing`, `Settings`)**:
+   - Vertical stack of `rounded-2xl` cards constrained for comfortable scanning (`max-w-3xl` in Models/Network/Settings; `max-w-4xl` with a `md:grid-cols-2` settings card grid in Sharing).
+   - Follows a consistent top-to-bottom rhythm: Hero Status Card → Active/Action Panel → Grouped Entity List Card → Secondary/Advanced Collapsible Card.
+3. **Adaptive Master-Detail (`SkillsView`)**:
+   - Full-width layout with segmented tab bar (`Playbooks`, `Tools`, `MCP`), search + horizontal scrollable filter chips, and a `lg:grid-cols-12` (5/7) split pane on desktop that collapses into a list → full-screen drill-down flow on mobile.
+
+### Custom Utility Classes (`apps/symphony-app/src/index.css`)
+
+- `.safe-top`: `padding-top: max(0.75rem, env(safe-area-inset-top))`
+- `.safe-bottom`: `padding-bottom: max(0.5rem, env(safe-area-inset-bottom))`
+- `.no-scrollbar`: Hides scrollbars on horizontal chip rails across WebKit, Firefox, and Edge.
+
+---
+
+## 5. Elevation, Borders & Corner Radii
+
+### Corner Radius Scale
+
+| Radius | Usage |
+| --- | --- |
+| `rounded-t-3xl` | Mobile bottom sheets (`OrchestrateView` runtime sheet) |
+| `rounded-2xl` | Top-level cards, hero panels, grouped card stacks, chat message bubbles (`rounded-br-md` on user bubble), composer container, desktop split container, mobile top-rounded drawers |
+| `rounded-xl` | Nested sub-cards, collapsible health/runtime bars, segmented control tracks, radio selection cards, `ToolCallsPanel`, code blocks, icon lockup boxes (`h-8 w-8` / `h-9 w-9`), prominent buttons |
+| `rounded-lg` | Standard buttons, form inputs/selects/textareas, sidebar nav items, stat tiles, stepper buttons, popover menu items |
+| `rounded-md` | Compact metadata tags (`LAN Cached`, `Root CA`, role tags, inline code), nav count badges |
+| `rounded-full` | Status pills, filter chips, toggle switch tracks/thumbs, progress bars, status indicator dots |
+
+### Shadows
+
+- Default cards and containers have **no shadow**.
+- `shadow-sm`: User chat bubbles and active segmented buttons.
+- `shadow-lg shadow-black/25`: Desktop floating chat composer.
+- `shadow-2xl`: Popovers, slide-over drawers, and bottom sheets.
+
+---
+
+## 6. Component Patterns
+
+### Shared UI Primitives (`apps/symphony-app/src/components/ui/`)
+
+Core recurring patterns are centralized under `src/components/ui/`:
+- **`Banner.tsx`**: Unified `error`, `success`, and `warning` feedback banners (`bg-{color}-500/10 border-{color}-500/35`, leading icon, optional `<X>` dismiss button).
+- **`Badge.tsx`**: Semantic badge split between `StatusPill` (`rounded-full`, live/semantic state with optional pulsing status dot) and `MetaTag` (`rounded-md`, static attributes like quantization, platform, scope, or `Root CA`), plus `FitBadgePill`.
+- **`CopyableField.tsx`**: Standardized key-value copy rows (`CopyableField`) and action buttons (`CopyButton`) using `<Check>` (`text-emerald-400`) confirmation feedback.
+- **`InlineConfirm.tsx`**: Two-step inline destructive confirmation (`bar` or `inline` variants) used across `ModelsView`, `NetworkView`, and `SkillsView` (with compact inline confirmations in `OrchestrateView` for deleting chats and projects).
+- **`SegmentedControl.tsx`**: Unified **Tinted Violet Pill** segmented control (`rounded-xl border-zinc-800 bg-zinc-950` track; active `bg-violet-500/25 text-violet-200 border-violet-400/35 font-semibold`), supporting `md` and `sm` sizes, icons, count badges, and responsive full-width mobile grids.
+
+### Grouped Quiet Cards
+Used across `Models`, `Network`, and `Sharing` to group related rows under a single calm border:
+```tsx
+<div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+  {/* Header row: px-4 py-3 */}
+  {/* Entity rows: p-4 */}
+</div>
+```
+
+### Hero Status Cards
+Top card of `Models`, `Network`, and `Sharing`:
+- Eyebrow metadata row (`text-xs text-zinc-400` with `·` separators and optional `Root CA` or warning chip)
+- Headline (`text-base md:text-lg font-semibold tracking-tight text-zinc-100`)
+- Supporting telemetry line (`text-xs text-zinc-400`)
+- Top-right status pill (`rounded-full border text-[11px] font-mono font-medium`) paired with one primary contextual action (`Unload`, `Refresh`, `Stop Task`)
+- Optional bottom collapsible inspect bar (`rounded-xl border border-zinc-800/90 bg-zinc-950/60`)
+
+### Buttons
+
+| Variant | Classes |
+| --- | --- |
+| **Primary** | `bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition` (also `rounded-xl` in Orchestrate/Pairing) |
+| **Secondary (Filled)** | `bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium px-3 py-1.5 rounded-lg transition` |
+| **Secondary (Outlined)** | `border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium px-2.5 py-1 rounded-lg transition` |
+| **Destructive (Solid)** | `bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium px-2.5 py-1 rounded-lg transition` |
+| **Destructive (Tinted)** | `border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium px-2.5 py-1 rounded-lg transition` |
+| **Ghost / Subtle** | `text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 text-xs px-2 py-1 rounded-lg transition` |
+
+### Inline Destructive Confirmation
+Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Models`, `Network`, and `SkillsView`, instead toggling an inline confirmation state (`Confirm Delete` / `Confirm Revoke` / `Confirm` + `Cancel`) directly in context.
+
+### Form & Selection Controls
+- **Text / URL Inputs, Selects & Textareas**: `rounded-lg bg-zinc-950` (or `bg-zinc-900` inside `bg-zinc-950` inset wells) with `border-zinc-700`, `px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500`, and uniform violet focus rings (`focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30`).
+- **Toggle Switch (`InlineToggle` in `SharingView`)**: `role="switch"`, `h-5.5 w-10 rounded-full`, `bg-violet-500 border-violet-400` when checked, `bg-zinc-800 border-zinc-700` when unchecked, white `h-4 w-4` thumb.
+- **Numeric Stepper (`Stepper` in `SharingView`)**: `rounded-xl border-zinc-800 bg-zinc-950` housing `−` / `tabular-nums` mono value / `+` controls.
+- **Segmented Controls (`SegmentedControl`)**: Recessed track (`rounded-xl border border-zinc-800 bg-zinc-950 p-1 gap-1`) with **Tinted Violet Pill** active state (`bg-violet-500/25 text-violet-200 border-violet-400/35 font-semibold`) across `SkillsView`, `ModelsView`, `SharingView`, and `OrchestrateView`.
+- **Radio Cards**: Grid of `role="radio"` buttons (`SettingsView` theme selector, `SharingView` On/Idle/Off selector, `NetworkView` pairing actions) with top-right indicator dot.
+
+### Overlays, Popovers & Sheets
+- **Desktop Popovers (`OrchestrateView`)**: Positioned `absolute bottom-full mb-2 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30`; closed on outside click or `Escape`.
+- **Responsive Drawer / Bottom Sheet (`SkillsView`, `OrchestrateView`)**: Full-screen backdrop `fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]`, `bg-zinc-900` surface, mobile bottom sheets with `rounded-t-3xl`, `max-h-[85dvh]`, centered `w-10 h-1` grab handle, and bordered square `<X>` close button (`h-8 w-8 rounded-lg border-zinc-800 bg-zinc-950/70`). Desktop drawers dock right (`md:max-w-md` / `md:max-w-lg`); mobile project drawer docks left (`w-[84%] max-w-[320px]`).
+
+### Conversational & Agentic Components
+- **User Message**: Right-aligned `max-w-[85%] rounded-2xl rounded-br-md bg-violet-600 text-white px-4 py-3 text-sm shadow-sm`.
+- **Assistant Message**: Full-width `rounded-2xl border border-zinc-800/90 bg-zinc-900/60 px-4 py-3.5` (switches to `border-violet-500/35` while streaming) rendering `MarkdownContent` (GFM tables, syntax-labeled copyable code blocks, violet-accented blockquotes and links).
+- **Tool Execution Panel (`ToolCallsPanel`)**: Collapsible `rounded-xl border` summary showing running spinner / emerald check / amber warning, tool & skill counts, total duration, and per-call expandable JSON arguments and output previews.
+- **Queued Prompts Tray**: Inset `rounded-xl border-zinc-800/90 bg-zinc-950/75` strip above the composer textarea with numbered follow-ups, mode badges, edit-back-to-composer, and remove controls.
+
+---
+
+## 7. Iconography & Motion
+
+- **Icon Set**: Exclusively `lucide-react` (stroke icons).
+  - `h-3 w-3` (`12px`): Inline badges, micro indicators, copy icons inside rows.
+  - `h-3.5 w-3.5` (`14px`): Standard button icons, chevrons, form actions.
+  - `h-4 w-4` (`16px`): Navigation icons, card header icons, drawer close buttons, empty-state icons inside `h-8`/`h-9` boxes.
+  - `h-5 w-5` (`20px`): Brand mark (`Radio`), large empty-state icons (`h-11 w-11` container).
+- **Motion**:
+  - `transition` on interactive hover/color/border states.
+  - `transition-[width] duration-200` on desktop sidebar collapse.
+  - `transition-all duration-300` on download progress bars.
+  - `animate-spin` on `Loader2` and active `RefreshCw` icons.
+  - `animate-pulse` on live status dots (active compute, streaming, remote serving, active downloads, LAN discovery).
+
+---
+
+## 8. Accessibility & Interaction Baseline
+
+- All non-submit buttons explicitly set `type="button"`.
+- Icon-only buttons and custom switches provide `aria-label` (and `title` for desktop hover tooltips).
+- Global keyboard focus-visible rings (`outline: 2px solid color-mix(in oklab, var(--color-violet-500) 75%, transparent)`) are defined in `apps/symphony-app/src/index.css` for all buttons, links, switches, radio cards, and tabs.
+- Radio groups, tabs, and switches use semantic `role="radiogroup"`, `role="radio"`, `role="tablist"`, `role="tab"`, `role="switch"`, and `aria-checked`/`aria-selected`.
+- Overlays (popovers, mobile drawers, sheets) support `Escape` key and backdrop-click dismissal.
+- Mobile bottom tab bar enforces `min-h-[48px]` touch targets.

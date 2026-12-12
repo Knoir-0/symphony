@@ -3,10 +3,8 @@ import {
   Activity,
   BatteryCharging,
   CalendarClock,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   Flame,
   Server,
   Shield,
@@ -20,6 +18,9 @@ import type {
   FoundationStatus,
   IdlePolicyConfig,
 } from "../types";
+import { MetaTag } from "./ui/Badge";
+import { CopyableField } from "./ui/CopyableField";
+import { SegmentedControl } from "./ui/SegmentedControl";
 
 export type SharingMode = "on" | "idle" | "off";
 
@@ -329,9 +330,9 @@ export function SharingView({
         : "Standby";
 
   return (
-    <section className="mt-6 space-y-4 max-w-4xl">
+    <section className="mt-5 space-y-4 max-w-4xl">
       {/* 1. Hero & On / Idle / Off Selector Card */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 md:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -344,9 +345,7 @@ export function SharingView({
                 {status.hardware.recommended_backend}
               </span>
               {localNode.is_ca_issuer && (
-                <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[11px] font-medium">
-                  Root CA
-                </span>
+                <MetaTag tone="emerald">Root CA</MetaTag>
               )}
             </div>
             <h3 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100">
@@ -563,7 +562,7 @@ export function SharingView({
                     schedule_start_hour: Number(e.target.value),
                   })
                 }
-                className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100"
+                className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
               >
                 {Array.from({ length: 24 }, (_, h) => (
                   <option key={h} value={h}>
@@ -579,7 +578,7 @@ export function SharingView({
                     schedule_end_hour: Number(e.target.value),
                   })
                 }
-                className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100"
+                className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
               >
                 {Array.from({ length: 24 }, (_, h) => (
                   <option key={h} value={h}>
@@ -767,30 +766,28 @@ export function SharingView({
                 Cap tok/s to keep fans quiet
               </div>
             </div>
-            <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-950 p-1 gap-1">
-              {SPEED_CAP_OPTIONS.map((opt) => {
-                const active =
-                  opt.cap === null
-                    ? speedCap == null
-                    : speedCap != null && Math.abs(speedCap - opt.cap) < 0.5;
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    onClick={() =>
-                      void onPatchIdlePolicy({ max_tok_per_sec: opt.cap })
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                      active
-                        ? "bg-violet-500/25 text-violet-200 border border-violet-400/35 font-semibold"
-                        : "text-zinc-400 hover:text-zinc-200 border border-transparent"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
+            <SegmentedControl
+              ariaLabel="Fan and speed cap"
+              value={
+                speedCap == null
+                  ? "full"
+                  : Math.abs(speedCap - 12) < 0.5
+                    ? "quiet"
+                    : "balanced"
+              }
+              onChange={(val) => {
+                const match = SPEED_CAP_OPTIONS.find(
+                  (o) => o.label.toLowerCase() === val,
                 );
-              })}
-            </div>
+                if (match) {
+                  void onPatchIdlePolicy({ max_tok_per_sec: match.cap });
+                }
+              }}
+              options={SPEED_CAP_OPTIONS.map((opt) => ({
+                value: opt.label.toLowerCase(),
+                label: opt.label,
+              }))}
+            />
           </div>
         </div>
 
@@ -818,27 +815,18 @@ export function SharingView({
                   Wait before accepting peer tasks
                 </div>
               </div>
-              <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-950 p-1 gap-1">
-                {DELAY_OPTIONS.map((opt) => {
-                  const active = idlePolicy.idle_delay_secs === opt.secs;
-                  return (
-                    <button
-                      key={opt.secs}
-                      type="button"
-                      onClick={() =>
-                        void onPatchIdlePolicy({ idle_delay_secs: opt.secs })
-                      }
-                      className={`px-2 py-1 rounded-lg text-xs font-mono transition ${
-                        active
-                          ? "bg-violet-500/25 text-violet-200 border border-violet-400/35 font-semibold"
-                          : "text-zinc-400 hover:text-zinc-200 border border-transparent"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
+              <SegmentedControl
+                ariaLabel="Idle delay"
+                mono
+                value={String(idlePolicy.idle_delay_secs)}
+                onChange={(val) =>
+                  void onPatchIdlePolicy({ idle_delay_secs: Number(val) })
+                }
+                options={DELAY_OPTIONS.map((opt) => ({
+                  value: String(opt.secs),
+                  label: opt.label,
+                }))}
+              />
             </div>
           ) : (
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/50 px-3 py-2 text-[11px] text-zinc-400">
@@ -1054,70 +1042,36 @@ export function SharingView({
           {identityOpen && (
             <div className="px-4 pb-4 pt-3 border-t border-zinc-800/80 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-950/60 border border-zinc-800/80 px-3 py-2">
-                  <span className="text-zinc-400 shrink-0">Node ID</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onCopyDeviceField("node_id", localNode.manifest.node_id)
-                    }
-                    className="inline-flex items-center gap-1.5 font-mono text-zinc-200 hover:text-violet-300 truncate transition"
-                    title="Copy Node ID"
-                  >
-                    <span className="truncate">
-                      {localNode.manifest.node_id}
-                    </span>
-                    {copiedDeviceField === "node_id" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-zinc-400 shrink-0" />
-                    )}
-                  </button>
-                </div>
+                <CopyableField
+                  label="Node ID"
+                  value={localNode.manifest.node_id}
+                  copied={copiedDeviceField === "node_id"}
+                  onCopy={() =>
+                    onCopyDeviceField("node_id", localNode.manifest.node_id)
+                  }
+                  title="Copy Node ID"
+                />
 
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-950/60 border border-zinc-800/80 px-3 py-2">
-                  <span className="text-zinc-400 shrink-0">LAN Endpoint</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onCopyDeviceField("lan", localNode.primary_lan_endpoint)
-                    }
-                    className="inline-flex items-center gap-1.5 font-mono text-zinc-200 hover:text-violet-300 truncate transition"
-                    title="Copy LAN Endpoint"
-                  >
-                    <span className="truncate">
-                      {localNode.primary_lan_endpoint}
-                    </span>
-                    {copiedDeviceField === "lan" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-zinc-400 shrink-0" />
-                    )}
-                  </button>
-                </div>
+                <CopyableField
+                  label="LAN Endpoint"
+                  value={localNode.primary_lan_endpoint}
+                  copied={copiedDeviceField === "lan"}
+                  onCopy={() =>
+                    onCopyDeviceField("lan", localNode.primary_lan_endpoint)
+                  }
+                  title="Copy LAN Endpoint"
+                />
 
-                <div className="sm:col-span-2 flex items-center justify-between gap-2 rounded-lg bg-zinc-950/60 border border-zinc-800/80 px-3 py-2">
-                  <span className="text-zinc-400 shrink-0">
-                    Mesh Root CA Fingerprint
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onCopyDeviceField("ca", localNode.mesh_fingerprint)
-                    }
-                    className="inline-flex items-center gap-1.5 font-mono text-zinc-200 hover:text-violet-300 truncate transition"
-                    title="Copy Mesh Root CA Fingerprint"
-                  >
-                    <span className="truncate">
-                      {localNode.mesh_fingerprint}
-                    </span>
-                    {copiedDeviceField === "ca" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-zinc-400 shrink-0" />
-                    )}
-                  </button>
-                </div>
+                <CopyableField
+                  label="Mesh Root CA Fingerprint"
+                  value={localNode.mesh_fingerprint}
+                  copied={copiedDeviceField === "ca"}
+                  onCopy={() =>
+                    onCopyDeviceField("ca", localNode.mesh_fingerprint)
+                  }
+                  title="Copy Mesh Root CA Fingerprint"
+                  className="sm:col-span-2"
+                />
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">

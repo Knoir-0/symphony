@@ -418,6 +418,35 @@ export interface ChatTitleUpdatedEventPayload {
   title: string;
 }
 
+export type ChatStateEventPayload =
+  | {
+      kind: "turn_started";
+      goal_id: string;
+      origin_node_id: string;
+    }
+  | {
+      kind: "turn_finished";
+      goal_id: string;
+      error?: string | null;
+    }
+  | {
+      kind: "bundle_synced";
+      goal_id: string;
+    };
+
+export type MeshLiveChatEvent =
+  | ChatStateEventPayload
+  | ({ kind: "title_updated" } & ChatTitleUpdatedEventPayload)
+  | ({ kind: "delta" } & ChatDeltaEventPayload)
+  | ChatToolEventPayload;
+
+export interface ActiveChatStreamSnapshot {
+  goal_id: string;
+  origin_node_id: string;
+  started_at: string;
+  events: MeshLiveChatEvent[];
+}
+
 export type ChatToolEventPayload =
   | {
       kind: "skill_loaded";

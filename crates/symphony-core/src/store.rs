@@ -2050,7 +2050,12 @@ impl SymphonyStore {
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 workspace_id = COALESCE(excluded.workspace_id, goals.workspace_id),
-                title = excluded.title,
+                title = CASE
+                    WHEN lower(trim(excluded.title)) IN ('', 'new chat')
+                         AND lower(trim(goals.title)) NOT IN ('', 'new chat')
+                    THEN goals.title
+                    ELSE excluded.title
+                END,
                 prompt = excluded.prompt,
                 status = excluded.status,
                 worktree_path = excluded.worktree_path,

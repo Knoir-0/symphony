@@ -47,6 +47,7 @@ import type {
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
 import { ToolCallsPanel } from "./ToolCallsPanel";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
@@ -273,6 +274,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   } = props;
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<
+    string | null
+  >(null);
+  const [confirmRemoveProjectId, setConfirmRemoveProjectId] = useState<
+    string | null
+  >(null);
 
   const timeline = useMemo(
     () => buildOrchestrateTimeline(messages, toolInvocations),
@@ -354,7 +361,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             value={cloneRepoUrl}
             onChange={(e) => onSetCloneRepoUrl(e.target.value)}
             placeholder="https://github.com/org/repo.git"
-            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
+            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
           />
           <div className="flex items-center gap-1.5">
             <input
@@ -362,7 +369,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               value={cloneDestDir}
               onChange={(e) => onSetCloneDestDir(e.target.value)}
               placeholder="Folder (default ~/SymphonyProjects)"
-              className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
+              className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
             />
             {isTauri && (
               <button
@@ -412,7 +419,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             value={manualFolderPath}
             onChange={(e) => onSetManualFolderPath(e.target.value)}
             placeholder="/Users/you/projects/my-app"
-            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
+            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
           />
           <button
             type="submit"
@@ -432,85 +439,170 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   );
 
   const renderProjectsTree = (compactMobile: boolean) => {
+    const renderUnassignedSection = () => {
+      if (unassignedSessions.length === 0) return null;
+      return (
+        <div className="pt-2.5 mt-2.5 border-t border-zinc-800/80 space-y-1">
+          <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            General ({unassignedSessions.length})
+          </div>
+          {unassignedSessions.map((sess) => {
+            const dotClass = generatingGoalIds[sess.id]
+              ? "bg-violet-400 animate-pulse"
+              : sessionStatusDot(sess.status);
+            return (
+              <div
+                key={sess.id}
+                onClick={() => {
+                  onSetActiveGoalId(sess.id);
+                  if (compactMobile) onSetMobileProjectsOpen(false);
+                }}
+                className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition ${
+                  activeGoalId === sess.id
+                    ? "bg-violet-500/15 text-violet-100 border border-violet-500/30 font-medium"
+                    : "text-zinc-300 hover:bg-zinc-800/50 border border-transparent"
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {dotClass ? (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+                    />
+                  ) : (
+                    <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />
+                  )}
+                  <span className="truncate">{sess.title}</span>
+                </span>
+                {confirmDeleteSessionId === sess.id ? (
+                  <div
+                    className="inline-flex items-center gap-1 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteSessionId(null);
+                        onDeleteSession(sess.id);
+                      }}
+                      className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
+                    >
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSessionId(null)}
+                      className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDeleteSessionId(sess.id);
+                    }}
+                    className={`${
+                      compactMobile
+                        ? "text-zinc-500"
+                        : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500"
+                    } hover:text-rose-400 transition p-1 rounded shrink-0`}
+                    aria-label={`Delete chat ${sess.title}`}
+                    title="Delete chat"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+    };
+
     if (projects.length === 0) {
       return (
-        <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-4 text-center space-y-3">
-          <div className="mx-auto h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
-            <FolderGit2 className="h-4 w-4" />
-          </div>
-          {canCreateProjects ? (
-            <>
-              <div className="space-y-1">
-                <div className="text-xs font-medium text-zinc-200">
-                  No projects yet
+        <div>
+          <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-4 text-center space-y-3">
+            <div className="mx-auto h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
+              <FolderGit2 className="h-4 w-4" />
+            </div>
+            {canCreateProjects ? (
+              <>
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-zinc-200">
+                    No projects yet
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Select a folder or clone a Git repo to organize chats across
+                    your mesh.
+                  </p>
                 </div>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Select a folder or clone a Git repo to organize chats across
-                  your mesh.
-                </p>
-              </div>
-              <div className="space-y-1.5 pt-1">
+                <div className="space-y-1.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={isProjectBusy}
+                    onClick={onSelectProjectFolder}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                  >
+                    {isProjectBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    )}
+                    Select Folder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProjectBusy}
+                    onClick={() => onSetProjectAddMode("clone")}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
+                  >
+                    <GitBranch className="h-3.5 w-3.5 text-violet-300" />
+                    Clone Repository
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-zinc-200">
+                    Waiting for projects
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Projects created on paired desktop or laptop devices sync here
+                    automatically.
+                  </p>
+                </div>
                 <button
                   type="button"
-                  disabled={isProjectBusy}
-                  onClick={onSelectProjectFolder}
-                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                  disabled={isMeshBusy}
+                  onClick={() =>
+                    fleet.paired_peers.length > 0
+                      ? onSyncFleet()
+                      : onSetSection("network")
+                  }
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
                 >
-                  {isProjectBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {fleet.paired_peers.length > 0 ? (
+                    <>
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isMeshBusy ? "animate-spin" : ""}`}
+                      />
+                      Sync Network
+                    </>
                   ) : (
-                    <FolderOpen className="h-3.5 w-3.5" />
+                    <>
+                      <QrCode className="h-3.5 w-3.5" />
+                      Connect in Network
+                    </>
                   )}
-                  Select Folder
                 </button>
-                <button
-                  type="button"
-                  disabled={isProjectBusy}
-                  onClick={() => onSetProjectAddMode("clone")}
-                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
-                >
-                  <GitBranch className="h-3.5 w-3.5 text-violet-300" />
-                  Clone Repository
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="space-y-1">
-                <div className="text-xs font-medium text-zinc-200">
-                  Waiting for projects
-                </div>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Projects created on paired desktop or laptop devices sync here
-                  automatically.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isMeshBusy}
-                onClick={() =>
-                  fleet.paired_peers.length > 0
-                    ? onSyncFleet()
-                    : onSetSection("network")
-                }
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-              >
-                {fleet.paired_peers.length > 0 ? (
-                  <>
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${isMeshBusy ? "animate-spin" : ""}`}
-                    />
-                    Sync Network
-                  </>
-                ) : (
-                  <>
-                    <QrCode className="h-3.5 w-3.5" />
-                    Connect in Network
-                  </>
-                )}
-              </button>
-            </>
-          )}
+              </>
+            )}
+          </div>
+          {renderUnassignedSection()}
         </div>
       );
     }
@@ -522,6 +614,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           const projChats = projectSessionsMap.get(proj.id) ?? [];
           const isLocalOwner =
             !proj.owner_node_id || proj.owner_node_id === status.node_id;
+          const isOrphanedRemote =
+            !isLocalOwner &&
+            !!proj.owner_node_id &&
+            !fleet.paired_peers.some(
+              (peer) => peer.node_id === proj.owner_node_id,
+            );
+          const canRemoveProject =
+            (canCreateProjects && isLocalOwner) || isOrphanedRemote;
 
           return (
             <div key={proj.id} className="space-y-0.5">
@@ -565,23 +665,49 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       onCreateSession(proj.id);
                     }}
                     className="p-1 rounded-md text-zinc-400 hover:text-violet-200 hover:bg-violet-500/20 transition"
+                    aria-label={`New chat in ${proj.name}`}
                     title={`New chat in ${proj.name}`}
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
-                  {canCreateProjects && isLocalOwner && !compactMobile && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveProject(proj);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-zinc-500 hover:text-rose-400 transition"
-                      title={`Remove project ${proj.name}`}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  )}
+                  {canRemoveProject &&
+                    (confirmRemoveProjectId === proj.id ? (
+                      <div
+                        className="inline-flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmRemoveProjectId(null);
+                            onRemoveProject(proj);
+                          }}
+                          className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
+                        >
+                          Remove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveProjectId(null)}
+                          className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmRemoveProjectId(proj.id);
+                        }}
+                        className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                        aria-label={`Remove project ${proj.name}`}
+                        title={`Remove project ${proj.name}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
                 </div>
               </div>
 
@@ -624,22 +750,47 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             )}
                             <span className="truncate">{sess.title}</span>
                           </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteSession(sess.id);
-                            }}
-                            className={`${
-                              compactMobile
-                                ? "text-zinc-500"
-                                : "opacity-0 group-hover/chat:opacity-100 focus-visible:opacity-100 text-zinc-500"
-                            } hover:text-rose-400 transition p-1 rounded shrink-0`}
-                            aria-label={`Delete chat ${sess.title}`}
-                            title="Delete chat"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+                          {confirmDeleteSessionId === sess.id ? (
+                            <div
+                              className="inline-flex items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteSessionId(null);
+                                  onDeleteSession(sess.id);
+                                }}
+                                className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteSessionId(null)}
+                                className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteSessionId(sess.id);
+                              }}
+                              className={`${
+                                compactMobile
+                                  ? "text-zinc-500"
+                                  : "opacity-0 group-hover/chat:opacity-100 focus-visible:opacity-100 text-zinc-500"
+                              } hover:text-rose-400 transition p-1 rounded shrink-0`}
+                              aria-label={`Delete chat ${sess.title}`}
+                              title="Delete chat"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
                         </div>
                       );
                     })
@@ -650,59 +801,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           );
         })}
 
-        {unassignedSessions.length > 0 && (
-          <div className="pt-2.5 mt-2.5 border-t border-zinc-800/80 space-y-1">
-            <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-              General ({unassignedSessions.length})
-            </div>
-            {unassignedSessions.map((sess) => {
-              const dotClass = generatingGoalIds[sess.id]
-                ? "bg-violet-400 animate-pulse"
-                : sessionStatusDot(sess.status);
-              return (
-              <div
-                key={sess.id}
-                onClick={() => {
-                  onSetActiveGoalId(sess.id);
-                  if (compactMobile) onSetMobileProjectsOpen(false);
-                }}
-                className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition ${
-                  activeGoalId === sess.id
-                    ? "bg-violet-500/15 text-violet-100 border border-violet-500/30 font-medium"
-                    : "text-zinc-300 hover:bg-zinc-800/50 border border-transparent"
-                }`}
-              >
-                <span className="flex items-center gap-1.5 min-w-0">
-                  {dotClass ? (
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
-                    />
-                  ) : (
-                    <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />
-                  )}
-                  <span className="truncate">{sess.title}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteSession(sess.id);
-                  }}
-                  className={`${
-                    compactMobile
-                      ? "text-zinc-500"
-                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500"
-                  } hover:text-rose-400 transition p-1 rounded shrink-0`}
-                  aria-label={`Delete chat ${sess.title}`}
-                  title="Delete chat"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-              );
-            })}
-          </div>
-        )}
+        {renderUnassignedSection()}
       </div>
     );
   };
@@ -846,15 +945,26 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onCreateSession(activeProject?.id ?? null)}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
-              title="New chat"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5" />
-              <span>New</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onSetSection("settings")}
+                aria-label="Open settings"
+                title="Settings"
+                className="md:hidden h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onCreateSession(activeProject?.id ?? null)}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                title="New chat"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>New</span>
+              </button>
+            </div>
           </header>
 
           {/* Desktop Unified Breadcrumb Header */}
@@ -1057,7 +1167,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               {senderLabel}
                             </span>
                             {entry.sender_role !== "conductor" && (
-                              <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[11px] font-mono text-zinc-300 uppercase">
+                              <span className="px-1.5 py-0.5 rounded-md bg-zinc-800 text-[11px] font-mono text-zinc-300 uppercase">
                                 {entry.sender_role}
                               </span>
                             )}
@@ -1085,7 +1195,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           return (
                             <div
                               key={block.id}
-                              className="rounded-2xl border border-zinc-800/90 bg-zinc-950/85 px-4 py-3.5 text-zinc-100"
+                              className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 px-4 py-3.5 text-zinc-100"
                             >
                               <MarkdownContent content={block.message.content} />
                             </div>
@@ -1102,7 +1212,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <span>Streaming over Symphony runtime…</span>
                       </div>
                       {liveStreamBlocks.length === 0 ? (
-                        <div className="rounded-2xl border border-violet-500/35 bg-zinc-950/90 px-4 py-3.5 text-zinc-100">
+                        <div className="rounded-2xl border border-violet-500/35 bg-zinc-900/60 px-4 py-3.5 text-zinc-100">
                           <span className="text-sm text-zinc-400">
                             Thinking…
                           </span>
@@ -1125,7 +1235,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             return (
                               <div
                                 key={block.id}
-                                className="rounded-2xl border border-violet-500/35 bg-zinc-950/90 px-4 py-3.5 text-zinc-100"
+                                className="rounded-2xl border border-violet-500/35 bg-zinc-900/60 px-4 py-3.5 text-zinc-100"
                               >
                                 <MarkdownContent content={block.content} />
                               </div>
@@ -1163,7 +1273,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-2 shrink-0">
             <div
               ref={composerControlsRef}
-              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-900/60 sm:bg-zinc-950/95 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 transition"
+              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-900/80 sm:bg-zinc-900 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition"
             >
               {/* Desktop Route Target Popover */}
               {routePopoverOpen && (
@@ -1486,7 +1596,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     onClick={() => setMobileRuntimeSheetOpen(true)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/90 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-3.25rem)]"
                   >
-                    {canCreateProjects && projects.length > 0 && (
+                    {projects.length > 0 && (
                       <>
                         <span
                           className={`font-semibold shrink-0 ${modeAccentTextClass}`}
@@ -1556,45 +1666,31 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {/* Chat / Plan / Agent Mode Toggle */}
-                  {canCreateProjects && projects.length > 0 && (
-                    <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
-                      <button
-                        type="button"
-                        title="Plain chat without workspace tools"
-                        onClick={() => onSetComposeMode("chat")}
-                        className={`px-2 py-0.5 rounded-md font-medium transition ${
-                          composeMode === "chat"
-                            ? "bg-zinc-800 text-zinc-100 shadow-sm"
-                            : "text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        Chat
-                      </button>
-                      <button
-                        type="button"
-                        title="Inspect workspace with read-only tools & skills and draft a plan"
-                        onClick={() => onSetComposeMode("plan")}
-                        className={`px-2 py-0.5 rounded-md font-medium transition ${
-                          composeMode === "plan"
-                            ? "bg-violet-600/90 text-white shadow-sm"
-                            : "text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        Plan
-                      </button>
-                      <button
-                        type="button"
-                        title="Autonomous workspace tools, skills & MCP"
-                        onClick={() => onSetComposeMode("agent")}
-                        className={`px-2 py-0.5 rounded-md font-medium transition ${
-                          composeMode === "agent"
-                            ? "bg-emerald-600/80 text-white shadow-sm"
-                            : "text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        Agent
-                      </button>
-                    </div>
+                  {projects.length > 0 && (
+                    <SegmentedControl
+                      size="sm"
+                      ariaLabel="Compose mode"
+                      value={composeMode}
+                      onChange={onSetComposeMode}
+                      options={[
+                        {
+                          value: "chat",
+                          label: "Chat",
+                          title: "Plain chat without workspace tools",
+                        },
+                        {
+                          value: "plan",
+                          label: "Plan",
+                          title:
+                            "Inspect workspace with read-only tools & skills and draft a plan",
+                        },
+                        {
+                          value: "agent",
+                          label: "Agent",
+                          title: "Autonomous workspace tools, skills & MCP",
+                        },
+                      ]}
+                    />
                   )}
 
                   {/* Route Target Pill */}
@@ -1763,7 +1859,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           onClick={() => onSetMobileProjectsOpen(false)}
         >
           <aside
-            className="w-[84%] max-w-[320px] h-full bg-zinc-950 border-r border-zinc-800 flex flex-col justify-between p-4 safe-top safe-bottom shadow-2xl"
+            className="w-[84%] max-w-[320px] h-full bg-zinc-900 border-r border-zinc-800 flex flex-col justify-between p-4 safe-top safe-bottom shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex flex-col min-h-0 flex-1 space-y-3">
@@ -1786,7 +1882,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   type="button"
                   onClick={() => onSetMobileProjectsOpen(false)}
                   aria-label="Close projects drawer"
-                  className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0"
+                  className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1866,7 +1962,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           onClick={() => setMobileRuntimeSheetOpen(false)}
         >
           <div
-            className="rounded-t-3xl border-t border-zinc-800 bg-zinc-950 px-4 pt-3 pb-6 safe-bottom shadow-2xl space-y-4 max-h-[82dvh] overflow-y-auto"
+            className="rounded-t-3xl border-t border-zinc-800 bg-zinc-900 px-4 pt-3 pb-6 safe-bottom shadow-2xl space-y-4 max-h-[85dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
@@ -1878,13 +1974,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <button
                 type="button"
                 onClick={() => setMobileRuntimeSheetOpen(false)}
-                className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-medium text-zinc-300"
+                aria-label="Close runtime and routing sheet"
+                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
-                Done
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            {canCreateProjects && projects.length > 0 && (
+            {projects.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                   Execution Mode
@@ -1903,10 +2000,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       onClick={() => onSetComposeMode(m.id)}
                       className={`py-2 rounded-xl border text-xs font-medium transition ${
                         composeMode === m.id
-                          ? m.id === "agent"
-                            ? "bg-emerald-600/20 border-emerald-500/50 text-emerald-200"
-                            : "bg-violet-500/20 border-violet-500/50 text-violet-100"
-                          : "border-zinc-800 bg-zinc-900/70 text-zinc-400"
+                          ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
+                          : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
                       }`}
                     >
                       {m.label}
@@ -1936,8 +2031,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     onClick={() => onSetThinkingLevel(lvl.id)}
                     className={`py-2 rounded-xl border text-xs font-medium transition ${
                       thinkingLevel === lvl.id
-                        ? "bg-violet-500/20 border-violet-500/50 text-violet-100"
-                        : "border-zinc-800 bg-zinc-900/70 text-zinc-400"
+                        ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
+                        : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
                     }`}
                   >
                     {lvl.label}

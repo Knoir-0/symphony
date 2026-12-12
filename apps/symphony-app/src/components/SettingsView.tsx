@@ -42,9 +42,9 @@ export function SettingsView({
   status,
 }: SettingsViewProps) {
   return (
-    <section className="mt-5 max-w-3xl space-y-5">
+    <section className="mt-5 max-w-3xl space-y-4">
       {/* Appearance Card */}
-      <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-5 space-y-4">
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
@@ -151,7 +151,7 @@ export function SettingsView({
       </div>
 
       {/* Environment Summary Card */}
-      <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-5 space-y-3">
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3">
         <div className="flex items-center gap-2.5">
           <ShieldCheck className="h-4 w-4 text-violet-300" />
           <h3 className="text-sm font-semibold text-zinc-100">

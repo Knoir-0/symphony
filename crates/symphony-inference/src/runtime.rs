@@ -647,9 +647,15 @@ impl LocalInferenceRuntime {
             .ok_or_else(|| SymphonyError::NotFound(format!("installed model '{model_id}'")))?;
 
         let llama_bin = self.resolve_llama_binary().ok_or_else(|| {
-            SymphonyError::NotFound(
-                "llama-server executable not found in PATH or Symphony bin directory. Install llama.cpp (e.g. `brew install llama.cpp` on macOS or build/install `llama-server` on Linux).".into(),
-            )
+            if self.hardware.platform == PlatformTarget::Android {
+                SymphonyError::NotFound(
+                    "Local on-device Android llama.cpp inference is not bundled in this build. Route execution to Auto or a paired desktop host instead.".into(),
+                )
+            } else {
+                SymphonyError::NotFound(
+                    "llama-server executable not found in PATH or Symphony bin directory. Install llama.cpp (e.g. `brew install llama.cpp` on macOS or build/install `llama-server` on Linux).".into(),
+                )
+            }
         })?;
 
         let effective_ctx =
@@ -972,6 +978,29 @@ impl LocalInferenceRuntime {
     where
         F: FnMut(&str) + Send,
     {
+        self.stream_ephemeral_chat_for_peer_cancellable_with_thinking(
+            messages,
+            model_id_hint,
+            temperature,
+            thinking_level,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn stream_ephemeral_chat_for_peer_cancellable_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
         let cfg = self.node_config()?;
         if !cfg.idle_policy.share_enabled {
             return Err(SymphonyError::Validation(
@@ -988,10 +1017,58 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion_with_thinking(
+            .stream_chat_completion_cancellable_with_thinking(
                 messages,
                 temperature.or(Some(0.3)),
                 thinking_level,
+                external_cancel,
+                on_delta,
+            )
+            .await?;
+        let _ = self
+            .store
+            .update_model_benchmark(&completion.model_id, completion.tok_per_sec);
+        Ok(completion)
+    }
+
+    /// Serves a streaming tool-aware multi-turn chat completion requested by an authenticated
+    /// remote LAN mesh peer over mTLS 1.3.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_ephemeral_chat_with_tools_for_peer_with_thinking<F>(
+        &self,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ToolChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let cfg = self.node_config()?;
+        if !cfg.idle_policy.share_enabled {
+            return Err(SymphonyError::Validation(
+                "Peer node currently has 'Share Idle Compute' paused".into(),
+            ));
+        }
+        if messages.is_empty() {
+            return Err(SymphonyError::Validation(
+                "remote chat messages list cannot be empty".into(),
+            ));
+        }
+
+        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        self.sync_thermal_throttle();
+        let completion = self
+            .supervisor
+            .stream_chat_completion_with_tools_and_thinking(
+                messages,
+                tools,
+                temperature.or(Some(0.2)),
+                thinking_level,
+                external_cancel,
                 on_delta,
             )
             .await?;
@@ -1402,6 +1479,29 @@ impl LocalInferenceRuntime {
     where
         F: FnMut(&str) + Send,
     {
+        self.stream_peer_chat_preemptible_cancellable_with_thinking(
+            messages,
+            model_id_hint,
+            temperature,
+            thinking_level,
+            None,
+            on_delta,
+        )
+        .await
+    }
+
+    pub async fn stream_peer_chat_preemptible_cancellable_with_thinking<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<PreemptibleCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
         let cfg = self.node_config()?;
         if cfg.idle_policy.game_guard
             || matches!(
@@ -1417,21 +1517,74 @@ impl LocalInferenceRuntime {
                     model_id_hint,
                     temperature,
                     thinking_level,
-                    None,
+                    external_cancel,
                     on_delta,
                 )
                 .await;
         }
 
         let out = self
-            .stream_ephemeral_chat_for_peer_with_thinking(
+            .stream_ephemeral_chat_for_peer_cancellable_with_thinking(
                 messages,
                 model_id_hint,
                 temperature,
                 thinking_level,
+                external_cancel,
                 on_delta,
             )
             .await?;
         Ok(PreemptibleCompletionOutcome::Completed(out))
+    }
+
+    /// Serves a remote peer tool-aware chat completion, applying `<500ms` idle preemption when
+    /// `game_guard` is active or on `Linux (arm64)` / `Android` workers.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_peer_chat_with_tools_preemptible_with_thinking<F>(
+        &self,
+        messages: &[AgentChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        model_id_hint: Option<String>,
+        temperature: Option<f32>,
+        thinking_level: Option<ThinkingLevel>,
+        external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<PreemptibleToolCompletionOutcome>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let cfg = self.node_config()?;
+        if cfg.idle_policy.game_guard
+            || matches!(
+                cfg.platform,
+                PlatformTarget::LinuxArm64 | PlatformTarget::Android
+            )
+        {
+            return self
+                .execute_preemptible_subtask_with_tools_cancellable_with_thinking(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    messages,
+                    tools,
+                    model_id_hint,
+                    temperature,
+                    thinking_level,
+                    external_cancel,
+                    on_delta,
+                )
+                .await;
+        }
+
+        let out = self
+            .stream_ephemeral_chat_with_tools_for_peer_with_thinking(
+                messages,
+                tools,
+                model_id_hint,
+                temperature,
+                thinking_level,
+                external_cancel,
+                on_delta,
+            )
+            .await?;
+        Ok(PreemptibleToolCompletionOutcome::Completed(out))
     }
 }

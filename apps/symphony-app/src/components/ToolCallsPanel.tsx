@@ -154,7 +154,7 @@ export function ToolCallsPanel({
             </span>
           )}
           {failedCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-mono shrink-0">
+            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-mono shrink-0">
               {failedCount} failed
             </span>
           )}

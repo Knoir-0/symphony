@@ -15,10 +15,10 @@ use symphony_core::domain::{
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
 use symphony_daemon::http_api::{
-    DaemonChatSseEvent, DaemonHttpState, EmbeddedDaemonServer, TriggerYieldResponse,
+    DaemonHttpState, EmbeddedDaemonServer, TriggerYieldResponse,
 };
 use symphony_daemon::load_or_bootstrap_node_credentials;
-use symphony_daemon::skills_api::{run_workspace_chat_agent_turn_with_delegation, McpServerView};
+use symphony_daemon::skills_api::McpServerView;
 use symphony_idle::{get_android_bridge_state, AndroidForegroundServiceState, IdleRuntimeStatus};
 use symphony_inference::{
     profile_local_hardware, ChatTurnResponse, CustomModelDownloadRequest, DownloadProgress,
@@ -26,8 +26,9 @@ use symphony_inference::{
     SupervisorStatus,
 };
 use symphony_mesh::{
-    ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset, JoinMeshRequest,
-    MeshEndpointConfig, MeshManager, PairedPeerStatusView, PairingTicketWithQr,
+    ActiveChatStreamSnapshot, ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset,
+    JoinMeshRequest, MeshEndpointConfig, MeshLiveChatEvent, MeshManager, PairedPeerStatusView,
+    PairingTicketWithQr, SendChatTurnRequest,
 };
 use symphony_orchestrator::{
     ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest,
@@ -58,6 +59,23 @@ use crate::android_bridge::{
 pub const CHAT_DELTA_EVENT: &str = "symphony://chat-delta";
 pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
 pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
+pub const CHAT_STATE_EVENT: &str = "symphony://chat-state";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatStateEventPayload {
+    TurnStarted {
+        goal_id: String,
+        origin_node_id: String,
+    },
+    TurnFinished {
+        goal_id: String,
+        error: Option<String>,
+    },
+    BundleSynced {
+        goal_id: String,
+    },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,9 +149,30 @@ struct AppCoreState {
     daemon_port: u16,
     is_quitting: AtomicBool,
     tray_available: AtomicBool,
+    live_bridge_attached: AtomicBool,
 }
 
 impl AppCoreState {
+    fn attach_live_chat_bridge(&self, app: &AppHandle, mesh: &MeshManager) {
+        if self
+            .live_bridge_attached
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let mut rx = mesh.subscribe_live_chat_events();
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(evt) => emit_mesh_live_chat_event(&app_clone, evt),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
     async fn ensure_integrated_daemon(&self) -> Result<(MeshManager, u16), String> {
         let mesh = self.ensure_embedded_mesh().await?;
         let mut http_guard = self.embedded_http.lock().await;
@@ -279,11 +318,160 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent) {
+    match evt {
+        MeshLiveChatEvent::TurnStarted {
+            goal_id,
+            origin_node_id,
+        } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::TurnStarted {
+                    goal_id: goal_id.to_string(),
+                    origin_node_id,
+                },
+            );
+        }
+        MeshLiveChatEvent::TurnFinished { goal_id, error } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::TurnFinished {
+                    goal_id: goal_id.to_string(),
+                    error,
+                },
+            );
+        }
+        MeshLiveChatEvent::BundleSynced { goal_id } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::BundleSynced {
+                    goal_id: goal_id.to_string(),
+                },
+            );
+        }
+        MeshLiveChatEvent::TitleUpdated { goal_id, title } => {
+            let _ = app.emit(
+                CHAT_TITLE_UPDATED_EVENT,
+                ChatTitleUpdatedEventPayload {
+                    goal_id: goal_id.to_string(),
+                    title,
+                },
+            );
+        }
+        MeshLiveChatEvent::Delta { goal_id, delta } => {
+            let _ = app.emit(
+                CHAT_DELTA_EVENT,
+                ChatDeltaEventPayload {
+                    goal_id: goal_id.to_string(),
+                    delta,
+                },
+            );
+        }
+        MeshLiveChatEvent::SkillLoaded {
+            goal_id,
+            skill_name,
+            scope,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SkillLoaded {
+                    goal_id: goal_id.to_string(),
+                    skill_name,
+                    scope,
+                },
+            );
+        }
+        MeshLiveChatEvent::ToolStart {
+            goal_id,
+            turn,
+            call_id,
+            tool_name,
+            arguments,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::ToolStart {
+                    goal_id: goal_id.to_string(),
+                    turn,
+                    call_id,
+                    tool_name,
+                    arguments,
+                },
+            );
+        }
+        MeshLiveChatEvent::ToolEnd {
+            goal_id,
+            turn,
+            call_id,
+            tool_name,
+            success,
+            duration_ms,
+            output_preview,
+            modified_files,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::ToolEnd {
+                    goal_id: goal_id.to_string(),
+                    turn,
+                    call_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                },
+            );
+        }
+        MeshLiveChatEvent::ToolBackgrounded {
+            goal_id,
+            turn,
+            call_id,
+            job_id,
+            tool_name,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::ToolBackgrounded {
+                    goal_id: goal_id.to_string(),
+                    turn,
+                    call_id,
+                    job_id,
+                    tool_name,
+                },
+            );
+        }
+        MeshLiveChatEvent::BackgroundJobCompleted {
+            goal_id,
+            job_id,
+            tool_name,
+            success,
+            duration_ms,
+            output_preview,
+            modified_files,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::BackgroundJobCompleted {
+                    goal_id: goal_id.to_string(),
+                    job_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                },
+            );
+        }
+    }
+}
+
 async fn build_foundation_status(
     app: &AppHandle,
     state: &AppCoreState,
 ) -> Result<FoundationStatusDto, String> {
     let (mesh, bound_http_port) = state.ensure_integrated_daemon().await?;
+    state.attach_live_chat_bridge(app, &mesh);
     let fleet = mesh.fleet_overview().await.map_err(|e| e.to_string())?;
     let rt = &state.embedded_runtime;
     let cfg = rt.node_config().map_err(|e| e.to_string())?;
@@ -679,6 +867,16 @@ async fn list_chat_messages(
 }
 
 #[tauri::command]
+async fn list_active_chat_streams(
+    app: AppHandle,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<ActiveChatStreamSnapshot>, String> {
+    let mesh = state.ensure_embedded_mesh().await?;
+    state.attach_live_chat_bridge(&app, &mesh);
+    Ok(mesh.list_active_chat_streams())
+}
+
+#[tauri::command]
 async fn send_chat_message(
     app: AppHandle,
     goal_id: String,
@@ -694,229 +892,21 @@ async fn send_chat_message(
         .as_deref()
         .map(|raw| symphony_core::domain::ThinkingLevel::from_opt_str(Some(raw)));
 
-    // If this session still has the default "New Chat" label, use the LLM to replace it
-    // with a concise summary of the prompt and immediately notify the UI.
-    let needs_title_summary = state
-        .embedded_runtime
-        .store()
-        .get_goal(parsed)
-        .ok()
-        .flatten()
-        .is_some_and(|g| symphony_inference::is_default_chat_title(&g.title));
-    if needs_title_summary {
-        if let Ok(mesh) = state.ensure_embedded_mesh().await {
-            match mesh
-                .summarize_chat_session_title(
-                    parsed,
-                    &content,
-                    model_id.clone(),
-                    target_node_id.clone(),
-                )
-                .await
-            {
-                Ok(Some(new_title)) => {
-                    let _ = app.emit(
-                        CHAT_TITLE_UPDATED_EVENT,
-                        ChatTitleUpdatedEventPayload {
-                            goal_id: goal_id.clone(),
-                            title: new_title,
-                        },
-                    );
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    eprintln!("[symphony-app] chat title summarization failed for {parsed}: {err}");
-                }
-            }
-        }
-    }
-
-    // Support `"plan"` (read-only) and `"agent"` (full autonomous) ReAct loops
-    // when the session is attached to a registered workspace.
-    let normalized_mode = agent_mode
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("chat")
-        .to_ascii_lowercase();
-    if matches!(normalized_mode.as_str(), "plan" | "agent") {
-        let maybe_workspace = state
-            .embedded_runtime
-            .store()
-            .get_goal(parsed)
-            .ok()
-            .flatten()
-            .and_then(|g| g.workspace_id)
-            .and_then(|wid| {
-                state
-                    .embedded_runtime
-                    .store()
-                    .get_workspace(wid)
-                    .ok()
-                    .flatten()
-            });
-        if let Some(workspace) = maybe_workspace {
-            let read_only = normalized_mode == "plan";
-            let mesh_opt = state.ensure_embedded_mesh().await.ok();
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DaemonChatSseEvent>();
-            let app_clone = app.clone();
-            let goal_str = goal_id.clone();
-            let mesh_for_forwarder = mesh_opt.clone();
-            let forwarder = tokio::spawn(async move {
-                while let Some(evt) = rx.recv().await {
-                    match evt {
-                        DaemonChatSseEvent::Delta { delta } => {
-                            let _ = app_clone.emit(
-                                CHAT_DELTA_EVENT,
-                                ChatDeltaEventPayload {
-                                    goal_id: goal_str.clone(),
-                                    delta,
-                                },
-                            );
-                        }
-                        DaemonChatSseEvent::SkillLoaded { skill_name, scope } => {
-                            let _ = app_clone.emit(
-                                CHAT_TOOL_EVENT,
-                                ChatToolEventPayload::SkillLoaded {
-                                    goal_id: goal_str.clone(),
-                                    skill_name,
-                                    scope,
-                                },
-                            );
-                        }
-                        DaemonChatSseEvent::ToolStart {
-                            turn,
-                            call_id,
-                            tool_name,
-                            arguments,
-                        } => {
-                            let _ = app_clone.emit(
-                                CHAT_TOOL_EVENT,
-                                ChatToolEventPayload::ToolStart {
-                                    goal_id: goal_str.clone(),
-                                    turn,
-                                    call_id,
-                                    tool_name,
-                                    arguments,
-                                },
-                            );
-                        }
-                        DaemonChatSseEvent::ToolEnd {
-                            turn,
-                            call_id,
-                            tool_name,
-                            success,
-                            duration_ms,
-                            output_preview,
-                            modified_files,
-                        } => {
-                            let _ = app_clone.emit(
-                                CHAT_TOOL_EVENT,
-                                ChatToolEventPayload::ToolEnd {
-                                    goal_id: goal_str.clone(),
-                                    turn,
-                                    call_id,
-                                    tool_name,
-                                    success,
-                                    duration_ms,
-                                    output_preview,
-                                    modified_files,
-                                },
-                            );
-                            if let Some(ref mesh) = mesh_for_forwarder {
-                                mesh.broadcast_goal_bundle(parsed).await;
-                            }
-                        }
-                        DaemonChatSseEvent::ToolBackgrounded {
-                            turn,
-                            call_id,
-                            job_id,
-                            tool_name,
-                        } => {
-                            let _ = app_clone.emit(
-                                CHAT_TOOL_EVENT,
-                                ChatToolEventPayload::ToolBackgrounded {
-                                    goal_id: goal_str.clone(),
-                                    turn,
-                                    call_id,
-                                    job_id,
-                                    tool_name,
-                                },
-                            );
-                        }
-                        DaemonChatSseEvent::BackgroundJobCompleted {
-                            job_id,
-                            tool_name,
-                            success,
-                            duration_ms,
-                            output_preview,
-                            modified_files,
-                        } => {
-                            let _ = app_clone.emit(
-                                CHAT_TOOL_EVENT,
-                                ChatToolEventPayload::BackgroundJobCompleted {
-                                    goal_id: goal_str.clone(),
-                                    job_id,
-                                    tool_name,
-                                    success,
-                                    duration_ms,
-                                    output_preview,
-                                    modified_files,
-                                },
-                            );
-                            if let Some(ref mesh) = mesh_for_forwarder {
-                                mesh.broadcast_goal_bundle(parsed).await;
-                            }
-                        }
-                        DaemonChatSseEvent::Done { .. } | DaemonChatSseEvent::Error { .. } => {}
-                    }
-                }
-            });
-
-            let delegation_port = mesh_opt.as_ref().map(|m| {
-                std::sync::Arc::new(m.orchestrator())
-                    as std::sync::Arc<dyn symphony_orchestrator::SubagentDelegationPort>
-            });
-            let res = run_workspace_chat_agent_turn_with_delegation(
-                state.embedded_runtime.clone(),
-                state.embedded_mcp.clone(),
-                delegation_port,
-                parsed,
-                workspace,
-                content,
-                model_id,
-                parsed_thinking,
-                read_only,
-                Some(tx),
-            )
-            .await
-            .map_err(|e| e.to_string());
-            let _ = forwarder.await;
-            if res.is_ok() {
-                if let Some(ref mesh) = mesh_opt {
-                    mesh.broadcast_goal_bundle(parsed).await;
-                }
-            }
-            return res;
-        }
-    }
-
     let mesh = state.ensure_embedded_mesh().await?;
-    let goal_str = goal_id.clone();
-    mesh.send_routed_chat_streaming_with_thinking(
-        parsed,
-        content,
-        model_id,
-        target_node_id,
-        parsed_thinking,
-        |delta| {
-        let _ = app.emit(
-            CHAT_DELTA_EVENT,
-            ChatDeltaEventPayload {
-                goal_id: goal_str.clone(),
-                delta: delta.to_string(),
-            },
-        );
-    })
+    state.attach_live_chat_bridge(&app, &mesh);
+
+    mesh.send_chat_turn(
+        SendChatTurnRequest {
+            goal_id: parsed,
+            content,
+            model_id,
+            target_node_id,
+            agent_mode,
+            thinking_level: parsed_thinking,
+        },
+        Some(&state.embedded_mcp),
+        None,
+    )
     .await
     .map_err(|e| e.to_string())
 }
@@ -1460,6 +1450,7 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
         daemon_port,
         is_quitting: AtomicBool::new(false),
         tray_available: AtomicBool::new(false),
+        live_bridge_attached: AtomicBool::new(false),
     })
 }
 
@@ -1567,7 +1558,9 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppCoreState>();
-                let _ = state.ensure_integrated_daemon().await;
+                if let Ok((mesh, _)) = state.ensure_integrated_daemon().await {
+                    state.attach_live_chat_bridge(&handle, &mesh);
+                }
             });
             Ok(())
         })
@@ -1597,6 +1590,7 @@ pub fn run() {
             create_chat_session,
             delete_chat_session,
             list_chat_messages,
+            list_active_chat_streams,
             send_chat_message,
             abort_chat_generation,
             set_code_exec_enabled,

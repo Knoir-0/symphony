@@ -35,12 +35,16 @@ import type {
   SkillSummary,
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
+import { Banner } from "./ui/Banner";
+import { InlineConfirm } from "./ui/InlineConfirm";
+import { SegmentedControl } from "./ui/SegmentedControl";
 
 type SkillsTab = "playbooks" | "tools" | "mcp";
 
 interface SkillsViewProps {
   daemonPort: number;
   activeWorkspaceId: string | null;
+  onSkillsCountChange?: (count: number) => void;
 }
 
 const DEFAULT_NEW_SKILL_TEMPLATE = `---
@@ -83,7 +87,11 @@ function formatTransportSummary(transport: McpTransport): string {
   return transport.url;
 }
 
-export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
+export function SkillsView({
+  daemonPort,
+  activeWorkspaceId,
+  onSkillsCountChange,
+}: SkillsViewProps) {
   const [tab, setTab] = useState<SkillsTab>("playbooks");
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [selectedSkill, setSelectedSkill] = useState<SkillDocument | null>(
@@ -135,6 +143,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
         listMcpServers(daemonPort),
       ]);
       setSkills(sk);
+      onSkillsCountChange?.(sk.length);
       setTools(tl);
       setMcpServers(mc);
     } catch (e) {
@@ -148,7 +157,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [daemonPort, activeWorkspaceId]);
+  }, [daemonPort, activeWorkspaceId, onSkillsCountChange]);
 
   useEffect(() => {
     void loadAll();
@@ -378,78 +387,39 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
     tab === "playbooks" && mobileDetailOpen && Boolean(selectedSkill);
 
   return (
-    <div className="mt-4 flex flex-col gap-4">
+    <div className="mt-5 flex flex-col gap-4">
       {/* Top Controls (hidden on mobile when drilled into a playbook detail) */}
       <div
         className={`space-y-3 ${isMobilePlaybookDetail ? "hidden lg:block" : ""}`}
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           {/* Segmented Tabs: full-width 3-col on mobile, inline on desktop */}
-          <div className="grid grid-cols-3 lg:inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1">
-            <button
-              type="button"
-              onClick={() => handleTabChange("playbooks")}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg text-xs font-medium transition min-w-0 ${
-                tab === "playbooks"
-                  ? "bg-violet-600 text-white shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Playbooks</span>
-              <span
-                className={`text-[11px] px-1.5 py-0.2 rounded-full ${
-                  tab === "playbooks"
-                    ? "bg-white/20 text-white"
-                    : "bg-zinc-800 text-zinc-400"
-                }`}
-              >
-                {skills.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTabChange("tools")}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg text-xs font-medium transition min-w-0 ${
-                tab === "tools"
-                  ? "bg-violet-600 text-white shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Wrench className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Tools</span>
-              <span
-                className={`text-[11px] px-1.5 py-0.2 rounded-full ${
-                  tab === "tools"
-                    ? "bg-white/20 text-white"
-                    : "bg-zinc-800 text-zinc-400"
-                }`}
-              >
-                {tools.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTabChange("mcp")}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg text-xs font-medium transition min-w-0 ${
-                tab === "mcp"
-                  ? "bg-violet-600 text-white shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Plug className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">MCP</span>
-              <span
-                className={`text-[11px] px-1.5 py-0.2 rounded-full ${
-                  tab === "mcp"
-                    ? "bg-white/20 text-white"
-                    : "bg-zinc-800 text-zinc-400"
-                }`}
-              >
-                {mcpServers.length}
-              </span>
-            </button>
-          </div>
+          <SegmentedControl
+            fullWidthMobile
+            ariaLabel="Intelligence sections"
+            value={tab}
+            onChange={handleTabChange}
+            options={[
+              {
+                value: "playbooks",
+                label: "Playbooks",
+                icon: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
+                badge: skills.length,
+              },
+              {
+                value: "tools",
+                label: "Tools",
+                icon: <Wrench className="h-3.5 w-3.5 shrink-0" />,
+                badge: tools.length,
+              },
+              {
+                value: "mcp",
+                label: "MCP",
+                icon: <Plug className="h-3.5 w-3.5 shrink-0" />,
+                badge: mcpServers.length,
+              },
+            ]}
+          />
 
           {/* Search & Actions Row */}
           <div className="flex items-center gap-2">
@@ -461,7 +431,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={`Filter ${tab}...`}
-                  className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
                 {searchQuery && (
                   <button
@@ -580,30 +550,18 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
 
       {/* Inline Feedback Banners */}
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="text-rose-300 hover:text-rose-100 shrink-0"
-            aria-label="Dismiss error"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <Banner
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
       {notice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 flex items-center justify-between gap-2">
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-emerald-300 hover:text-emerald-100 shrink-0"
-            aria-label="Dismiss notice"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <Banner
+          variant="success"
+          message={notice}
+          onDismiss={() => setNotice(null)}
+        />
       )}
 
       {/* PLAYBOOKS TAB — Adaptive Master-Detail */}
@@ -654,7 +612,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                           {sk.name}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider ${
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
                             sk.scope === "global"
                               ? "bg-violet-500/15 text-violet-300"
                               : "bg-zinc-800 text-zinc-400"
@@ -701,30 +659,16 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                     <ChevronLeft className="h-4 w-4" />
                     Playbooks
                   </button>
-                  <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setShowRawSkill(false)}
-                      className={`px-2 py-0.5 rounded-md font-medium transition ${
-                        !showRawSkill
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      Formatted
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowRawSkill(true)}
-                      className={`px-2 py-0.5 rounded-md font-medium transition ${
-                        showRawSkill
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      Raw
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel="Playbook view format"
+                    value={showRawSkill ? "raw" : "formatted"}
+                    onChange={(v) => setShowRawSkill(v === "raw")}
+                    options={[
+                      { value: "formatted", label: "Formatted" },
+                      { value: "raw", label: "Raw" },
+                    ]}
+                  />
                 </div>
 
                 {/* Desktop Detail Header */}
@@ -735,7 +679,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                         {selectedSkill.name}
                       </h3>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider ${
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
                           selectedSkill.scope === "global"
                             ? "bg-violet-500/15 text-violet-300"
                             : "bg-zinc-800 text-zinc-300"
@@ -745,7 +689,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                           ? "custom"
                           : selectedSkill.scope}
                       </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-zinc-800/80 text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800/80 text-zinc-400">
                         {formatDomainLabel(selectedSkill.domain)}
                       </span>
                     </div>
@@ -754,60 +698,33 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setShowRawSkill(false)}
-                        className={`px-2 py-0.5 rounded-md font-medium transition ${
-                          !showRawSkill
-                            ? "bg-zinc-800 text-zinc-100"
-                            : "text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        Formatted
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowRawSkill(true)}
-                        className={`px-2 py-0.5 rounded-md font-medium transition ${
-                          showRawSkill
-                            ? "bg-zinc-800 text-zinc-100"
-                            : "text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        Raw
-                      </button>
-                    </div>
+                    <SegmentedControl
+                      size="sm"
+                      ariaLabel="Playbook view format"
+                      value={showRawSkill ? "raw" : "formatted"}
+                      onChange={(v) => setShowRawSkill(v === "raw")}
+                      options={[
+                        { value: "formatted", label: "Formatted" },
+                        { value: "raw", label: "Raw" },
+                      ]}
+                    />
                     {selectedSkill.scope === "global" &&
                       (confirmDeleteSkill === selectedSkill.name ? (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleDeleteSkill(selectedSkill.name)
-                            }
-                            disabled={
-                              busyKey === `del-skill-${selectedSkill.name}`
-                            }
-                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white"
-                          >
-                            Confirm
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteSkill(null)}
-                            className="px-2 py-1 rounded-lg text-xs text-zinc-400 hover:text-zinc-200"
-                          >
-                            Cancel
-                          </button>
-                        </div>
+                        <InlineConfirm
+                          confirmLabel="Confirm"
+                          busy={busyKey === `del-skill-${selectedSkill.name}`}
+                          onConfirm={() =>
+                            void handleDeleteSkill(selectedSkill.name)
+                          }
+                          onCancel={() => setConfirmDeleteSkill(null)}
+                        />
                       ) : (
                         <button
                           type="button"
                           onClick={() =>
                             setConfirmDeleteSkill(selectedSkill.name)
                           }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-300 border border-rose-500/30 hover:bg-rose-500/10"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 transition"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Delete
@@ -825,11 +742,11 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                         {selectedSkill.name}
                       </h3>
                       <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-zinc-800 text-zinc-400">
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800 text-zinc-400">
                           {formatDomainLabel(selectedSkill.domain)}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider ${
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
                             selectedSkill.scope === "global"
                               ? "bg-violet-500/15 text-violet-300"
                               : "bg-zinc-800 text-zinc-300"
@@ -960,7 +877,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
               {filteredTools.map((tool) => (
                 <div
                   key={tool.name}
-                  className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 flex flex-col justify-between gap-2.5"
+                  className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 flex flex-col justify-between gap-2.5"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
@@ -968,11 +885,11 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                         {tool.name}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] uppercase bg-zinc-800 text-zinc-300">
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase bg-zinc-800 text-zinc-300">
                           {tool.category}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] ${
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] ${
                             tool.read_only
                               ? "bg-emerald-500/15 text-emerald-300"
                               : "bg-amber-500/15 text-amber-300"
@@ -1039,7 +956,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
             mcpServers.map(({ config, status }) => (
               <div
                 key={config.name}
-                className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -1051,7 +968,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                     <span className="font-mono text-xs font-semibold text-zinc-100">
                       {config.name}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-zinc-800 text-zinc-300">
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800 text-zinc-300">
                       {config.transport.type} · {status.tools_count} tools
                     </span>
                   </div>
@@ -1081,23 +998,12 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                     Reconnect
                   </button>
                   {confirmDeleteMcp === config.name ? (
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteMcp(config.name)}
-                        disabled={busyKey === `del-mcp-${config.name}`}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white"
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteMcp(null)}
-                        className="px-2 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-zinc-200"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    <InlineConfirm
+                      confirmLabel="Confirm"
+                      busy={busyKey === `del-mcp-${config.name}`}
+                      onConfirm={() => void handleDeleteMcp(config.name)}
+                      onCancel={() => setConfirmDeleteMcp(null)}
+                    />
                   ) : (
                     <button
                       type="button"
@@ -1122,9 +1028,10 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
           onClick={() => setShowNewSkill(false)}
         >
           <div
-            className="w-full md:max-w-lg max-h-[88vh] md:max-h-none md:h-full rounded-t-2xl md:rounded-none border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-900 flex flex-col shadow-2xl"
+            className="w-full md:max-w-lg max-h-[85dvh] md:max-h-none md:h-full rounded-t-3xl md:rounded-none border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-900 flex flex-col shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="md:hidden w-10 h-1 rounded-full bg-zinc-700 mx-auto mt-2.5 shrink-0" />
             <div className="px-4 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
               <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                 <Sparkles className="h-4 w-4 text-violet-400" />
@@ -1134,7 +1041,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                 type="button"
                 onClick={() => setShowNewSkill(false)}
                 aria-label="Close new playbook sheet"
-                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
+                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1159,7 +1066,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                     );
                   }}
                   placeholder="skill-slug-name"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 font-mono focus:outline-none focus:border-violet-500"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 font-mono placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
               </div>
               <div className="space-y-1">
@@ -1170,7 +1077,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                   rows={12}
                   value={newSkillBody}
                   onChange={(e) => setNewSkillBody(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-200 font-mono leading-relaxed focus:outline-none focus:border-violet-500"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 text-xs text-zinc-100 font-mono leading-relaxed focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
               </div>
             </div>
@@ -1206,9 +1113,10 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
           onClick={() => setShowAddMcp(false)}
         >
           <div
-            className="w-full md:max-w-md max-h-[88vh] md:max-h-none md:h-full rounded-t-2xl md:rounded-none border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-900 flex flex-col shadow-2xl"
+            className="w-full md:max-w-md max-h-[85dvh] md:max-h-none md:h-full rounded-t-3xl md:rounded-none border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-900 flex flex-col shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="md:hidden w-10 h-1 rounded-full bg-zinc-700 mx-auto mt-2.5 shrink-0" />
             <div className="px-4 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
               <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                 <Plug className="h-4 w-4 text-violet-400" />
@@ -1218,7 +1126,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                 type="button"
                 onClick={() => setShowAddMcp(false)}
                 aria-label="Close connect MCP sheet"
-                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
+                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1234,7 +1142,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
                   placeholder="e.g. github, postgres, filesystem"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-violet-500"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
               </div>
 
@@ -1247,7 +1155,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                   onChange={(e) =>
                     setMcpType(e.target.value as "stdio" | "http")
                   }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-violet-500"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 >
                   <option value="stdio">Stdio Subprocess</option>
                   <option value="http">Streamable HTTP</option>
@@ -1265,7 +1173,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                       value={mcpCommand}
                       onChange={(e) => setMcpCommand(e.target.value)}
                       placeholder="npx, uvx, python3"
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 font-mono focus:outline-none focus:border-violet-500"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 font-mono placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                     />
                   </div>
                   <div className="space-y-1">
@@ -1277,7 +1185,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                       value={mcpArgs}
                       onChange={(e) => setMcpArgs(e.target.value)}
                       placeholder="-y @modelcontextprotocol/server-filesystem ."
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 font-mono focus:outline-none focus:border-violet-500"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 font-mono placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                     />
                   </div>
                 </>
@@ -1291,7 +1199,7 @@ export function SkillsView({ daemonPort, activeWorkspaceId }: SkillsViewProps) {
                     value={mcpUrl}
                     onChange={(e) => setMcpUrl(e.target.value)}
                     placeholder="https://example.com/mcp"
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 font-mono focus:outline-none focus:border-violet-500"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 font-mono placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                   />
                 </div>
               )}

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ActiveChatStreamSnapshot,
   AgentMessage,
   AgentToolDefinition,
   AndroidForegroundServiceState,
@@ -8,6 +9,7 @@ import type {
   ThinkingLevel,
   ChatDeltaEventPayload,
   ChatSession,
+  ChatStateEventPayload,
   ChatTitleUpdatedEventPayload,
   ChatToolEventPayload,
   ChatTurnResponse,
@@ -41,6 +43,7 @@ import type {
 export const CHAT_DELTA_EVENT = "symphony://chat-delta";
 export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
 export const CHAT_TOOL_EVENT = "symphony://chat-tool";
+export const CHAT_STATE_EVENT = "symphony://chat-state";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -426,6 +429,11 @@ export async function listChatMessages(
   return invoke<AgentMessage[]>("list_chat_messages", { goalId });
 }
 
+export async function listActiveChatStreams(): Promise<ActiveChatStreamSnapshot[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ActiveChatStreamSnapshot[]>("list_active_chat_streams");
+}
+
 export async function sendChatMessage(
   goalId: string,
   content: string,
@@ -630,6 +638,17 @@ export async function subscribeChatToolEvents(
     return () => {};
   }
   return listen<ChatToolEventPayload>(CHAT_TOOL_EVENT, (evt) => {
+    handler(evt.payload);
+  });
+}
+
+export async function subscribeChatStateEvents(
+  handler: (payload: ChatStateEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ChatStateEventPayload>(CHAT_STATE_EVENT, (evt) => {
     handler(evt.payload);
   });
 }

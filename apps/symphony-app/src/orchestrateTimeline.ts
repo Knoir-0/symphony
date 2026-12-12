@@ -3,6 +3,7 @@ import type {
   ChatToolEventPayload,
   LiveStreamBlock,
   LiveToolCallItem,
+  MeshLiveChatEvent,
   ToolInvocationRecord,
 } from "./types";
 import { toLiveToolCallItem } from "./components/ToolCallsPanel";
@@ -215,6 +216,30 @@ export function applyLiveToolEvent(
     });
   }
 
+  return blocks;
+}
+
+/**
+ * Replays a snapshot of mesh-synced live chat events into interleaved `LiveStreamBlock[]`
+ * using the exact same reducer as live incremental events.
+ */
+export function replayLiveStreamEvents(
+  events: MeshLiveChatEvent[],
+): LiveStreamBlock[] {
+  let blocks: LiveStreamBlock[] = [];
+  for (const ev of events) {
+    if (ev.kind === "delta") {
+      blocks = appendLiveTextDelta(blocks, ev.delta);
+    } else if (
+      ev.kind === "skill_loaded" ||
+      ev.kind === "tool_start" ||
+      ev.kind === "tool_end" ||
+      ev.kind === "tool_backgrounded" ||
+      ev.kind === "background_job_completed"
+    ) {
+      blocks = applyLiveToolEvent(blocks, ev);
+    }
+  }
   return blocks;
 }
 

@@ -14,7 +14,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use futures_util::stream::Stream;
 use futures_util::{SinkExt, StreamExt};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -103,6 +102,8 @@ pub struct NodeAnnouncementBundle {
     pub chat_digests: Vec<ChatSyncDigest>,
     #[serde(default)]
     pub deleted_goal_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub active_chat_streams: Vec<ActiveChatStreamSnapshot>,
 }
 
 /// Remote chat completion payload sent over mTLS 1.3 (`POST /mesh/v1/chat/completions`).
@@ -115,6 +116,13 @@ pub struct RemoteChatRequest {
     pub stream: bool,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    /// Optional structured multi-turn conversation (`AgentChatMessage`) for native tool-calling.
+    /// When non-empty (or when `tools` is non-empty), takes precedence over `messages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_messages: Vec<AgentChatMessage>,
+    /// Optional OpenAI-format `tools` JSON schemas passed to `llama-server`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<serde_json::Value>,
 }
 
 fn default_true() -> bool {
@@ -183,9 +191,187 @@ pub struct YieldAckResponse {
     pub recorded: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RemoteAbortRequest {
+    #[serde(default)]
+    pub goal_id: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteAbortResponse {
     pub aborted: bool,
+}
+
+/// Remote workspace agent chat request (`POST /mesh/v1/chat/agent`) forwarded over mTLS 1.3
+/// to the peer that owns a registered project workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteAgentChatRequest {
+    pub goal_id: Uuid,
+    pub workspace_id: Uuid,
+    pub content: String,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// Live streaming SSE event emitted by `POST /mesh/v1/chat/agent` and the unified chat pipeline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteAgentChatSseEvent {
+    Delta {
+        delta: String,
+    },
+    SkillLoaded {
+        skill_name: String,
+        scope: String,
+    },
+    ToolStart {
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolEnd {
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
+    ToolBackgrounded {
+        turn: usize,
+        call_id: String,
+        job_id: String,
+        tool_name: String,
+    },
+    BackgroundJobCompleted {
+        job_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
+    Done {
+        response: symphony_inference::ChatTurnResponse,
+        #[serde(default)]
+        bundle: Option<GoalDetailBundle>,
+    },
+    Error {
+        error: String,
+    },
+}
+
+/// Mesh-wide live chat event synchronized across all paired devices so Orchestrate stays
+/// identically in sync in real time regardless of which device initiated the turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MeshLiveChatEvent {
+    TurnStarted {
+        goal_id: Uuid,
+        origin_node_id: String,
+    },
+    TitleUpdated {
+        goal_id: Uuid,
+        title: String,
+    },
+    Delta {
+        goal_id: Uuid,
+        delta: String,
+    },
+    SkillLoaded {
+        goal_id: Uuid,
+        skill_name: String,
+        scope: String,
+    },
+    ToolStart {
+        goal_id: Uuid,
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolEnd {
+        goal_id: Uuid,
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
+    ToolBackgrounded {
+        goal_id: Uuid,
+        turn: usize,
+        call_id: String,
+        job_id: String,
+        tool_name: String,
+    },
+    BackgroundJobCompleted {
+        goal_id: Uuid,
+        job_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        #[serde(default)]
+        modified_files: Vec<String>,
+    },
+    BundleSynced {
+        goal_id: Uuid,
+    },
+    TurnFinished {
+        goal_id: Uuid,
+        #[serde(default)]
+        error: Option<String>,
+    },
+}
+
+impl MeshLiveChatEvent {
+    pub fn goal_id(&self) -> Uuid {
+        match self {
+            Self::TurnStarted { goal_id, .. }
+            | Self::TitleUpdated { goal_id, .. }
+            | Self::Delta { goal_id, .. }
+            | Self::SkillLoaded { goal_id, .. }
+            | Self::ToolStart { goal_id, .. }
+            | Self::ToolEnd { goal_id, .. }
+            | Self::ToolBackgrounded { goal_id, .. }
+            | Self::BackgroundJobCompleted { goal_id, .. }
+            | Self::BundleSynced { goal_id }
+            | Self::TurnFinished { goal_id, .. } => *goal_id,
+        }
+    }
+}
+
+/// Snapshot of an in-flight chat turn so any device opening Orchestrate mid-turn immediately
+/// catches up to the exact live streamed text and running tool state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveChatStreamSnapshot {
+    pub goal_id: Uuid,
+    pub origin_node_id: String,
+    pub started_at: chrono::DateTime<Utc>,
+    #[serde(default)]
+    pub events: Vec<MeshLiveChatEvent>,
+}
+
+/// Batched live chat events pushed over mTLS 1.3 (`POST /mesh/v1/chat/live-events`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteLiveChatEventsBatch {
+    pub events: Vec<MeshLiveChatEvent>,
+    #[serde(default)]
+    pub bundles: Vec<GoalDetailBundle>,
 }
 
 type MeshApiResult<T> = std::result::Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -221,6 +407,9 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         )
         .route("/mesh/v1/ws", get(handle_ws_upgrade))
         .route("/mesh/v1/chat/completions", post(handle_remote_chat))
+        .route("/mesh/v1/chat/agent", post(handle_remote_agent_chat))
+        .route("/mesh/v1/chat/live-events", post(handle_remote_live_chat_events))
+        .route("/mesh/v1/chat/live", get(handle_mesh_get_live_streams))
         .route("/mesh/v1/chat/abort", post(handle_remote_abort))
         .route("/mesh/v1/subtasks/execute", post(handle_remote_subtask))
         .route("/mesh/v1/yield", post(handle_remote_yield))
@@ -450,6 +639,7 @@ async fn handle_post_announce(
     let endpoint = SocketAddr::new(peer.remote_addr.ip(), incoming.mesh_port);
     let incoming_digests = incoming.chat_digests;
     let incoming_deleted = incoming.deleted_goal_ids;
+    let incoming_live_streams = incoming.active_chat_streams;
     inner
         .record_authenticated_peer(
             &peer.node_id,
@@ -465,6 +655,9 @@ async fn handle_post_announce(
         )
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     inner.mark_peer_inbound_seen(&peer.node_id);
+    if !incoming_live_streams.is_empty() {
+        inner.reconcile_peer_live_streams(incoming_live_streams);
+    }
 
     if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
         let sync_inner = inner.clone();
@@ -588,7 +781,58 @@ async fn handle_remote_chat(
         .into_response();
     }
 
+    let use_structured_tools = !req.agent_messages.is_empty() || !req.tools.is_empty();
+
     if !req.stream {
+        if use_structured_tools {
+            let agent_messages = if !req.agent_messages.is_empty() {
+                req.agent_messages
+            } else {
+                req.messages
+                    .into_iter()
+                    .map(|m| AgentChatMessage {
+                        role: m.role,
+                        content: Some(m.content),
+                        tool_call_id: None,
+                        tool_calls: None,
+                    })
+                    .collect()
+            };
+            let tools_opt = (!req.tools.is_empty()).then_some(req.tools);
+            return match inner
+                .runtime
+                .stream_peer_chat_with_tools_preemptible_with_thinking(
+                    &agent_messages,
+                    tools_opt.as_deref(),
+                    req.model_id,
+                    req.temperature,
+                    req.thinking_level,
+                    None,
+                    |_| {},
+                )
+                .await
+            {
+                Ok(PreemptibleToolCompletionOutcome::Completed(out)) => {
+                    Json(RemoteChatDonePayload {
+                        content: out.content,
+                        tokens_generated: out.tokens_generated,
+                        tok_per_sec: out.tok_per_sec,
+                        model_id: out.model_id,
+                        responder_node_id: cfg.node_id.to_string(),
+                        responder_display_name: cfg.display_name,
+                        tool_calls: out.tool_calls,
+                    })
+                    .into_response()
+                }
+                Ok(PreemptibleToolCompletionOutcome::Yielded(ev)) => mesh_err(
+                    StatusCode::CONFLICT,
+                    format!("worker preempted ({:?})", ev.reason),
+                )
+                .into_response(),
+                Err(e) => mesh_err(StatusCode::BAD_REQUEST, e).into_response(),
+            };
+        }
+
         return match inner
             .runtime
             .stream_peer_chat_preemptible_with_thinking(
@@ -620,69 +864,273 @@ async fn handle_remote_chat(
     }
 
     let (tx, rx) = mpsc::unbounded_channel::<RemoteChatSseEvent>();
+    let client_cancel = CancellationToken::new();
+    let worker_client_cancel = client_cancel.clone();
     let runtime = inner.runtime.clone();
     let responder_node_id = cfg.node_id.to_string();
     let responder_display_name = cfg.display_name;
 
-    tokio::spawn(async move {
-        let tx_delta = tx.clone();
-        let res = runtime
-            .stream_peer_chat_preemptible_with_thinking(
-                &req.messages,
-                req.model_id,
-                req.temperature,
-                req.thinking_level,
-                move |delta| {
-                    let _ = tx_delta.send(RemoteChatSseEvent::Delta {
-                        delta: delta.to_string(),
+    if use_structured_tools {
+        let agent_messages = if !req.agent_messages.is_empty() {
+            req.agent_messages
+        } else {
+            req.messages
+                .into_iter()
+                .map(|m| AgentChatMessage {
+                    role: m.role,
+                    content: Some(m.content),
+                    tool_call_id: None,
+                    tool_calls: None,
+                })
+                .collect()
+        };
+        let tools_opt = (!req.tools.is_empty()).then_some(req.tools);
+
+        tokio::spawn(async move {
+            let tx_delta = tx.clone();
+            let res = runtime
+                .stream_peer_chat_with_tools_preemptible_with_thinking(
+                    &agent_messages,
+                    tools_opt.as_deref(),
+                    req.model_id,
+                    req.temperature,
+                    req.thinking_level,
+                    Some(worker_client_cancel),
+                    move |delta| {
+                        let _ = tx_delta.send(RemoteChatSseEvent::Delta {
+                            delta: delta.to_string(),
+                        });
+                    },
+                )
+                .await;
+
+            match res {
+                Ok(PreemptibleToolCompletionOutcome::Completed(out)) => {
+                    let _ = tx.send(RemoteChatSseEvent::Done {
+                        payload: RemoteChatDonePayload {
+                            content: out.content,
+                            tokens_generated: out.tokens_generated,
+                            tok_per_sec: out.tok_per_sec,
+                            model_id: out.model_id,
+                            responder_node_id,
+                            responder_display_name,
+                            tool_calls: out.tool_calls,
+                        },
                     });
-                },
+                }
+                Ok(PreemptibleToolCompletionOutcome::Yielded(event)) => {
+                    let _ = tx.send(RemoteChatSseEvent::Yielded { event });
+                }
+                Err(err) => {
+                    let _ = tx.send(RemoteChatSseEvent::Error {
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    } else {
+        tokio::spawn(async move {
+            let tx_delta = tx.clone();
+            let res = runtime
+                .stream_peer_chat_preemptible_cancellable_with_thinking(
+                    &req.messages,
+                    req.model_id,
+                    req.temperature,
+                    req.thinking_level,
+                    Some(worker_client_cancel),
+                    move |delta| {
+                        let _ = tx_delta.send(RemoteChatSseEvent::Delta {
+                            delta: delta.to_string(),
+                        });
+                    },
+                )
+                .await;
+
+            match res {
+                Ok(PreemptibleCompletionOutcome::Completed(out)) => {
+                    let _ = tx.send(RemoteChatSseEvent::Done {
+                        payload: RemoteChatDonePayload {
+                            content: out.content,
+                            tokens_generated: out.tokens_generated,
+                            tok_per_sec: out.tok_per_sec,
+                            model_id: out.model_id,
+                            responder_node_id,
+                            responder_display_name,
+                            tool_calls: Vec::new(),
+                        },
+                    });
+                }
+                Ok(PreemptibleCompletionOutcome::Yielded(event)) => {
+                    let _ = tx.send(RemoteChatSseEvent::Yielded { event });
+                }
+                Err(err) => {
+                    let _ = tx.send(RemoteChatSseEvent::Error {
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    struct ChatSseDisconnectGuard {
+        cancel: CancellationToken,
+    }
+    impl Drop for ChatSseDisconnectGuard {
+        fn drop(&mut self) {
+            self.cancel.cancel();
+        }
+    }
+
+    let guard = ChatSseDisconnectGuard {
+        cancel: client_cancel,
+    };
+    let stream = futures_util::stream::unfold((rx, guard), |(mut receiver, guard)| async move {
+        let evt = receiver.recv().await?;
+        let json = serde_json::to_string(&evt).unwrap_or_default();
+        Some((
+            Ok::<Event, Infallible>(Event::default().data(json)),
+            (receiver, guard),
+        ))
+    });
+    Sse::new(stream).into_response()
+}
+
+async fn handle_remote_agent_chat(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(_peer): Extension<AuthenticatedPeer>,
+    Json(req): Json<RemoteAgentChatRequest>,
+) -> Response {
+    let Ok(local_cfg) = inner.runtime.node_config() else {
+        return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "node config error").into_response();
+    };
+    let Some(workspace) = inner
+        .runtime
+        .store()
+        .get_workspace(req.workspace_id)
+        .ok()
+        .flatten()
+    else {
+        return mesh_err(
+            StatusCode::NOT_FOUND,
+            format!("workspace {} not found on this host", req.workspace_id),
+        )
+        .into_response();
+    };
+
+    if let Some(ref owner) = workspace.owner_node_id {
+        if *owner != local_cfg.node_id {
+            return mesh_err(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "workspace '{}' is owned by '{}' rather than '{}'",
+                    workspace.name, owner, local_cfg.node_id
+                ),
             )
-            .await;
+            .into_response();
+        }
+    }
+
+    // Ensure the goal exists on the workspace owner (even if sync raced).
+    if inner
+        .runtime
+        .store()
+        .get_goal(req.goal_id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return mesh_err(
+            StatusCode::NOT_FOUND,
+            format!("chat session {} not found on workspace host", req.goal_id),
+        )
+        .into_response();
+    }
+
+    let (tx, rx) = mpsc::unbounded_channel::<RemoteAgentChatSseEvent>();
+    let mesh = crate::MeshManager {
+        inner: inner.clone(),
+    };
+    let goal_id = req.goal_id;
+    let runtime_for_guard = inner.runtime.clone();
+
+    tokio::spawn(async move {
+        let mcp = mesh.mcp_manager().clone();
+        let res = crate::agent_chat::run_workspace_agent_turn_on_node(
+            &mesh,
+            &mcp,
+            req.goal_id,
+            workspace,
+            req.content,
+            req.model_id,
+            req.target_node_id,
+            req.thinking_level,
+            req.read_only,
+            Some(tx.clone()),
+            None,
+        )
+        .await;
 
         match res {
-            Ok(PreemptibleCompletionOutcome::Completed(out)) => {
-                let _ = tx.send(RemoteChatSseEvent::Done {
-                    payload: RemoteChatDonePayload {
-                        content: out.content,
-                        tokens_generated: out.tokens_generated,
-                        tok_per_sec: out.tok_per_sec,
-                        model_id: out.model_id,
-                        responder_node_id,
-                        responder_display_name,
-                        tool_calls: Vec::new(),
-                    },
-                });
-            }
-            Ok(PreemptibleCompletionOutcome::Yielded(event)) => {
-                let _ = tx.send(RemoteChatSseEvent::Yielded { event });
+            Ok(response) => {
+                let bundle = mesh.inner.runtime.store().get_goal_bundle(req.goal_id).ok().flatten();
+                let _ = tx.send(RemoteAgentChatSseEvent::Done { response, bundle });
             }
             Err(err) => {
-                let _ = tx.send(RemoteChatSseEvent::Error {
+                let _ = tx.send(RemoteAgentChatSseEvent::Error {
                     error: err.to_string(),
                 });
             }
         }
     });
 
-    let stream = make_remote_sse_stream(rx);
+    struct AgentSseDisconnectGuard {
+        runtime: symphony_inference::LocalInferenceRuntime,
+        goal_id: Uuid,
+    }
+    impl Drop for AgentSseDisconnectGuard {
+        fn drop(&mut self) {
+            self.runtime.abort_goal_generation(self.goal_id);
+        }
+    }
+
+    let guard = AgentSseDisconnectGuard {
+        runtime: runtime_for_guard,
+        goal_id,
+    };
+    let stream = futures_util::stream::unfold((rx, guard), |(mut receiver, guard)| async move {
+        let evt = receiver.recv().await?;
+        let json = serde_json::to_string(&evt).unwrap_or_default();
+        Some((
+            Ok::<Event, Infallible>(Event::default().data(json)),
+            (receiver, guard),
+        ))
+    });
     Sse::new(stream).into_response()
 }
 
-fn make_remote_sse_stream(
-    rx: mpsc::UnboundedReceiver<RemoteChatSseEvent>,
-) -> impl Stream<Item = std::result::Result<Event, Infallible>> {
-    futures_util::stream::unfold(rx, |mut receiver| async move {
-        let evt = receiver.recv().await?;
-        let json = serde_json::to_string(&evt).unwrap_or_default();
-        Some((Ok(Event::default().data(json)), receiver))
-    })
+async fn handle_remote_live_chat_events(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(_peer): Extension<AuthenticatedPeer>,
+    Json(batch): Json<RemoteLiveChatEventsBatch>,
+) -> MeshApiResult<BundleSyncAck> {
+    inner.ingest_remote_live_chat_events(batch);
+    Ok(Json(BundleSyncAck { synced: true }))
 }
 
-async fn handle_remote_abort(State(inner): State<Arc<MeshInner>>) -> MeshApiResult<RemoteAbortResponse> {
-    Ok(Json(RemoteAbortResponse {
-        aborted: inner.runtime.abort_generation(),
-    }))
+async fn handle_mesh_get_live_streams(
+    State(inner): State<Arc<MeshInner>>,
+) -> MeshApiResult<Vec<ActiveChatStreamSnapshot>> {
+    Ok(Json(inner.list_active_chat_streams()))
+}
+
+async fn handle_remote_abort(
+    State(inner): State<Arc<MeshInner>>,
+    req: Option<Json<RemoteAbortRequest>>,
+) -> MeshApiResult<RemoteAbortResponse> {
+    let goal_id = req.and_then(|Json(r)| r.goal_id);
+    let mesh = crate::MeshManager { inner };
+    let aborted = mesh.abort_chat_for_goal(goal_id).await;
+    Ok(Json(RemoteAbortResponse { aborted }))
 }
 
 async fn handle_remote_subtask(
@@ -947,11 +1395,13 @@ async fn handle_mesh_sync_goal_bundle(
     {
         return Ok(Json(BundleSyncAck { synced: false }));
     }
+    let goal_id = bundle.goal.id;
     inner
         .runtime
         .store()
         .sync_goal_bundle(&bundle)
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    inner.publish_live_chat_event(MeshLiveChatEvent::BundleSynced { goal_id }, false);
     Ok(Json(BundleSyncAck { synced: true }))
 }
 

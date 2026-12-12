@@ -492,6 +492,8 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     stream: false,
                     thinking_level: None,
+                    agent_messages: Vec::new(),
+                    tools: Vec::new(),
                 })
                 .send()
                 .await
