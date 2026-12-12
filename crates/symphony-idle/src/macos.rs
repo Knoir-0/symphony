@@ -66,10 +66,8 @@ mod imp {
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
         fn IOServiceMatching(name: *const c_char) -> CFDictionaryRef;
-        fn IOServiceGetMatchingService(
-            main_port: MachPort,
-            matching: CFDictionaryRef,
-        ) -> IoService;
+        fn IOServiceGetMatchingService(main_port: MachPort, matching: CFDictionaryRef)
+            -> IoService;
         fn IORegistryEntryCreateCFProperty(
             entry: IoRegistryEntry,
             key: CFStringRef,

@@ -11,24 +11,19 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::Value;
 use symphony_core::domain::{
-    AgentRole, CapabilityManifest, ChatAttachmentInput, GoalDetailBundle, MessageRole,
-    NodeCapability, NodeId, RegisteredWorkspace, ThinkingLevel,
+    AgentRole, ChatAttachmentInput, GoalDetailBundle, MessageRole, NodeCapability, NodeId,
+    RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
-use symphony_exec::{
-    execute_exec_tool, ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult,
-    ToolExecutionOutput, VerificationReport, WorkspaceFileContent, WorkspaceSnapshot,
-    WorktreeDiffSummary, WorktreeProvisionResult,
-};
 use symphony_inference::{
     build_message_content_with_attachments, parse_xml_tool_calls, persist_chat_attachments,
-    required_modalities_for_inputs, strip_xml_tool_calls, AgentChatMessage, ChatMessageInput,
-    ChatTurnResponse, LocalInferenceRuntime, MessageContent, SupervisorState,
+    required_modalities_for_inputs, strip_xml_tool_calls, AgentChatMessage, ChatCompletionOptions,
+    ChatMessageInput, ChatTurnResponse, LocalInferenceRuntime, MessageContent, SupervisorState,
     ToolChatCompletionOutput, XmlToolCallStreamFilter, DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_orchestrator::{
-    run_agent_loop_with_delegation_and_cancel, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
-    BoxFuture, SubagentDelegationPort, WorkspaceExecPort,
+    run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent, BoxFuture,
+    LocalWorkspaceExecPort, SubagentDelegationPort, WorkspaceExecPort,
 };
 use symphony_skills::{default_global_skills_dir, McpClientManager, SkillCatalog, ToolRegistry};
 use tokio::sync::mpsc;
@@ -429,17 +424,16 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                     let mesh_delta = self.mesh.clone();
                     let goal_delta = self.goal_id;
                     let tx_delta = self.tx.clone();
-                    let xml_filter =
-                        Arc::new(Mutex::new(XmlToolCallStreamFilter::new()));
+                    let xml_filter = Arc::new(Mutex::new(XmlToolCallStreamFilter::new()));
                     let xml_filter_cb = Arc::clone(&xml_filter);
                     let out = rt
                         .supervisor()
-                        .stream_chat_completion_with_tools_and_thinking(
+                        .stream_chat_completion_with_tools(
                             &messages,
                             Some(&openai_tools),
-                            None,
-                            self.thinking_level,
-                            Some(self.cancel_token.clone()),
+                            ChatCompletionOptions::new()
+                                .with_thinking(self.thinking_level)
+                                .with_cancel(Some(self.cancel_token.clone())),
                             move |delta| {
                                 let filtered = xml_filter_cb
                                     .lock()
@@ -504,9 +498,7 @@ impl RoutedChatLlmAdapter {
                 .map_err(|_| SymphonyError::Network("peer table lock poisoned".into()))?;
             guard.get(peer_id).cloned()
         }
-        .ok_or_else(|| {
-            SymphonyError::NotFound(format!("paired peer '{peer_id}' is not online"))
-        })?;
+        .ok_or_else(|| SymphonyError::NotFound(format!("paired peer '{peer_id}' is not online")))?;
 
         if !peer_entry.online {
             return Err(SymphonyError::Network(format!(
@@ -747,93 +739,6 @@ impl RoutedChatLlmAdapter {
     }
 }
 
-struct LocalChatExecPort {
-    manifest: CapabilityManifest,
-}
-
-impl WorkspaceExecPort for LocalChatExecPort {
-    fn provision_worktree(
-        &self,
-        _ws: RegisteredWorkspace,
-        _g: Uuid,
-    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn snapshot_files(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-    ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn read_files(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-        _p: Vec<String>,
-    ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn apply_coder_output(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-        _o: String,
-    ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn run_verification(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-        _c: Option<String>,
-    ) -> BoxFuture<'_, Result<VerificationReport>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn capture_diff_and_checkpoint(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-        _m: String,
-    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn merge_worktree(
-        &self,
-        _ws: RegisteredWorkspace,
-        _g: Uuid,
-        _t: String,
-    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn discard_worktree(
-        &self,
-        _ws: RegisteredWorkspace,
-        _g: Uuid,
-    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
-        Box::pin(async { Err(SymphonyError::Exec("unsupported in chat exec adapter".into())) })
-    }
-    fn execute_tool(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        tool_name: String,
-        arguments: Value,
-    ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
-        let manifest = self.manifest.clone();
-        Box::pin(async move {
-            execute_exec_tool(
-                &manifest,
-                std::path::Path::new(&workspace.root_path),
-                std::path::Path::new(&worktree_path),
-                &tool_name,
-                &arguments,
-            )
-            .await
-        })
-    }
-}
-
 /// Runs a multi-turn workspace agent turn on this node (honoring `target_node_id` for LLM routing).
 /// If `exec_port_override` is `None`, tools execute locally against `workspace.root_path`.
 #[allow(clippy::too_many_arguments)]
@@ -915,8 +820,12 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 .read()
                 .ok()
                 .and_then(|g| {
-                    g.get(peer_id)
-                        .map(|p| (p.manifest.compute.supports_vision, p.manifest.compute.supports_audio))
+                    g.get(peer_id).map(|p| {
+                        (
+                            p.manifest.compute.supports_vision,
+                            p.manifest.compute.supports_audio,
+                        )
+                    })
                 })
                 .unwrap_or((false, false));
             peer_caps.0 || peer_caps.1 || needs_vision || needs_audio
@@ -935,12 +844,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         persisted_attachments,
     )?;
 
-    let live_turn_guard = LiveTurnGuard::start(
-        mesh.inner.clone(),
-        goal_id,
-        cfg.node_id.to_string(),
-        true,
-    );
+    let live_turn_guard =
+        LiveTurnGuard::start(mesh.inner.clone(), goal_id, cfg.node_id.to_string(), true);
     mesh.broadcast_goal_bundle(goal_id).await;
 
     let history_raw = runtime.store().list_messages_for_goal(goal_id)?;
@@ -1009,7 +914,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             if !manifest.capabilities.contains(&NodeCapability::CodeExec) && read_only {
                 manifest.capabilities.push(NodeCapability::CodeExec);
             }
-            Arc::new(LocalChatExecPort { manifest })
+            Arc::new(LocalWorkspaceExecPort::new(manifest))
         }
     };
 
@@ -1096,19 +1001,21 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let node_id_ev = cfg.node_id.clone();
     let mesh_for_sync = mesh.clone();
     let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(mesh.orchestrator());
-    let loop_res = run_agent_loop_with_delegation_and_cancel(
+    let loop_res = run_agent_loop(
         &loop_cfg,
         &sys_prompt,
         &initial_prompt_for_loop,
         history,
-        runtime.store(),
-        &exec_port,
-        &llm_port,
-        &registry,
-        &catalog,
-        Some(mcp),
-        Some(delegation_port),
-        Some(cancel_token.clone()),
+        AgentLoopContext {
+            store: runtime.store(),
+            exec_port: &exec_port,
+            llm_port: &llm_port,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: Some(mcp),
+            delegation_port: Some(delegation_port),
+            cancel_token: Some(cancel_token.clone()),
+        },
         move |ev| {
             if let AgentLoopEvent::TextDelta { ref delta } = ev {
                 let trimmed_prose = delta.trim();
@@ -1222,8 +1129,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         .and_then(|g| g.clone())
         .unwrap_or_else(|| (cfg.node_id.to_string(), cfg.display_name.clone()));
 
-    let responder_node_id =
-        NodeId::new(&routed_node_id).unwrap_or_else(|_| cfg.node_id.clone());
+    let responder_node_id = NodeId::new(&routed_node_id).unwrap_or_else(|_| cfg.node_id.clone());
 
     let assistant_msg = runtime.store().append_message(
         goal_id,
@@ -1363,14 +1269,10 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         None => sanitize_remote_model_hint(&peer_entry, model_id_hint.as_deref()),
         Some(other_id) => {
             if let Ok(pid) = NodeId::new(other_id) {
-                mesh.inner
-                    .live_peers
-                    .read()
-                    .ok()
-                    .and_then(|g| {
-                        g.get(&pid)
-                            .and_then(|p| sanitize_remote_model_hint(p, model_id_hint.as_deref()))
-                    })
+                mesh.inner.live_peers.read().ok().and_then(|g| {
+                    g.get(&pid)
+                        .and_then(|p| sanitize_remote_model_hint(p, model_id_hint.as_deref()))
+                })
             } else {
                 None
             }

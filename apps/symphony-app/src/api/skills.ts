@@ -1,0 +1,192 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AgentToolDefinition,
+  McpServerStatus,
+  McpServerView,
+  McpTransport,
+  SkillDocument,
+  SkillSummary,
+  ToolInvocationRecord,
+  WorkspaceMemory,
+} from "../types";
+import { daemonFetch, isTauriRuntime } from "./core";
+
+export async function listSkills(
+  daemonPort: number,
+  workspaceId?: string | null,
+): Promise<SkillSummary[]> {
+  if (isTauriRuntime()) {
+    return invoke<SkillSummary[]>("list_skills", {
+      workspaceId: workspaceId ?? null,
+    });
+  }
+  const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+  return daemonFetch<SkillSummary[]>(daemonPort, `/v1/skills${qs}`);
+}
+
+export async function getSkill(
+  daemonPort: number,
+  name: string,
+  workspaceId?: string | null,
+): Promise<SkillDocument> {
+  if (isTauriRuntime()) {
+    return invoke<SkillDocument>("get_skill", {
+      name,
+      workspaceId: workspaceId ?? null,
+    });
+  }
+  const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+  return daemonFetch<SkillDocument>(
+    daemonPort,
+    `/v1/skills/${encodeURIComponent(name)}${qs}`,
+  );
+}
+
+export async function saveCustomSkill(
+  daemonPort: number,
+  name: string,
+  content: string,
+): Promise<SkillDocument> {
+  if (isTauriRuntime()) {
+    return invoke<SkillDocument>("save_custom_skill", { name, content });
+  }
+  return daemonFetch<SkillDocument>(daemonPort, `/v1/skills`, {
+    method: "POST",
+    body: JSON.stringify({ name, content }),
+  });
+}
+
+export async function deleteCustomSkill(
+  daemonPort: number,
+  name: string,
+): Promise<{ deleted: boolean }> {
+  if (isTauriRuntime()) {
+    const deleted = await invoke<boolean>("delete_custom_skill", { name });
+    return { deleted };
+  }
+  return daemonFetch<{ deleted: boolean }>(
+    daemonPort,
+    `/v1/skills/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function listAgentTools(
+  daemonPort: number,
+): Promise<AgentToolDefinition[]> {
+  if (isTauriRuntime()) {
+    return invoke<AgentToolDefinition[]>("list_agent_tools");
+  }
+  return daemonFetch<AgentToolDefinition[]>(daemonPort, `/v1/tools`);
+}
+
+export async function listMcpServers(
+  daemonPort: number,
+): Promise<McpServerView[]> {
+  if (isTauriRuntime()) {
+    return invoke<McpServerView[]>("list_mcp_servers");
+  }
+  return daemonFetch<McpServerView[]>(daemonPort, `/v1/mcp/servers`);
+}
+
+export async function upsertMcpServer(
+  daemonPort: number,
+  name: string,
+  transport: McpTransport,
+  enabled = true,
+): Promise<McpServerView> {
+  if (isTauriRuntime()) {
+    return invoke<McpServerView>("upsert_mcp_server", {
+      name,
+      transport,
+      enabled,
+    });
+  }
+  return daemonFetch<McpServerView>(daemonPort, `/v1/mcp/servers`, {
+    method: "POST",
+    body: JSON.stringify({ name, transport, enabled }),
+  });
+}
+
+export async function deleteMcpServer(
+  daemonPort: number,
+  name: string,
+): Promise<{ deleted: boolean }> {
+  if (isTauriRuntime()) {
+    const deleted = await invoke<boolean>("delete_mcp_server", { name });
+    return { deleted };
+  }
+  return daemonFetch<{ deleted: boolean }>(
+    daemonPort,
+    `/v1/mcp/servers/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function refreshMcpServer(
+  daemonPort: number,
+  name: string,
+): Promise<McpServerStatus> {
+  if (isTauriRuntime()) {
+    return invoke<McpServerStatus>("refresh_mcp_server", { name });
+  }
+  return daemonFetch<McpServerStatus>(
+    daemonPort,
+    `/v1/mcp/servers/${encodeURIComponent(name)}/refresh`,
+    { method: "POST" },
+  );
+}
+
+export async function listGoalToolInvocations(
+  daemonPort: number,
+  goalId: string,
+): Promise<ToolInvocationRecord[]> {
+  if (isTauriRuntime()) {
+    return invoke<ToolInvocationRecord[]>("list_goal_tool_invocations", {
+      goalId,
+    });
+  }
+  return daemonFetch<ToolInvocationRecord[]>(
+    daemonPort,
+    `/v1/goals/${encodeURIComponent(goalId)}/tool-invocations`,
+  );
+}
+
+export async function listWorkspaceMemories(
+  daemonPort: number,
+  workspaceId: string,
+): Promise<WorkspaceMemory[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceMemory[]>("list_workspace_memories", {
+      workspaceId,
+    });
+  }
+  return daemonFetch<WorkspaceMemory[]>(
+    daemonPort,
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/memories`,
+  );
+}
+
+export async function deleteWorkspaceMemory(
+  daemonPort: number,
+  workspaceId: string,
+  memoryId: string,
+): Promise<{ deleted: boolean }> {
+  if (isTauriRuntime()) {
+    const deleted = await invoke<boolean>("delete_workspace_memory", {
+      workspaceId,
+      memoryId,
+    });
+    return { deleted };
+  }
+  return daemonFetch<{ deleted: boolean }>(
+    daemonPort,
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/memories/${encodeURIComponent(memoryId)}`,
+    { method: "DELETE" },
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Automations API
+// -----------------------------------------------------------------------------
+

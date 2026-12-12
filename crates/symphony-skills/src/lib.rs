@@ -57,7 +57,11 @@ mod tests {
 
         // Word-boundary auto_match: "specific" / "build" / "require" must not false-match short keywords.
         let no_false = catalog.auto_match("explain this specific requirement", AgentRole::Coder, 3);
-        assert!(no_false.is_empty(), "unexpected matches: {:?}", no_false.iter().map(|s| &s.name).collect::<Vec<_>>());
+        assert!(
+            no_false.is_empty(),
+            "unexpected matches: {:?}",
+            no_false.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
 
         let matched = catalog.auto_match("Please fix this rust clippy bug", AgentRole::Coder, 3);
         assert!(!matched.is_empty());
@@ -111,16 +115,28 @@ mod tests {
         // Plan/read-only mode with delegation enabled exposes read-only context tools, not mutating goal lifecycle tools.
         assert!(researcher_tools.iter().any(|t| t.name == "get_mesh_status"));
         assert!(researcher_tools.iter().any(|t| t.name == "get_goal_status"));
-        assert!(researcher_tools.iter().any(|t| t.name == "get_workspace_context"));
-        assert!(researcher_tools.iter().any(|t| t.name == "delegate_subtasks"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "escalate_to_coding_goal"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "revise_coding_goal"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "run_queued_goals"));
+        assert!(researcher_tools
+            .iter()
+            .any(|t| t.name == "get_workspace_context"));
+        assert!(researcher_tools
+            .iter()
+            .any(|t| t.name == "delegate_subtasks"));
+        assert!(!researcher_tools
+            .iter()
+            .any(|t| t.name == "escalate_to_coding_goal"));
+        assert!(!researcher_tools
+            .iter()
+            .any(|t| t.name == "revise_coding_goal"));
+        assert!(!researcher_tools
+            .iter()
+            .any(|t| t.name == "run_queued_goals"));
 
         // Agent mode exposes all Tier 1 + Tier 2 orchestration tools.
         assert!(coder_tools.iter().any(|t| t.name == "get_mesh_status"));
         assert!(coder_tools.iter().any(|t| t.name == "get_goal_status"));
-        assert!(coder_tools.iter().any(|t| t.name == "get_workspace_context"));
+        assert!(coder_tools
+            .iter()
+            .any(|t| t.name == "get_workspace_context"));
         assert!(coder_tools.iter().any(|t| t.name == "revise_coding_goal"));
         assert!(coder_tools.iter().any(|t| t.name == "run_queued_goals"));
 
@@ -211,8 +227,7 @@ mod tests {
         assert!(inflected_names.contains(&"rust-systems-engineer"));
         assert!(inflected_names.contains(&"safe-refactor"));
 
-        let vulns =
-            catalog.auto_match("scan for security vulnerabilities", AgentRole::Verifier, 2);
+        let vulns = catalog.auto_match("scan for security vulnerabilities", AgentRole::Verifier, 2);
         assert_eq!(vulns[0].name, "security-auditor");
 
         // Multi-word phrase outranks a single-word match.
@@ -225,7 +240,11 @@ mod tests {
         // C# / .NET via *.csproj glob in monorepo subdir
         let dotnet_tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dotnet_tmp.path().join("services/api")).unwrap();
-        std::fs::write(dotnet_tmp.path().join("services/api/Api.csproj"), "<Project/>").unwrap();
+        std::fs::write(
+            dotnet_tmp.path().join("services/api/Api.csproj"),
+            "<Project/>",
+        )
+        .unwrap();
         let dotnet_catalog = SkillCatalog::discover(None, Some(dotnet_tmp.path()));
         let dotnet_idx = dotnet_catalog.format_skill_index_for_role(AgentRole::Coder);
         assert!(dotnet_idx.contains("csharp-dotnet-engineer"));
@@ -245,16 +264,22 @@ mod tests {
 
         // C/C++ via CMakeLists.txt
         let cpp_tmp = tempfile::tempdir().unwrap();
-        std::fs::write(cpp_tmp.path().join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\n").unwrap();
+        std::fs::write(
+            cpp_tmp.path().join("CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.20)\n",
+        )
+        .unwrap();
         let cpp_catalog = SkillCatalog::discover(None, Some(cpp_tmp.path()));
-        let cpp_match = cpp_catalog.auto_match("debug c++ segfault in cmake build", AgentRole::Coder, 2);
+        let cpp_match =
+            cpp_catalog.auto_match("debug c++ segfault in cmake build", AgentRole::Coder, 2);
         assert!(cpp_match.iter().any(|s| s.name == "cpp-systems-engineer"));
 
         // JVM / Kotlin via build.gradle.kts
         let jvm_tmp = tempfile::tempdir().unwrap();
         std::fs::write(jvm_tmp.path().join("build.gradle.kts"), "plugins {}\n").unwrap();
         let jvm_catalog = SkillCatalog::discover(None, Some(jvm_tmp.path()));
-        let jvm_match = jvm_catalog.auto_match("update kotlin gradle coroutine tests", AgentRole::Coder, 2);
+        let jvm_match =
+            jvm_catalog.auto_match("update kotlin gradle coroutine tests", AgentRole::Coder, 2);
         assert!(jvm_match
             .iter()
             .any(|s| s.name == "jvm-kotlin-java-engineer"));

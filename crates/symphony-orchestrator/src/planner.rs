@@ -71,7 +71,8 @@ fn sanitize_plan(mut items: Vec<PlannedCoderSubtask>) -> Vec<PlannedCoderSubtask
             item.instructions = item.title.clone();
         }
         // Prevent cycles or forward/self dependencies in `depends_on_indices`.
-        item.depends_on_indices.retain(|&dep| dep < idx && dep < len);
+        item.depends_on_indices
+            .retain(|&dep| dep < idx && dep < len);
         item.depends_on_indices.sort_unstable();
         item.depends_on_indices.dedup();
     }

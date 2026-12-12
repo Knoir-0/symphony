@@ -16,7 +16,10 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::WebPkiClientVerifier;
-use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, ServerConfig, SignatureScheme};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, ServerConfig,
+    SignatureScheme,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x509_parser::extensions::GeneralName;
@@ -380,10 +383,7 @@ pub struct PairingTicket {
 
 impl PairingTicket {
     /// Generates a pairing ticket valid for 120 seconds (PLAN.md §4.2).
-    pub fn generate(
-        mesh_fingerprint: impl Into<String>,
-        host_endpoint: impl Into<String>,
-    ) -> Self {
+    pub fn generate(mesh_fingerprint: impl Into<String>, host_endpoint: impl Into<String>) -> Self {
         let mut rng = OsRng;
         let pin_num: u32 = rng.gen_range(0..1_000_000);
         let mut secret = [0u8; 32];
@@ -1014,7 +1014,8 @@ impl AutoSecretStore {
             .to_string();
 
         // Avoid polluting the user's login keychain during temporary test runs unless explicitly requested.
-        let is_ephemeral_temp = canon_str.starts_with(&temp_dir_str) || canon_str.starts_with("/tmp/");
+        let is_ephemeral_temp =
+            canon_str.starts_with(&temp_dir_str) || canon_str.starts_with("/tmp/");
 
         let (external, keychain) = if mode == "file" || (mode == "auto" && is_ephemeral_temp) {
             (None, None)
@@ -1178,8 +1179,8 @@ impl MeshCredentialStore {
 
             if let Ok(identity) = NodeIdentity::from_pem(node_id.clone(), cert_pem, key_pem, ca_pem)
             {
-                let matching_ca = maybe_root_ca
-                    .filter(|ca| ca.mesh_fingerprint() == identity.mesh_fingerprint);
+                let matching_ca =
+                    maybe_root_ca.filter(|ca| ca.mesh_fingerprint() == identity.mesh_fingerprint);
                 return Ok(MeshCredentials {
                     identity,
                     root_ca: matching_ca,

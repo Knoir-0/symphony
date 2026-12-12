@@ -7,9 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use symphony_core::config::{NodeConfig, SymphonyPaths};
-use symphony_core::domain::{
-    ConductorWeights, CpuArch, OsFamily, PlatformTarget,
-};
+use symphony_core::domain::{ConductorWeights, CpuArch, OsFamily, PlatformTarget};
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
 use symphony_daemon::http_api::{build_daemon_router, DaemonHttpState};

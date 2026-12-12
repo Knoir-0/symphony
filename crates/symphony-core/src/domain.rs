@@ -686,14 +686,16 @@ impl ConductorScore {
             return None;
         }
         // Preemptible mobile & Linux arm64 worker nodes only join active inference routing when idle.
-        if matches!(platform, PlatformTarget::LinuxArm64 | PlatformTarget::Android)
-            && manifest.state == NodeLifecycleState::ActiveUser
+        if matches!(
+            platform,
+            PlatformTarget::LinuxArm64 | PlatformTarget::Android
+        ) && manifest.state == NodeLifecycleState::ActiveUser
         {
             return None;
         }
 
-        let tier_norm = ModelTier::from_param_billions(manifest.compute.param_billions)
-            .normalized_score();
+        let tier_norm =
+            ModelTier::from_param_billions(manifest.compute.param_billions).normalized_score();
         let ctx_norm = (manifest.compute.context_length as f64 / 65_536.0).clamp(0.0, 1.0);
         let tps_norm = (manifest.compute.bench_tok_per_sec as f64 / 60.0).clamp(0.0, 1.0);
         let stability_norm = platform.stability_factor(manifest.power.on_ac);
@@ -865,11 +867,9 @@ impl AttachmentKind {
             return Self::Audio;
         }
         let lower_name = filename.trim().to_ascii_lowercase();
-        if [
-            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
-        ]
-        .iter()
-        .any(|ext| lower_name.ends_with(ext))
+        if [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
+            .iter()
+            .any(|ext| lower_name.ends_with(ext))
         {
             return Self::Image;
         }

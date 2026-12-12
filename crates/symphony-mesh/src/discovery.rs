@@ -96,10 +96,8 @@ impl MdnsDiscoveryService {
                             ServiceEvent::ServiceResolved(info) => {
                                 let mut pairs = BTreeMap::new();
                                 for prop in info.get_properties().iter() {
-                                    pairs.insert(
-                                        prop.key().to_string(),
-                                        prop.val_str().to_string(),
-                                    );
+                                    pairs
+                                        .insert(prop.key().to_string(), prop.val_str().to_string());
                                 }
                                 let Ok(parsed_txt) = MdnsTxtRecord::from_txt_pairs(&pairs) else {
                                     debug!("ignoring mDNS service with invalid or non-minimal TXT record");

@@ -1,0 +1,1361 @@
+use std::collections::HashSet;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{json, Value};
+use symphony_core::domain::{AgentRole, NodeCapability, RegisteredWorkspace};
+use symphony_core::SymphonyStore;
+use symphony_exec::ToolExecutionOutput;
+use symphony_inference::ToolCallRequest;
+use symphony_skills::{McpClientManager, SkillCatalog};
+use uuid::Uuid;
+
+use crate::engine::{
+    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest, WorkspaceExecPort,
+};
+
+use super::background_jobs::strip_background_arg;
+use super::context::{
+    normalize_rel_path, strip_think_blocks, SUBAGENT_MAX_TARGET_FILES,
+    SUBAGENT_TARGET_FILES_TOTAL_BUDGET, SUBAGENT_TARGET_FILE_MAX_LINES,
+};
+use super::{
+    AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus, SubagentDelegationPort,
+    SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn dispatch_single_tool<F>(
+    config: &AgentLoopConfig,
+    call: &ToolCallRequest,
+    allowed_tool_names: &HashSet<String>,
+    store: &SymphonyStore,
+    exec_port: &Arc<dyn WorkspaceExecPort>,
+    skill_catalog: &SkillCatalog,
+    mcp_manager: Option<&McpClientManager>,
+    delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
+    loaded_skills: &mut Vec<String>,
+    on_event: &mut F,
+) -> ToolExecutionOutput
+where
+    F: FnMut(AgentLoopEvent) + Send,
+{
+    let started = Instant::now();
+    if !allowed_tool_names.contains(&call.name) {
+        return ToolExecutionOutput::err(
+            &call.name,
+            format!(
+                "tool '{}' is not permitted for role {:?} (read_only={})",
+                call.name, config.role, config.read_only
+            ),
+            0,
+        );
+    }
+
+    match call.name.as_str() {
+        "load_skill" => {
+            let name = call
+                .arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if let Some(doc) = skill_catalog.get(name) {
+                if !loaded_skills.contains(&doc.name) {
+                    loaded_skills.push(doc.name.clone());
+                }
+                on_event(AgentLoopEvent::SkillLoaded {
+                    skill_name: doc.name.clone(),
+                    scope: format!("{:?}", doc.scope).to_lowercase(),
+                });
+                ToolExecutionOutput::ok(
+                    "load_skill",
+                    format!(
+                        "# Skill: {}\n{}\n\n{}",
+                        doc.name, doc.description, doc.instructions
+                    ),
+                    started.elapsed().as_millis() as u64,
+                )
+            } else {
+                ToolExecutionOutput::err(
+                    "load_skill",
+                    format!("skill '{name}' not found in catalog"),
+                    started.elapsed().as_millis() as u64,
+                )
+            }
+        }
+        "save_memory" => {
+            let key = call
+                .arguments
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let content = call
+                .arguments
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let tags: Vec<String> = call
+                .arguments
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if key.is_empty() || content.is_empty() {
+                return ToolExecutionOutput::err(
+                    "save_memory",
+                    "save_memory requires non-empty 'key' and 'content'",
+                    0,
+                );
+            }
+            match store.upsert_workspace_memory(config.workspace.id, key, content, tags) {
+                Ok(mem) => ToolExecutionOutput::ok(
+                    "save_memory",
+                    format!("Saved workspace memory `{}` ({}).", mem.key, mem.id),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "save_memory",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "recall_memory" => execute_recall_memory(store, config.workspace.id, &call.arguments),
+        "delete_memory" => {
+            let key = call
+                .arguments
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if key.is_empty() {
+                return ToolExecutionOutput::err(
+                    "delete_memory",
+                    "delete_memory requires a non-empty 'key'",
+                    0,
+                );
+            }
+            match store.delete_workspace_memory_by_key(config.workspace.id, key) {
+                Ok(true) => ToolExecutionOutput::ok(
+                    "delete_memory",
+                    format!("Deleted workspace memory `{key}`."),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(false) => ToolExecutionOutput::ok(
+                    "delete_memory",
+                    format!("No workspace memory found with key `{key}`."),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "delete_memory",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "get_mesh_status" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "get_mesh_status",
+                    "mesh status inspection is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            execute_get_mesh_status(Arc::clone(port), &call.arguments).await
+        }
+        "get_goal_status" => execute_get_goal_status(
+            store,
+            config,
+            delegation_port.map(Arc::as_ref),
+            &call.arguments,
+        ),
+        "get_workspace_context" => execute_get_workspace_context(
+            store,
+            config,
+            delegation_port.map(Arc::as_ref),
+            &call.arguments,
+        ),
+        "delegate_subtasks" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "delegate_subtasks",
+                    "mesh subagent delegation is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            execute_delegate_subtasks(
+                Arc::clone(port),
+                Arc::clone(exec_port),
+                config.workspace.clone(),
+                config.worktree_path.clone(),
+                strip_background_arg(&call.arguments),
+                config.context_length,
+                config.read_only,
+                call.id.clone(),
+                None,
+            )
+            .await
+        }
+        "escalate_to_coding_goal" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "escalate_to_coding_goal",
+                    "autonomous goal escalation is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            let title = call
+                .arguments
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let prompt = call
+                .arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if title.is_empty() || prompt.is_empty() {
+                return ToolExecutionOutput::err(
+                    "escalate_to_coding_goal",
+                    "escalate_to_coding_goal requires non-empty 'title' and 'prompt'",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let test_command_override = call
+                .arguments
+                .get("test_command_override")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let queue_only = call
+                .arguments
+                .get("queue_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            match port
+                .escalate_to_coding_goal(SubmitCodingGoalRequest {
+                    workspace_id: config.workspace.id,
+                    title: title.clone(),
+                    prompt,
+                    test_command_override,
+                    queue_only,
+                })
+                .await
+            {
+                Ok(bundle) => ToolExecutionOutput::ok(
+                    "escalate_to_coding_goal",
+                    format!(
+                        "Created Autonomous Coding Goal `{}` (id: `{}`, status: `{:?}`) on workspace `{}`. The Conductor will plan the Task DAG, distribute subtasks across connected devices, verify tests in an isolated git worktree, and surface the diff in Review Queue.",
+                        bundle.goal.title,
+                        bundle.goal.id,
+                        bundle.goal.status,
+                        config.workspace.name
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "escalate_to_coding_goal",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "revise_coding_goal" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    "coding goal revision is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            let raw_id = call
+                .arguments
+                .get("goal_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let Ok(goal_id) = Uuid::parse_str(raw_id) else {
+                return ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    format!("invalid or missing 'goal_id' UUID: '{raw_id}'"),
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            let revision_prompt = call
+                .arguments
+                .get("revision_prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if revision_prompt.is_empty() {
+                return ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    "revise_coding_goal requires a non-empty 'revision_prompt'",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let test_command_override = call
+                .arguments
+                .get("test_command_override")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            match port
+                .revise_coding_goal(RequestGoalRevision {
+                    goal_id,
+                    revision_prompt,
+                    test_command_override,
+                })
+                .await
+            {
+                Ok(bundle) => ToolExecutionOutput::ok(
+                    "revise_coding_goal",
+                    format!(
+                        "Started revision cycle on coding goal `{}` (id: `{}`, status: `{:?}`). The Conductor will re-run planning, edits, and verification inside the goal's existing git worktree.",
+                        bundle.goal.title, bundle.goal.id, bundle.goal.status
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "revise_coding_goal",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        "run_queued_goals" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "run_queued_goals",
+                    "queued goal execution is not enabled in this session",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            match port.run_queued_goals().await {
+                Ok(0) => ToolExecutionOutput::ok(
+                    "run_queued_goals",
+                    "No coding goals are currently in Queued status.",
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(n) => ToolExecutionOutput::ok(
+                    "run_queued_goals",
+                    format!("Started {n} queued coding goal(s). Use `get_goal_status` to monitor progress."),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "run_queued_goals",
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        mcp_name if mcp_name.starts_with("mcp__") => {
+            let rest = &mcp_name[5..];
+            let Some((server, tool)) = rest.split_once("__") else {
+                return ToolExecutionOutput::err(
+                    mcp_name,
+                    "invalid MCP tool name; expected mcp__<server>__<tool>",
+                    0,
+                );
+            };
+            let Some(mgr) = mcp_manager else {
+                return ToolExecutionOutput::err(
+                    mcp_name,
+                    "MCP client manager is not enabled on this host",
+                    0,
+                );
+            };
+            match mgr.call_tool(server, tool, &call.arguments).await {
+                Ok(out) => {
+                    ToolExecutionOutput::ok(mcp_name, out, started.elapsed().as_millis() as u64)
+                }
+                Err(e) => ToolExecutionOutput::err(
+                    mcp_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        _ => {
+            match exec_port
+                .execute_tool(
+                    config.workspace.clone(),
+                    config.worktree_path.clone(),
+                    call.name.clone(),
+                    if call.arguments.is_null() {
+                        json!({})
+                    } else {
+                        call.arguments.clone()
+                    },
+                )
+                .await
+            {
+                Ok(out) => out,
+                Err(e) => ToolExecutionOutput::err(
+                    &call.name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+    }
+}
+
+pub(super) fn execute_recall_memory(
+    store: &SymphonyStore,
+    workspace_id: Uuid,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let query = arguments.get("query").and_then(Value::as_str);
+    match store.list_workspace_memories(workspace_id, query) {
+        Ok(mems) if mems.is_empty() => ToolExecutionOutput::ok(
+            "recall_memory",
+            "No workspace memories found.",
+            started.elapsed().as_millis() as u64,
+        ),
+        Ok(mems) => {
+            let text = mems
+                .iter()
+                .map(|m| format!("- `{}`: {}", m.key, m.content))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ToolExecutionOutput::ok("recall_memory", text, started.elapsed().as_millis() as u64)
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "recall_memory",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}
+
+/// Builds an always-on, fleet-aware Mesh Orchestration directive injected into the system prompt
+/// whenever delegation/orchestration tools are enabled for the active agent loop.
+pub(super) async fn build_orchestration_guidance(
+    port: &dyn SubagentDelegationPort,
+    allowed_tool_names: &HashSet<String>,
+    read_only: bool,
+) -> Option<String> {
+    let can_delegate = allowed_tool_names.contains("delegate_subtasks");
+    let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
+    if !can_delegate && !can_escalate {
+        return None;
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut ready_remote_count: Option<usize> = None;
+    let mut online_remote_count: Option<usize> = None;
+
+    if let Ok(report) = port.mesh_status().await {
+        let remote_online: Vec<&MeshDeviceStatus> = report
+            .devices
+            .iter()
+            .filter(|d| d.node_id != report.local_node_id && d.online)
+            .collect();
+        let remote_ready: Vec<&MeshDeviceStatus> = remote_online
+            .iter()
+            .copied()
+            .filter(|d| d.available_for_work && d.in_flight_slots < d.max_slots.max(1))
+            .collect();
+
+        ready_remote_count = Some(remote_ready.len());
+        online_remote_count = Some(remote_online.len());
+
+        if !remote_ready.is_empty() {
+            let summary: Vec<String> = remote_ready
+                .iter()
+                .take(4)
+                .map(|d| match d.loaded_model.as_deref() {
+                    Some(m) if !m.is_empty() => format!("{} ({m})", d.display_name),
+                    _ => d.display_name.clone(),
+                })
+                .collect();
+            let more = if remote_ready.len() > 4 {
+                format!(" +{} more", remote_ready.len() - 4)
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "Live Mesh Fleet: {} remote peer(s) idle and ready right now ({}{}).",
+                remote_ready.len(),
+                summary.join(", "),
+                more
+            ));
+        } else if !remote_online.is_empty() {
+            lines.push(format!(
+                "Live Mesh Fleet: {} remote peer(s) online, currently busy or not sharing compute (call `get_mesh_status` to re-check).",
+                remote_online.len()
+            ));
+        } else {
+            lines.push(
+                "Live Mesh Fleet: No remote peers are currently online (local node only)."
+                    .to_string(),
+            );
+        }
+    } else if allowed_tool_names.contains("get_mesh_status") {
+        lines.push(
+            "Call `get_mesh_status` when checking live LAN peer availability before fanning out parallel work."
+                .to_string(),
+        );
+    }
+
+    if can_delegate {
+        match (ready_remote_count, online_remote_count) {
+            (Some(0), Some(0)) => {
+                lines.push(
+                    "- Parallel Subagents (`delegate_subtasks`): Because no remote peers are online right now, handle small reads locally and avoid unnecessary `delegate_subtasks` fan-out unless you specifically need isolated subagent synthesis."
+                        .to_string(),
+                );
+            }
+            _ => {
+                let write_hint = if read_only {
+                    ""
+                } else {
+                    " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
+                };
+                lines.push(format!(
+                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out self-contained subagents in parallel with `delegate_subtasks` (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself.{write_hint}"
+                ));
+            }
+        }
+    }
+
+    if can_escalate {
+        lines.push(
+            "- Autonomous Coding Goals (`escalate_to_coding_goal` / `revise_coding_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `escalate_to_coding_goal` rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `get_goal_status` and iterate via `revise_coding_goal`."
+                .to_string(),
+        );
+    }
+
+    lines.push(
+        "- Playbook: For complex multi-step coordination, call `load_skill` with `mesh-delegation` to load the full Mesh Orchestration Playbook."
+            .to_string(),
+    );
+
+    Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
+}
+
+/// Executes the `get_mesh_status` tool, formatting connected/paired LAN devices, telemetry,
+/// slot utilization, and active delegations in a compact, LLM-friendly report.
+pub(super) async fn execute_get_mesh_status(
+    port: Arc<dyn SubagentDelegationPort>,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let include_offline = arguments
+        .get("include_offline")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    match port.mesh_status().await {
+        Ok(report) => {
+            let online_count = report.devices.iter().filter(|d| d.online).count();
+            let available_count = report
+                .devices
+                .iter()
+                .filter(|d| d.online && d.available_for_work)
+                .count();
+            let offline_count = report.devices.len().saturating_sub(online_count);
+
+            let mut out = format!(
+                "Local Node: {} (`{}`)\nConnected Mesh Devices: {} online ({} available for idle inference), {} offline paired\n",
+                report.local_display_name,
+                report.local_node_id,
+                online_count,
+                available_count,
+                offline_count,
+            );
+
+            let shown: Vec<&MeshDeviceStatus> = report
+                .devices
+                .iter()
+                .filter(|d| include_offline || d.online)
+                .collect();
+
+            if shown.is_empty() {
+                out.push_str("\nNo paired mesh devices found.\n");
+            } else {
+                out.push_str("\nDevices:\n");
+                for dev in shown {
+                    let status_tag = if !dev.online {
+                        "OFFLINE"
+                    } else if dev.available_for_work {
+                        "ONLINE · AVAILABLE"
+                    } else {
+                        "ONLINE · BUSY/UNAVAILABLE"
+                    };
+                    out.push_str(&format!(
+                        "- {} (`{}`) [{}]",
+                        dev.display_name, dev.node_id, status_tag
+                    ));
+                    if dev.online {
+                        if let Some(plat) = dev.platform {
+                            out.push_str(&format!(" | {}", plat.display_label()));
+                        }
+                        if let Some(state) = dev.state {
+                            out.push_str(&format!(" | state={state:?}"));
+                        }
+                        let model_str = match (&dev.loaded_model, dev.has_cached_models) {
+                            (Some(m), _) => {
+                                if dev.param_billions > 0 {
+                                    format!(
+                                        "{m} ({}B, {} ctx, {:.1} tok/s)",
+                                        dev.param_billions,
+                                        dev.context_length,
+                                        dev.bench_tok_per_sec
+                                    )
+                                } else {
+                                    format!(
+                                        "{m} ({} ctx, {:.1} tok/s)",
+                                        dev.context_length, dev.bench_tok_per_sec
+                                    )
+                                }
+                            }
+                            (None, true) => "none loaded (cached models available)".to_string(),
+                            (None, false) => "none".to_string(),
+                        };
+                        out.push_str(&format!("\n  model: {model_str}"));
+
+                        let caps: Vec<&str> = dev
+                            .capabilities
+                            .iter()
+                            .map(|c| match c {
+                                NodeCapability::Inference => "inference",
+                                NodeCapability::CodeExec => "code_exec",
+                                NodeCapability::LanModelCache => "lan_model_cache",
+                            })
+                            .collect();
+                        let caps_str = if caps.is_empty() {
+                            "none".to_string()
+                        } else {
+                            caps.join(", ")
+                        };
+
+                        let power_str = match (dev.on_ac, dev.battery_pct) {
+                            (Some(true), Some(pct)) => format!("AC ({pct}%)"),
+                            (Some(true), None) => "AC".to_string(),
+                            (Some(false), Some(pct)) => format!("Battery ({pct}%)"),
+                            (Some(false), None) => "Battery".to_string(),
+                            _ => "unknown".to_string(),
+                        };
+                        let thermal_str = match (dev.thermal, dev.peak_silicon_temp_c) {
+                            (Some(t), Some(c)) => format!("{t:?} ({c:.1}°C)"),
+                            (Some(t), None) => format!("{t:?}"),
+                            _ => "unknown".to_string(),
+                        };
+                        out.push_str(&format!(
+                            "\n  share_enabled={} | caps=[{}] | free_mem={} MB | power={} | thermal={} | slots={}/{}",
+                            dev.share_enabled,
+                            caps_str,
+                            dev.free_mem_mb,
+                            power_str,
+                            thermal_str,
+                            dev.in_flight_slots,
+                            dev.max_slots,
+                        ));
+                    }
+                    out.push('\n');
+                }
+            }
+
+            if !report.active_delegations.is_empty() {
+                out.push_str("\nActive Worker Delegations:\n");
+                for del in &report.active_delegations {
+                    out.push_str(&format!(
+                        "- Goal `{}` ({}) / Task `{}` ({:?}) -> {} ({}) | handoffs={}\n",
+                        del.goal_title,
+                        del.goal_id,
+                        del.task_title,
+                        del.role,
+                        del.worker_display_name,
+                        if del.is_remote_worker {
+                            "remote"
+                        } else {
+                            "local"
+                        },
+                        del.yield_handoffs,
+                    ));
+                }
+            }
+
+            ToolExecutionOutput::ok("get_mesh_status", out, started.elapsed().as_millis() as u64)
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "get_mesh_status",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}
+
+/// Executes the `get_goal_status` tool by inspecting coding goals in SQLite and enriching with
+/// live active delegations from `SubagentDelegationPort` when available.
+pub(super) fn execute_get_goal_status(
+    store: &SymphonyStore,
+    config: &AgentLoopConfig,
+    delegation_port: Option<&dyn SubagentDelegationPort>,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let active_delegations = delegation_port
+        .map(SubagentDelegationPort::active_delegations)
+        .unwrap_or_default();
+
+    if let Some(raw_id) = arguments
+        .get("goal_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Ok(goal_id) = Uuid::parse_str(raw_id) else {
+            return ToolExecutionOutput::err(
+                "get_goal_status",
+                format!("invalid 'goal_id' UUID: '{raw_id}'"),
+                started.elapsed().as_millis() as u64,
+            );
+        };
+        return match store.get_goal_bundle(goal_id) {
+            Ok(Some(bundle)) => {
+                let g = &bundle.goal;
+                let mut out = format!(
+                    "Coding Goal: {} (`{}`)\nStatus: {:?}\nWorkspace: {}\nBranch: {}\nWorktree: {}\nConductor: {}\nUpdated: {}\n",
+                    g.title,
+                    g.id,
+                    g.status,
+                    bundle
+                        .workspace
+                        .as_ref()
+                        .map(|w| format!("{} (`{}`)", w.name, w.id))
+                        .or_else(|| g.workspace_id.map(|id| id.to_string()))
+                        .unwrap_or_else(|| "none".into()),
+                    g.branch_name.as_deref().unwrap_or("none"),
+                    g.worktree_path.as_deref().unwrap_or("none"),
+                    g.conductor_node_id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "unassigned".into()),
+                    g.updated_at.to_rfc3339(),
+                );
+
+                if !bundle.tasks.is_empty() {
+                    out.push_str(&format!("\nTask DAG ({} task(s)):\n", bundle.tasks.len()));
+                    for t in &bundle.tasks {
+                        let worker = t
+                            .assigned_node_id
+                            .as_ref()
+                            .map(|id| format!(" | worker={id}"))
+                            .unwrap_or_default();
+                        let retries = if t.retry_count > 0 {
+                            format!(" | retries={}", t.retry_count)
+                        } else {
+                            String::new()
+                        };
+                        out.push_str(&format!(
+                            "- [{:?}] {:?}: {} (`{}`){}{}\n",
+                            t.status, t.role, t.title, t.id, worker, retries
+                        ));
+                    }
+                }
+
+                let goal_delegations: Vec<&ActiveDelegationView> = active_delegations
+                    .iter()
+                    .filter(|d| d.goal_id == goal_id)
+                    .collect();
+                if !goal_delegations.is_empty() {
+                    out.push_str("\nActive Delegations:\n");
+                    for del in goal_delegations {
+                        out.push_str(&format!(
+                            "- {} ({:?}) on {} ({}) | handoffs={}\n",
+                            del.task_title,
+                            del.role,
+                            del.worker_display_name,
+                            if del.is_remote_worker {
+                                "remote"
+                            } else {
+                                "local"
+                            },
+                            del.yield_handoffs
+                        ));
+                    }
+                }
+
+                if !bundle.artifacts.is_empty() {
+                    out.push_str("\nRecent Artifacts:\n");
+                    for art in bundle.artifacts.iter().rev().take(4) {
+                        let preview: String = art.content_preview.chars().take(320).collect();
+                        out.push_str(&format!(
+                            "- [{:?}] {}: {}\n",
+                            art.kind,
+                            art.title,
+                            preview.replace('\n', " ")
+                        ));
+                    }
+                }
+
+                let recent_notes: Vec<_> = bundle
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            m.sender_role,
+                            symphony_core::domain::MessageRole::System
+                                | symphony_core::domain::MessageRole::Conductor
+                        )
+                    })
+                    .rev()
+                    .take(4)
+                    .collect();
+                if !recent_notes.is_empty() {
+                    out.push_str("\nRecent Conductor/System Messages:\n");
+                    for msg in recent_notes.into_iter().rev() {
+                        let preview: String = msg.content.chars().take(280).collect();
+                        out.push_str(&format!(
+                            "- [{:?}] {}\n",
+                            msg.sender_role,
+                            preview.replace('\n', " ")
+                        ));
+                    }
+                }
+
+                ToolExecutionOutput::ok(
+                    "get_goal_status",
+                    out,
+                    started.elapsed().as_millis() as u64,
+                )
+            }
+            Ok(None) => ToolExecutionOutput::err(
+                "get_goal_status",
+                format!("coding goal '{goal_id}' not found"),
+                started.elapsed().as_millis() as u64,
+            ),
+            Err(e) => ToolExecutionOutput::err(
+                "get_goal_status",
+                e.to_string(),
+                started.elapsed().as_millis() as u64,
+            ),
+        };
+    }
+
+    let all_workspaces = arguments
+        .get("all_workspaces")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 30) as usize;
+
+    match store.list_coding_goals() {
+        Ok(goals) => {
+            let filtered: Vec<_> = goals
+                .into_iter()
+                .filter(|g| all_workspaces || g.workspace_id == Some(config.workspace.id))
+                .take(limit)
+                .collect();
+
+            if filtered.is_empty() {
+                let scope = if all_workspaces {
+                    "any workspace".to_string()
+                } else {
+                    format!("workspace `{}`", config.workspace.name)
+                };
+                return ToolExecutionOutput::ok(
+                    "get_goal_status",
+                    format!("No autonomous coding goals found for {scope}."),
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+
+            let mut out = format!(
+                "Autonomous Coding Goals ({} shown{}):\n",
+                filtered.len(),
+                if all_workspaces {
+                    " across all workspaces"
+                } else {
+                    " for current workspace"
+                }
+            );
+            for g in filtered {
+                let branch = g.branch_name.as_deref().unwrap_or("none");
+                let del_count = active_delegations
+                    .iter()
+                    .filter(|d| d.goal_id == g.id)
+                    .count();
+                let active_note = if del_count > 0 {
+                    format!(" | active_delegations={del_count}")
+                } else {
+                    String::new()
+                };
+                out.push_str(&format!(
+                    "- [{:?}] {} (`{}`) | branch={} | updated={}{}\n",
+                    g.status,
+                    g.title,
+                    g.id,
+                    branch,
+                    g.updated_at.to_rfc3339(),
+                    active_note
+                ));
+            }
+            ToolExecutionOutput::ok("get_goal_status", out, started.elapsed().as_millis() as u64)
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "get_goal_status",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}
+
+/// Executes the `get_workspace_context` tool, surfacing current workspace configuration,
+/// `code_exec` host locality, active worktree path, and other registered workspaces.
+pub(super) fn execute_get_workspace_context(
+    store: &SymphonyStore,
+    config: &AgentLoopConfig,
+    delegation_port: Option<&dyn SubagentDelegationPort>,
+    arguments: &Value,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let include_all = arguments
+        .get("include_all_workspaces")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let local_ident = delegation_port.and_then(SubagentDelegationPort::local_node_identity);
+    let ws = &config.workspace;
+
+    let exec_locality = match (&ws.owner_node_id, &local_ident) {
+        (None, _) => "local".to_string(),
+        (Some(owner), Some((local_id, _))) if owner.as_str() == local_id.as_str() => {
+            format!("local (`{owner}`)")
+        }
+        (Some(owner), _) => {
+            let label = ws.owner_display_name.as_deref().unwrap_or("remote peer");
+            format!("remote: {label} (`{owner}`)")
+        }
+    };
+
+    let mut out = format!(
+        "Current Workspace: {} (`{}`)\nRoot Path: `{}`\nActive Worktree Path: `{}`{}\nDefault Branch: `{}`\nConfigured Test Command: {}\ncode_exec Host: {}\n",
+        ws.name,
+        ws.id,
+        ws.root_path,
+        config.worktree_path,
+        if config.worktree_path != ws.root_path {
+            " (isolated worktree)"
+        } else {
+            ""
+        },
+        ws.default_branch,
+        ws.test_command
+            .as_deref()
+            .map(|c| format!("`{c}`"))
+            .unwrap_or_else(|| "(auto-detect)".into()),
+        exec_locality,
+    );
+
+    if include_all {
+        if let Ok(all) = store.list_workspaces() {
+            let others: Vec<_> = all.into_iter().filter(|w| w.id != ws.id).collect();
+            if !others.is_empty() {
+                out.push_str(&format!(
+                    "\nOther Registered Workspaces ({}):\n",
+                    others.len()
+                ));
+                for other in others {
+                    let owner = other
+                        .owner_display_name
+                        .as_deref()
+                        .or_else(|| other.owner_node_id.as_ref().map(|id| id.as_str()))
+                        .unwrap_or("local");
+                    out.push_str(&format!(
+                        "- {} (`{}`) | branch=`{}` | host={} | path=`{}`\n",
+                        other.name, other.id, other.default_branch, owner, other.root_path
+                    ));
+                }
+            }
+        }
+    }
+
+    ToolExecutionOutput::ok(
+        "get_workspace_context",
+        out,
+        started.elapsed().as_millis() as u64,
+    )
+}
+
+/// Detects whether a `read_file` header (`File: <path> (lines 1-N of TOTAL)`) indicates more lines
+/// exist beyond `max_lines`.
+pub(super) fn file_header_indicates_more_lines(read_file_output: &str, max_lines: usize) -> bool {
+    let Some(first_line) = read_file_output.lines().next() else {
+        return false;
+    };
+    let Some(of_idx) = first_line.rfind(" of ") else {
+        return false;
+    };
+    let rest = &first_line[of_idx + 4..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits
+        .parse::<usize>()
+        .map(|total| total > max_lines)
+        .unwrap_or(false)
+}
+
+/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`.
+pub(super) async fn await_with_subagent_progress<Fut, T, F>(
+    fut: Fut,
+    progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
+    on_event: &mut F,
+) -> T
+where
+    Fut: Future<Output = T>,
+    F: FnMut(AgentLoopEvent),
+{
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            biased;
+            Some(update) = progress_rx.recv() => {
+                on_event(AgentLoopEvent::SubagentProgress(update));
+            }
+            res = &mut fut => {
+                while let Ok(update) = progress_rx.try_recv() {
+                    on_event(AgentLoopEvent::SubagentProgress(update));
+                }
+                return res;
+            }
+        }
+    }
+}
+
+/// Executes the `delegate_subtasks` tool by reading any optional `target_files` and fanning out
+/// subtasks across connected mesh workers via `SubagentDelegationPort`.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn execute_delegate_subtasks(
+    port: Arc<dyn SubagentDelegationPort>,
+    exec_port: Arc<dyn WorkspaceExecPort>,
+    workspace: RegisteredWorkspace,
+    worktree_path: String,
+    clean_args: Value,
+    parent_context_length: Option<u32>,
+    session_read_only: bool,
+    call_id: String,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
+) -> ToolExecutionOutput {
+    let started = Instant::now();
+    let Some(items) = clean_args.get("subtasks").and_then(Value::as_array) else {
+        return ToolExecutionOutput::err(
+            "delegate_subtasks",
+            "delegate_subtasks requires a non-empty 'subtasks' array",
+            started.elapsed().as_millis() as u64,
+        );
+    };
+    if items.is_empty() {
+        return ToolExecutionOutput::err(
+            "delegate_subtasks",
+            "subtasks array cannot be empty",
+            started.elapsed().as_millis() as u64,
+        );
+    }
+
+    let batch_allow_writes = clean_args.get("allow_writes").and_then(Value::as_bool);
+    let mut claimed_write_files: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+
+    let skipped_count = items.len().saturating_sub(MAX_DELEGATED_SUBTASKS);
+    let mut specs = Vec::with_capacity(items.len().min(MAX_DELEGATED_SUBTASKS));
+    for (idx, item) in items.iter().take(MAX_DELEGATED_SUBTASKS).enumerate() {
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Subtask {}", idx + 1));
+        let raw_prompt = item
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_prompt.is_empty() {
+            continue;
+        }
+        let role = match item
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("coder") => AgentRole::Coder,
+            _ => AgentRole::Researcher,
+        };
+        let explicit_item_writes = item.get("allow_writes").and_then(Value::as_bool);
+        if explicit_item_writes == Some(true) && role != AgentRole::Coder {
+            return ToolExecutionOutput::err(
+                "delegate_subtasks",
+                format!(
+                    "subtask '{title}' requested allow_writes=true with role={role:?}; scoped writes are only permitted for role='coder'"
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        let explicit_writes = explicit_item_writes.or(batch_allow_writes);
+        if explicit_writes == Some(true) && role == AgentRole::Coder && session_read_only {
+            return ToolExecutionOutput::err(
+                "delegate_subtasks",
+                "write-enabled subagents are not permitted in a read-only session",
+                started.elapsed().as_millis() as u64,
+            );
+        }
+
+        let mut full_prompt = raw_prompt.to_string();
+        let mut owned_target_files: Vec<String> = Vec::new();
+        let mut allow_writes = false;
+        if let Some(files) = item.get("target_files").and_then(Value::as_array) {
+            let paths: Vec<String> = files
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .take(SUBAGENT_MAX_TARGET_FILES)
+                .map(ToString::to_string)
+                .collect();
+            if role == AgentRole::Coder && explicit_writes == Some(true) {
+                allow_writes = true;
+                for p in &paths {
+                    let Some(norm) = normalize_rel_path(p) else {
+                        return ToolExecutionOutput::err(
+                            "delegate_subtasks",
+                            format!(
+                                "subtask '{title}' has invalid write target_file '{p}' (must be a relative path inside the workspace)"
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    };
+                    if let Some(other_title) = claimed_write_files.get(&norm) {
+                        return ToolExecutionOutput::err(
+                            "delegate_subtasks",
+                            format!(
+                                "overlapping write target_file '{norm}' claimed by both '{other_title}' and '{title}'; write-enabled coder subtasks must own disjoint target_files"
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
+                    claimed_write_files.insert(norm.clone(), title.clone());
+                    owned_target_files.push(norm);
+                }
+            } else if role == AgentRole::Coder
+                && explicit_writes.is_none()
+                && !session_read_only
+                && !paths.is_empty()
+            {
+                // Auto-enable scoped writes for Coder subtasks that declare valid, disjoint
+                // target_files in a writable session (unless the caller opted out with allow_writes=false).
+                let normalized: Option<Vec<String>> =
+                    paths.iter().map(|p| normalize_rel_path(p)).collect();
+                if let Some(norms) = normalized {
+                    let mut seen_local = HashSet::new();
+                    let all_disjoint = norms.iter().all(|n| {
+                        !claimed_write_files.contains_key(n) && seen_local.insert(n.clone())
+                    });
+                    if all_disjoint {
+                        allow_writes = true;
+                        for norm in norms {
+                            claimed_write_files.insert(norm.clone(), title.clone());
+                            owned_target_files.push(norm);
+                        }
+                    }
+                }
+            }
+            if !paths.is_empty() {
+                let per_file_budget =
+                    (SUBAGENT_TARGET_FILES_TOTAL_BUDGET / paths.len().max(1)).clamp(6_000, 24_000);
+                let mut attached = String::new();
+                for p in &paths {
+                    match exec_port
+                        .execute_tool(
+                            workspace.clone(),
+                            worktree_path.clone(),
+                            "read_file".into(),
+                            json!({ "path": p, "start_line": 1, "end_line": SUBAGENT_TARGET_FILE_MAX_LINES }),
+                        )
+                        .await
+                    {
+                        Ok(out) if out.success => {
+                            let char_count = out.output.chars().count();
+                            let clipped_by_budget = char_count > per_file_budget;
+                            let snippet: String = if clipped_by_budget {
+                                out.output.chars().take(per_file_budget).collect()
+                            } else {
+                                out.output.clone()
+                            };
+                            let truncated_by_tool = out.output.contains("...[truncated]...")
+                                || file_header_indicates_more_lines(&out.output, SUBAGENT_TARGET_FILE_MAX_LINES);
+                            attached.push_str(&format!("\n\n--- File: `{p}` ---\n{snippet}\n"));
+                            if clipped_by_budget || truncated_by_tool {
+                                attached.push_str(&format!(
+                                    "[Note: `{p}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n"
+                                ));
+                            }
+                        }
+                        Ok(out) => {
+                            let reason = out.output.lines().next().unwrap_or("unreadable").trim();
+                            if allow_writes {
+                                attached.push_str(&format!(
+                                    "\n\n--- File: `{p}` (new file — does not exist yet; create it with `write_file`) ---\n"
+                                ));
+                            } else {
+                                attached.push_str(&format!(
+                                    "\n\n--- File: `{p}` (unavailable: {reason}) ---\n"
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            attached.push_str(&format!(
+                                "\n\n--- File: `{p}` (unavailable: {err}) ---\n"
+                            ));
+                        }
+                    }
+                }
+                if !attached.is_empty() {
+                    full_prompt.push_str(&attached);
+                }
+            }
+        }
+        if (allow_writes || (role == AgentRole::Coder && explicit_writes == Some(true)))
+            && owned_target_files.is_empty()
+        {
+            return ToolExecutionOutput::err(
+                "delegate_subtasks",
+                format!(
+                    "write-enabled coder subtask '{title}' must declare at least one target_file"
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+
+        let sys_prompt = match (role, allow_writes) {
+            (AgentRole::Coder, true) => format!(
+                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                title,
+                workspace.name,
+                owned_target_files.join(", ")
+            ),
+            (AgentRole::Coder, false) => format!(
+                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                title, workspace.name
+            ),
+            _ => format!(
+                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Analyze the context and return a concise, high-signal technical brief.",
+                title, workspace.name
+            ),
+        };
+
+        specs.push(SubagentTaskSpec {
+            title,
+            role,
+            system_prompt: sys_prompt,
+            user_prompt: full_prompt,
+            workspace: Some(workspace.clone()),
+            worktree_path: Some(worktree_path.clone()),
+            allow_writes,
+            owned_target_files,
+        });
+    }
+
+    if specs.is_empty() {
+        return ToolExecutionOutput::err(
+            "delegate_subtasks",
+            "no valid subtasks with non-empty prompts were provided",
+            started.elapsed().as_millis() as u64,
+        );
+    }
+
+    match port
+        .delegate_subtasks_with_progress(specs, call_id, progress_tx)
+        .await
+    {
+        Ok(results) => {
+            let total_char_budget = match parent_context_length.filter(|&c| c > 0) {
+                Some(ctx) => ((ctx as usize).saturating_mul(35) / 100)
+                    .saturating_mul(7)
+                    .saturating_div(2)
+                    .clamp(4_000, 48_000),
+                None => 24_000,
+            };
+            let per_subagent_char_budget =
+                (total_char_budget / results.len().max(1)).clamp(600, 24_000);
+
+            let mut rendered = String::new();
+            if skipped_count > 0 {
+                rendered.push_str(&format!(
+                    "[Note: {} subtasks were requested; executed the first {} and skipped {}. Split larger batches across multiple calls if needed.]\n\n",
+                    items.len(),
+                    MAX_DELEGATED_SUBTASKS,
+                    skipped_count
+                ));
+            }
+            let mut all_modified_files: Vec<String> = Vec::new();
+            for (i, r) in results.iter().enumerate() {
+                if i > 0 {
+                    rendered.push_str("\n\n");
+                }
+                for f in &r.modified_files {
+                    if !all_modified_files.contains(f) {
+                        all_modified_files.push(f.clone());
+                    }
+                }
+                let cleaned = strip_think_blocks(&r.content);
+                let trimmed = cleaned.trim();
+                let body = if trimmed.chars().count() > per_subagent_char_budget {
+                    let clipped: String = trimmed.chars().take(per_subagent_char_budget).collect();
+                    format!("{clipped}\n...[truncated to fit parent context]")
+                } else {
+                    trimmed.to_string()
+                };
+                let routing_line = if r.routing_notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("[Routing: {}]\n", r.routing_notes.join("; "))
+                };
+                rendered.push_str(&format!(
+                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}",
+                    i + 1,
+                    r.title,
+                    r.role,
+                    r.responder_display_name,
+                    r.model_id,
+                    r.tok_per_sec,
+                    routing_line,
+                    body
+                ));
+            }
+            ToolExecutionOutput::ok_with_files(
+                "delegate_subtasks",
+                rendered,
+                started.elapsed().as_millis() as u64,
+                all_modified_files,
+            )
+        }
+        Err(e) => ToolExecutionOutput::err(
+            "delegate_subtasks",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
+    }
+}

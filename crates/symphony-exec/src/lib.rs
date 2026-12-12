@@ -12,9 +12,7 @@ use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 use uuid::Uuid;
 
-pub use agent_tools::{
-    detect_default_linter_command, execute_exec_tool, ToolExecutionOutput,
-};
+pub use agent_tools::{detect_default_linter_command, execute_exec_tool, ToolExecutionOutput};
 pub use runner::{
     detect_default_test_command, run_sandboxed_verification, validate_verification_command,
     VerificationReport,
@@ -184,7 +182,8 @@ mod tests {
         assert!(snap
             .files
             .iter()
-            .any(|f| f.path == "src/math.py" && f.interface_hints.iter().any(|h| h.contains("def add"))));
+            .any(|f| f.path == "src/math.py"
+                && f.interface_hints.iter().any(|h| h.contains("def add"))));
 
         // 2. Provision isolated git worktree for goal A
         let goal_id = Uuid::now_v7();
@@ -243,7 +242,11 @@ if __name__ == '__main__':
         )
         .await
         .unwrap();
-        assert!(report.passed, "tests failed: {} {}", report.stdout, report.stderr);
+        assert!(
+            report.passed,
+            "tests failed: {} {}",
+            report.stdout, report.stderr
+        );
 
         // 5. Capture unified diff & commit worktree checkpoint
         let diff = capture_worktree_diff(&wt_path, &ws.default_branch).unwrap();
@@ -251,7 +254,8 @@ if __name__ == '__main__':
         assert!(diff.unified_diff.contains("+def multiply"));
         assert!(diff.insertions >= 5);
 
-        let checkpoint = commit_worktree_checkpoint(&wt_path, "Implement multiply and tests").unwrap();
+        let checkpoint =
+            commit_worktree_checkpoint(&wt_path, "Implement multiply and tests").unwrap();
         assert!(checkpoint.is_some());
 
         // 6. Approve & Merge worktree into `main`
@@ -310,7 +314,11 @@ if __name__ == '__main__':
 
         // SwiftPM
         let swift = tempfile::tempdir().unwrap();
-        std::fs::write(swift.path().join("Package.swift"), "// swift-tools-version: 5.9\n").unwrap();
+        std::fs::write(
+            swift.path().join("Package.swift"),
+            "// swift-tools-version: 5.9\n",
+        )
+        .unwrap();
         assert_eq!(
             detect_default_test_command(swift.path()).as_deref(),
             Some("swift test")
@@ -364,7 +372,9 @@ public suspend fun fetchUser(id: Long): User {
 "#;
         let kt_hints = extract_interface_hints(kotlin, 10);
         assert!(kt_hints.iter().any(|h| h.contains("data class User")));
-        assert!(kt_hints.iter().any(|h| h.contains("sealed class LoadState")));
+        assert!(kt_hints
+            .iter()
+            .any(|h| h.contains("sealed class LoadState")));
         assert!(kt_hints.iter().any(|h| h.contains("object Registry")));
         assert!(kt_hints.iter().any(|h| h.contains("fetchUser")));
         assert!(!kt_hints.iter().any(|h| h.contains("val count")));
@@ -382,7 +392,9 @@ extension SessionManager: Sendable {}
         assert!(sw_hints.iter().any(|h| h.contains("protocol CacheStore")));
         assert!(sw_hints.iter().any(|h| h.contains("actor SessionManager")));
         assert!(sw_hints.iter().any(|h| h.contains("func refresh")));
-        assert!(sw_hints.iter().any(|h| h.contains("extension SessionManager")));
+        assert!(sw_hints
+            .iter()
+            .any(|h| h.contains("extension SessionManager")));
 
         // C#
         let csharp = r#"
@@ -418,8 +430,12 @@ class RingBuffer {
         // Build artifact filtering (skips Tier 1 caches/binaries, preserves src/bin/)
         assert!(tools::should_skip_repo_path(".gradle/caches/foo.jar"));
         assert!(tools::should_skip_repo_path(".build/debug/App"));
-        assert!(tools::should_skip_repo_path("src/Api/obj/Debug/net8.0/Api.dll"));
-        assert!(tools::should_skip_repo_path("src/Api/bin/Debug/net8.0/Api.pdb"));
+        assert!(tools::should_skip_repo_path(
+            "src/Api/obj/Debug/net8.0/Api.dll"
+        ));
+        assert!(tools::should_skip_repo_path(
+            "src/Api/bin/Debug/net8.0/Api.pdb"
+        ));
         assert!(tools::should_skip_repo_path("build/CMakeFiles/main.cpp.o"));
         assert!(tools::should_skip_repo_path("DerivedData/App/Info.plist"));
         assert!(!tools::should_skip_repo_path("src/bin/symphony.rs"));

@@ -1,0 +1,744 @@
+use chrono::{DateTime, Utc};
+use rusqlite::{params, OptionalExtension};
+use uuid::Uuid;
+
+use crate::domain::{
+    AgentMessage, Artifact, ArtifactKind, ChatAttachment, Goal, GoalDetailBundle, GoalStatus,
+    MessageRole, NodeId,
+};
+use crate::error::{Result, SymphonyError};
+
+use super::{
+    append_event_tx, from_json_enum, parse_dt, parse_uuid, to_json_enum, DomainEventRecord,
+    SymphonyStore,
+};
+
+impl SymphonyStore {
+    pub fn create_goal(
+        &self,
+        workspace_id: Option<Uuid>,
+        title: impl Into<String>,
+        prompt: impl Into<String>,
+        conductor_node_id: Option<NodeId>,
+    ) -> Result<Goal> {
+        let now = Utc::now();
+        let goal = Goal {
+            id: Uuid::now_v7(),
+            workspace_id,
+            title: title.into(),
+            prompt: prompt.into(),
+            status: GoalStatus::Queued,
+            worktree_path: None,
+            branch_name: None,
+            conductor_node_id,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        tx.execute(
+            "INSERT INTO goals (
+                id, workspace_id, title, prompt, status,
+                worktree_path, branch_name, conductor_node_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                goal.id.to_string(),
+                goal.workspace_id.map(|u| u.to_string()),
+                &goal.title,
+                &goal.prompt,
+                to_json_enum(goal.status)?,
+                &goal.worktree_path,
+                &goal.branch_name,
+                goal.conductor_node_id.as_ref().map(|n| n.as_str()),
+                goal.created_at.to_rfc3339(),
+                goal.updated_at.to_rfc3339(),
+            ],
+        )?;
+        append_event_tx(
+            &tx,
+            "goal.created",
+            &goal.id.to_string(),
+            &serde_json::to_value(&goal)?,
+        )?;
+        tx.commit()?;
+        Ok(goal)
+    }
+
+    pub fn update_goal_status(&self, goal_id: Uuid, status: GoalStatus) -> Result<()> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let changed = tx.execute(
+            "UPDATE goals SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![to_json_enum(status)?, now.to_rfc3339(), goal_id.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(SymphonyError::NotFound(format!("goal {goal_id}")));
+        }
+        append_event_tx(
+            &tx,
+            "goal.status_changed",
+            &goal_id.to_string(),
+            &serde_json::json!({ "goal_id": goal_id, "status": status }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_goal(&self, goal_id: Uuid) -> Result<Option<Goal>> {
+        let guard = self.lock()?;
+        let goal = guard
+            .query_row(
+                "SELECT id, workspace_id, title, prompt, status, worktree_path,
+                        branch_name, conductor_node_id, created_at, updated_at
+                 FROM goals WHERE id = ?1",
+                params![goal_id.to_string()],
+                map_goal_row,
+            )
+            .optional()?;
+        Ok(goal)
+    }
+
+    pub fn list_goals(&self) -> Result<Vec<Goal>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, workspace_id, title, prompt, status, worktree_path,
+                    branch_name, conductor_node_id, created_at, updated_at
+             FROM goals ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], map_goal_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn list_chat_goals(&self) -> Result<Vec<Goal>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, workspace_id, title, prompt, status, worktree_path,
+                    branch_name, conductor_node_id, created_at, updated_at
+             FROM goals WHERE workspace_id IS NULL ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], map_goal_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn list_coding_goals(&self) -> Result<Vec<Goal>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, workspace_id, title, prompt, status, worktree_path,
+                    branch_name, conductor_node_id, created_at, updated_at
+             FROM goals WHERE workspace_id IS NOT NULL ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], map_goal_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn set_goal_worktree(
+        &self,
+        goal_id: Uuid,
+        worktree_path: Option<&str>,
+        branch_name: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let changed = tx.execute(
+            "UPDATE goals SET worktree_path = ?1, branch_name = ?2, updated_at = ?3 WHERE id = ?4",
+            params![
+                worktree_path,
+                branch_name,
+                now.to_rfc3339(),
+                goal_id.to_string(),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(SymphonyError::NotFound(format!("goal {goal_id}")));
+        }
+        append_event_tx(
+            &tx,
+            "goal.worktree_updated",
+            &goal_id.to_string(),
+            &serde_json::json!({
+                "goal_id": goal_id,
+                "worktree_path": worktree_path,
+                "branch_name": branch_name,
+            }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_goal_conductor(&self, goal_id: Uuid, conductor_node_id: &NodeId) -> Result<()> {
+        let now = Utc::now();
+        let guard = self.lock()?;
+        guard.execute(
+            "UPDATE goals SET conductor_node_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![
+                conductor_node_id.as_str(),
+                now.to_rfc3339(),
+                goal_id.to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_goal_prompt(&self, goal_id: Uuid, prompt: &str) -> Result<()> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        tx.execute(
+            "UPDATE goals SET prompt = ?1, updated_at = ?2 WHERE id = ?3",
+            params![prompt, now.to_rfc3339(), goal_id.to_string()],
+        )?;
+        append_event_tx(
+            &tx,
+            "goal.prompt_updated",
+            &goal_id.to_string(),
+            &serde_json::json!({ "goal_id": goal_id, "prompt": prompt }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_goal_title(&self, goal_id: Uuid, title: &str) -> Result<()> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let changed = tx.execute(
+            "UPDATE goals SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, now.to_rfc3339(), goal_id.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(SymphonyError::NotFound(format!("goal {goal_id}")));
+        }
+        append_event_tx(
+            &tx,
+            "goal.title_updated",
+            &goal_id.to_string(),
+            &serde_json::json!({ "goal_id": goal_id, "title": title }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_goal(&self, goal_id: Uuid) -> Result<bool> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let deleted = tx.execute(
+            "DELETE FROM goals WHERE id = ?1",
+            params![goal_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO deleted_goals (goal_id, deleted_at)
+             VALUES (?1, ?2)
+             ON CONFLICT(goal_id) DO UPDATE SET deleted_at = excluded.deleted_at",
+            params![goal_id.to_string(), &now],
+        )?;
+        if deleted > 0 {
+            append_event_tx(
+                &tx,
+                "goal.deleted",
+                &goal_id.to_string(),
+                &serde_json::json!({ "goal_id": goal_id }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
+    pub fn is_goal_deleted(&self, goal_id: Uuid) -> Result<bool> {
+        let guard = self.lock()?;
+        let exists: Option<i64> = guard
+            .query_row(
+                "SELECT 1 FROM deleted_goals WHERE goal_id = ?1",
+                params![goal_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn list_deleted_goal_ids(&self) -> Result<Vec<Uuid>> {
+        let guard = self.lock()?;
+        let mut stmt =
+            guard.prepare("SELECT goal_id FROM deleted_goals ORDER BY deleted_at DESC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            if let Ok(id) = Uuid::parse_str(&raw) {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn append_message(
+        &self,
+        goal_id: Uuid,
+        task_id: Option<Uuid>,
+        sender_role: MessageRole,
+        sender_node_id: Option<NodeId>,
+        content: impl Into<String>,
+    ) -> Result<AgentMessage> {
+        self.append_message_with_attachments(
+            goal_id,
+            task_id,
+            sender_role,
+            sender_node_id,
+            content,
+            Vec::new(),
+        )
+    }
+
+    pub fn append_message_with_attachments(
+        &self,
+        goal_id: Uuid,
+        task_id: Option<Uuid>,
+        sender_role: MessageRole,
+        sender_node_id: Option<NodeId>,
+        content: impl Into<String>,
+        attachments: Vec<ChatAttachment>,
+    ) -> Result<AgentMessage> {
+        let msg = AgentMessage {
+            id: Uuid::now_v7(),
+            goal_id,
+            task_id,
+            sender_role,
+            sender_node_id,
+            content: content.into(),
+            attachments,
+            created_at: Utc::now(),
+        };
+        let attachments_json = serde_json::to_string(&msg.attachments)?;
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        tx.execute(
+            "INSERT INTO messages (id, goal_id, task_id, sender_role, sender_node_id, content, created_at, attachments_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                msg.id.to_string(),
+                msg.goal_id.to_string(),
+                msg.task_id.map(|u| u.to_string()),
+                to_json_enum(msg.sender_role)?,
+                msg.sender_node_id.as_ref().map(|n| n.as_str()),
+                &msg.content,
+                msg.created_at.to_rfc3339(),
+                attachments_json,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+            params![msg.created_at.to_rfc3339(), msg.goal_id.to_string()],
+        )?;
+        append_event_tx(
+            &tx,
+            "message.appended",
+            &msg.goal_id.to_string(),
+            &serde_json::to_value(&msg)?,
+        )?;
+        tx.commit()?;
+        Ok(msg)
+    }
+
+    pub fn list_messages_for_goal(&self, goal_id: Uuid) -> Result<Vec<AgentMessage>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, goal_id, task_id, sender_role, sender_node_id, content, created_at, attachments_json
+             FROM messages WHERE goal_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![goal_id.to_string()], |row| {
+            let role_s: String = row.get(3)?;
+            let sender_node: Option<String> = row.get(4)?;
+            let attachments_raw: String = row.get::<_, Option<String>>(7)?.unwrap_or_default();
+            let attachments: Vec<ChatAttachment> =
+                serde_json::from_str(&attachments_raw).unwrap_or_default();
+            Ok(AgentMessage {
+                id: parse_uuid(&row.get::<_, String>(0)?),
+                goal_id: parse_uuid(&row.get::<_, String>(1)?),
+                task_id: row.get::<_, Option<String>>(2)?.as_deref().map(parse_uuid),
+                sender_role: from_json_enum(&role_s).unwrap_or(MessageRole::System),
+                sender_node_id: sender_node.and_then(|s| NodeId::new(s).ok()),
+                content: row.get(5)?,
+                attachments,
+                created_at: parse_dt(&row.get::<_, String>(6)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns lightweight `(goal_id, updated_at, message_count)` summaries for all goals/chats
+    /// to drive network-wide bidirectional chat synchronization across paired peers.
+    pub fn list_chat_digests(&self) -> Result<Vec<(Uuid, DateTime<Utc>, usize)>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT g.id, g.updated_at, COUNT(m.id)
+             FROM goals g
+             LEFT JOIN messages m ON m.goal_id = g.id
+             GROUP BY g.id
+             ORDER BY g.updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let id = parse_uuid(&row.get::<_, String>(0)?);
+            let updated_at = parse_dt(&row.get::<_, String>(1)?);
+            let count: i64 = row.get(2)?;
+            Ok((id, updated_at, count.max(0) as usize))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn add_artifact(
+        &self,
+        goal_id: Uuid,
+        task_id: Option<Uuid>,
+        kind: ArtifactKind,
+        title: impl Into<String>,
+        uri_or_path: Option<String>,
+        sha256: Option<String>,
+        content_preview: impl Into<String>,
+    ) -> Result<Artifact> {
+        let artifact = Artifact {
+            id: Uuid::now_v7(),
+            goal_id,
+            task_id,
+            kind,
+            title: title.into(),
+            uri_or_path,
+            sha256,
+            content_preview: content_preview.into(),
+            created_at: Utc::now(),
+        };
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        tx.execute(
+            "INSERT INTO artifacts (
+                id, goal_id, task_id, kind, title, uri_or_path, sha256, content_preview, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                artifact.id.to_string(),
+                artifact.goal_id.to_string(),
+                artifact.task_id.map(|u| u.to_string()),
+                to_json_enum(artifact.kind)?,
+                &artifact.title,
+                &artifact.uri_or_path,
+                &artifact.sha256,
+                &artifact.content_preview,
+                artifact.created_at.to_rfc3339(),
+            ],
+        )?;
+        append_event_tx(
+            &tx,
+            "artifact.created",
+            &artifact.goal_id.to_string(),
+            &serde_json::to_value(&artifact)?,
+        )?;
+        tx.commit()?;
+        Ok(artifact)
+    }
+
+    pub fn list_artifacts_for_goal(&self, goal_id: Uuid) -> Result<Vec<Artifact>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, goal_id, task_id, kind, title, uri_or_path, sha256, content_preview, created_at
+             FROM artifacts WHERE goal_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![goal_id.to_string()], |row| {
+            let kind_s: String = row.get(3)?;
+            Ok(Artifact {
+                id: parse_uuid(&row.get::<_, String>(0)?),
+                goal_id: parse_uuid(&row.get::<_, String>(1)?),
+                task_id: row.get::<_, Option<String>>(2)?.as_deref().map(parse_uuid),
+                kind: from_json_enum(&kind_s).unwrap_or(ArtifactKind::SummaryBrief),
+                title: row.get(4)?,
+                uri_or_path: row.get(5)?,
+                sha256: row.get(6)?,
+                content_preview: row.get(7)?,
+                created_at: parse_dt(&row.get::<_, String>(8)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Reads domain events with `seq > after_seq` for incremental Conductor/Peer replication.
+    pub fn list_events_since(&self, after_seq: i64, limit: u32) -> Result<Vec<DomainEventRecord>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT seq, event_type, aggregate_id, payload_json, created_at
+             FROM domain_events
+             WHERE seq > ?1
+             ORDER BY seq ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after_seq, limit], |row| {
+            let payload_s: String = row.get(3)?;
+            Ok(DomainEventRecord {
+                seq: row.get(0)?,
+                event_type: row.get(1)?,
+                aggregate_id: row.get(2)?,
+                payload: serde_json::from_str(&payload_s).unwrap_or(serde_json::Value::Null),
+                created_at: parse_dt(&row.get::<_, String>(4)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn get_goal_bundle(&self, goal_id: Uuid) -> Result<Option<GoalDetailBundle>> {
+        let Some(goal) = self.get_goal(goal_id)? else {
+            return Ok(None);
+        };
+        let workspace = match goal.workspace_id {
+            Some(ws_id) => self.get_workspace(ws_id)?,
+            None => None,
+        };
+        let tasks = self.list_tasks_for_goal(goal_id)?;
+        let leases = self.list_leases_for_goal(goal_id)?;
+        let runs = self.list_runs_for_goal(goal_id)?;
+        let messages = self.list_messages_for_goal(goal_id)?;
+        let artifacts = self.list_artifacts_for_goal(goal_id)?;
+        let tool_invocations = self.list_tool_invocations_for_goal(goal_id)?;
+        Ok(Some(GoalDetailBundle {
+            goal,
+            workspace,
+            tasks,
+            leases,
+            runs,
+            messages,
+            artifacts,
+            tool_invocations,
+        }))
+    }
+
+    /// Upserts a complete `GoalDetailBundle` replicated from the active Conductor so any paired device
+    /// can inspect the live Task DAG, messages, test reports, and unified diffs offline or across failovers.
+    pub fn sync_goal_bundle(&self, bundle: &GoalDetailBundle) -> Result<()> {
+        if self.is_goal_deleted(bundle.goal.id)? {
+            return Ok(());
+        }
+        if let Some(ref ws) = bundle.workspace {
+            self.upsert_workspace_record(ws)?;
+        }
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+
+        let g = &bundle.goal;
+        let is_tombstoned: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM deleted_goals WHERE goal_id = ?1",
+                params![g.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if is_tombstoned.is_some() {
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT INTO goals (
+                id, workspace_id, title, prompt, status,
+                worktree_path, branch_name, conductor_node_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                workspace_id = COALESCE(excluded.workspace_id, goals.workspace_id),
+                title = CASE
+                    WHEN lower(trim(excluded.title)) IN ('', 'new chat')
+                         AND lower(trim(goals.title)) NOT IN ('', 'new chat')
+                    THEN goals.title
+                    ELSE excluded.title
+                END,
+                prompt = excluded.prompt,
+                status = excluded.status,
+                worktree_path = excluded.worktree_path,
+                branch_name = excluded.branch_name,
+                conductor_node_id = excluded.conductor_node_id,
+                updated_at = CASE
+                    WHEN excluded.updated_at > goals.updated_at THEN excluded.updated_at
+                    ELSE goals.updated_at
+                END",
+            params![
+                g.id.to_string(),
+                g.workspace_id.map(|u| u.to_string()),
+                &g.title,
+                &g.prompt,
+                to_json_enum(g.status)?,
+                &g.worktree_path,
+                &g.branch_name,
+                g.conductor_node_id.as_ref().map(|n| n.as_str()),
+                g.created_at.to_rfc3339(),
+                g.updated_at.to_rfc3339(),
+            ],
+        )?;
+
+        for t in &bundle.tasks {
+            tx.execute(
+                "INSERT INTO tasks (
+                    id, goal_id, parent_task_id, role, title, status,
+                    depends_on_json, packet_json, assigned_node_id, retry_count, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    depends_on_json = excluded.depends_on_json,
+                    packet_json = excluded.packet_json,
+                    assigned_node_id = excluded.assigned_node_id,
+                    retry_count = excluded.retry_count,
+                    updated_at = excluded.updated_at",
+                params![
+                    t.id.to_string(),
+                    t.goal_id.to_string(),
+                    t.parent_task_id.map(|u| u.to_string()),
+                    to_json_enum(t.role)?,
+                    &t.title,
+                    to_json_enum(t.status)?,
+                    serde_json::to_string(&t.depends_on)?,
+                    serde_json::to_string(&t.packet)?,
+                    t.assigned_node_id.as_ref().map(|n| n.as_str()),
+                    t.retry_count,
+                    t.created_at.to_rfc3339(),
+                    t.updated_at.to_rfc3339(),
+                ],
+            )?;
+        }
+
+        for l in &bundle.leases {
+            tx.execute(
+                "INSERT INTO leases (
+                    id, task_id, worker_node_id, status, acquired_at, heartbeat_at, expires_at, released_reason
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    heartbeat_at = excluded.heartbeat_at,
+                    expires_at = excluded.expires_at,
+                    released_reason = excluded.released_reason",
+                params![
+                    l.id.to_string(),
+                    l.task_id.to_string(),
+                    l.worker_node_id.as_str(),
+                    to_json_enum(l.status)?,
+                    l.acquired_at.to_rfc3339(),
+                    l.heartbeat_at.to_rfc3339(),
+                    l.expires_at.to_rfc3339(),
+                    &l.released_reason,
+                ],
+            )?;
+        }
+
+        for r in &bundle.runs {
+            tx.execute(
+                "INSERT INTO runs (
+                    id, task_id, lease_id, worker_node_id, model_id, status,
+                    tokens_generated, tok_per_sec, partial_output, error_text, started_at, ended_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    tokens_generated = excluded.tokens_generated,
+                    tok_per_sec = excluded.tok_per_sec,
+                    partial_output = excluded.partial_output,
+                    error_text = excluded.error_text,
+                    ended_at = excluded.ended_at",
+                params![
+                    r.id.to_string(),
+                    r.task_id.to_string(),
+                    r.lease_id.to_string(),
+                    r.worker_node_id.as_str(),
+                    &r.model_id,
+                    to_json_enum(r.status)?,
+                    r.tokens_generated,
+                    r.tok_per_sec,
+                    &r.partial_output,
+                    &r.error_text,
+                    r.started_at.to_rfc3339(),
+                    r.ended_at.map(|dt| dt.to_rfc3339()),
+                ],
+            )?;
+        }
+
+        for m in &bundle.messages {
+            let attachments_json = serde_json::to_string(&m.attachments)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO messages (
+                    id, goal_id, task_id, sender_role, sender_node_id, content, created_at, attachments_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    m.id.to_string(),
+                    m.goal_id.to_string(),
+                    m.task_id.map(|u| u.to_string()),
+                    to_json_enum(m.sender_role)?,
+                    m.sender_node_id.as_ref().map(|n| n.as_str()),
+                    &m.content,
+                    m.created_at.to_rfc3339(),
+                    attachments_json,
+                ],
+            )?;
+        }
+
+        for a in &bundle.artifacts {
+            tx.execute(
+                "INSERT INTO artifacts (
+                    id, goal_id, task_id, kind, title, uri_or_path, sha256, content_preview, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    uri_or_path = excluded.uri_or_path,
+                    sha256 = excluded.sha256,
+                    content_preview = excluded.content_preview",
+                params![
+                    a.id.to_string(),
+                    a.goal_id.to_string(),
+                    a.task_id.map(|u| u.to_string()),
+                    to_json_enum(a.kind)?,
+                    &a.title,
+                    &a.uri_or_path,
+                    &a.sha256,
+                    &a.content_preview,
+                    a.created_at.to_rfc3339(),
+                ],
+            )?;
+        }
+
+        for t in &bundle.tool_invocations {
+            tx.execute(
+                "INSERT OR IGNORE INTO tool_invocations (
+                    id, goal_id, task_id, tool_name, arguments_json, output_preview,
+                    success, duration_ms, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    t.id.to_string(),
+                    t.goal_id.to_string(),
+                    t.task_id.map(|u| u.to_string()),
+                    &t.tool_name,
+                    &t.arguments_json,
+                    &t.output_preview,
+                    if t.success { 1i64 } else { 0i64 },
+                    t.duration_ms as i64,
+                    t.created_at.to_rfc3339(),
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+pub(super) fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
+    let status_s: String = row.get(4)?;
+    let conductor: Option<String> = row.get(7)?;
+    Ok(Goal {
+        id: parse_uuid(&row.get::<_, String>(0)?),
+        workspace_id: row.get::<_, Option<String>>(1)?.as_deref().map(parse_uuid),
+        title: row.get(2)?,
+        prompt: row.get(3)?,
+        status: from_json_enum(&status_s).unwrap_or(GoalStatus::Queued),
+        worktree_path: row.get(5)?,
+        branch_name: row.get(6)?,
+        conductor_node_id: conductor.and_then(|s| NodeId::new(s).ok()),
+        created_at: parse_dt(&row.get::<_, String>(8)?),
+        updated_at: parse_dt(&row.get::<_, String>(9)?),
+    })
+}

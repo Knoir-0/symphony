@@ -167,7 +167,8 @@ mod tests {
         assert!(verify_signed_manifest(&signed).is_err());
 
         // Pairing PIN proof + 2-minute TTL check.
-        let ticket = PairingTicket::generate("abcdef0123456789abcdef0123456789", "192.168.1.10:51740");
+        let ticket =
+            PairingTicket::generate("abcdef0123456789abcdef0123456789", "192.168.1.10:51740");
         assert_eq!(ticket.pin_code.len(), 6);
         let joiner = NodeId::new("node_linux_x86").unwrap();
         let proof = ticket.compute_join_proof(&joiner, &ticket.pin_code);
@@ -210,8 +211,7 @@ mod tests {
         let connector = TlsConnector::from(client_cfg);
 
         let (client_io, server_io) = tokio::io::duplex(16 * 1024);
-        let server_name =
-            ServerName::try_from(NodeIdentity::peer_dns_name(&conductor_id)).unwrap();
+        let server_name = ServerName::try_from(NodeIdentity::peer_dns_name(&conductor_id)).unwrap();
 
         let server_task = tokio::spawn(async move {
             let mut tls_stream = acceptor.accept(server_io).await.expect("mTLS accept");
@@ -442,9 +442,7 @@ mod tests {
         ticket
             .verify_pin_proof(&id_b, &pin_proof, Utc::now())
             .expect("PIN proof valid");
-        assert!(ticket
-            .verify_pin_proof(&id_b, "0000", Utc::now())
-            .is_err());
+        assert!(ticket.verify_pin_proof(&id_b, "0000", Utc::now()).is_err());
 
         // Verify Pairing TLS 1.3 client verifies CA fingerprint and rejects wrong fingerprint.
         let server_cfg = creds_a
@@ -483,12 +481,11 @@ mod tests {
         // Issue certificate for Node B, verify X.509 NodeId extraction, and adopt on Node B.
         let root_ca_a = creds_a.root_ca.as_ref().unwrap();
         let issued_b = root_ca_a.issue_node_certificate(&id_b, &[]).unwrap();
-        let leaf_der = rustls_pemfile::certs(&mut std::io::BufReader::new(
-            issued_b.cert_pem.as_bytes(),
-        ))
-        .next()
-        .unwrap()
-        .unwrap();
+        let leaf_der =
+            rustls_pemfile::certs(&mut std::io::BufReader::new(issued_b.cert_pem.as_bytes()))
+                .next()
+                .unwrap()
+                .unwrap();
         let (extracted_id, cert_hash) = extract_node_id_from_cert_der(leaf_der.as_ref()).unwrap();
         assert_eq!(extracted_id, id_b);
         assert_eq!(cert_hash, issued_b.cert_sha256);

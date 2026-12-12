@@ -243,10 +243,7 @@ impl AgentChatMessage {
         }
     }
 
-    pub fn assistant_with_tool_calls(
-        content: Option<String>,
-        calls: &[ToolCallRequest],
-    ) -> Self {
+    pub fn assistant_with_tool_calls(content: Option<String>, calls: &[ToolCallRequest]) -> Self {
         let serialized_calls: Vec<Value> = calls
             .iter()
             .map(|c| {
@@ -311,7 +308,8 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
 
         let attr_name = extract_xml_attr(attrs, "name");
         if let Some(name) = attr_name {
-            let args = serde_json::from_str::<Value>(body).unwrap_or_else(|_| serde_json::json!({}));
+            let args =
+                serde_json::from_str::<Value>(body).unwrap_or_else(|_| serde_json::json!({}));
             let seq = NEXT_XML_CALL_ID.fetch_add(1, Ordering::Relaxed);
             calls.push(ToolCallRequest {
                 id: format!("xml_call_{seq}"),
@@ -488,7 +486,8 @@ Done planning."#;
         assert!(!stripped.contains("<tool_call"));
 
         // Subsequent turns must get distinct tool_call IDs.
-        let next_calls = parse_xml_tool_calls(r#"<tool_call name="read_file">{"path":"a.rs"}</tool_call>"#);
+        let next_calls =
+            parse_xml_tool_calls(r#"<tool_call name="read_file">{"path":"a.rs"}</tool_call>"#);
         assert_eq!(next_calls.len(), 1);
         assert_ne!(next_calls[0].id, calls[0].id);
         assert_ne!(next_calls[0].id, calls[1].id);

@@ -1,0 +1,256 @@
+import { Check, CheckCircle2, Loader2, Play } from "lucide-react";
+import type {
+  ElectedConductorView,
+  FoundationStatus,
+  InstalledModel,
+  ModelsInventorySnapshot,
+  PairedPeerStatusView,
+  SupervisorStatus,
+  ThinkingLevel,
+} from "../../types";
+
+export const THINKING_OPTIONS: ReadonlyArray<{
+  id: ThinkingLevel;
+  label: string;
+}> = [
+  { id: "auto", label: "Auto" },
+  { id: "off", label: "Off" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Med" },
+  { id: "high", label: "High" },
+];
+
+export interface RuntimePopoverProps {
+  open: boolean;
+  status: FoundationStatus;
+  sup: SupervisorStatus;
+  inventory: ModelsInventorySnapshot;
+  electedConductor: ElectedConductorView | null;
+  onlineInferencePeers: PairedPeerStatusView[];
+  targetNodeId: string;
+  selectedLocalModel: InstalledModel | null;
+  showLocalModelControl: boolean;
+  isLocalModelWarm: boolean;
+  isModelBusy: string | null;
+  thinkingLevel: ThinkingLevel;
+  onSetTargetNodeId: (nodeId: string) => void;
+  onSetSelectedModelId: (modelId: string) => void;
+  onSetThinkingLevel: (level: ThinkingLevel) => void;
+  onSetRoutePopoverOpen: (open: boolean) => void;
+  onLoadModel: (modelId: string) => void;
+  onOpenModelsSection: () => void;
+}
+
+export function RuntimePopover({
+  open,
+  status,
+  sup,
+  inventory,
+  electedConductor,
+  onlineInferencePeers,
+  targetNodeId,
+  selectedLocalModel,
+  showLocalModelControl,
+  isLocalModelWarm,
+  isModelBusy,
+  thinkingLevel,
+  onSetTargetNodeId,
+  onSetSelectedModelId,
+  onSetThinkingLevel,
+  onSetRoutePopoverOpen,
+  onLoadModel,
+  onOpenModelsSection,
+}: RuntimePopoverProps) {
+  if (!open) return null;
+
+  return (
+    <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
+      {/* Route Execution */}
+      <div className="space-y-1">
+        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          Route Execution
+        </div>
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => onSetTargetNodeId("auto")}
+            className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+              targetNodeId === "auto"
+                ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="font-medium flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span>Auto (Best Node)</span>
+              </div>
+              <div className="text-[11px] text-zinc-400 truncate">
+                {electedConductor
+                  ? `Conductor: ${electedConductor.display_name}`
+                  : "Local or fastest idle LAN peer"}
+              </div>
+            </div>
+            {targetNodeId === "auto" && (
+              <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSetTargetNodeId("local")}
+            className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+              targetNodeId === "local"
+                ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="font-medium flex items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                    sup.state === "ready" ? "bg-emerald-400" : "bg-zinc-500"
+                  }`}
+                />
+                <span className="truncate">{status.display_name} (Local)</span>
+              </div>
+              <div className="text-[11px] text-zinc-400 truncate">
+                {sup.loaded_model_name ||
+                  selectedLocalModel?.display_name ||
+                  "No local model loaded"}
+              </div>
+            </div>
+            {targetNodeId === "local" && (
+              <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+            )}
+          </button>
+
+          {onlineInferencePeers.map((peer) => (
+            <button
+              key={peer.node_id}
+              type="button"
+              onClick={() => onSetTargetNodeId(peer.node_id)}
+              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                targetNodeId === peer.node_id
+                  ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                  : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="font-medium flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  <span className="truncate">{peer.display_name}</span>
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate font-mono">
+                  {peer.manifest?.compute.loaded_model || "LAN Peer"}
+                  {peer.manifest?.compute.bench_tok_per_sec
+                    ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
+                    : ""}
+                </div>
+              </div>
+              {targetNodeId === peer.node_id && (
+                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Local Model */}
+      {showLocalModelControl && (
+        <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Local Model
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onSetRoutePopoverOpen(false);
+                onOpenModelsSection();
+              }}
+              className="text-[11px] text-violet-300 hover:text-violet-200"
+            >
+              Manage →
+            </button>
+          </div>
+          <div className="max-h-40 overflow-y-auto space-y-0.5">
+            {inventory.installed.map((m) => {
+              const isSelected = m.model_id === selectedLocalModel?.model_id;
+              const isWarm =
+                sup.state === "ready" && sup.loaded_model_id === m.model_id;
+              return (
+                <button
+                  key={m.model_id}
+                  type="button"
+                  onClick={() => onSetSelectedModelId(m.model_id)}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                    isSelected
+                      ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                      : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">
+                      {m.display_name}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 font-mono">
+                      {m.quantization}
+                      {isWarm ? ` · Warm (${sup.backend})` : " · Cold"}
+                    </div>
+                  </div>
+                  {isWarm ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  ) : isSelected ? (
+                    <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          {selectedLocalModel && !isLocalModelWarm && (
+            <button
+              type="button"
+              disabled={isModelBusy === selectedLocalModel.model_id}
+              onClick={() => {
+                onLoadModel(selectedLocalModel.model_id);
+                onSetRoutePopoverOpen(false);
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+            >
+              {isModelBusy === selectedLocalModel.model_id ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              Load {selectedLocalModel.display_name} Locally
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Thinking Budget */}
+      <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
+        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          Thinking Budget
+        </div>
+        <div className="grid grid-cols-5 gap-1">
+          {THINKING_OPTIONS.map((lvl) => (
+            <button
+              key={lvl.id}
+              type="button"
+              onClick={() => onSetThinkingLevel(lvl.id)}
+              className={`py-1.5 rounded-lg border text-xs font-medium transition ${
+                thinkingLevel === lvl.id
+                  ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
+                  : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {lvl.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1207 @@
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+
+use symphony_core::crypto::sha256_hex;
+use symphony_inference::SupervisorState;
+
+use symphony_core::config::{NodeConfig, SymphonyPaths};
+use symphony_core::domain::{LlamaServerSource, ModelCatalogEntry, PlatformTarget};
+use symphony_core::SymphonyStore;
+
+use super::*;
+
+async fn spawn_test_mesh_node(
+    root: &Path,
+    name: &str,
+    platform: PlatformTarget,
+    llama_bin: Option<std::path::PathBuf>,
+) -> MeshManager {
+    let paths = SymphonyPaths::from_root(root);
+    paths.ensure_dirs().unwrap();
+    let store = SymphonyStore::open(&paths.db_path).unwrap();
+    let mut cfg = NodeConfig::default_for_local_host(name, platform);
+    if let Some(bin) = llama_bin {
+        cfg.llama_server_source = LlamaServerSource::SystemPreferred {
+            explicit_path: Some(bin),
+        };
+    } else {
+        // Ensure test node B has no local llama-server unless explicitly given one.
+        cfg.llama_server_source = LlamaServerSource::SymphonyManaged {
+            version_tag: "none-installed".into(),
+        };
+    }
+    cfg.save(&paths).unwrap();
+    let runtime = LocalInferenceRuntime::new(paths, store, cfg).unwrap();
+
+    let ep_cfg = MeshEndpointConfig {
+        bind_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        service_type: MDNS_SERVICE_TYPE,
+        static_peers: Vec::new(),
+        enable_mdns: false,
+    };
+    MeshManager::start(runtime, ep_cfg, true).await.unwrap()
+}
+
+#[tokio::test]
+async fn unpaired_and_rogue_clients_are_blocked_from_mesh_rpcs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "MacBook Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let rogue_b = spawn_test_mesh_node(
+        &tmp.path().join("rogue_b"),
+        "Unpaired Laptop",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    // 1. Unpaired TLS 1.3 client (no client cert) must get HTTP 401 Unauthorized on `/mesh/v1/*`.
+    let (unauthed_client, base_url) =
+        build_pairing_http_client(Some(host_a.mesh_fingerprint()), host_a.bound_addr()).unwrap();
+    let resp = unauthed_client
+        .get(format!("{base_url}/mesh/v1/manifest"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let blobs_resp = unauthed_client
+        .get(format!("{base_url}/mesh/v1/models/blobs"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blobs_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 2. Client presenting a certificate from a *different* Mesh Root CA must fail TLS 1.3 handshake!
+    let rogue_id = rogue_b.inner.current_identity().unwrap();
+    let host_node_id = host_a.runtime().node_config().unwrap().node_id;
+    let (rogue_mtls_client, rogue_url) =
+        build_mtls_http_client(&rogue_id, Some(&host_node_id), host_a.bound_addr()).unwrap();
+    let rogue_attempt = rogue_mtls_client
+        .get(format!("{rogue_url}/mesh/v1/manifest"))
+        .send()
+        .await;
+    assert!(
+        rogue_attempt.is_err(),
+        "rogue CA client cert must be rejected at TLS 1.3 handshake"
+    );
+
+    host_a.shutdown();
+    rogue_b.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn two_nodes_pair_route_remote_chat_and_pull_gguf_from_lan_peer_cache() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Create a mock `llama-server` on Node A (MacBook) so Node A has a warm/loadable 14B model,
+    // while Node B (Pop!_OS) has ZERO models and NO `llama-server`!
+    let mock_bin = tmp.path().join("mock-llama-server.py");
+    let script = r#"#!/usr/bin/env python3
+import http.server, json, sys
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for piece in ["Routed ", "across ", "mTLS ", "LAN!"]:
+            pkt = {"choices": [{"delta": {"content": piece}}], "timings": {"predicted_n": 4, "predicted_per_second": 62.5}}
+            self.wfile.write(f"data: {json.dumps(pkt)}\n\n".encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+    std::fs::write(&mock_bin, script).unwrap();
+    let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&mock_bin, perms).unwrap();
+
+    let gguf_bytes: Vec<u8> = (0..180_000u32).flat_map(|n| n.to_le_bytes()).collect();
+    let gguf_sha = sha256_hex(&gguf_bytes);
+    let host_gguf_path = tmp.path().join("qwen2.5-coder-14b-q4_k_m.gguf");
+    std::fs::write(&host_gguf_path, &gguf_bytes).unwrap();
+
+    let macbook = spawn_test_mesh_node(
+        &tmp.path().join("macbook"),
+        "MacBook Pro M3",
+        PlatformTarget::Macos,
+        Some(mock_bin),
+    )
+    .await;
+    let pop_os = spawn_test_mesh_node(
+        &tmp.path().join("pop_os"),
+        "Pop!_OS Laptop",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    // Install the GGUF model on MacBook ONLY.
+    let imported_on_mac = macbook
+        .runtime()
+        .import_local_gguf(host_gguf_path, Some("Qwen 2.5 Coder 14B".into()))
+        .await
+        .unwrap();
+    assert_eq!(imported_on_mac.sha256, gguf_sha);
+
+    // 1. MacBook generates a 2-minute QR + 6-digit PIN pairing ticket (verify SVG QR code renders).
+    let ticket = macbook.generate_pairing_ticket().await.unwrap();
+    assert_eq!(ticket.pin_code.len(), 6);
+    assert!(ticket.qr_svg.contains("<svg"));
+
+    // 2. Pop!_OS joins MacBook's mesh using the 6-digit PIN + endpoint!
+    let paired_view = pop_os
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: macbook.bound_addr().to_string(),
+            pin_code: ticket.pin_code.clone(),
+            expected_mesh_fingerprint: None,
+        })
+        .await
+        .expect("PIN pairing succeeds over TLS 1.3");
+    assert!(paired_view.online);
+    assert_eq!(paired_view.display_name, "MacBook Pro M3");
+    assert_eq!(pop_os.mesh_fingerprint(), macbook.mesh_fingerprint());
+
+    // Single-use ticket must reject replay!
+    let replay = pop_os
+        .join_mesh(JoinMeshRequest::QrUri {
+            qr_uri: ticket.qr_uri.clone(),
+        })
+        .await;
+    assert!(replay.is_err(), "consumed pairing ticket cannot be reused");
+
+    // Sync MacBook so both sides see full fleet state + WebSocket RTT.
+    macbook.sync_peers_now().await.unwrap();
+    pop_os.sync_peers_now().await.unwrap();
+
+    let pop_fleet = pop_os.fleet_overview().await.unwrap();
+    let elected = pop_fleet
+        .elected_conductor
+        .expect("MacBook elected as Conductor");
+    assert!(!elected.is_local);
+    assert_eq!(elected.display_name, "MacBook Pro M3");
+
+    // 3. Remote Chat Routing: Pop!_OS has NO local model and NO llama-server,
+    //    yet creating a chat thread on Pop!_OS and sending a prompt seamlessly streams from MacBook over mTLS 1.3!
+    let chat_goal = pop_os
+        .runtime()
+        .create_chat_session(Some("Cross-LAN Chat".into()))
+        .unwrap();
+    let mut streamed_deltas = String::new();
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let turn = pop_os
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: chat_goal.id,
+                content: "Hello across the mesh!".into(),
+                model_id: None,
+                target_node_id: None,
+                agent_mode: None,
+                thinking_level: None,
+                attachments: Vec::new(),
+            },
+            None,
+            Some(ev_tx),
+        )
+        .await
+        .expect("remote mTLS chat routing succeeds");
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let RemoteAgentChatSseEvent::Delta { delta } = ev {
+            streamed_deltas.push_str(&delta);
+        }
+    }
+
+    assert_eq!(streamed_deltas, "Routed across mTLS LAN!");
+    assert_eq!(turn.assistant_message.content, "Routed across mTLS LAN!");
+    assert_eq!(turn.routed_display_name.as_deref(), Some("MacBook Pro M3"));
+    assert_eq!(
+        pop_os
+            .runtime()
+            .list_chat_messages(chat_goal.id)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 4. LAN Peer Model Cache: Pop!_OS downloads the GGUF model whose upstream URL is completely unreachable
+    //    (`http://127.0.0.1:9/offline.gguf`), pulling 100% of bytes from MacBook over mTLS 1.3 (including Range resume!)
+    //    and verifying SHA-256!
+    let part_path = pop_os
+        .runtime()
+        .paths()
+        .models_dir
+        .join("lan-cached-qwen-14b.gguf.part");
+    // Seed partial `.part` file (first 64 KB) to verify HTTP Range `206 Partial Content` over mTLS!
+    tokio::fs::write(&part_path, &gguf_bytes[..65_536])
+        .await
+        .unwrap();
+
+    let offline_catalog_entry = ModelCatalogEntry {
+        model_id: "lan-cached-qwen-14b".into(),
+        display_name: "LAN Cached Qwen 14B".into(),
+        quantization: "Q4_K_M".into(),
+        param_billions: 14,
+        size_bytes: gguf_bytes.len() as u64,
+        sha256: gguf_sha.clone(),
+        recommended_context: 16_384,
+        download_url: "http://127.0.0.1:9/unreachable-internet.gguf".into(),
+        resident_size_bytes: None,
+        primary_filename: None,
+        extra_shards: Vec::new(),
+        mmproj: None,
+        supports_vision: false,
+        supports_audio: false,
+    };
+
+    assert_eq!(
+        pop_os.runtime().downloader().peers_having_sha256(&gguf_sha),
+        vec!["MacBook Pro M3".to_string()]
+    );
+
+    let lan_installed = pop_os
+        .runtime()
+        .downloader()
+        .download_blocking(offline_catalog_entry)
+        .await
+        .expect("GGUF pulled from MacBook over LAN Peer Model Cache");
+
+    assert_eq!(lan_installed.sha256, gguf_sha);
+    assert_eq!(lan_installed.size_bytes, gguf_bytes.len() as u64);
+    assert!(lan_installed
+        .source_url
+        .as_deref()
+        .unwrap_or_default()
+        .starts_with("symphony-lan://"));
+
+    // 5. Verify unpairing/revoking Pop!_OS on MacBook immediately blocks further mTLS RPCs!
+    let pop_node_id = pop_os.runtime().node_config().unwrap().node_id;
+    assert!(macbook.remove_paired_peer(pop_node_id.as_str()).unwrap());
+    assert!(pop_os
+        .probe_single_peer(
+            &pop_os.inner.current_identity().unwrap(),
+            Some(&macbook.runtime().node_config().unwrap().node_id),
+            macbook.bound_addr(),
+            &pop_os.inner.build_local_announcement().await.unwrap(),
+        )
+        .await
+        .is_err());
+
+    let _ = macbook.runtime().unload_model().await;
+    macbook.shutdown();
+    pop_os.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn linux_x86_worker_joins_idle_serves_subtask_and_yields_under_500ms_on_game_start() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+    use symphony_core::domain::{PowerTelemetry, ThermalStatus, YieldReason};
+    use symphony_idle::{create_platform_idle_monitor, HostActivitySnapshot};
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Slow-streaming mock `llama-server` for Steam Deck (streams 8 chunks spaced 120ms apart so a game launch interrupts mid-generation)
+    let deck_bin = tmp.path().join("mock-deck-vulkan-llama.py");
+    let deck_script = r#"#!/usr/bin/env python3
+import http.server, json, sys, time
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for i in range(1, 10):
+                pkt = {"choices": [{"delta": {"content": f"deck_chunk_{i} "}}]}
+                self.wfile.write(f"data: {json.dumps(pkt)}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(0.12)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except BrokenPipeError:
+            pass
+
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+    std::fs::write(&deck_bin, deck_script).unwrap();
+    let mut perms = std::fs::metadata(&deck_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&deck_bin, perms).unwrap();
+
+    // Fast mock `llama-server` for MacBook Conductor (picks up re-queued subtask immediately after Steam Deck yields)
+    let mac_bin = tmp.path().join("mock-mac-metal-llama.py");
+    let mac_script = r#"#!/usr/bin/env python3
+import http.server, json, sys
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for piece in ["Completed ", "on ", "MacBook ", "after ", "Deck ", "yield!"]:
+            pkt = {"choices": [{"delta": {"content": piece}}]}
+            self.wfile.write(f"data: {json.dumps(pkt)}\n\n".encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+    std::fs::write(&mac_bin, mac_script).unwrap();
+    let mut mac_perms = std::fs::metadata(&mac_bin).unwrap().permissions();
+    mac_perms.set_mode(0o755);
+    std::fs::set_permissions(&mac_bin, mac_perms).unwrap();
+
+    // Build MacBook Conductor
+    let macbook = spawn_test_mesh_node(
+        &tmp.path().join("macbook_c"),
+        "MacBook Conductor",
+        PlatformTarget::Macos,
+        Some(mac_bin),
+    )
+    .await;
+    let mac_gguf = tmp.path().join("qwen2.5-coder-32b.gguf");
+    std::fs::write(&mac_gguf, b"GGUF-mac-32b").unwrap();
+    macbook
+        .runtime()
+        .import_local_gguf(mac_gguf, Some("Qwen 32B".into()))
+        .await
+        .unwrap();
+
+    // Build Linux (x86_64) worker with `game_guard` enabled and 30ms fast preemption poll interval!
+    let deck_paths = SymphonyPaths::from_root(tmp.path().join("linux_x86_worker"));
+    deck_paths.ensure_dirs().unwrap();
+    let deck_store = SymphonyStore::open(&deck_paths.db_path).unwrap();
+    let mut deck_cfg =
+        NodeConfig::default_for_local_host("Linux (x86_64) Worker", PlatformTarget::LinuxX86_64);
+    deck_cfg.llama_server_source = LlamaServerSource::SystemPreferred {
+        explicit_path: Some(deck_bin),
+    };
+    deck_cfg.save(&deck_paths).unwrap();
+
+    let deck_monitor = create_platform_idle_monitor();
+    // Start with user actively playing / navigating Steam UI -> `ACTIVE_USER`
+    deck_monitor.set_memory_override(Some(HostActivitySnapshot {
+        user_idle_secs: 5,
+        screen_interactive: true,
+        active_game_detected: false,
+        active_game_label: None,
+        memory_pressure: false,
+        free_mem_mb: Some(9_400),
+        power: PowerTelemetry {
+            on_ac: true,
+            battery_pct: 98,
+            thermal: ThermalStatus::Nominal,
+            battery_temp_c: Some(34.0),
+            silicon_temp_c: None,
+            gpu_temp_c: None,
+        },
+    }));
+
+    let deck_runtime = LocalInferenceRuntime::with_idle_monitor(
+        deck_paths,
+        deck_store,
+        deck_cfg,
+        deck_monitor.clone(),
+        Duration::from_millis(30),
+    )
+    .unwrap();
+    let deck_gguf = tmp.path().join("qwen2.5-coder-7b.gguf");
+    std::fs::write(&deck_gguf, b"GGUF-deck-7b").unwrap();
+    deck_runtime
+        .import_local_gguf(deck_gguf, Some("Qwen 7B Vulkan".into()))
+        .await
+        .unwrap();
+
+    let steam_deck = MeshManager::start(
+        deck_runtime.clone(),
+        MeshEndpointConfig {
+            bind_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            service_type: MDNS_SERVICE_TYPE,
+            static_peers: Vec::new(),
+            enable_mdns: false,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+
+    // Pair Steam Deck <-> MacBook Conductor
+    let ticket = macbook.generate_pairing_ticket().await.unwrap();
+    steam_deck
+        .join_mesh(JoinMeshRequest::QrUri {
+            qr_uri: ticket.qr_uri,
+        })
+        .await
+        .unwrap();
+    macbook.sync_peers_now().await.unwrap();
+
+    assert_eq!(
+        deck_runtime.idle_status().state,
+        NodeLifecycleState::ActiveUser
+    );
+
+    // 1. Steam Deck sits docked & idle for 6 minutes -> auto-warms 7B model (`MODEL_WARM`) and announces to MacBook!
+    deck_monitor.set_memory_override(Some(HostActivitySnapshot {
+        user_idle_secs: 360,
+        screen_interactive: false,
+        active_game_detected: false,
+        active_game_label: None,
+        memory_pressure: false,
+        free_mem_mb: Some(9_400),
+        power: PowerTelemetry {
+            on_ac: true,
+            battery_pct: 100,
+            thermal: ThermalStatus::Nominal,
+            battery_temp_c: Some(33.5),
+            silicon_temp_c: None,
+            gpu_temp_c: None,
+        },
+    }));
+
+    let warm_deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < warm_deadline {
+        if deck_runtime.idle_status().state == NodeLifecycleState::ModelWarm {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert_eq!(
+        deck_runtime.idle_status().state,
+        NodeLifecycleState::ModelWarm
+    );
+    assert_eq!(
+        deck_runtime.supervisor().status().await.state,
+        SupervisorState::Ready
+    );
+    steam_deck.sync_peers_now().await.unwrap();
+    macbook.sync_peers_now().await.unwrap();
+
+    // 2. MacBook Conductor dispatches Subtask A; once Steam Deck streams its first chunk, launch Cyberpunk (`AppId=1091500`)!
+    let deck_monitor_for_wake = deck_monitor.clone();
+    let mut saw_deck_chunk = false;
+    let mut game_launched_at: Option<Instant> = None;
+
+    let result = macbook
+        .dispatch_inference_subtask(
+            SubtaskDispatchRequest {
+                prompt: "Draft OAuth refresh token unit tests".into(),
+                system_prompt: None,
+                model_id: None,
+                preferred_worker_id: None,
+            },
+            |delta| {
+                if delta.starts_with("deck_chunk_") && !saw_deck_chunk {
+                    saw_deck_chunk = true;
+                    game_launched_at = Some(Instant::now());
+                    deck_monitor_for_wake.set_memory_override(Some(HostActivitySnapshot {
+                        user_idle_secs: 0,
+                        screen_interactive: true,
+                        active_game_detected: true,
+                        active_game_label: Some("Steam AppId 1091500".into()),
+                        memory_pressure: false,
+                        free_mem_mb: Some(9_400),
+                        power: PowerTelemetry {
+                            on_ac: true,
+                            battery_pct: 100,
+                            thermal: ThermalStatus::Nominal,
+                            battery_temp_c: Some(36.0),
+                            silicon_temp_c: None,
+                            gpu_temp_c: None,
+                        },
+                    }));
+                }
+            },
+        )
+        .await
+        .expect("Conductor seamlessly re-queues and finishes subtask after Steam Deck yields");
+
+    assert!(
+        saw_deck_chunk,
+        "Steam Deck served initial tokens while idle"
+    );
+    assert!(game_launched_at.is_some());
+    assert_eq!(result.yield_history.len(), 1);
+
+    let yield_ev = &result.yield_history[0];
+    assert_eq!(yield_ev.reason, YieldReason::GameStarted);
+    assert!(
+        yield_ev.abort_latency_ms < 500,
+        "Steam Deck abort/unload took {}ms (must be <500ms)",
+        yield_ev.abort_latency_ms
+    );
+    assert!(yield_ev
+        .partial_output
+        .as_deref()
+        .unwrap_or("")
+        .contains("deck_chunk_1"));
+
+    // Verify Steam Deck immediately unloaded VRAM/RAM (`SupervisorState::Stopped`) and returned to `ACTIVE_USER`!
+    assert_eq!(
+        deck_runtime.supervisor().status().await.state,
+        SupervisorState::Stopped
+    );
+    assert_eq!(
+        deck_runtime.idle_status().state,
+        NodeLifecycleState::ActiveUser
+    );
+
+    // Verify MacBook Conductor picked up the re-queued subtask and completed it!
+    assert_eq!(result.completed_by_display_name, "MacBook Conductor");
+    assert_eq!(result.content, "Completed on MacBook after Deck yield!");
+
+    let _ = macbook.runtime().unload_model().await;
+    let _ = deck_runtime.unload_model().await;
+    macbook.shutdown();
+    steam_deck.shutdown();
+}
+
+#[tokio::test]
+async fn projects_sync_across_paired_devices_including_same_path_and_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj_a_dir = tmp.path().join("project-alpha");
+    let proj_b_dir = tmp.path().join("project-beta");
+    std::fs::create_dir_all(&proj_a_dir).unwrap();
+    std::fs::create_dir_all(&proj_b_dir).unwrap();
+
+    let macbook = spawn_test_mesh_node(
+        &tmp.path().join("macbook"),
+        "MacBook Pro",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let android = spawn_test_mesh_node(
+        &tmp.path().join("android"),
+        "Android Phone",
+        PlatformTarget::Android,
+        None,
+    )
+    .await;
+    let linux_pc = spawn_test_mesh_node(
+        &tmp.path().join("linux"),
+        "Linux Desktop",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    // 1. Register project-alpha on MacBook BEFORE pairing Android.
+    let alpha = macbook
+        .register_workspace(
+            &proj_a_dir.display().to_string(),
+            Some("Alpha".into()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 2. Pair Android and Linux Desktop with MacBook.
+    let ticket_android = macbook.generate_pairing_ticket().await.unwrap();
+    android
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", macbook.mesh_port()),
+            pin_code: ticket_android.pin_code,
+            expected_mesh_fingerprint: Some(ticket_android.mesh_fingerprint),
+        })
+        .await
+        .unwrap();
+
+    let ticket_linux = macbook.generate_pairing_ticket().await.unwrap();
+    linux_pc
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", macbook.mesh_port()),
+            pin_code: ticket_linux.pin_code,
+            expected_mesh_fingerprint: Some(ticket_linux.mesh_fingerprint),
+        })
+        .await
+        .unwrap();
+
+    // Android immediately sees Alpha after pairing.
+    let android_ws = android.list_workspaces().unwrap();
+    assert!(
+        android_ws
+            .iter()
+            .any(|w| w.id == alpha.id && w.name == "Alpha"),
+        "Android should receive MacBook's project immediately on pairing, got: {android_ws:?}"
+    );
+
+    // 3. Register project-beta on MacBook after pairing -> syncs to Android.
+    let beta = macbook
+        .register_workspace(&proj_b_dir.display().to_string(), Some("Beta".into()), None)
+        .await
+        .unwrap();
+    macbook.sync_peers_now().await.unwrap();
+    android.sync_peers_now().await.unwrap();
+
+    let android_ws = android.list_workspaces().unwrap();
+    assert!(android_ws.iter().any(|w| w.id == alpha.id));
+    assert!(android_ws.iter().any(|w| w.id == beta.id));
+
+    // 4. Register the EXACT SAME folder path on Linux Desktop -> both MacBook and Linux keep both projects!
+    let linux_alpha = linux_pc
+        .register_workspace(
+            &proj_a_dir.display().to_string(),
+            Some("Linux Alpha".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    linux_pc.sync_peers_now().await.unwrap();
+    macbook.sync_peers_now().await.unwrap();
+
+    let mac_ws = macbook.list_workspaces().unwrap();
+    let linux_ws = linux_pc.list_workspaces().unwrap();
+    assert!(
+        mac_ws.iter().any(|w| w.id == alpha.id) && mac_ws.iter().any(|w| w.id == linux_alpha.id),
+        "MacBook must keep both its own and Linux's same-path projects, got: {mac_ws:?}"
+    );
+    assert!(
+        linux_ws.iter().any(|w| w.id == alpha.id)
+            && linux_ws.iter().any(|w| w.id == linux_alpha.id),
+        "Linux must keep both its own and MacBook's same-path projects, got: {linux_ws:?}"
+    );
+
+    // 5. Remove Alpha on MacBook -> deletion propagates to Android and is NOT resurrected on MacBook!
+    assert!(macbook.remove_workspace(alpha.id).await.unwrap());
+    macbook.sync_peers_now().await.unwrap();
+    android.sync_peers_now().await.unwrap();
+    macbook.sync_peers_now().await.unwrap();
+
+    let mac_ws_after = macbook.list_workspaces().unwrap();
+    let android_ws_after = android.list_workspaces().unwrap();
+    assert!(
+        !mac_ws_after.iter().any(|w| w.id == alpha.id),
+        "Removed project must not be resurrected on owner MacBook, got: {mac_ws_after:?}"
+    );
+    assert!(
+        !android_ws_after.iter().any(|w| w.id == alpha.id),
+        "Removed project must be pruned from paired Android, got: {android_ws_after:?}"
+    );
+    assert!(
+        android_ws_after.iter().any(|w| w.id == beta.id),
+        "Unremoved project Beta must remain on Android"
+    );
+
+    // 6. Remove MacBook's last/only remaining project (Beta) -> zero MacBook projects locally & on Android.
+    assert!(macbook.remove_workspace(beta.id).await.unwrap());
+    macbook.sync_peers_now().await.unwrap();
+    android.sync_peers_now().await.unwrap();
+
+    let mac_ws_after_last = macbook.list_workspaces().unwrap();
+    let android_ws_after_last = android.list_workspaces().unwrap();
+    assert!(
+        !mac_ws_after_last.iter().any(|w| w.id == beta.id),
+        "Last local project must stay deleted on owner MacBook, got: {mac_ws_after_last:?}"
+    );
+    assert!(
+        !android_ws_after_last.iter().any(|w| w.id == beta.id),
+        "Deleting owner's last project must prune it on Android, got: {android_ws_after_last:?}"
+    );
+
+    // 7. Unpairing Linux Desktop on MacBook immediately prunes Linux's synced project so none are orphaned.
+    let linux_node_id = linux_alpha
+        .owner_node_id
+        .as_ref()
+        .expect("linux workspace owner_node_id")
+        .to_string();
+    assert!(macbook.remove_paired_peer(&linux_node_id).unwrap());
+    let mac_ws_after_unpair = macbook.list_workspaces().unwrap();
+    assert!(
+        mac_ws_after_unpair.is_empty(),
+        "Unpairing peer must prune its synced projects, got: {mac_ws_after_unpair:?}"
+    );
+
+    macbook.shutdown();
+    android.shutdown();
+    linux_pc.shutdown();
+}
+
+#[tokio::test]
+async fn registering_subfolder_inside_git_repo_stays_confined_to_subfolder() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = spawn_test_mesh_node(
+        &dir.path().join("mac"),
+        "MacBook",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+
+    let parent_repo = dir.path().join("parent-repo");
+    let subfolder = parent_repo.join("playground");
+    std::fs::create_dir_all(&subfolder).unwrap();
+    std::fs::write(parent_repo.join("secret.txt"), "top-level repo file\n").unwrap();
+    std::fs::write(subfolder.join("index.html"), "<h1>Playground</h1>\n").unwrap();
+
+    assert!(std::process::Command::new("git")
+        .args(["init", "-b", "main"])
+        .current_dir(&parent_repo)
+        .status()
+        .unwrap()
+        .success());
+
+    let ws = node
+        .register_workspace(&subfolder.display().to_string(), None, None)
+        .await
+        .unwrap();
+
+    let canon_sub = subfolder.canonicalize().unwrap();
+    assert_eq!(ws.name, "playground");
+    assert_eq!(ws.root_path, canon_sub.display().to_string());
+    assert!(
+        node.inner.runtime.code_exec_enabled(),
+        "registering a local workspace on a desktop host should enable code_exec"
+    );
+
+    node.shutdown();
+}
+
+#[tokio::test]
+async fn android_agent_chat_routes_to_workspace_owner_streams_tools_and_syncs_all_peers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj_dir = tmp.path().join("demo-project");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    std::fs::write(proj_dir.join("hello.txt"), "symphony_sync_verified_42\n").unwrap();
+
+    // Mock llama-server on Desktop that emits a native `read_file` tool call on turn 1
+    // and reads the tool output to produce the final answer on turn 2.
+    let mock_bin = tmp.path().join("mock-agent-llama");
+    let script = r#"#!/usr/bin/env python3
+import http.server, json, sys
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        msgs = body.get("messages", [])
+        sys_text = " ".join(m.get("content", "") or "" for m in msgs if m.get("role") == "system")
+        has_tool_result = any(m.get("role") == "tool" for m in msgs)
+
+        if "Generate a concise 3 to 6 word title" in sys_text:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            chunk = {"choices": [{"delta": {"content": "Inspect Hello File"}}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        if not has_tool_result:
+            # Turn 1: stream brief prose + request `read_file` tool on hello.txt
+            c1 = {"choices": [{"delta": {"content": "Checking hello.txt... "}}]}
+            c2 = {"choices": [{"delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_read_hello",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"hello.txt\"}"}
+            }]}}]}
+            self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode())
+            self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+        else:
+            tool_out = " ".join(m.get("content", "") or "" for m in msgs if m.get("role") == "tool")
+            marker = "symphony_sync_verified_42" if "symphony_sync_verified_42" in tool_out else "missing"
+            c1 = {"choices": [{"delta": {"content": f"File contains: {marker}"}}]}
+            self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+    std::fs::write(&mock_bin, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_bin, perms).unwrap();
+    }
+
+    let desktop = spawn_test_mesh_node(
+        &tmp.path().join("desktop"),
+        "MacBook Pro",
+        PlatformTarget::Macos,
+        Some(mock_bin),
+    )
+    .await;
+    let gguf = tmp.path().join("qwen-desktop-9b.gguf");
+    std::fs::write(&gguf, b"GGUF-desktop-9b").unwrap();
+    desktop
+        .runtime()
+        .import_local_gguf(gguf, Some("Qwen 9B Desktop".into()))
+        .await
+        .unwrap();
+
+    let ws = desktop
+        .register_workspace(&proj_dir.display().to_string(), Some("Demo".into()), None)
+        .await
+        .unwrap();
+
+    // Android node has NO real local inference binary (mimicking production APK without native llama.cpp)
+    let android = spawn_test_mesh_node(
+        &tmp.path().join("android"),
+        "Android Phone",
+        PlatformTarget::Android,
+        None,
+    )
+    .await;
+
+    // Third passive observer device (Linux Laptop) watching Orchestrate
+    let observer = spawn_test_mesh_node(
+        &tmp.path().join("observer"),
+        "Linux Laptop",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    // Pair both Android and Observer with Desktop
+    let t_android = desktop.generate_pairing_ticket().await.unwrap();
+    android
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", desktop.mesh_port()),
+            pin_code: t_android.pin_code,
+            expected_mesh_fingerprint: Some(t_android.mesh_fingerprint),
+        })
+        .await
+        .unwrap();
+
+    let t_obs = desktop.generate_pairing_ticket().await.unwrap();
+    observer
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", desktop.mesh_port()),
+            pin_code: t_obs.pin_code,
+            expected_mesh_fingerprint: Some(t_obs.mesh_fingerprint),
+        })
+        .await
+        .unwrap();
+
+    desktop.sync_peers_now().await.unwrap();
+    android.sync_peers_now().await.unwrap();
+    observer.sync_peers_now().await.unwrap();
+
+    // Subscribe to live events on BOTH Android (initiator) and Observer (passive viewer)
+    let mut android_rx = android.subscribe_live_chat_events();
+    let mut observer_rx = observer.subscribe_live_chat_events();
+
+    let desktop_node_id = desktop.runtime().node_config().unwrap().node_id.to_string();
+
+    // Android creates a new chat inside Desktop's synced workspace and sends an Agent-mode prompt
+    // passing a stale local model hint that Desktop does NOT have!
+    let session = android
+        .create_chat_session(Some(ws.id), Some("New Chat".into()))
+        .await
+        .unwrap();
+
+    let turn = android
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: session.id,
+                content: "Read hello.txt and tell me what is inside".into(),
+                attachments: Vec::new(),
+                model_id: Some("stale-android-2b-model".into()),
+                target_node_id: Some(desktop_node_id.clone()),
+                agent_mode: Some("agent".into()),
+                thinking_level: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("Android agent turn should route to Desktop and complete");
+
+    assert_eq!(
+        turn.routed_node_id.as_deref(),
+        Some(desktop_node_id.as_str())
+    );
+    assert!(
+        turn.assistant_message
+            .content
+            .contains("symphony_sync_verified_42"),
+        "Expected Desktop tool execution result in reply, got: {}",
+        turn.assistant_message.content
+    );
+
+    // Collect live events received on Android
+    let mut android_events = Vec::new();
+    while let Ok(ev) = android_rx.try_recv() {
+        if ev.goal_id() == session.id {
+            android_events.push(ev);
+        }
+    }
+    assert!(
+            android_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolStart { tool_name, .. } if tool_name == "read_file")),
+            "Android must receive live ToolStart for read_file, got: {android_events:?}"
+        );
+    assert!(
+            android_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolEnd { tool_name, success: true, .. } if tool_name == "read_file")),
+            "Android must receive live ToolEnd for read_file, got: {android_events:?}"
+        );
+    assert!(
+            android_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::Delta { delta, .. } if delta.contains("symphony_sync_verified_42"))),
+            "Android must receive live streamed output deltas, got: {android_events:?}"
+        );
+
+    // Verify Android SQLite DB immediately has both messages AND tool invocation records
+    let android_tools = android
+        .runtime()
+        .store()
+        .list_tool_invocations_for_goal(session.id)
+        .unwrap();
+    assert!(
+        android_tools.iter().any(|t| t.tool_name == "read_file"
+            && t.success
+            && t.output_preview.contains("symphony_sync_verified_42")),
+        "Android SQLite must contain synced tool invocations, got: {android_tools:?}"
+    );
+
+    // Verify passive Linux Observer ALSO received live events in real time via mesh fanout!
+    let mut observer_events = Vec::new();
+    let obs_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < obs_deadline {
+        match tokio::time::timeout(Duration::from_millis(200), observer_rx.recv()).await {
+            Ok(Ok(ev)) if ev.goal_id() == session.id => {
+                let is_done = matches!(ev, MeshLiveChatEvent::TurnFinished { .. });
+                observer_events.push(ev);
+                if is_done {
+                    break;
+                }
+            }
+            _ => {
+                if observer_events
+                    .iter()
+                    .any(|e| matches!(e, MeshLiveChatEvent::TurnFinished { .. }))
+                {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+            observer_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolStart { tool_name, .. } if tool_name == "read_file")),
+            "Passive Observer must receive live ToolStart via mesh sync, got: {observer_events:?}"
+        );
+    assert!(
+            observer_events
+                .iter()
+                .any(|e| matches!(e, MeshLiveChatEvent::ToolEnd { tool_name, success: true, .. } if tool_name == "read_file")),
+            "Passive Observer must receive live ToolEnd via mesh sync, got: {observer_events:?}"
+        );
+
+    // Verify explicit `"local"` on Android without native inference returns a clear error (never stub text)
+    let local_err = android
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: session.id,
+                content: "Hello local".into(),
+                attachments: Vec::new(),
+                model_id: None,
+                target_node_id: Some("local".into()),
+                agent_mode: Some("agent".into()),
+                thinking_level: None,
+            },
+            None,
+            None,
+        )
+        .await;
+    assert!(
+            local_err.is_err(),
+            "Explicit local execution on Android without native llama.cpp must error instead of emitting stub text"
+        );
+
+    // Verify Auto mode on Android (with workspace + stale local model hint) also routes cleanly to Desktop!
+    let auto_turn = android
+        .send_chat_turn(
+            SendChatTurnRequest {
+                goal_id: session.id,
+                content: "Check hello.txt again".into(),
+                attachments: Vec::new(),
+                model_id: Some("stale-android-2b-model".into()),
+                target_node_id: None,
+                agent_mode: Some("agent".into()),
+                thinking_level: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("Auto mode on Android should route cleanly to Desktop");
+    assert_eq!(
+        auto_turn.routed_node_id.as_deref(),
+        Some(desktop_node_id.as_str())
+    );
+
+    let _ = desktop.runtime().unload_model().await;
+    desktop.shutdown();
+    android.shutdown();
+    observer.shutdown();
+}
+
+#[tokio::test]
+async fn reconcile_peer_live_streams_prunes_finished_remote_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let mesh = spawn_test_mesh_node(
+        &dir.path().join("observer"),
+        "Observer",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let mut rx = mesh.subscribe_live_chat_events();
+
+    let peer_id = NodeId::new("node_remote_peer_1").unwrap();
+    let goal_id = Uuid::new_v4();
+    let snap = ActiveChatStreamSnapshot {
+        goal_id,
+        origin_node_id: peer_id.to_string(),
+        started_at: Utc::now(),
+        events: Vec::new(),
+    };
+
+    mesh.inner.reconcile_peer_live_streams(&peer_id, vec![snap]);
+    assert_eq!(mesh.list_active_chat_streams().len(), 1);
+    assert_eq!(mesh.list_active_chat_streams()[0].goal_id, goal_id);
+
+    // Drain the TurnStarted emitted by reconciliation.
+    let started_evt = rx.try_recv().expect("expected TurnStarted");
+    assert!(matches!(
+        started_evt,
+        MeshLiveChatEvent::TurnStarted { goal_id: gid, .. } if gid == goal_id
+    ));
+
+    // Peer announces no active streams: stale stream must be pruned and TurnFinished emitted.
+    mesh.inner.reconcile_peer_live_streams(&peer_id, Vec::new());
+    assert!(mesh.list_active_chat_streams().is_empty());
+    let finished_evt = rx.try_recv().expect("expected TurnFinished on prune");
+    assert!(matches!(
+        finished_evt,
+        MeshLiveChatEvent::TurnFinished { goal_id: gid, error: None } if gid == goal_id
+    ));
+
+    mesh.shutdown();
+}
+
+#[tokio::test]
+async fn pre_cancelled_agent_turn_exits_immediately_before_model_loading() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_dir = dir.path().join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let mesh = spawn_test_mesh_node(
+        &dir.path().join("host"),
+        "Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+
+    let ws = mesh
+        .register_workspace(&ws_dir.to_string_lossy(), Some("TestWS".to_string()), None)
+        .await
+        .unwrap();
+    let goal = mesh
+        .create_chat_session(Some(ws.id), Some("Cancel Test".into()))
+        .await
+        .unwrap();
+
+    let token = CancellationToken::new();
+    token.cancel();
+
+    let mcp = mesh.mcp_manager().clone();
+    let err = crate::agent_chat::run_workspace_agent_turn_on_node(
+        &mesh,
+        &mcp,
+        goal.id,
+        ws,
+        "Hello agent".into(),
+        Vec::new(),
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        Some(token),
+    )
+    .await
+    .expect_err("pre-cancelled agent turn should abort immediately");
+    assert!(
+        err.to_string().contains("generation cancelled"),
+        "unexpected error: {err}"
+    );
+
+    mesh.shutdown();
+}

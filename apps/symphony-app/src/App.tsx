@@ -15,70 +15,44 @@ import {
 } from "lucide-react";
 import {
   abortChatGeneration,
-  addStaticMeshPeer,
   cancelModelDownload,
-  cloneProjectRepository,
   createChatSession,
   deleteChatSession,
-  deleteInstalledModel,
   FALLBACK_FLEET,
   FALLBACK_INVENTORY,
   FALLBACK_STATUS,
   fetchFleetOverview,
   fetchFoundationStatus,
   fetchModelsInventory,
-  generatePairingPreview,
-  importLocalGguf,
   isTauriRuntime,
-  joinMeshPeer,
   listActiveChatStreams,
   listAutomations,
   listChatMessages,
   listChatSessions,
   listGoalToolInvocations,
   listSkills,
-  listWorkspaces,
-  loadLocalModel,
-  pickProjectFolder,
-  registerWorkspace,
-  removePairedPeer,
-  removeStaticMeshPeer,
-  removeWorkspace,
-  requestAndroidBatteryExemption,
   sendChatMessage,
-  setAndroidForegroundServiceEnabled,
-  setAutostartEnabled,
-  startCatalogDownload,
-  startCustomDownload,
   subscribeAutomationEvents,
   subscribeChatDeltas,
   subscribeChatStateEvents,
   subscribeChatTitleUpdates,
   subscribeChatToolEvents,
-  syncMeshPeers,
-  triggerFastYield,
-  unloadLocalModel,
-  updateIdlePolicy,
 } from "./api";
 import type {
   AgentMessage,
   ChatSession,
   FleetOverviewSnapshot,
   FoundationStatus,
-  IdlePolicyConfig,
   LiveStreamBlock,
   ModelsInventorySnapshot,
-  PairingPreview,
   PendingAttachment,
   QueuedPrompt,
-  RegisteredWorkspace,
   ToolInvocationRecord,
   ThinkingLevel,
 } from "./types";
 import {
   OrchestrateView,
   type OrchestrateComposeMode,
-  type ProjectAddMode,
 } from "./components/OrchestrateView";
 import {
   appendLiveTextDelta,
@@ -87,11 +61,14 @@ import {
 } from "./orchestrateTimeline";
 import { ModelsView } from "./components/ModelsView";
 import { AutomateView } from "./components/AutomateView";
-import { NetworkView, type PairingWizardTab } from "./components/NetworkView";
+import { NetworkView } from "./components/NetworkView";
 import { SkillsView } from "./components/SkillsView";
 import { SettingsView } from "./components/SettingsView";
 import { SharingView, resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
+import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
+import { useModelsControl } from "./hooks/useModelsControl";
+import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
 import {
   applyThemeToDocument,
   loadThemePreference,
@@ -195,18 +172,6 @@ export default function App() {
     useState<ModelsInventorySnapshot>(FALLBACK_INVENTORY);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
-
-  // Projects & shared chat state
-  const [projects, setProjects] = useState<RegisteredWorkspace[]>([]);
-  const [expandedProjectIds, setExpandedProjectIds] = useState<
-    Record<string, boolean>
-  >({});
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [projectAddMode, setProjectAddMode] = useState<ProjectAddMode>("none");
-  const [cloneRepoUrl, setCloneRepoUrl] = useState("");
-  const [cloneDestDir, setCloneDestDir] = useState("");
-  const [manualFolderPath, setManualFolderPath] = useState("");
-  const [isProjectBusy, setIsProjectBusy] = useState(false);
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
@@ -342,13 +307,6 @@ export default function App() {
   const [routePopoverOpen, setRoutePopoverOpen] = useState(false);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
 
-  // Models & Daemon actions state
-  const [isModelBusy, setIsModelBusy] = useState<string | null>(null);
-  const [isServiceBusy, setIsServiceBusy] = useState(false);
-  const [customUrl, setCustomUrl] = useState("");
-  const [customName, setCustomName] = useState("");
-  const [customSha256, setCustomSha256] = useState("");
-  const [localGgufPath, setLocalGgufPath] = useState("");
   const [skillsCount, setSkillsCount] = useState<number | null>(null);
   const [automationsSummary, setAutomationsSummary] = useState<{
     total: number;
@@ -385,39 +343,6 @@ export default function App() {
     };
   }, [status.daemon_port]);
 
-  const handleOpenAutomationRunInOrchestrate = useCallback(
-    async (goalId: string, workspaceId: string | null) => {
-      try {
-        const refreshed = await listChatSessions();
-        setSessions(refreshed);
-      } catch {
-        // Keep existing sessions list if refresh fails.
-      }
-      if (workspaceId) {
-        setActiveProjectId(workspaceId);
-        setExpandedProjectIds((prev) => ({ ...prev, [workspaceId]: true }));
-      }
-      setActiveGoalId(goalId);
-      setSection("orchestrate");
-    },
-    [],
-  );
-
-  // Network & Pairing Wizard state
-  const [wizardTab, setWizardTab] = useState<PairingWizardTab>("host");
-  const [pairingPanelOpen, setPairingPanelOpen] = useState(false);
-  const [pairing, setPairing] = useState<PairingPreview | null>(null);
-  const [pairingNowMs, setPairingNowMs] = useState(() => Date.now());
-  const [isMeshBusy, setIsMeshBusy] = useState(false);
-  const [joinEndpoint, setJoinEndpoint] = useState("");
-  const [joinPin, setJoinPin] = useState("");
-  const [joinExpectedFp, setJoinExpectedFp] = useState("");
-  const [joinQrUri, setJoinQrUri] = useState("");
-  const [staticPeerInput, setStaticPeerInput] = useState("");
-  const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
-  const [copiedDeviceField, setCopiedDeviceField] = useState<string | null>(
-    null,
-  );
   const [queuedPromptsByGoal, setQueuedPromptsByGoal] = useState<
     Record<string, QueuedPrompt[]>
   >({});
@@ -436,6 +361,18 @@ export default function App() {
   daemonPortRef.current = status.daemon_port;
   const sessionsEpochRef = useRef<number>(0);
   const pendingDeleteGoalIdsRef = useRef<Set<string>>(new Set());
+  const refreshSessionsRef = useRef<() => Promise<void>>(async () => {});
+
+  const isAndroidHost =
+    status.os === "android" ||
+    status.platform === "android" ||
+    status.android_runtime != null;
+  const canCreateProjects = !isAndroidHost;
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeGoalId) ?? null,
+    [sessions, activeGoalId],
+  );
 
   const refreshAll = useCallback(async () => {
     try {
@@ -457,25 +394,47 @@ export default function App() {
     }
   }, []);
 
-  const refreshProjects = useCallback(async () => {
-    try {
-      const list = await listWorkspaces();
-      setProjects(list);
-      if (list.length > 0) {
-        setActiveProjectId((prev) =>
-          prev && list.some((p) => p.id === prev) ? prev : list[0].id,
-        );
-        setExpandedProjectIds((prev) => {
-          if (Object.keys(prev).length > 0) return prev;
-          return { [list[0].id]: true };
-        });
-      } else {
-        setActiveProjectId(null);
-      }
-    } catch (err) {
-      console.error("Failed loading projects:", err);
-    }
-  }, []);
+  const invokeRefreshSessions = useCallback(
+    () => refreshSessionsRef.current(),
+    [],
+  );
+
+  const {
+    projects,
+    expandedProjectIds,
+    setExpandedProjectIds,
+    activeProjectId,
+    setActiveProjectId,
+    projectAddMode,
+    setProjectAddMode,
+    cloneRepoUrl,
+    setCloneRepoUrl,
+    cloneDestDir,
+    setCloneDestDir,
+    manualFolderPath,
+    setManualFolderPath,
+    isProjectBusy,
+    mobileProjectsOpen,
+    setMobileProjectsOpen,
+    refreshProjects,
+    toggleProjectExpanded,
+    handleSelectProjectFolder,
+    handleAddManualFolder,
+    handleBrowseCloneDest,
+    handleCloneProjectRepo,
+    handleRemoveProject,
+  } = useWorkspacesControl({
+    canCreateProjects,
+    status,
+    fleet,
+    sessions,
+    activeSession,
+    setActiveGoalId,
+    setBannerError,
+    setBannerSuccess,
+    refreshAll,
+    refreshSessions: invokeRefreshSessions,
+  });
 
   const refreshSessions = useCallback(async () => {
     const reqEpoch = sessionsEpochRef.current;
@@ -508,7 +467,98 @@ export default function App() {
     } catch (err) {
       console.error("Failed loading chat sessions:", err);
     }
-  }, []);
+  }, [setActiveProjectId, setExpandedProjectIds]);
+  refreshSessionsRef.current = refreshSessions;
+
+  const {
+    isModelBusy,
+    customUrl,
+    setCustomUrl,
+    customName,
+    setCustomName,
+    customSha256,
+    setCustomSha256,
+    localGgufPath,
+    setLocalGgufPath,
+    handleLoadModel,
+    handleUnloadModel,
+    handleCatalogDownload,
+    handleCustomDownload,
+    handleImportLocal,
+    handleDeleteModel,
+  } = useModelsControl({
+    selectedModelId,
+    setSelectedModelId,
+    setBannerError,
+    refreshAll,
+  });
+
+  const {
+    wizardTab,
+    setWizardTab,
+    pairingPanelOpen,
+    setPairingPanelOpen,
+    pairing,
+    pairingNowMs,
+    isMeshBusy,
+    isServiceBusy,
+    joinEndpoint,
+    setJoinEndpoint,
+    joinPin,
+    setJoinPin,
+    joinExpectedFp,
+    setJoinExpectedFp,
+    joinQrUri,
+    setJoinQrUri,
+    staticPeerInput,
+    setStaticPeerInput,
+    copiedDeviceField,
+    handleCopyDeviceField,
+    handlePatchIdlePolicy,
+    handleTriggerFastYield,
+    handleGeneratePairing,
+    handleJoinByPin,
+    handleJoinByQrUri,
+    handleSyncFleet,
+    handleRemovePeer,
+    handleAddStaticPeer,
+    handleRemoveStaticPeer,
+    handleToggleAutostart,
+    handleToggleAndroidFgs,
+    handleRequestDozeExemption,
+  } = useMeshNetworkControl({
+    isNetworkSectionActive: section === "network",
+    status,
+    setStatus,
+    fleet,
+    setFleet,
+    defaultTargetNodeId,
+    setDefaultTargetNodeId,
+    setTargetNodeByGoal,
+    setBannerError,
+    setBannerSuccess,
+    refreshAll,
+    refreshProjects,
+    refreshSessions,
+  });
+
+  const handleOpenAutomationRunInOrchestrate = useCallback(
+    async (goalId: string, workspaceId: string | null) => {
+      try {
+        const refreshed = await listChatSessions();
+        setSessions(refreshed);
+      } catch {
+        // Keep existing sessions list if refresh fails.
+      }
+      if (workspaceId) {
+        setActiveProjectId(workspaceId);
+        setExpandedProjectIds((prev) => ({ ...prev, [workspaceId]: true }));
+      }
+      setActiveGoalId(goalId);
+      setSection("orchestrate");
+    },
+    [setActiveProjectId, setExpandedProjectIds],
+  );
 
   const refreshGoalHistory = useCallback(async (goalId: string) => {
     if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
@@ -906,15 +956,6 @@ export default function App() {
     };
   }, [routePopoverOpen, modelPopoverOpen]);
 
-  useEffect(() => {
-    if (!pairing || section !== "network") return;
-    setPairingNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setPairingNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [pairing, section]);
-
   const nodeDisplayLookup = useMemo(() => {
     const map = new Map<string, string>();
     map.set(status.node_id, `${status.display_name} (Local)`);
@@ -938,363 +979,6 @@ export default function App() {
   const canServeRemotely = onlineInferencePeers.length > 0;
   const electedConductor =
     fleet.elected_conductor ?? status.elected_conductor ?? null;
-
-  function handleCopyDeviceField(field: string, value: string) {
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value);
-    }
-    setCopiedDeviceField(field);
-    window.setTimeout(() => {
-      setCopiedDeviceField((prev) => (prev === field ? null : prev));
-    }, 1800);
-  }
-
-  async function handlePatchIdlePolicy(patch: Partial<IdlePolicyConfig>) {
-    setBannerError(null);
-    try {
-      const current = fleet.local_node.idle_policy;
-      const nextPolicy: IdlePolicyConfig = { ...current, ...patch };
-      const updated = await updateIdlePolicy(nextPolicy);
-      setStatus((prev) => ({
-        ...prev,
-        idle: updated,
-        lifecycle_state: updated.state,
-        share_enabled: updated.policy.share_enabled,
-      }));
-      setFleet((prev) => ({
-        ...prev,
-        local_node: {
-          ...prev.local_node,
-          idle_policy: updated.policy,
-          idle_status: updated,
-        },
-      }));
-      if (isTauriRuntime()) {
-        await refreshAll();
-      }
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  async function handleTriggerFastYield() {
-    setBannerError(null);
-    try {
-      const res = await triggerFastYield();
-      if (res.yielded) {
-        setBannerSuccess(
-          `Stopped active task in ${res.yielded.abort_latency_ms}ms.`,
-        );
-      } else {
-        setBannerSuccess("No active task to stop — status refreshed.");
-      }
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  async function handleGeneratePairing() {
-    setBannerError(null);
-    setIsMeshBusy(true);
-    try {
-      const ticket = await generatePairingPreview();
-      setPairing(ticket);
-      setPairingNowMs(Date.now());
-      setWizardTab("host");
-      setPairingPanelOpen(true);
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsMeshBusy(false);
-    }
-  }
-
-  async function handleJoinByPin(e: React.FormEvent) {
-    e.preventDefault();
-    if (!joinEndpoint.trim() || !joinPin.trim()) return;
-    setBannerError(null);
-    setBannerSuccess(null);
-    setIsMeshBusy(true);
-    try {
-      const peer = await joinMeshPeer({
-        method: "endpoint_pin",
-        endpoint: joinEndpoint.trim(),
-        pin_code: joinPin.trim(),
-        expected_mesh_fingerprint: joinExpectedFp.trim() || null,
-      });
-      setJoinPin("");
-      setJoinExpectedFp("");
-      setPairingPanelOpen(false);
-      setBannerSuccess(
-        `Paired with ${peer.display_name} (${peer.node_id}) over mutual TLS 1.3!`,
-      );
-      await Promise.all([refreshAll(), refreshProjects(), refreshSessions()]);
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsMeshBusy(false);
-    }
-  }
-
-  async function handleJoinByQrUri(e: React.FormEvent) {
-    e.preventDefault();
-    if (!joinQrUri.trim()) return;
-    setBannerError(null);
-    setBannerSuccess(null);
-    setIsMeshBusy(true);
-    try {
-      const peer = await joinMeshPeer({
-        method: "qr_uri",
-        qr_uri: joinQrUri.trim(),
-      });
-      setJoinQrUri("");
-      setPairingPanelOpen(false);
-      setBannerSuccess(
-        `Paired with ${peer.display_name} (${peer.node_id}) via QR enrollment!`,
-      );
-      await Promise.all([refreshAll(), refreshProjects(), refreshSessions()]);
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsMeshBusy(false);
-    }
-  }
-
-  async function handleSyncFleet() {
-    setBannerError(null);
-    setIsMeshBusy(true);
-    try {
-      const updated = await syncMeshPeers();
-      setFleet(updated);
-      await Promise.all([refreshAll(), refreshProjects(), refreshSessions()]);
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsMeshBusy(false);
-    }
-  }
-
-  async function handleRemovePeer(nodeId: string, name: string) {
-    setBannerError(null);
-    try {
-      await removePairedPeer(nodeId);
-      if (defaultTargetNodeId === nodeId) {
-        setDefaultTargetNodeId("auto");
-      }
-      setTargetNodeByGoal((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [gid, nid] of Object.entries(next)) {
-          if (nid === nodeId) {
-            delete next[gid];
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-      setBannerSuccess(`Unpaired ${name} and revoked its mTLS certificate.`);
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  async function handleAddStaticPeer(e: React.FormEvent) {
-    e.preventDefault();
-    if (!staticPeerInput.trim()) return;
-    setBannerError(null);
-    setIsMeshBusy(true);
-    try {
-      await addStaticMeshPeer(staticPeerInput.trim());
-      setStaticPeerInput("");
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsMeshBusy(false);
-    }
-  }
-
-  async function handleRemoveStaticPeer(ep: string) {
-    setBannerError(null);
-    try {
-      await removeStaticMeshPeer(ep);
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  function toggleProjectExpanded(projectId: string) {
-    setExpandedProjectIds((prev) => ({
-      ...prev,
-      [projectId]: !prev[projectId],
-    }));
-    setActiveProjectId(projectId);
-  }
-
-  async function handleSelectProjectFolder() {
-    if (!canCreateProjects) {
-      setBannerError(
-        "Only orchestrating devices (desktops and laptops) can create projects.",
-      );
-      return;
-    }
-    setBannerError(null);
-    setBannerSuccess(null);
-    if (!isTauriRuntime()) {
-      setProjectAddMode("manual_folder");
-      return;
-    }
-    setIsProjectBusy(true);
-    try {
-      const picked = await pickProjectFolder();
-      if (!picked) {
-        return;
-      }
-      const ws = await registerWorkspace(picked);
-      setProjects((prev) => {
-        const filtered = prev.filter((p) => p.id !== ws.id);
-        return [...filtered, ws];
-      });
-      setActiveProjectId(ws.id);
-      setExpandedProjectIds((prev) => ({ ...prev, [ws.id]: true }));
-      const matchingSession = sessions.find((s) => s.workspace_id === ws.id);
-      if (activeSession?.workspace_id !== ws.id) {
-        setActiveGoalId(matchingSession?.id ?? null);
-      }
-      setProjectAddMode("none");
-      setBannerSuccess(
-        `Added project "${ws.name}" and synced it across your connected network.`,
-      );
-      await refreshAll();
-    } catch (err) {
-      const msg = String(err);
-      if (msg.includes("manually")) {
-        setProjectAddMode("manual_folder");
-      }
-      setBannerError(msg);
-    } finally {
-      setIsProjectBusy(false);
-    }
-  }
-
-  async function handleAddManualFolder(e: React.FormEvent) {
-    e.preventDefault();
-    if (!canCreateProjects || !manualFolderPath.trim()) return;
-    setBannerError(null);
-    setBannerSuccess(null);
-    setIsProjectBusy(true);
-    try {
-      const ws = await registerWorkspace(manualFolderPath.trim());
-      setProjects((prev) => {
-        const filtered = prev.filter((p) => p.id !== ws.id);
-        return [...filtered, ws];
-      });
-      setActiveProjectId(ws.id);
-      setExpandedProjectIds((prev) => ({ ...prev, [ws.id]: true }));
-      const matchingSession = sessions.find((s) => s.workspace_id === ws.id);
-      if (activeSession?.workspace_id !== ws.id) {
-        setActiveGoalId(matchingSession?.id ?? null);
-      }
-      setManualFolderPath("");
-      setProjectAddMode("none");
-      setBannerSuccess(
-        `Added project "${ws.name}" and synced it across your connected network.`,
-      );
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsProjectBusy(false);
-    }
-  }
-
-  async function handleBrowseCloneDest() {
-    if (!isTauriRuntime()) return;
-    try {
-      const picked = await pickProjectFolder();
-      if (picked) {
-        setCloneDestDir(picked);
-      }
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  async function handleCloneProjectRepo(e: React.FormEvent) {
-    e.preventDefault();
-    if (!canCreateProjects || !cloneRepoUrl.trim()) return;
-    setBannerError(null);
-    setBannerSuccess(null);
-    setIsProjectBusy(true);
-    try {
-      const ws = await cloneProjectRepository(
-        cloneRepoUrl.trim(),
-        cloneDestDir.trim() || undefined,
-      );
-      setProjects((prev) => {
-        const filtered = prev.filter((p) => p.id !== ws.id);
-        return [...filtered, ws];
-      });
-      setActiveProjectId(ws.id);
-      setExpandedProjectIds((prev) => ({ ...prev, [ws.id]: true }));
-      const matchingSession = sessions.find((s) => s.workspace_id === ws.id);
-      if (activeSession?.workspace_id !== ws.id) {
-        setActiveGoalId(matchingSession?.id ?? null);
-      }
-      setCloneRepoUrl("");
-      setCloneDestDir("");
-      setProjectAddMode("none");
-      setBannerSuccess(
-        `Cloned "${ws.name}" to ${ws.root_path} and synced it across your connected network.`,
-      );
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsProjectBusy(false);
-    }
-  }
-
-  async function handleRemoveProject(project: RegisteredWorkspace) {
-    const isLocalOwner =
-      !project.owner_node_id || project.owner_node_id === status.node_id;
-    const isOrphanedRemote =
-      !isLocalOwner &&
-      !!project.owner_node_id &&
-      !fleet.paired_peers.some((p) => p.node_id === project.owner_node_id);
-    if (!canCreateProjects && !isOrphanedRemote) return;
-    setBannerError(null);
-    try {
-      await removeWorkspace(project.id);
-      const remaining = projects.filter((p) => p.id !== project.id);
-      const nextProjectId =
-        activeProjectId === project.id
-          ? (remaining[0]?.id ?? null)
-          : activeProjectId;
-      setProjects(remaining);
-      setExpandedProjectIds((prev) => {
-        if (!(project.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[project.id];
-        return next;
-      });
-      if (activeProjectId === project.id) {
-        setActiveProjectId(nextProjectId);
-      }
-      if (activeSession?.workspace_id === project.id) {
-        const nextSession = nextProjectId
-          ? (sessions.find((s) => s.workspace_id === nextProjectId) ?? null)
-          : null;
-        setActiveGoalId(nextSession?.id ?? null);
-      }
-      await Promise.all([refreshProjects(), refreshSessions(), refreshAll()]);
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
 
   const clearGoalGeneratingState = useCallback((goalId: string) => {
     recentlyFinishedGoalAtRef.current.set(goalId, Date.now());
@@ -1797,155 +1481,6 @@ export default function App() {
     void hydrateActiveChatStreams();
   }
 
-  async function handleLoadModel(modelId: string) {
-    setBannerError(null);
-    setIsModelBusy(modelId);
-    try {
-      await loadLocalModel(modelId);
-      setSelectedModelId(modelId);
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsModelBusy(null);
-    }
-  }
-
-  async function handleUnloadModel() {
-    setBannerError(null);
-    setIsModelBusy("__unload__");
-    try {
-      await unloadLocalModel();
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsModelBusy(null);
-    }
-  }
-
-  async function handleCatalogDownload(modelId: string) {
-    setBannerError(null);
-    try {
-      await startCatalogDownload(modelId);
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  async function handleCustomDownload(e: React.FormEvent): Promise<boolean> {
-    e.preventDefault();
-    if (!customUrl.trim()) return false;
-    setBannerError(null);
-    setIsModelBusy("__custom_dl__");
-    try {
-      await startCustomDownload({
-        url: customUrl.trim(),
-        display_name: customName.trim() || null,
-        expected_sha256: customSha256.trim() || null,
-      });
-      setCustomUrl("");
-      setCustomName("");
-      setCustomSha256("");
-      await refreshAll();
-      return true;
-    } catch (err) {
-      setBannerError(String(err));
-      return false;
-    } finally {
-      setIsModelBusy(null);
-    }
-  }
-
-  async function handleImportLocal(e: React.FormEvent): Promise<boolean> {
-    e.preventDefault();
-    if (!localGgufPath.trim()) return false;
-    setBannerError(null);
-    setIsModelBusy("__import__");
-    try {
-      const imported = await importLocalGguf(localGgufPath.trim());
-      setLocalGgufPath("");
-      setSelectedModelId(imported.model_id);
-      await refreshAll();
-      return true;
-    } catch (err) {
-      setBannerError(String(err));
-      return false;
-    } finally {
-      setIsModelBusy(null);
-    }
-  }
-
-  async function handleDeleteModel(modelId: string) {
-    setBannerError(null);
-    setIsModelBusy(`__delete__:${modelId}`);
-    try {
-      await deleteInstalledModel(modelId);
-      if (selectedModelId === modelId) {
-        setSelectedModelId("");
-      }
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsModelBusy(null);
-    }
-  }
-
-  async function handleToggleAutostart() {
-    setBannerError(null);
-    setIsServiceBusy(true);
-    try {
-      const next = !status.autostart_enabled;
-      const actual = await setAutostartEnabled(next);
-      setStatus((prev) => ({ ...prev, autostart_enabled: actual }));
-      setBannerSuccess(
-        actual
-          ? "Symphony will launch automatically at login."
-          : "Launch at login disabled.",
-      );
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsServiceBusy(false);
-    }
-  }
-
-  async function handleToggleAndroidFgs() {
-    setBannerError(null);
-    setIsServiceBusy(true);
-    try {
-      const next = !(status.android_runtime?.service_running ?? false);
-      await setAndroidForegroundServiceEnabled(next);
-      setBannerSuccess(
-        next
-          ? "Started Symphony Android Foreground Service (persistent notification active)."
-          : "Stopped Symphony Android Foreground Service and released idle locks.",
-      );
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsServiceBusy(false);
-    }
-  }
-
-  async function handleRequestDozeExemption() {
-    setBannerError(null);
-    try {
-      const launched = await requestAndroidBatteryExemption();
-      if (launched) {
-        setBannerSuccess(
-          "Opened Android battery optimization opt-in for uninterrupted overnight idle compute.",
-        );
-      }
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
   const sup = inventory.supervisor;
   const activeTps = lastTurnTps ?? sup.last_tok_per_sec;
   const sharingMode = resolveSharingMode(fleet.local_node.idle_policy);
@@ -1966,12 +1501,6 @@ export default function App() {
       : sharingMode === "idle"
         ? "IDLE"
         : "OFF";
-  const isAndroidHost =
-    status.os === "android" ||
-    status.platform === "android" ||
-    status.android_runtime != null;
-  const canCreateProjects = !isAndroidHost;
-
   const projectSessionsMap = useMemo(() => {
     const map = new Map<string, ChatSession[]>();
     for (const p of projects) {
@@ -1991,11 +1520,6 @@ export default function App() {
       (s) => !s.workspace_id || !projectIds.has(s.workspace_id),
     );
   }, [projects, sessions]);
-
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeGoalId) ?? null,
-    [sessions, activeGoalId],
-  );
 
   const activeProject = useMemo(() => {
     if (activeSession) {

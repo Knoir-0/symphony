@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
     AgentMessage, ChatAttachmentInput, Goal, GoalStatus, IdlePolicyConfig, InstalledModel,
@@ -17,14 +16,15 @@ use symphony_idle::{
     create_platform_idle_monitor, BoxFuture, HostActivitySnapshot, IdlePreemptionEngine,
     IdleRuntimeStatus, ModelLifecycleController, OverridableIdleMonitor, PlatformIdleMonitor,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
 use crate::downloader::{CustomModelDownloadRequest, DownloadProgress, GgufDownloadManager};
 use crate::profiler::{profile_local_hardware, HardwareProfile};
 use crate::supervisor::{
-    ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor, SupervisorState,
-    SupervisorStatus, ToolChatCompletionOutput,
+    ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor,
+    SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
 };
 use crate::tool_parser::AgentChatMessage;
 use crate::{resolve_llama_server_binary, ResolvedLlamaBinary};
@@ -216,7 +216,10 @@ pub struct GoalTurnGuard {
 impl Drop for GoalTurnGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.cancels.lock() {
-            if guard.get(&self.goal_id).is_some_and(|(seq, _)| *seq == self.seq) {
+            if guard
+                .get(&self.goal_id)
+                .is_some_and(|(seq, _)| *seq == self.seq)
+            {
                 guard.remove(&self.goal_id);
             }
         }
@@ -325,8 +328,11 @@ impl LocalInferenceRuntime {
         LlamaServerSupervisor::reap_stale_pid_file(&llama_pid_file);
         let mut supervisor =
             LlamaServerSupervisor::new(hardware.recommended_backend)?.with_pid_file(llama_pid_file);
-        if let Some(jni_engine) = crate::jni_backend::InProcessLlamaEngine::try_initialize_for_host(&hardware) {
-            hardware.recommended_backend = jni_engine.resolved_binary_descriptor().recommended_backend;
+        if let Some(jni_engine) =
+            crate::jni_backend::InProcessLlamaEngine::try_initialize_for_host(&hardware)
+        {
+            hardware.recommended_backend =
+                jni_engine.resolved_binary_descriptor().recommended_backend;
             supervisor = supervisor.with_embedded_jni(jni_engine);
         }
         Ok(Self {
@@ -376,9 +382,10 @@ impl LocalInferenceRuntime {
                     NodeConfig::default_for_local_host("Symphony Node", self.hardware.platform)
                 });
                 let monitor: Arc<dyn PlatformIdleMonitor> = self.idle_monitor.clone();
-                let controller: Arc<dyn ModelLifecycleController> = Arc::new(RuntimeLifecycleBridge {
-                    runtime: self.clone(),
-                });
+                let controller: Arc<dyn ModelLifecycleController> =
+                    Arc::new(RuntimeLifecycleBridge {
+                        runtime: self.clone(),
+                    });
                 IdlePreemptionEngine::start(
                     cfg.node_id,
                     cfg.platform,
@@ -467,7 +474,10 @@ impl LocalInferenceRuntime {
 
     pub fn code_exec_enabled(&self) -> bool {
         self.node_config()
-            .map(|c| c.capabilities.contains(&symphony_core::domain::NodeCapability::CodeExec))
+            .map(|c| {
+                c.capabilities
+                    .contains(&symphony_core::domain::NodeCapability::CodeExec)
+            })
             .unwrap_or(false)
     }
 
@@ -540,8 +550,7 @@ impl LocalInferenceRuntime {
             }
         }
 
-        let installed_ids: HashSet<&str> =
-            installed.iter().map(|m| m.model_id.as_str()).collect();
+        let installed_ids: HashSet<&str> = installed.iter().map(|m| m.model_id.as_str()).collect();
 
         let catalog = curated_gguf_catalog()
             .into_iter()
@@ -757,12 +766,9 @@ impl LocalInferenceRuntime {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "New Chat".to_string());
-        let goal = self.store.create_goal(
-            workspace_id,
-            &clean_title,
-            &clean_title,
-            Some(cfg.node_id),
-        )?;
+        let goal =
+            self.store
+                .create_goal(workspace_id, &clean_title, &clean_title, Some(cfg.node_id))?;
         let _ = self.store.update_goal_status(goal.id, GoalStatus::Running);
         Ok(self.store.get_goal(goal.id)?.unwrap_or(goal))
     }
@@ -775,88 +781,23 @@ impl LocalInferenceRuntime {
         self.store.list_messages_for_goal(goal_id)
     }
 
-    /// Sends a user prompt to the local `llama-server` (auto-loading a preferred/installed model if needed),
-    /// streams tokens through `on_delta`, and persists both messages in SQLite WAL.
-    pub async fn send_chat_message_streaming<F>(
-        &self,
-        goal_id: Uuid,
-        content: String,
-        model_id_hint: Option<String>,
-        on_delta: F,
-    ) -> Result<ChatTurnResponse>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.send_chat_message_streaming_with_thinking(goal_id, content, model_id_hint, None, on_delta)
-            .await
-    }
-
-    pub async fn send_chat_message_streaming_with_thinking<F>(
-        &self,
-        goal_id: Uuid,
-        content: String,
-        model_id_hint: Option<String>,
-        thinking_level: Option<ThinkingLevel>,
-        on_delta: F,
-    ) -> Result<ChatTurnResponse>
-    where
-        F: FnMut(&str) + Send,
-    {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return Err(SymphonyError::Validation(
-                "chat prompt cannot be empty".into(),
-            ));
-        }
-        self.send_chat_turn_with_attachments(
-            goal_id,
-            trimmed,
-            &[],
-            model_id_hint,
-            thinking_level,
-            on_delta,
-        )
-        .await
-    }
-
-    pub async fn send_chat_turn_with_attachments<F>(
+    /// Sends a user prompt (with optional multimodal attachments) to the local `llama-server`
+    /// (auto-loading a preferred/installed model if needed), streams tokens through `on_delta`,
+    /// and persists both messages in SQLite WAL.
+    pub async fn send_chat_turn<F>(
         &self,
         goal_id: Uuid,
         content: &str,
         attachments: &[ChatAttachmentInput],
-        model_id_hint: Option<String>,
-        thinking_level: Option<ThinkingLevel>,
+        opts: ChatCompletionOptions,
         on_delta: F,
     ) -> Result<ChatTurnResponse>
     where
         F: FnMut(&str) + Send,
     {
-        self.send_chat_turn_with_attachments_cancellable(
-            goal_id,
-            content,
-            attachments,
-            model_id_hint,
-            thinking_level,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_chat_turn_with_attachments_cancellable<F>(
-        &self,
-        goal_id: Uuid,
-        content: &str,
-        attachments: &[ChatAttachmentInput],
-        model_id_hint: Option<String>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
-        on_delta: F,
-    ) -> Result<ChatTurnResponse>
-    where
-        F: FnMut(&str) + Send,
-    {
+        let model_id_hint = opts.model_id_hint;
+        let thinking_level = opts.thinking_level;
+        let external_cancel = opts.cancel_token;
         let trimmed = content.trim();
         if trimmed.is_empty() && attachments.is_empty() {
             return Err(SymphonyError::Validation(
@@ -925,7 +866,10 @@ impl LocalInferenceRuntime {
                 MessageRole::System => "system",
             };
             if role == "assistant" {
-                if let Some(last) = llm_messages.last_mut().filter(|msg| msg.role == "assistant") {
+                if let Some(last) = llm_messages
+                    .last_mut()
+                    .filter(|msg| msg.role == "assistant")
+                {
                     last.content.push_text_paragraph(&m.content);
                     continue;
                 }
@@ -946,11 +890,11 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion_cancellable_with_thinking(
+            .stream_chat_completion(
                 &llm_messages,
-                None,
-                thinking_level,
-                Some(cancel_token.clone()),
+                ChatCompletionOptions::new()
+                    .with_thinking(thinking_level)
+                    .with_cancel(Some(cancel_token.clone())),
                 on_delta,
             )
             .await?;
@@ -998,7 +942,14 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion_bounded(&messages, Some(0.2), Some(64), |_| {})
+            .stream_chat_completion(
+                &messages,
+                ChatCompletionOptions::new()
+                    .with_temperature(Some(0.2))
+                    .with_max_tokens(Some(64))
+                    .with_thinking(Some(ThinkingLevel::Off)),
+                |_| {},
+            )
             .await?;
         Ok(sanitize_chat_title(&completion.content))
     }
@@ -1017,10 +968,7 @@ impl LocalInferenceRuntime {
         }
 
         if current_sup.state != SupervisorState::Ready {
-            let preferred = self
-                .node_config()
-                .ok()
-                .and_then(|c| c.preferred_model_id);
+            let preferred = self.node_config().ok().and_then(|c| c.preferred_model_id);
             let installed = self.store.list_installed_models()?;
             let chosen = preferred
                 .and_then(|pid| {
@@ -1044,52 +992,7 @@ impl LocalInferenceRuntime {
     pub async fn stream_ephemeral_chat_for_peer<F>(
         &self,
         messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        on_delta: F,
-    ) -> Result<ChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_ephemeral_chat_for_peer_with_thinking(
-            messages,
-            model_id_hint,
-            temperature,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    pub async fn stream_ephemeral_chat_for_peer_with_thinking<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        on_delta: F,
-    ) -> Result<ChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_ephemeral_chat_for_peer_cancellable_with_thinking(
-            messages,
-            model_id_hint,
-            temperature,
-            thinking_level,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    pub async fn stream_ephemeral_chat_for_peer_cancellable_with_thinking<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
+        opts: ChatCompletionOptions,
         on_delta: F,
     ) -> Result<ChatCompletionOutput>
     where
@@ -1107,17 +1010,12 @@ impl LocalInferenceRuntime {
             ));
         }
 
-        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        self.ensure_model_ready(opts.model_id_hint.as_deref())
+            .await?;
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion_cancellable_with_thinking(
-                messages,
-                temperature,
-                thinking_level,
-                external_cancel,
-                on_delta,
-            )
+            .stream_chat_completion(messages, opts, on_delta)
             .await?;
         let _ = self
             .store
@@ -1127,15 +1025,11 @@ impl LocalInferenceRuntime {
 
     /// Serves a streaming tool-aware multi-turn chat completion requested by an authenticated
     /// remote LAN mesh peer over mTLS 1.3.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn stream_ephemeral_chat_with_tools_for_peer_with_thinking<F>(
+    pub async fn stream_ephemeral_chat_with_tools_for_peer<F>(
         &self,
         messages: &[AgentChatMessage],
         tools: Option<&[serde_json::Value]>,
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
+        opts: ChatCompletionOptions,
         on_delta: F,
     ) -> Result<ToolChatCompletionOutput>
     where
@@ -1153,18 +1047,12 @@ impl LocalInferenceRuntime {
             ));
         }
 
-        self.ensure_model_ready(model_id_hint.as_deref()).await?;
+        self.ensure_model_ready(opts.model_id_hint.as_deref())
+            .await?;
         self.sync_thermal_throttle();
         let completion = self
             .supervisor
-            .stream_chat_completion_with_tools_and_thinking(
-                messages,
-                tools,
-                temperature,
-                thinking_level,
-                external_cancel,
-                on_delta,
-            )
+            .stream_chat_completion_with_tools(messages, tools, opts, on_delta)
             .await?;
         let _ = self
             .store
@@ -1182,70 +1070,16 @@ impl LocalInferenceRuntime {
         task_id: Uuid,
         lease_id: Uuid,
         messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        on_delta: F,
-    ) -> Result<PreemptibleCompletionOutcome>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.execute_preemptible_subtask_cancellable(
-            task_id,
-            lease_id,
-            messages,
-            model_id_hint,
-            temperature,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    /// Variant of [`Self::execute_preemptible_subtask`] accepting an external `client_cancel` token
-    /// (e.g. Conductor SSE disconnect) so orphaned remote subtasks abort immediately instead of
-    /// computing with nowhere to report back.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn execute_preemptible_subtask_cancellable<F>(
-        &self,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        client_cancel: Option<tokio_util::sync::CancellationToken>,
-        on_delta: F,
-    ) -> Result<PreemptibleCompletionOutcome>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.execute_preemptible_subtask_cancellable_with_thinking(
-            task_id,
-            lease_id,
-            messages,
-            model_id_hint,
-            temperature,
-            None,
-            client_cancel,
-            on_delta,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn execute_preemptible_subtask_cancellable_with_thinking<F>(
-        &self,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        client_cancel: Option<tokio_util::sync::CancellationToken>,
+        opts: ChatCompletionOptions,
         mut on_delta: F,
     ) -> Result<PreemptibleCompletionOutcome>
     where
         F: FnMut(&str) + Send,
     {
+        let model_id_hint = opts.model_id_hint;
+        let temperature = opts.temperature;
+        let thinking_level = opts.thinking_level;
+        let client_cancel = opts.cancel_token;
         if messages.is_empty() {
             return Err(SymphonyError::Validation(
                 "subtask messages list cannot be empty".into(),
@@ -1288,7 +1122,9 @@ impl LocalInferenceRuntime {
         if let Err(err) = ready_res {
             combined_tok.cancel();
             if handle.is_preempted() {
-                let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+                let ev = self
+                    .resolve_yield_event(&mut handle, &engine, task_id, lease_id)
+                    .await;
                 return Ok(PreemptibleCompletionOutcome::Yielded(ev));
             }
             engine.finish_computing(lease_id).await;
@@ -1298,11 +1134,12 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let stream_res = self
             .supervisor
-            .stream_chat_completion_cancellable_with_thinking(
+            .stream_chat_completion(
                 messages,
-                temperature,
-                thinking_level,
-                Some(combined_tok.clone()),
+                ChatCompletionOptions::new()
+                    .with_temperature(temperature)
+                    .with_thinking(thinking_level)
+                    .with_cancel(Some(combined_tok.clone())),
                 |delta| {
                     handle.record_delta(delta);
                     on_delta(delta);
@@ -1312,12 +1149,16 @@ impl LocalInferenceRuntime {
         combined_tok.cancel();
 
         if handle.is_preempted() {
-            let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+            let ev = self
+                .resolve_yield_event(&mut handle, &engine, task_id, lease_id)
+                .await;
             return Ok(PreemptibleCompletionOutcome::Yielded(ev));
         }
         if client_tok.is_cancelled() {
             engine.finish_computing(lease_id).await;
-            return Err(SymphonyError::Network("conductor disconnected during subtask decode".into()));
+            return Err(SymphonyError::Network(
+                "conductor disconnected during subtask decode".into(),
+            ));
         }
 
         match stream_res {
@@ -1347,73 +1188,16 @@ impl LocalInferenceRuntime {
         lease_id: Uuid,
         messages: &[AgentChatMessage],
         tools: Option<&[serde_json::Value]>,
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        on_delta: F,
-    ) -> Result<PreemptibleToolCompletionOutcome>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.execute_preemptible_subtask_with_tools_cancellable(
-            task_id,
-            lease_id,
-            messages,
-            tools,
-            model_id_hint,
-            temperature,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    /// Variant of [`Self::execute_preemptible_subtask_with_tools`] accepting an external `client_cancel`
-    /// token (e.g. Conductor SSE disconnect) so orphaned remote subtasks abort immediately.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn execute_preemptible_subtask_with_tools_cancellable<F>(
-        &self,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: &[AgentChatMessage],
-        tools: Option<&[serde_json::Value]>,
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        client_cancel: Option<tokio_util::sync::CancellationToken>,
-        on_delta: F,
-    ) -> Result<PreemptibleToolCompletionOutcome>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.execute_preemptible_subtask_with_tools_cancellable_with_thinking(
-            task_id,
-            lease_id,
-            messages,
-            tools,
-            model_id_hint,
-            temperature,
-            None,
-            client_cancel,
-            on_delta,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn execute_preemptible_subtask_with_tools_cancellable_with_thinking<F>(
-        &self,
-        task_id: Uuid,
-        lease_id: Uuid,
-        messages: &[AgentChatMessage],
-        tools: Option<&[serde_json::Value]>,
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        client_cancel: Option<tokio_util::sync::CancellationToken>,
+        opts: ChatCompletionOptions,
         mut on_delta: F,
     ) -> Result<PreemptibleToolCompletionOutcome>
     where
         F: FnMut(&str) + Send,
     {
+        let model_id_hint = opts.model_id_hint;
+        let temperature = opts.temperature;
+        let thinking_level = opts.thinking_level;
+        let client_cancel = opts.cancel_token;
         if messages.is_empty() {
             return Err(SymphonyError::Validation(
                 "subtask messages list cannot be empty".into(),
@@ -1455,7 +1239,9 @@ impl LocalInferenceRuntime {
         if let Err(err) = ready_res {
             combined_tok.cancel();
             if handle.is_preempted() {
-                let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+                let ev = self
+                    .resolve_yield_event(&mut handle, &engine, task_id, lease_id)
+                    .await;
                 return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
             }
             engine.finish_computing(lease_id).await;
@@ -1465,12 +1251,13 @@ impl LocalInferenceRuntime {
         self.sync_thermal_throttle();
         let stream_res = self
             .supervisor
-            .stream_chat_completion_with_tools_and_thinking(
+            .stream_chat_completion_with_tools(
                 messages,
                 tools,
-                temperature,
-                thinking_level,
-                Some(combined_tok.clone()),
+                ChatCompletionOptions::new()
+                    .with_temperature(temperature)
+                    .with_thinking(thinking_level)
+                    .with_cancel(Some(combined_tok.clone())),
                 |delta| {
                     handle.record_delta(delta);
                     on_delta(delta);
@@ -1480,12 +1267,16 @@ impl LocalInferenceRuntime {
         combined_tok.cancel();
 
         if handle.is_preempted() {
-            let ev = self.resolve_yield_event(&mut handle, &engine, task_id, lease_id).await;
+            let ev = self
+                .resolve_yield_event(&mut handle, &engine, task_id, lease_id)
+                .await;
             return Ok(PreemptibleToolCompletionOutcome::Yielded(ev));
         }
         if client_tok.is_cancelled() {
             engine.finish_computing(lease_id).await;
-            return Err(SymphonyError::Network("conductor disconnected during subtask decode".into()));
+            return Err(SymphonyError::Network(
+                "conductor disconnected during subtask decode".into(),
+            ));
         }
 
         match stream_res {
@@ -1545,52 +1336,7 @@ impl LocalInferenceRuntime {
     pub async fn stream_peer_chat_preemptible<F>(
         &self,
         messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        on_delta: F,
-    ) -> Result<PreemptibleCompletionOutcome>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_peer_chat_preemptible_with_thinking(
-            messages,
-            model_id_hint,
-            temperature,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    pub async fn stream_peer_chat_preemptible_with_thinking<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        on_delta: F,
-    ) -> Result<PreemptibleCompletionOutcome>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_peer_chat_preemptible_cancellable_with_thinking(
-            messages,
-            model_id_hint,
-            temperature,
-            thinking_level,
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    pub async fn stream_peer_chat_preemptible_cancellable_with_thinking<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
+        opts: ChatCompletionOptions,
         on_delta: F,
     ) -> Result<PreemptibleCompletionOutcome>
     where
@@ -1604,43 +1350,29 @@ impl LocalInferenceRuntime {
             )
         {
             return self
-                .execute_preemptible_subtask_cancellable_with_thinking(
+                .execute_preemptible_subtask(
                     Uuid::new_v4(),
                     Uuid::new_v4(),
                     messages,
-                    model_id_hint,
-                    temperature,
-                    thinking_level,
-                    external_cancel,
+                    opts,
                     on_delta,
                 )
                 .await;
         }
 
         let out = self
-            .stream_ephemeral_chat_for_peer_cancellable_with_thinking(
-                messages,
-                model_id_hint,
-                temperature,
-                thinking_level,
-                external_cancel,
-                on_delta,
-            )
+            .stream_ephemeral_chat_for_peer(messages, opts, on_delta)
             .await?;
         Ok(PreemptibleCompletionOutcome::Completed(out))
     }
 
     /// Serves a remote peer tool-aware chat completion, applying `<500ms` idle preemption when
     /// `game_guard` is active or on `Linux (arm64)` / `Android` workers.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn stream_peer_chat_with_tools_preemptible_with_thinking<F>(
+    pub async fn stream_peer_chat_with_tools_preemptible<F>(
         &self,
         messages: &[AgentChatMessage],
         tools: Option<&[serde_json::Value]>,
-        model_id_hint: Option<String>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
+        opts: ChatCompletionOptions,
         on_delta: F,
     ) -> Result<PreemptibleToolCompletionOutcome>
     where
@@ -1654,30 +1386,19 @@ impl LocalInferenceRuntime {
             )
         {
             return self
-                .execute_preemptible_subtask_with_tools_cancellable_with_thinking(
+                .execute_preemptible_subtask_with_tools(
                     Uuid::new_v4(),
                     Uuid::new_v4(),
                     messages,
                     tools,
-                    model_id_hint,
-                    temperature,
-                    thinking_level,
-                    external_cancel,
+                    opts,
                     on_delta,
                 )
                 .await;
         }
 
         let out = self
-            .stream_ephemeral_chat_with_tools_for_peer_with_thinking(
-                messages,
-                tools,
-                model_id_hint,
-                temperature,
-                thinking_level,
-                external_cancel,
-                on_delta,
-            )
+            .stream_ephemeral_chat_with_tools_for_peer(messages, tools, opts, on_delta)
             .await?;
         Ok(PreemptibleToolCompletionOutcome::Completed(out))
     }

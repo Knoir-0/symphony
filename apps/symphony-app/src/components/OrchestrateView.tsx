@@ -21,7 +21,6 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
-  Image as ImageIcon,
   Layers,
   Loader2,
   Menu,
@@ -45,8 +44,6 @@ import {
 } from "lucide-react";
 import type {
   AgentMessage,
-  AttachmentKind,
-  ChatAttachment,
   ChatSession,
   ElectedConductorView,
   FleetOverviewSnapshot,
@@ -61,7 +58,25 @@ import type {
   ThinkingLevel,
   ToolInvocationRecord,
 } from "../types";
-import { formatBytes, getAttachmentBlob } from "../api";
+import { formatBytes } from "../api";
+import { AddProjectForms } from "./orchestrate/AddProjectForms";
+import {
+  MAX_ATTACHMENTS_PER_TURN,
+  MAX_MEDIA_ATTACHMENT_BYTES,
+  MAX_TEXT_ATTACHMENT_BYTES,
+  classifyClientFile,
+  readFileAsDataUrl,
+} from "./orchestrate/attachments";
+import { PersistedAttachmentChip } from "./orchestrate/PersistedAttachmentChip";
+import {
+  RuntimePopover,
+  THINKING_OPTIONS,
+} from "./orchestrate/RuntimePopover";
+import {
+  formatRelativeTime,
+  formatShortTime,
+  sessionStatusDot,
+} from "./orchestrate/formatters";
 import {
   MarkdownContent,
   type ExpandPreviewPayload,
@@ -76,93 +91,6 @@ import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
-
-const MAX_ATTACHMENTS_PER_TURN = 6;
-const MAX_TEXT_ATTACHMENT_BYTES = 256 * 1024;
-const MAX_MEDIA_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-const ATTACHMENT_DATA_URL_CACHE = new Map<string, string>();
-
-function classifyClientFile(file: File): AttachmentKind {
-  const mime = (file.type || "").toLowerCase();
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("audio/")) return "audio";
-  const name = file.name.toLowerCase();
-  if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].some((ext) => name.endsWith(ext))) {
-    return "image";
-  }
-  if ([".wav", ".mp3", ".ogg", ".flac", ".m4a", ".webm"].some((ext) => name.endsWith(ext))) {
-    return "audio";
-  }
-  return "text";
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error ?? new Error("failed to read file"));
-    reader.readAsDataURL(file);
-  });
-}
-
-function PersistedAttachmentChip({ attachment }: { attachment: ChatAttachment }) {
-  const [dataUrl, setDataUrl] = useState<string | null>(() =>
-    attachment.sha256 ? (ATTACHMENT_DATA_URL_CACHE.get(attachment.sha256) ?? null) : null,
-  );
-
-  useEffect(() => {
-    if (attachment.kind !== "image" || !attachment.sha256 || dataUrl) return;
-    let cancelled = false;
-    void getAttachmentBlob(attachment.sha256).then((b64) => {
-      if (cancelled || !b64) return;
-      const url = `data:${attachment.mime_type || "image/png"};base64,${b64}`;
-      ATTACHMENT_DATA_URL_CACHE.set(attachment.sha256, url);
-      setDataUrl(url);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [attachment.kind, attachment.mime_type, attachment.sha256, dataUrl]);
-
-  if (attachment.kind === "image") {
-    return (
-      <div
-        title={`${attachment.filename} (${formatBytes(attachment.size_bytes)})`}
-        className="relative rounded-lg overflow-hidden border border-white/20 bg-black/25 flex items-center gap-1.5"
-      >
-        {dataUrl ? (
-          <img
-            src={dataUrl}
-            alt={attachment.filename}
-            className="h-16 w-16 object-cover"
-          />
-        ) : (
-          <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-[11px] text-white/90">
-            <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate max-w-[140px]">{attachment.filename}</span>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      title={`${attachment.filename} (${formatBytes(attachment.size_bytes)})`}
-      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-white/20 bg-black/20 text-[11px] text-white/95 max-w-[200px]"
-    >
-      {attachment.kind === "audio" ? (
-        <FileAudio className="h-3.5 w-3.5 shrink-0" />
-      ) : (
-        <FileText className="h-3.5 w-3.5 shrink-0" />
-      )}
-      <span className="truncate">{attachment.filename}</span>
-      <span className="text-[10px] text-white/70 font-mono shrink-0">
-        {formatBytes(attachment.size_bytes)}
-      </span>
-    </div>
-  );
-}
 
 export interface OrchestrateViewProps {
   status: FoundationStatus;
@@ -271,43 +199,6 @@ const MODE_OPTIONS: ReadonlyArray<{
   { id: "plan", label: "Plan", description: "Read-only inspection & plan draft" },
   { id: "agent", label: "Agent", description: "Full tools, skills & MCP access" },
 ];
-
-const THINKING_OPTIONS: ReadonlyArray<{ id: ThinkingLevel; label: string }> = [
-  { id: "auto", label: "Auto" },
-  { id: "off", label: "Off" },
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Med" },
-  { id: "high", label: "High" },
-];
-
-function sessionStatusDot(status: string): string | null {
-  if (status === "ready_for_review") return "bg-amber-400";
-  if (status === "running" || status === "planning")
-    return "bg-violet-400 animate-pulse";
-  if (status === "merged") return "bg-emerald-400";
-  if (status === "failed") return "bg-rose-400";
-  return null;
-}
-
-function formatShortTime(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "";
-  return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function formatRelativeTime(iso: string): string {
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}d`;
-  return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" });
-}
 
 export function OrchestrateView(props: OrchestrateViewProps) {
   const {
@@ -855,104 +746,22 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     : null;
 
   const renderAddProjectForms = () => (
-    <>
-      {canCreateProjects && projectAddMode === "clone" && (
-        <form
-          onSubmit={onCloneProjectRepo}
-          className="mb-2.5 rounded-xl border border-violet-500/30 bg-zinc-950/90 p-2.5 space-y-2"
-        >
-          <div className="flex items-center justify-between text-xs font-medium text-violet-300">
-            <span>Clone Repository</span>
-            <button
-              type="button"
-              onClick={() => onSetProjectAddMode("none")}
-              className="text-zinc-400 hover:text-zinc-200 p-0.5"
-              aria-label="Close clone form"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <input
-            type="text"
-            required
-            value={cloneRepoUrl}
-            onChange={(e) => onSetCloneRepoUrl(e.target.value)}
-            placeholder="https://github.com/org/repo.git"
-            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-          />
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={cloneDestDir}
-              onChange={(e) => onSetCloneDestDir(e.target.value)}
-              placeholder="Folder (default ~/SymphonyProjects)"
-              className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-            />
-            {isTauri && (
-              <button
-                type="button"
-                onClick={onBrowseCloneDest}
-                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 shrink-0"
-                title="Choose destination parent folder"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-          <button
-            type="submit"
-            disabled={isProjectBusy || !cloneRepoUrl.trim()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-          >
-            {isProjectBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <GitBranch className="h-3.5 w-3.5" />
-            )}
-            {isProjectBusy ? "Cloning…" : "Clone & Add"}
-          </button>
-        </form>
-      )}
-
-      {canCreateProjects && projectAddMode === "manual_folder" && (
-        <form
-          onSubmit={onAddManualFolder}
-          className="mb-2.5 rounded-xl border border-violet-500/30 bg-zinc-950/90 p-2.5 space-y-2"
-        >
-          <div className="flex items-center justify-between text-xs font-medium text-violet-300">
-            <span>Add Folder Path</span>
-            <button
-              type="button"
-              onClick={() => onSetProjectAddMode("none")}
-              className="text-zinc-400 hover:text-zinc-200 p-0.5"
-              aria-label="Close folder form"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <input
-            type="text"
-            required
-            value={manualFolderPath}
-            onChange={(e) => onSetManualFolderPath(e.target.value)}
-            placeholder="/Users/you/projects/my-app"
-            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-          />
-          <button
-            type="submit"
-            disabled={isProjectBusy || !manualFolderPath.trim()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-          >
-            {isProjectBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <FolderOpen className="h-3.5 w-3.5" />
-            )}
-            Add Folder
-          </button>
-        </form>
-      )}
-    </>
+    <AddProjectForms
+      canCreateProjects={canCreateProjects}
+      projectAddMode={projectAddMode}
+      cloneRepoUrl={cloneRepoUrl}
+      cloneDestDir={cloneDestDir}
+      manualFolderPath={manualFolderPath}
+      isProjectBusy={isProjectBusy}
+      isTauri={isTauri}
+      onSetProjectAddMode={onSetProjectAddMode}
+      onSetCloneRepoUrl={onSetCloneRepoUrl}
+      onSetCloneDestDir={onSetCloneDestDir}
+      onBrowseCloneDest={onBrowseCloneDest}
+      onCloneProjectRepo={onCloneProjectRepo}
+      onSetManualFolderPath={onSetManualFolderPath}
+      onAddManualFolder={onAddManualFolder}
+    />
   );
 
   const renderFlatThreadList = (compactMobile: boolean) => {
@@ -1333,199 +1142,28 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     );
   };
 
-  const renderUnifiedRuntimePopover = () => {
-    if (!routePopoverOpen) return null;
-    return (
-      <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
-        {/* Route Execution */}
-        <div className="space-y-1">
-          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            Route Execution
-          </div>
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => onSetTargetNodeId("auto")}
-              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
-                targetNodeId === "auto"
-                  ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                  : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="font-medium flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
-                  <span>Auto (Best Node)</span>
-                </div>
-                <div className="text-[11px] text-zinc-400 truncate">
-                  {electedConductor
-                    ? `Conductor: ${electedConductor.display_name}`
-                    : "Local or fastest idle LAN peer"}
-                </div>
-              </div>
-              {targetNodeId === "auto" && (
-                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onSetTargetNodeId("local")}
-              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
-                targetNodeId === "local"
-                  ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                  : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="font-medium flex items-center gap-1.5">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                      sup.state === "ready" ? "bg-emerald-400" : "bg-zinc-500"
-                    }`}
-                  />
-                  <span className="truncate">{status.display_name} (Local)</span>
-                </div>
-                <div className="text-[11px] text-zinc-400 truncate">
-                  {sup.loaded_model_name ||
-                    selectedLocalModel?.display_name ||
-                    "No local model loaded"}
-                </div>
-              </div>
-              {targetNodeId === "local" && (
-                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-              )}
-            </button>
-
-            {onlineInferencePeers.map((peer) => (
-              <button
-                key={peer.node_id}
-                type="button"
-                onClick={() => onSetTargetNodeId(peer.node_id)}
-                className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
-                  targetNodeId === peer.node_id
-                    ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                    : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="font-medium flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
-                    <span className="truncate">{peer.display_name}</span>
-                  </div>
-                  <div className="text-[11px] text-zinc-400 truncate font-mono">
-                    {peer.manifest?.compute.loaded_model || "LAN Peer"}
-                    {peer.manifest?.compute.bench_tok_per_sec
-                      ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
-                      : ""}
-                  </div>
-                </div>
-                {targetNodeId === peer.node_id && (
-                  <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Local Model */}
-        {showLocalModelControl && (
-          <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                Local Model
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onSetRoutePopoverOpen(false);
-                  onSetSection("models");
-                }}
-                className="text-[11px] text-violet-300 hover:text-violet-200"
-              >
-                Manage →
-              </button>
-            </div>
-            <div className="max-h-40 overflow-y-auto space-y-0.5">
-              {inventory.installed.map((m) => {
-                const isSelected = m.model_id === selectedLocalModel?.model_id;
-                const isWarm =
-                  sup.state === "ready" && sup.loaded_model_id === m.model_id;
-                return (
-                  <button
-                    key={m.model_id}
-                    type="button"
-                    onClick={() => onSetSelectedModelId(m.model_id)}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
-                      isSelected
-                        ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                        : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium truncate">
-                        {m.display_name}
-                      </div>
-                      <div className="text-[11px] text-zinc-400 font-mono">
-                        {m.quantization}
-                        {isWarm ? ` · Warm (${sup.backend})` : " · Cold"}
-                      </div>
-                    </div>
-                    {isWarm ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    ) : isSelected ? (
-                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-            {selectedLocalModel && !isLocalModelWarm && (
-              <button
-                type="button"
-                disabled={isModelBusy === selectedLocalModel.model_id}
-                onClick={() => {
-                  onLoadModel(selectedLocalModel.model_id);
-                  onSetRoutePopoverOpen(false);
-                }}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-              >
-                {isModelBusy === selectedLocalModel.model_id ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
-                )}
-                Load {selectedLocalModel.display_name} Locally
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Thinking Budget */}
-        <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
-          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            Thinking Budget
-          </div>
-          <div className="grid grid-cols-5 gap-1">
-            {THINKING_OPTIONS.map((lvl) => (
-              <button
-                key={lvl.id}
-                type="button"
-                onClick={() => onSetThinkingLevel(lvl.id)}
-                className={`py-1.5 rounded-lg border text-xs font-medium transition ${
-                  thinkingLevel === lvl.id
-                    ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
-                    : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {lvl.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  };
+  const renderUnifiedRuntimePopover = () => (
+    <RuntimePopover
+      open={routePopoverOpen}
+      status={status}
+      sup={sup}
+      inventory={inventory}
+      electedConductor={electedConductor}
+      onlineInferencePeers={onlineInferencePeers}
+      targetNodeId={targetNodeId}
+      selectedLocalModel={selectedLocalModel}
+      showLocalModelControl={showLocalModelControl}
+      isLocalModelWarm={isLocalModelWarm}
+      isModelBusy={isModelBusy}
+      thinkingLevel={thinkingLevel}
+      onSetTargetNodeId={onSetTargetNodeId}
+      onSetSelectedModelId={onSetSelectedModelId}
+      onSetThinkingLevel={onSetThinkingLevel}
+      onSetRoutePopoverOpen={onSetRoutePopoverOpen}
+      onLoadModel={onLoadModel}
+      onOpenModelsSection={() => onSetSection("models")}
+    />
+  );
 
   return (
     <section className="flex-1 flex flex-col min-h-0">

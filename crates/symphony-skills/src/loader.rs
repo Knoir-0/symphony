@@ -125,11 +125,9 @@ impl SkillCatalog {
                 continue;
             }
             if let Ok(raw) = std::fs::read_to_string(&skill_file) {
-                if let Ok(doc) = parse_skill_markdown(
-                    &raw,
-                    scope,
-                    Some(skill_file.display().to_string()),
-                ) {
+                if let Ok(doc) =
+                    parse_skill_markdown(&raw, scope, Some(skill_file.display().to_string()))
+                {
                     self.skills.insert(doc.name.clone(), doc);
                 }
             }
@@ -268,7 +266,11 @@ impl SkillCatalog {
 }
 
 /// Writes a custom `SKILL.md` file into `base_dir/<name>/SKILL.md` after validating `name`.
-pub fn save_custom_skill(base_dir: &Path, name: &str, markdown_content: &str) -> Result<SkillDocument> {
+pub fn save_custom_skill(
+    base_dir: &Path,
+    name: &str,
+    markdown_content: &str,
+) -> Result<SkillDocument> {
     let clean = sanitize_skill_name(name)?;
     let mut doc = parse_skill_markdown(markdown_content, SkillScope::Global, None)?;
     // Keep directory name and parsed frontmatter name aligned so deletion always finds the folder.

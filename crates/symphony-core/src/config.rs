@@ -180,7 +180,10 @@ pub struct NodeConfig {
 }
 
 impl NodeConfig {
-    pub fn default_for_local_host(display_name: impl Into<String>, platform: PlatformTarget) -> Self {
+    pub fn default_for_local_host(
+        display_name: impl Into<String>,
+        platform: PlatformTarget,
+    ) -> Self {
         let display_name = display_name.into();
         let node_id = NodeId::generate(&display_name);
         Self {

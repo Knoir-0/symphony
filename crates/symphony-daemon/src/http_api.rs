@@ -28,9 +28,7 @@ use symphony_mesh::{
     QueuedGoalsRunResponse, RemoteAgentChatSseEvent, SendChatTurnRequest, SubtaskDispatchRequest,
     SubtaskDispatchResult,
 };
-use symphony_orchestrator::{
-    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest,
-};
+use symphony_orchestrator::{ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -385,10 +383,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/goals/:goal_id/discard",
             post(handle_discard_coding_goal),
         )
-        .route(
-            "/v1/orchestrator/delegations",
-            get(handle_list_delegations),
-        )
+        .route("/v1/orchestrator/delegations", get(handle_list_delegations))
         .route("/v1/mesh/fleet", get(handle_mesh_fleet))
         .route("/v1/mesh/sync", post(handle_mesh_sync))
         .route("/v1/mesh/subtasks", post(handle_mesh_dispatch_subtask))
@@ -410,10 +405,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/models/download/custom",
             post(handle_start_custom_download),
         )
-        .route(
-            "/v1/models/download/cancel",
-            post(handle_cancel_download),
-        )
+        .route("/v1/models/download/cancel", post(handle_cancel_download))
         .route("/v1/models/import", post(handle_import_gguf))
         .route("/v1/models/:model_id", delete(handle_delete_model))
         .route("/v1/models/load", post(handle_load_model))
@@ -424,10 +416,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/chat/sessions",
             get(handle_list_sessions).post(handle_create_session),
         )
-        .route(
-            "/v1/chat/sessions/:goal_id",
-            delete(handle_delete_session),
-        )
+        .route("/v1/chat/sessions/:goal_id", delete(handle_delete_session))
         .route(
             "/v1/chat/sessions/:goal_id/messages",
             get(handle_list_messages),
@@ -436,36 +425,27 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/automations",
             get(handle_list_automations).post(handle_create_automation),
         )
-        .route(
-            "/v1/automations/runs",
-            get(handle_list_all_automation_runs),
-        )
+        .route("/v1/automations/runs", get(handle_list_all_automation_runs))
         .route(
             "/v1/automations/:id",
             get(handle_get_automation)
                 .put(handle_update_automation)
                 .delete(handle_delete_automation),
         )
-        .route(
-            "/v1/automations/:id/toggle",
-            post(handle_toggle_automation),
-        )
+        .route("/v1/automations/:id/toggle", post(handle_toggle_automation))
         .route("/v1/automations/:id/run", post(handle_run_automation))
-        .route(
-            "/v1/automations/:id/cancel",
-            post(handle_cancel_automation),
-        )
-        .route(
-            "/v1/automations/:id/runs",
-            get(handle_list_automation_runs),
-        )
+        .route("/v1/automations/:id/cancel", post(handle_cancel_automation))
+        .route("/v1/automations/:id/runs", get(handle_list_automation_runs))
         .with_state(Arc::new(state.clone()))
         .merge({
             let skills_state = Arc::new(SkillsRouterState::from_daemon(state));
             Router::new()
                 .route("/v1/chat/completions", post(handle_chat_completions))
                 .route("/v1/attachments/:sha256", get(handle_get_attachment_blob))
-                .route("/v1/skills", get(handle_list_skills).post(handle_save_skill))
+                .route(
+                    "/v1/skills",
+                    get(handle_list_skills).post(handle_save_skill),
+                )
                 .route(
                     "/v1/skills/:name",
                     get(handle_get_skill).delete(handle_delete_skill),
@@ -504,7 +484,10 @@ async fn loopback_cors_layer(req: Request, next: Next) -> Response {
         next.run(req).await
     };
     let headers = resp.headers_mut();
-    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
         HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
@@ -669,9 +652,7 @@ async fn handle_remove_workspace(
     Ok(Json(DeleteResponse { deleted }))
 }
 
-async fn handle_list_coding_goals(
-    State(st): State<Arc<DaemonHttpState>>,
-) -> ApiResult<Vec<Goal>> {
+async fn handle_list_coding_goals(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Vec<Goal>> {
     let goals = st
         .mesh
         .list_coding_goals()
@@ -775,7 +756,9 @@ async fn handle_list_delegations(
     Ok(Json(st.mesh.list_active_delegations().await))
 }
 
-async fn handle_idle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<IdleRuntimeStatus> {
+async fn handle_idle_status(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<IdleRuntimeStatus> {
     let status = st.runtime.ensure_idle_engine().refresh_now().await;
     Ok(Json(status))
 }
@@ -980,7 +963,11 @@ async fn handle_delete_model(
         .delete_installed_model(&model_id)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(deleted.then_some(DeleteResponse { deleted: true }).unwrap_or(DeleteResponse { deleted: false })))
+    Ok(Json(
+        deleted
+            .then_some(DeleteResponse { deleted: true })
+            .unwrap_or(DeleteResponse { deleted: false }),
+    ))
 }
 
 async fn handle_load_model(

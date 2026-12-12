@@ -188,7 +188,14 @@ pub fn evaluate_idle_guardrails_at(
     now_epoch_secs: u64,
     local_hour: u8,
 ) -> std::result::Result<bool, YieldReason> {
-    evaluate_idle_guardrails_at_with_debounce(policy, snapshot, now_epoch_secs, 1, local_hour, false)
+    evaluate_idle_guardrails_at_with_debounce(
+        policy,
+        snapshot,
+        now_epoch_secs,
+        1,
+        local_hour,
+        false,
+    )
 }
 
 /// Deterministic variant of [`evaluate_idle_guardrails`] accepting explicit weekday (`0=Sun..=6=Sat`)
@@ -469,9 +476,7 @@ pub fn evaluate_effective_tok_per_sec_cap_with_debounce(
         snapshot,
         silicon_spike_debounced,
     );
-    let user_cap = policy
-        .max_tok_per_sec
-        .filter(|v| v.is_finite() && *v > 0.0);
+    let user_cap = policy.max_tok_per_sec.filter(|v| v.is_finite() && *v > 0.0);
     match (thermal_cap, user_cap) {
         (Some(t), Some(u)) => Some(t.min(u)),
         (Some(t), None) => Some(t),
@@ -665,7 +670,11 @@ mod tests {
         assert!(!mem_pressure);
 
         // 4. Idle SteamOS Gaming Mode (`AppId=769` Steam Big Picture shell) must NOT trigger game guard!
-        std::fs::write(&reg_vdf, "\"Registry\"\n{\n\t\"RunningAppID\"\t\t\"0\"\n}\n").unwrap();
+        std::fs::write(
+            &reg_vdf,
+            "\"Registry\"\n{\n\t\"RunningAppID\"\t\t\"0\"\n}\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(proc_dir.join("1100")).unwrap();
         std::fs::write(proc_dir.join("1100/comm"), "gamescope\n").unwrap();
         std::fs::write(
@@ -831,7 +840,10 @@ mod tests {
             .contains("test_oauth_refresh"));
         assert!(yield_ev.abort_latency_ms < 500);
         assert_eq!(engine.current_state(), NodeLifecycleState::ActiveUser);
-        assert!(!controller.has_warm_model(), "Linux host must unload weights on game yield");
+        assert!(
+            !controller.has_warm_model(),
+            "Linux host must unload weights on game yield"
+        );
         assert!(controller.unload_calls.load(Ordering::SeqCst) >= 1);
 
         engine.shutdown();
@@ -931,7 +943,10 @@ mod tests {
 
         let y = handle.take_yield_event().await.expect("yield event");
         assert_eq!(y.reason, YieldReason::ThermalSpike);
-        assert!(!controller.has_warm_model(), "Android unloads weights immediately");
+        assert!(
+            !controller.has_warm_model(),
+            "Android unloads weights immediately"
+        );
 
         // Wait past cooldown timer (150ms), but keep battery at 39.2°C (above 38.5°C hysteresis): must remain blocked!
         let mut warm_hysteresis_snap = warm_snap.clone();
@@ -940,8 +955,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let blocked_status = engine.refresh_now().await;
         assert!(!blocked_status.idle_eligible_now);
-        assert_eq!(blocked_status.blocking_reason, Some(YieldReason::ThermalSpike));
-        assert!(engine.begin_computing(Uuid::new_v4(), Uuid::new_v4()).is_err());
+        assert_eq!(
+            blocked_status.blocking_reason,
+            Some(YieldReason::ThermalSpike)
+        );
+        assert!(engine
+            .begin_computing(Uuid::new_v4(), Uuid::new_v4())
+            .is_err());
 
         // Cool battery down to 37.8°C (<= 38.5°C hysteresis): automatically recovers to IDLE_ELIGIBLE!
         let mut cooled_snap = warm_snap;
@@ -1029,8 +1049,11 @@ mod tests {
         assert!(!ssh_interactive);
 
         // 3) Future timestamp +90s after last SSH keystroke -> `user_idle_secs >= 90` (>= 60s arm64 policy)!
-        let (aged_idle, _) =
-            compute_headless_pts_idle_secs(&dev_pts, 510, SystemTime::now() + Duration::from_secs(90));
+        let (aged_idle, _) = compute_headless_pts_idle_secs(
+            &dev_pts,
+            510,
+            SystemTime::now() + Duration::from_secs(90),
+        );
         assert!(aged_idle >= 89);
     }
 
@@ -1055,15 +1078,24 @@ mod tests {
         };
 
         // 1) Dedicated (`share_while_active`) mode stays eligible even at 5s idle and does not preempt on wake.
-        assert_eq!(evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 14), Ok(false));
+        assert_eq!(
+            evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 14),
+            Ok(false)
+        );
         policy.share_while_active = true;
-        assert_eq!(evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 14), Ok(true));
+        assert_eq!(
+            evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 14),
+            Ok(true)
+        );
         let prev_idle = HostActivitySnapshot {
             user_idle_secs: 120,
             screen_interactive: false,
             ..active_snap.clone()
         };
-        assert_eq!(evaluate_active_preemption(&policy, Some(&prev_idle), &active_snap), None);
+        assert_eq!(
+            evaluate_active_preemption(&policy, Some(&prev_idle), &active_snap),
+            None
+        );
 
         // 2) Snooze (`paused_until_epoch_secs`) pauses until expiration, then auto-resumes.
         policy.paused_until_epoch_secs = Some(2_000);
@@ -1071,15 +1103,24 @@ mod tests {
             evaluate_idle_guardrails_at(&policy, &active_snap, 1_500, 14),
             Err(YieldReason::ManualPause)
         );
-        assert_eq!(evaluate_idle_guardrails_at(&policy, &active_snap, 2_000, 14), Ok(true));
+        assert_eq!(
+            evaluate_idle_guardrails_at(&policy, &active_snap, 2_000, 14),
+            Ok(true)
+        );
         policy.paused_until_epoch_secs = None;
 
         // 3) Quiet hours / overnight schedule (22:00..07:00) wraps midnight cleanly.
         policy.schedule_enabled = true;
         policy.schedule_start_hour = 22;
         policy.schedule_end_hour = 7;
-        assert_eq!(evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 23), Ok(true));
-        assert_eq!(evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 3), Ok(true));
+        assert_eq!(
+            evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 23),
+            Ok(true)
+        );
+        assert_eq!(
+            evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 3),
+            Ok(true)
+        );
         assert_eq!(
             evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 14),
             Err(YieldReason::OutsideSchedule)
@@ -1241,8 +1282,14 @@ mod tests {
         // 2. Transient Turbo Boost spike to 96°C (<100°C emergency): debounced! Must pace instead of aborting.
         monitor.set_memory_override(Some(make_snap(96.0, 68.0)));
         let spiking = engine.refresh_now().await;
-        assert!(!handle.is_preempted(), "brief spike must not abort inference");
-        assert!(spiking.thermal_throttled, "debounced spike engages proactive pacing");
+        assert!(
+            !handle.is_preempted(),
+            "brief spike must not abort inference"
+        );
+        assert!(
+            spiking.thermal_throttled,
+            "debounced spike engages proactive pacing"
+        );
         assert_eq!(spiking.throttle_target_tok_per_sec, Some(20.0));
         assert_eq!(spiking.snapshot.power.thermal, ThermalStatus::Fair);
 

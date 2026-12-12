@@ -1,0 +1,247 @@
+use serde::Serialize;
+use symphony_mesh::MeshLiveChatEvent;
+use tauri::{AppHandle, Emitter};
+
+pub const CHAT_DELTA_EVENT: &str = "symphony://chat-delta";
+pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
+pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
+pub const CHAT_STATE_EVENT: &str = "symphony://chat-state";
+pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatStateEventPayload {
+    TurnStarted {
+        goal_id: String,
+        origin_node_id: String,
+    },
+    TurnFinished {
+        goal_id: String,
+        error: Option<String>,
+    },
+    BundleSynced {
+        goal_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeConnectionMode {
+    IntegratedDaemon,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatDeltaEventPayload {
+    pub goal_id: String,
+    pub delta: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatTitleUpdatedEventPayload {
+    pub goal_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatToolEventPayload {
+    SkillLoaded {
+        goal_id: String,
+        skill_name: String,
+        scope: String,
+    },
+    ToolStart {
+        goal_id: String,
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolEnd {
+        goal_id: String,
+        turn: usize,
+        call_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        modified_files: Vec<String>,
+    },
+    ToolBackgrounded {
+        goal_id: String,
+        turn: usize,
+        call_id: String,
+        job_id: String,
+        tool_name: String,
+    },
+    BackgroundJobCompleted {
+        goal_id: String,
+        job_id: String,
+        tool_name: String,
+        success: bool,
+        duration_ms: u64,
+        output_preview: String,
+        modified_files: Vec<String>,
+    },
+    SubagentProgress {
+        goal_id: String,
+        update: symphony_orchestrator::SubagentProgressUpdate,
+    },
+}
+
+pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent) {
+    match evt {
+        MeshLiveChatEvent::TurnStarted {
+            goal_id,
+            origin_node_id,
+        } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::TurnStarted {
+                    goal_id: goal_id.to_string(),
+                    origin_node_id,
+                },
+            );
+        }
+        MeshLiveChatEvent::TurnFinished { goal_id, error } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::TurnFinished {
+                    goal_id: goal_id.to_string(),
+                    error,
+                },
+            );
+        }
+        MeshLiveChatEvent::BundleSynced { goal_id } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::BundleSynced {
+                    goal_id: goal_id.to_string(),
+                },
+            );
+        }
+        MeshLiveChatEvent::TitleUpdated { goal_id, title } => {
+            let _ = app.emit(
+                CHAT_TITLE_UPDATED_EVENT,
+                ChatTitleUpdatedEventPayload {
+                    goal_id: goal_id.to_string(),
+                    title,
+                },
+            );
+        }
+        MeshLiveChatEvent::Delta { goal_id, delta } => {
+            let _ = app.emit(
+                CHAT_DELTA_EVENT,
+                ChatDeltaEventPayload {
+                    goal_id: goal_id.to_string(),
+                    delta,
+                },
+            );
+        }
+        MeshLiveChatEvent::SkillLoaded {
+            goal_id,
+            skill_name,
+            scope,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SkillLoaded {
+                    goal_id: goal_id.to_string(),
+                    skill_name,
+                    scope,
+                },
+            );
+        }
+        MeshLiveChatEvent::ToolStart {
+            goal_id,
+            turn,
+            call_id,
+            tool_name,
+            arguments,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::ToolStart {
+                    goal_id: goal_id.to_string(),
+                    turn,
+                    call_id,
+                    tool_name,
+                    arguments,
+                },
+            );
+        }
+        MeshLiveChatEvent::ToolEnd {
+            goal_id,
+            turn,
+            call_id,
+            tool_name,
+            success,
+            duration_ms,
+            output_preview,
+            modified_files,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::ToolEnd {
+                    goal_id: goal_id.to_string(),
+                    turn,
+                    call_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                },
+            );
+        }
+        MeshLiveChatEvent::ToolBackgrounded {
+            goal_id,
+            turn,
+            call_id,
+            job_id,
+            tool_name,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::ToolBackgrounded {
+                    goal_id: goal_id.to_string(),
+                    turn,
+                    call_id,
+                    job_id,
+                    tool_name,
+                },
+            );
+        }
+        MeshLiveChatEvent::BackgroundJobCompleted {
+            goal_id,
+            job_id,
+            tool_name,
+            success,
+            duration_ms,
+            output_preview,
+            modified_files,
+        } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::BackgroundJobCompleted {
+                    goal_id: goal_id.to_string(),
+                    job_id,
+                    tool_name,
+                    success,
+                    duration_ms,
+                    output_preview,
+                    modified_files,
+                },
+            );
+        }
+        MeshLiveChatEvent::SubagentProgress { goal_id, update } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SubagentProgress {
+                    goal_id: goal_id.to_string(),
+                    update,
+                },
+            );
+        }
+    }
+}

@@ -1,0 +1,228 @@
+use serde::Serialize;
+use symphony_core::domain::{
+    CpuArch, GoalStatus, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
+};
+use symphony_idle::{get_android_bridge_state, AndroidForegroundServiceState, IdleRuntimeStatus};
+use symphony_inference::{HardwareProfile, ResolvedLlamaBinary, SupervisorStatus};
+use symphony_mesh::{ElectedConductorView, IdleSharePreset};
+use symphony_orchestrator::ActiveDelegationView;
+use tauri::{AppHandle, State};
+#[cfg(desktop)]
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+
+use crate::android_bridge::{
+    launch_android_battery_exemption_prompt, sync_kotlin_foreground_service,
+};
+use crate::events::RuntimeConnectionMode;
+use crate::AppCoreState;
+
+#[derive(Debug, Serialize)]
+pub struct FoundationStatusDto {
+    pub connection_mode: RuntimeConnectionMode,
+    pub daemon_pid: Option<u32>,
+    pub daemon_uptime_secs: Option<u64>,
+    pub daemon_port: u16,
+    pub autostart_enabled: bool,
+    pub node_id: String,
+    pub display_name: String,
+    pub os: OsFamily,
+    pub arch: CpuArch,
+    pub platform: PlatformTarget,
+    pub lifecycle_state: NodeLifecycleState,
+    pub share_enabled: bool,
+    pub share_preset: IdleSharePreset,
+    pub idle: IdleRuntimeStatus,
+    pub sqlite_journal_mode: String,
+    pub db_path: String,
+    pub mesh_fingerprint: String,
+    pub mesh_port: u16,
+    pub secret_backend: String,
+    pub hardware: HardwareProfile,
+    pub supervisor: SupervisorStatus,
+    pub llama_server: Option<ResolvedLlamaBinary>,
+    pub paired_peers_count: usize,
+    pub online_peers_count: usize,
+    pub elected_conductor: Option<ElectedConductorView>,
+    pub goals_count: usize,
+    pub code_exec_enabled: bool,
+    pub workspaces_count: usize,
+    pub ready_for_review_count: usize,
+    pub active_delegations: Vec<ActiveDelegationView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android_runtime: Option<AndroidForegroundServiceState>,
+}
+
+fn current_android_runtime_dto() -> Option<AndroidForegroundServiceState> {
+    let fgs = get_android_bridge_state();
+    if cfg!(target_os = "android") || fgs.bridge_connected {
+        Some(fgs)
+    } else {
+        None
+    }
+}
+
+fn query_autostart_enabled(app: &AppHandle) -> bool {
+    #[cfg(desktop)]
+    {
+        app.autolaunch().is_enabled().unwrap_or(false)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+async fn build_foundation_status(
+    app: &AppHandle,
+    state: &AppCoreState,
+) -> Result<FoundationStatusDto, String> {
+    let (mesh, bound_http_port) = state.ensure_integrated_daemon().await?;
+    state.attach_live_chat_bridge(app, &mesh);
+    let fleet = mesh.fleet_overview().await.map_err(|e| e.to_string())?;
+    let rt = &state.embedded_runtime;
+    let cfg = rt.node_config().map_err(|e| e.to_string())?;
+    let journal_mode = rt.store().journal_mode().map_err(|e| e.to_string())?;
+    let goals = rt.store().list_goals().map_err(|e| e.to_string())?;
+    let supervisor = rt.supervisor().status().await;
+    let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
+    let workspaces_count = mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
+    let ready_for_review_count = goals
+        .iter()
+        .filter(|g| g.workspace_id.is_some() && g.status == GoalStatus::ReadyForReview)
+        .count();
+    let active_delegations = mesh.list_active_delegations().await;
+    let code_exec_enabled = rt.code_exec_enabled();
+
+    Ok(FoundationStatusDto {
+        connection_mode: RuntimeConnectionMode::IntegratedDaemon,
+        daemon_pid: Some(std::process::id()),
+        daemon_uptime_secs: Some(state.started_at.elapsed().as_secs()),
+        daemon_port: bound_http_port,
+        autostart_enabled: query_autostart_enabled(app),
+        node_id: cfg.node_id.to_string(),
+        display_name: cfg.display_name,
+        os: OsFamily::current(),
+        arch: CpuArch::current(),
+        platform: cfg.platform,
+        lifecycle_state: fleet.local_node.manifest.state,
+        share_enabled: cfg.idle_policy.share_enabled,
+        share_preset: IdleSharePreset::from_policy(&cfg.idle_policy),
+        idle: fleet.local_node.idle_status,
+        sqlite_journal_mode: journal_mode,
+        db_path: rt.paths().db_path.display().to_string(),
+        mesh_fingerprint: mesh.mesh_fingerprint(),
+        mesh_port: mesh.mesh_port(),
+        secret_backend: mesh.secret_backend(),
+        hardware: rt.hardware_profile().clone(),
+        supervisor,
+        llama_server: rt.resolve_llama_binary(),
+        paired_peers_count: fleet.paired_peers.len(),
+        online_peers_count,
+        elected_conductor: fleet.elected_conductor,
+        goals_count: goals.len(),
+        code_exec_enabled,
+        workspaces_count,
+        ready_for_review_count,
+        active_delegations,
+        android_runtime: current_android_runtime_dto(),
+    })
+}
+
+#[tauri::command]
+pub async fn get_foundation_status(
+    app: AppHandle,
+    state: State<'_, AppCoreState>,
+) -> Result<FoundationStatusDto, String> {
+    let _ = (
+        &state.initial_mesh_fingerprint,
+        &state.initial_secret_backend,
+    );
+    build_foundation_status(&app, &state).await
+}
+
+#[tauri::command]
+pub async fn set_autostart_enabled(enabled: bool, app: AppHandle) -> Result<bool, String> {
+    #[cfg(desktop)]
+    {
+        let manager = app.autolaunch();
+        if enabled {
+            manager.enable().map_err(|e| e.to_string())?;
+        } else {
+            manager.disable().map_err(|e| e.to_string())?;
+        }
+        Ok(manager.is_enabled().unwrap_or(enabled))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (enabled, app);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn set_share_idle_compute(
+    enabled: bool,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let res = state
+        .embedded_runtime
+        .set_share_enabled(enabled)
+        .map_err(|e| e.to_string())?;
+    if cfg!(target_os = "android") {
+        let policy = state
+            .embedded_runtime
+            .node_config()
+            .map(|c| c.idle_policy)
+            .unwrap_or_else(|_| IdlePolicyConfig::default_for_platform(PlatformTarget::Android));
+        let is_computing =
+            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
+        let _ = sync_kotlin_foreground_service(
+            res,
+            res,
+            res && is_computing,
+            policy.max_battery_temp_celsius,
+            policy.screen_guard,
+            "",
+        );
+    }
+    let _ = state
+        .embedded_runtime
+        .ensure_idle_engine()
+        .refresh_now()
+        .await;
+    if let Ok(mesh) = state.ensure_embedded_mesh().await {
+        let _ = mesh.sync_peers_now().await;
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn get_android_service_state() -> Result<AndroidForegroundServiceState, String> {
+    Ok(get_android_bridge_state())
+}
+
+#[tauri::command]
+pub async fn set_android_foreground_service_enabled(
+    enabled: bool,
+    state: State<'_, AppCoreState>,
+) -> Result<AndroidForegroundServiceState, String> {
+    let cfg = state
+        .embedded_runtime
+        .node_config()
+        .map_err(|e| e.to_string())?;
+    let is_computing = state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
+    Ok(sync_kotlin_foreground_service(
+        enabled,
+        cfg.idle_policy.share_enabled,
+        enabled && cfg.idle_policy.share_enabled && is_computing,
+        cfg.idle_policy.max_battery_temp_celsius,
+        cfg.idle_policy.screen_guard,
+        "",
+    ))
+}
+
+#[tauri::command]
+pub async fn request_android_battery_exemption() -> Result<bool, String> {
+    Ok(launch_android_battery_exemption_prompt())
+}

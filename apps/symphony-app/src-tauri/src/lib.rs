@@ -1,168 +1,62 @@
 pub mod android_bridge;
+mod commands;
+pub mod events;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use serde::Serialize;
 use symphony_core::config::{set_platform_data_root, NodeConfig, SymphonyPaths};
-use symphony_core::domain::{
-    AgentMessage, AutomationRun, AutomationTriggerSource, CpuArch, Goal, GoalDetailBundle,
-    GoalStatus, IdlePolicyConfig, InstalledModel, NodeLifecycleState, OsFamily, PlatformTarget,
-    RegisteredWorkspace, ToolInvocationRecord, UpsertAutomationRequest, WorkspaceMemory,
-    YieldReason,
-};
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
-use symphony_daemon::http_api::{
-    DaemonHttpState, EmbeddedDaemonServer, TriggerYieldResponse,
-};
+use symphony_daemon::http_api::{DaemonHttpState, EmbeddedDaemonServer};
 use symphony_daemon::load_or_bootstrap_node_credentials;
-use symphony_daemon::scheduler::{AutomationScheduler, AutomationView};
-use symphony_daemon::skills_api::McpServerView;
-use symphony_idle::{get_android_bridge_state, AndroidForegroundServiceState, IdleRuntimeStatus};
-use symphony_inference::{
-    profile_local_hardware, ChatTurnResponse, CustomModelDownloadRequest, DownloadProgress,
-    HardwareProfile, LocalInferenceRuntime, ModelsInventorySnapshot, ResolvedLlamaBinary,
-    SupervisorStatus,
-};
-use symphony_mesh::{
-    ActiveChatStreamSnapshot, ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset,
-    JoinMeshRequest, MeshEndpointConfig, MeshLiveChatEvent, MeshManager, PairedPeerStatusView,
-    PairingTicketWithQr, SendChatTurnRequest,
-};
-use symphony_orchestrator::{
-    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest,
-};
-use symphony_skills::{
-    default_global_skills_dir, delete_custom_skill as delete_custom_skill_on_disk,
-    save_custom_skill as save_custom_skill_on_disk, McpClientManager, McpServerConfig,
-    McpServerStatus, McpTransport, SkillCatalog, SkillDocument, SkillSummary, ToolDefinition,
-    ToolRegistry,
-};
+use symphony_daemon::scheduler::AutomationScheduler;
+use symphony_inference::{profile_local_hardware, LocalInferenceRuntime};
+use symphony_mesh::{MeshEndpointConfig, MeshManager};
+use symphony_skills::{McpClientManager, McpServerConfig, McpTransport};
 #[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     WindowEvent,
 };
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 #[cfg(desktop)]
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
+use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex as AsyncMutex;
-use uuid::Uuid;
 
-use crate::android_bridge::{
-    attach_embedded_runtime_hook, launch_android_battery_exemption_prompt,
-    sync_kotlin_foreground_service,
+use crate::android_bridge::attach_embedded_runtime_hook;
+pub use crate::commands::system::FoundationStatusDto;
+use crate::events::emit_mesh_live_chat_event;
+pub use crate::events::{
+    ChatDeltaEventPayload, ChatStateEventPayload, ChatTitleUpdatedEventPayload,
+    ChatToolEventPayload, RuntimeConnectionMode, AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT,
+    CHAT_STATE_EVENT, CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT,
 };
 
-pub const CHAT_DELTA_EVENT: &str = "symphony://chat-delta";
-pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
-pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
-pub const CHAT_STATE_EVENT: &str = "symphony://chat-state";
-pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ChatStateEventPayload {
-    TurnStarted {
-        goal_id: String,
-        origin_node_id: String,
-    },
-    TurnFinished {
-        goal_id: String,
-        error: Option<String>,
-    },
-    BundleSynced {
-        goal_id: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeConnectionMode {
-    IntegratedDaemon,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ChatDeltaEventPayload {
-    pub goal_id: String,
-    pub delta: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ChatTitleUpdatedEventPayload {
-    pub goal_id: String,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ChatToolEventPayload {
-    SkillLoaded {
-        goal_id: String,
-        skill_name: String,
-        scope: String,
-    },
-    ToolStart {
-        goal_id: String,
-        turn: usize,
-        call_id: String,
-        tool_name: String,
-        arguments: serde_json::Value,
-    },
-    ToolEnd {
-        goal_id: String,
-        turn: usize,
-        call_id: String,
-        tool_name: String,
-        success: bool,
-        duration_ms: u64,
-        output_preview: String,
-        modified_files: Vec<String>,
-    },
-    ToolBackgrounded {
-        goal_id: String,
-        turn: usize,
-        call_id: String,
-        job_id: String,
-        tool_name: String,
-    },
-    BackgroundJobCompleted {
-        goal_id: String,
-        job_id: String,
-        tool_name: String,
-        success: bool,
-        duration_ms: u64,
-        output_preview: String,
-        modified_files: Vec<String>,
-    },
-    SubagentProgress {
-        goal_id: String,
-        update: symphony_orchestrator::SubagentProgressUpdate,
-    },
-}
-
-struct AppCoreState {
-    embedded_runtime: LocalInferenceRuntime,
-    embedded_mesh: AsyncMutex<Option<MeshManager>>,
-    embedded_scheduler: AsyncMutex<Option<AutomationScheduler>>,
-    embedded_http: AsyncMutex<Option<EmbeddedDaemonServer>>,
-    embedded_mcp: McpClientManager,
-    started_at: Instant,
-    initial_mesh_fingerprint: String,
-    initial_secret_backend: String,
-    daemon_port: u16,
-    is_quitting: AtomicBool,
-    tray_available: AtomicBool,
-    live_bridge_attached: AtomicBool,
-    automation_bridge_attached: AtomicBool,
+pub(crate) struct AppCoreState {
+    pub(crate) embedded_runtime: LocalInferenceRuntime,
+    pub(crate) embedded_mesh: AsyncMutex<Option<MeshManager>>,
+    pub(crate) embedded_scheduler: AsyncMutex<Option<AutomationScheduler>>,
+    pub(crate) embedded_http: AsyncMutex<Option<EmbeddedDaemonServer>>,
+    pub(crate) embedded_mcp: McpClientManager,
+    pub(crate) started_at: Instant,
+    pub(crate) initial_mesh_fingerprint: String,
+    pub(crate) initial_secret_backend: String,
+    pub(crate) daemon_port: u16,
+    pub(crate) is_quitting: AtomicBool,
+    pub(crate) tray_available: AtomicBool,
+    pub(crate) live_bridge_attached: AtomicBool,
+    pub(crate) automation_bridge_attached: AtomicBool,
 }
 
 impl AppCoreState {
-    fn attach_automation_bridge(&self, app: &AppHandle, scheduler: &AutomationScheduler) {
+    pub(crate) fn attach_automation_bridge(
+        &self,
+        app: &AppHandle,
+        scheduler: &AutomationScheduler,
+    ) {
         if self
             .automation_bridge_attached
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -185,7 +79,7 @@ impl AppCoreState {
         });
     }
 
-    async fn ensure_embedded_scheduler(&self) -> Result<AutomationScheduler, String> {
+    pub(crate) async fn ensure_embedded_scheduler(&self) -> Result<AutomationScheduler, String> {
         let mesh = self.ensure_embedded_mesh().await?;
         let mut guard = self.embedded_scheduler.lock().await;
         if let Some(ref existing) = *guard {
@@ -196,7 +90,7 @@ impl AppCoreState {
         Ok(scheduler)
     }
 
-    fn attach_live_chat_bridge(&self, app: &AppHandle, mesh: &MeshManager) {
+    pub(crate) fn attach_live_chat_bridge(&self, app: &AppHandle, mesh: &MeshManager) {
         if self
             .live_bridge_attached
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -216,7 +110,7 @@ impl AppCoreState {
             }
         });
     }
-    async fn ensure_integrated_daemon(&self) -> Result<(MeshManager, u16), String> {
+    pub(crate) async fn ensure_integrated_daemon(&self) -> Result<(MeshManager, u16), String> {
         let mesh = self.ensure_embedded_mesh().await?;
         let scheduler = self.ensure_embedded_scheduler().await?;
         let mut http_guard = self.embedded_http.lock().await;
@@ -237,7 +131,7 @@ impl AppCoreState {
         Ok((mesh, port))
     }
 
-    async fn shutdown_all(&self) {
+    pub(crate) async fn shutdown_all(&self) {
         {
             let mut sched_guard = self.embedded_scheduler.lock().await;
             if let Some(sched) = sched_guard.take() {
@@ -259,7 +153,7 @@ impl AppCoreState {
         let _ = self.embedded_runtime.unload_model().await;
     }
 
-    async fn ensure_embedded_mesh(&self) -> Result<MeshManager, String> {
+    pub(crate) async fn ensure_embedded_mesh(&self) -> Result<MeshManager, String> {
         let mut guard = self.embedded_mesh.lock().await;
         if let Some(ref existing) = *guard {
             return Ok(existing.clone());
@@ -303,63 +197,6 @@ impl AppCoreState {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct FoundationStatusDto {
-    pub connection_mode: RuntimeConnectionMode,
-    pub daemon_pid: Option<u32>,
-    pub daemon_uptime_secs: Option<u64>,
-    pub daemon_port: u16,
-    pub autostart_enabled: bool,
-    pub node_id: String,
-    pub display_name: String,
-    pub os: OsFamily,
-    pub arch: CpuArch,
-    pub platform: PlatformTarget,
-    pub lifecycle_state: NodeLifecycleState,
-    pub share_enabled: bool,
-    pub share_preset: IdleSharePreset,
-    pub idle: IdleRuntimeStatus,
-    pub sqlite_journal_mode: String,
-    pub db_path: String,
-    pub mesh_fingerprint: String,
-    pub mesh_port: u16,
-    pub secret_backend: String,
-    pub hardware: HardwareProfile,
-    pub supervisor: SupervisorStatus,
-    pub llama_server: Option<ResolvedLlamaBinary>,
-    pub paired_peers_count: usize,
-    pub online_peers_count: usize,
-    pub elected_conductor: Option<ElectedConductorView>,
-    pub goals_count: usize,
-    pub code_exec_enabled: bool,
-    pub workspaces_count: usize,
-    pub ready_for_review_count: usize,
-    pub active_delegations: Vec<ActiveDelegationView>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub android_runtime: Option<AndroidForegroundServiceState>,
-}
-
-fn current_android_runtime_dto() -> Option<AndroidForegroundServiceState> {
-    let fgs = get_android_bridge_state();
-    if cfg!(target_os = "android") || fgs.bridge_connected {
-        Some(fgs)
-    } else {
-        None
-    }
-}
-
-fn query_autostart_enabled(app: &AppHandle) -> bool {
-    #[cfg(desktop)]
-    {
-        app.autolaunch().is_enabled().unwrap_or(false)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        false
-    }
-}
-
 #[cfg(desktop)]
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -367,1232 +204,6 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
-}
-
-fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent) {
-    match evt {
-        MeshLiveChatEvent::TurnStarted {
-            goal_id,
-            origin_node_id,
-        } => {
-            let _ = app.emit(
-                CHAT_STATE_EVENT,
-                ChatStateEventPayload::TurnStarted {
-                    goal_id: goal_id.to_string(),
-                    origin_node_id,
-                },
-            );
-        }
-        MeshLiveChatEvent::TurnFinished { goal_id, error } => {
-            let _ = app.emit(
-                CHAT_STATE_EVENT,
-                ChatStateEventPayload::TurnFinished {
-                    goal_id: goal_id.to_string(),
-                    error,
-                },
-            );
-        }
-        MeshLiveChatEvent::BundleSynced { goal_id } => {
-            let _ = app.emit(
-                CHAT_STATE_EVENT,
-                ChatStateEventPayload::BundleSynced {
-                    goal_id: goal_id.to_string(),
-                },
-            );
-        }
-        MeshLiveChatEvent::TitleUpdated { goal_id, title } => {
-            let _ = app.emit(
-                CHAT_TITLE_UPDATED_EVENT,
-                ChatTitleUpdatedEventPayload {
-                    goal_id: goal_id.to_string(),
-                    title,
-                },
-            );
-        }
-        MeshLiveChatEvent::Delta { goal_id, delta } => {
-            let _ = app.emit(
-                CHAT_DELTA_EVENT,
-                ChatDeltaEventPayload {
-                    goal_id: goal_id.to_string(),
-                    delta,
-                },
-            );
-        }
-        MeshLiveChatEvent::SkillLoaded {
-            goal_id,
-            skill_name,
-            scope,
-        } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::SkillLoaded {
-                    goal_id: goal_id.to_string(),
-                    skill_name,
-                    scope,
-                },
-            );
-        }
-        MeshLiveChatEvent::ToolStart {
-            goal_id,
-            turn,
-            call_id,
-            tool_name,
-            arguments,
-        } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::ToolStart {
-                    goal_id: goal_id.to_string(),
-                    turn,
-                    call_id,
-                    tool_name,
-                    arguments,
-                },
-            );
-        }
-        MeshLiveChatEvent::ToolEnd {
-            goal_id,
-            turn,
-            call_id,
-            tool_name,
-            success,
-            duration_ms,
-            output_preview,
-            modified_files,
-        } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::ToolEnd {
-                    goal_id: goal_id.to_string(),
-                    turn,
-                    call_id,
-                    tool_name,
-                    success,
-                    duration_ms,
-                    output_preview,
-                    modified_files,
-                },
-            );
-        }
-        MeshLiveChatEvent::ToolBackgrounded {
-            goal_id,
-            turn,
-            call_id,
-            job_id,
-            tool_name,
-        } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::ToolBackgrounded {
-                    goal_id: goal_id.to_string(),
-                    turn,
-                    call_id,
-                    job_id,
-                    tool_name,
-                },
-            );
-        }
-        MeshLiveChatEvent::BackgroundJobCompleted {
-            goal_id,
-            job_id,
-            tool_name,
-            success,
-            duration_ms,
-            output_preview,
-            modified_files,
-        } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::BackgroundJobCompleted {
-                    goal_id: goal_id.to_string(),
-                    job_id,
-                    tool_name,
-                    success,
-                    duration_ms,
-                    output_preview,
-                    modified_files,
-                },
-            );
-        }
-        MeshLiveChatEvent::SubagentProgress { goal_id, update } => {
-            let _ = app.emit(
-                CHAT_TOOL_EVENT,
-                ChatToolEventPayload::SubagentProgress {
-                    goal_id: goal_id.to_string(),
-                    update,
-                },
-            );
-        }
-    }
-}
-
-async fn build_foundation_status(
-    app: &AppHandle,
-    state: &AppCoreState,
-) -> Result<FoundationStatusDto, String> {
-    let (mesh, bound_http_port) = state.ensure_integrated_daemon().await?;
-    state.attach_live_chat_bridge(app, &mesh);
-    let fleet = mesh.fleet_overview().await.map_err(|e| e.to_string())?;
-    let rt = &state.embedded_runtime;
-    let cfg = rt.node_config().map_err(|e| e.to_string())?;
-    let journal_mode = rt.store().journal_mode().map_err(|e| e.to_string())?;
-    let goals = rt.store().list_goals().map_err(|e| e.to_string())?;
-    let supervisor = rt.supervisor().status().await;
-    let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
-    let workspaces_count = mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
-    let ready_for_review_count = goals
-        .iter()
-        .filter(|g| g.workspace_id.is_some() && g.status == GoalStatus::ReadyForReview)
-        .count();
-    let active_delegations = mesh.list_active_delegations().await;
-    let code_exec_enabled = rt.code_exec_enabled();
-
-    Ok(FoundationStatusDto {
-        connection_mode: RuntimeConnectionMode::IntegratedDaemon,
-        daemon_pid: Some(std::process::id()),
-        daemon_uptime_secs: Some(state.started_at.elapsed().as_secs()),
-        daemon_port: bound_http_port,
-        autostart_enabled: query_autostart_enabled(app),
-        node_id: cfg.node_id.to_string(),
-        display_name: cfg.display_name,
-        os: OsFamily::current(),
-        arch: CpuArch::current(),
-        platform: cfg.platform,
-        lifecycle_state: fleet.local_node.manifest.state,
-        share_enabled: cfg.idle_policy.share_enabled,
-        share_preset: IdleSharePreset::from_policy(&cfg.idle_policy),
-        idle: fleet.local_node.idle_status,
-        sqlite_journal_mode: journal_mode,
-        db_path: rt.paths().db_path.display().to_string(),
-        mesh_fingerprint: mesh.mesh_fingerprint(),
-        mesh_port: mesh.mesh_port(),
-        secret_backend: mesh.secret_backend(),
-        hardware: rt.hardware_profile().clone(),
-        supervisor,
-        llama_server: rt.resolve_llama_binary(),
-        paired_peers_count: fleet.paired_peers.len(),
-        online_peers_count,
-        elected_conductor: fleet.elected_conductor,
-        goals_count: goals.len(),
-        code_exec_enabled,
-        workspaces_count,
-        ready_for_review_count,
-        active_delegations,
-        android_runtime: current_android_runtime_dto(),
-    })
-}
-
-#[tauri::command]
-async fn get_foundation_status(
-    app: AppHandle,
-    state: State<'_, AppCoreState>,
-) -> Result<FoundationStatusDto, String> {
-    let _ = (&state.initial_mesh_fingerprint, &state.initial_secret_backend);
-    build_foundation_status(&app, &state).await
-}
-
-#[tauri::command]
-async fn set_autostart_enabled(enabled: bool, app: AppHandle) -> Result<bool, String> {
-    #[cfg(desktop)]
-    {
-        let manager = app.autolaunch();
-        if enabled {
-            manager.enable().map_err(|e| e.to_string())?;
-        } else {
-            manager.disable().map_err(|e| e.to_string())?;
-        }
-        Ok(manager.is_enabled().unwrap_or(enabled))
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (enabled, app);
-        Ok(false)
-    }
-}
-
-#[tauri::command]
-async fn set_share_idle_compute(
-    enabled: bool,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let res = state
-        .embedded_runtime
-        .set_share_enabled(enabled)
-        .map_err(|e| e.to_string())?;
-    if cfg!(target_os = "android") {
-        let policy = state
-            .embedded_runtime
-            .node_config()
-            .map(|c| c.idle_policy)
-            .unwrap_or_else(|_| IdlePolicyConfig::default_for_platform(PlatformTarget::Android));
-        let is_computing =
-            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-        let _ = sync_kotlin_foreground_service(
-            res,
-            res,
-            res && is_computing,
-            policy.max_battery_temp_celsius,
-            policy.screen_guard,
-            "",
-        );
-    }
-    let _ = state
-        .embedded_runtime
-        .ensure_idle_engine()
-        .refresh_now()
-        .await;
-    if let Ok(mesh) = state.ensure_embedded_mesh().await {
-        let _ = mesh.sync_peers_now().await;
-    }
-    Ok(res)
-}
-
-#[tauri::command]
-async fn get_fleet_overview(
-    state: State<'_, AppCoreState>,
-) -> Result<FleetOverviewSnapshot, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.fleet_overview().await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn sync_mesh_peers(
-    state: State<'_, AppCoreState>,
-) -> Result<FleetOverviewSnapshot, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    let _ = mesh.sync_peers_now().await;
-    mesh.fleet_overview().await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn generate_pairing_preview(
-    state: State<'_, AppCoreState>,
-) -> Result<PairingTicketWithQr, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.generate_pairing_ticket()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn join_mesh_peer(
-    req: JoinMeshRequest,
-    state: State<'_, AppCoreState>,
-) -> Result<PairedPeerStatusView, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.join_mesh(req).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn remove_paired_peer(
-    node_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.remove_paired_peer(&node_id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn set_idle_share_preset(
-    preset: IdleSharePreset,
-    state: State<'_, AppCoreState>,
-) -> Result<IdlePolicyConfig, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    let policy = mesh.set_share_preset(preset).map_err(|e| e.to_string())?;
-    if cfg!(target_os = "android") {
-        let is_computing =
-            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-        let _ = sync_kotlin_foreground_service(
-            policy.share_enabled,
-            policy.share_enabled,
-            policy.share_enabled && is_computing,
-            policy.max_battery_temp_celsius,
-            policy.screen_guard,
-            "",
-        );
-    }
-    let _ = state
-        .embedded_runtime
-        .ensure_idle_engine()
-        .refresh_now()
-        .await;
-    let _ = mesh.sync_peers_now().await;
-    Ok(policy)
-}
-
-#[tauri::command]
-async fn update_idle_policy(
-    mut policy: IdlePolicyConfig,
-    state: State<'_, AppCoreState>,
-) -> Result<IdleRuntimeStatus, String> {
-    policy.idle_delay_secs = policy.idle_delay_secs.min(86_400);
-    policy.min_battery_pct_when_unplugged = policy.min_battery_pct_when_unplugged.clamp(5, 100);
-    policy.max_battery_temp_celsius = policy.max_battery_temp_celsius.clamp(25.0, 65.0);
-    policy.max_silicon_temp_celsius = policy.max_silicon_temp_celsius.clamp(65.0, 100.0);
-    policy.schedule_days.retain(|&d| d < 7);
-    policy.schedule_days.sort_unstable();
-    policy.schedule_days.dedup();
-
-    let mesh = state.ensure_embedded_mesh().await?;
-    let updated_policy = state
-        .embedded_runtime
-        .update_idle_policy(policy)
-        .map_err(|e| e.to_string())?;
-    if cfg!(target_os = "android") {
-        let fgs = get_android_bridge_state();
-        if fgs.service_running {
-            let is_computing =
-                state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-            let _ = sync_kotlin_foreground_service(
-                true,
-                updated_policy.share_enabled,
-                updated_policy.share_enabled && is_computing,
-                updated_policy.max_battery_temp_celsius,
-                updated_policy.screen_guard,
-                "",
-            );
-        }
-    }
-    let status = state.embedded_runtime.ensure_idle_engine().refresh_now().await;
-    let _ = mesh.sync_peers_now().await;
-    Ok(status)
-}
-
-#[tauri::command]
-async fn trigger_fast_yield(
-    state: State<'_, AppCoreState>,
-) -> Result<TriggerYieldResponse, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    let engine = state.embedded_runtime.ensure_idle_engine();
-    let yielded = engine
-        .trigger_immediate_yield(YieldReason::ManualPause)
-        .await;
-    let idle = engine.status();
-    let _ = mesh.sync_peers_now().await;
-    Ok(TriggerYieldResponse { yielded, idle })
-}
-
-#[tauri::command]
-async fn add_static_mesh_peer(
-    endpoint: String,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<String>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.add_static_peer(&endpoint)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn remove_static_mesh_peer(
-    endpoint: String,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<String>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.remove_static_peer(&endpoint)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn get_models_inventory(
-    state: State<'_, AppCoreState>,
-) -> Result<ModelsInventorySnapshot, String> {
-    let _ = state.ensure_embedded_mesh().await;
-    state
-        .embedded_runtime
-        .models_inventory()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn start_catalog_model_download(
-    model_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<DownloadProgress, String> {
-    let _ = state.ensure_embedded_mesh().await;
-    state
-        .embedded_runtime
-        .start_catalog_download(&model_id)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn start_custom_model_download(
-    req: CustomModelDownloadRequest,
-    state: State<'_, AppCoreState>,
-) -> Result<DownloadProgress, String> {
-    let _ = state.ensure_embedded_mesh().await;
-    state
-        .embedded_runtime
-        .start_custom_download(req)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn cancel_model_download(
-    model_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    Ok(state.embedded_runtime.cancel_download(&model_id))
-}
-
-#[tauri::command]
-async fn import_local_gguf(
-    path: String,
-    display_name: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<InstalledModel, String> {
-    state
-        .embedded_runtime
-        .import_local_gguf(PathBuf::from(path), display_name)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn delete_installed_model(
-    model_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    state
-        .embedded_runtime
-        .delete_installed_model(&model_id)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn load_local_model(
-    model_id: String,
-    context_length: Option<u32>,
-    state: State<'_, AppCoreState>,
-) -> Result<SupervisorStatus, String> {
-    state
-        .embedded_runtime
-        .load_model(&model_id, context_length)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn unload_local_model(state: State<'_, AppCoreState>) -> Result<SupervisorStatus, String> {
-    state
-        .embedded_runtime
-        .unload_model()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_chat_sessions(state: State<'_, AppCoreState>) -> Result<Vec<Goal>, String> {
-    state
-        .embedded_runtime
-        .list_chat_sessions()
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn create_chat_session(
-    title: Option<String>,
-    workspace_id: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<Goal, String> {
-    let parsed_ws = match workspace_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => Some(Uuid::parse_str(raw).map_err(|e| format!("invalid project UUID: {e}"))?),
-        None => None,
-    };
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.create_chat_session(parsed_ws, title)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn delete_chat_session(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    match state.ensure_embedded_mesh().await {
-        Ok(mesh) => mesh
-            .delete_chat_session(parsed)
-            .await
-            .map_err(|e| e.to_string()),
-        Err(_) => state
-            .embedded_runtime
-            .delete_chat_session(parsed)
-            .map_err(|e| e.to_string()),
-    }
-}
-
-#[tauri::command]
-async fn list_chat_messages(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<AgentMessage>, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    state
-        .embedded_runtime
-        .list_chat_messages(parsed)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_active_chat_streams(
-    app: AppHandle,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<ActiveChatStreamSnapshot>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    state.attach_live_chat_bridge(&app, &mesh);
-    Ok(mesh.list_active_chat_streams())
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn send_chat_message(
-    app: AppHandle,
-    goal_id: String,
-    content: String,
-    attachments: Option<Vec<symphony_core::domain::ChatAttachmentInput>>,
-    model_id: Option<String>,
-    target_node_id: Option<String>,
-    agent_mode: Option<String>,
-    thinking_level: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<ChatTurnResponse, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let parsed_thinking = thinking_level
-        .as_deref()
-        .map(|raw| symphony_core::domain::ThinkingLevel::from_opt_str(Some(raw)));
-
-    let mesh = state.ensure_embedded_mesh().await?;
-    state.attach_live_chat_bridge(&app, &mesh);
-
-    mesh.send_chat_turn(
-        SendChatTurnRequest {
-            goal_id: parsed,
-            content,
-            attachments: attachments.unwrap_or_default(),
-            model_id,
-            target_node_id,
-            agent_mode,
-            thinking_level: parsed_thinking,
-        },
-        Some(&state.embedded_mcp),
-        None,
-    )
-    .await
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn get_attachment_blob(
-    sha256: String,
-    state: State<'_, AppCoreState>,
-) -> Result<Option<String>, String> {
-    use base64::Engine as _;
-    let mesh = state.ensure_embedded_mesh().await?;
-    let bytes = mesh
-        .get_attachment_blob(&sha256)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(bytes.map(|b| base64::engine::general_purpose::STANDARD.encode(b)))
-}
-
-#[tauri::command]
-async fn abort_chat_generation(
-    goal_id: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed = match goal_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(Uuid::parse_str(raw).map_err(|e| format!("invalid goal UUID: {e}"))?),
-        None => None,
-    };
-    let mesh = state.ensure_embedded_mesh().await?;
-    Ok(mesh.abort_chat_for_goal(parsed).await)
-}
-
-#[tauri::command]
-async fn set_code_exec_enabled(
-    enabled: bool,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.set_code_exec_enabled(enabled)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_workspaces(
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<RegisteredWorkspace>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.list_workspaces().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn register_workspace(
-    path: String,
-    name: Option<String>,
-    test_command: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<RegisteredWorkspace, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.register_workspace(&path, name, test_command)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn clone_project_repository(
-    repo_url: String,
-    destination_parent: Option<String>,
-    name: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<RegisteredWorkspace, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.clone_repository_workspace(&repo_url, destination_parent, name)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn pick_project_folder() -> Result<Option<String>, String> {
-    #[cfg(target_os = "android")]
-    {
-        return Err(
-            "Only orchestrating devices (desktops and laptops) can select local folders to create projects.".to_string(),
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let output = tokio::process::Command::new("osascript")
-            .args([
-                "-e",
-                r#"POSIX path of (choose folder with prompt "Select Project Folder")"#,
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("failed opening folder picker: {e}"))?;
-        if !output.status.success() {
-            // User cancelled the dialog (-128)
-            return Ok(None);
-        }
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if path.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(path.trim_end_matches('/').to_string()))
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(output) = tokio::process::Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--directory",
-                "--title=Select Project Folder",
-            ])
-            .output()
-            .await
-        {
-            if output.status.success() {
-                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !path.is_empty() {
-                    return Ok(Some(path));
-                }
-            }
-            return Ok(None);
-        }
-        if let Ok(output) = tokio::process::Command::new("kdialog")
-            .args(["--getexistingdirectory", "."])
-            .output()
-            .await
-        {
-            if output.status.success() {
-                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !path.is_empty() {
-                    return Ok(Some(path));
-                }
-            }
-            return Ok(None);
-        }
-        Err("No desktop folder picker (zenity/kdialog) found; please enter the folder path manually.".to_string())
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
-    {
-        Err("Native folder picker not supported on this platform; please enter the folder path manually.".to_string())
-    }
-}
-
-#[tauri::command]
-async fn remove_workspace(
-    workspace_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed =
-        Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.remove_workspace(parsed)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_coding_goals(state: State<'_, AppCoreState>) -> Result<Vec<Goal>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.list_coding_goals().await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn submit_coding_goal(
-    req: SubmitCodingGoalRequest,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.submit_coding_goal(req)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn run_queued_coding_goals(state: State<'_, AppCoreState>) -> Result<usize, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.start_queued_coding_goals()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn get_coding_goal_detail(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.get_coding_goal_detail(parsed)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn approve_and_merge_goal(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.approve_and_merge_goal(parsed)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn request_goal_revision(
-    goal_id: String,
-    revision_prompt: String,
-    test_command_override: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.request_goal_revision(RequestGoalRevision {
-        goal_id: parsed,
-        revision_prompt,
-        test_command_override,
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn discard_coding_goal(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.discard_coding_goal(parsed)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn delete_coding_goal(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    match state.ensure_embedded_mesh().await {
-        Ok(mesh) => {
-            let _ = mesh.discard_coding_goal(parsed).await;
-            mesh.delete_chat_session(parsed)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        Err(_) => state
-            .embedded_runtime
-            .delete_chat_session(parsed)
-            .map_err(|e| e.to_string()),
-    }
-}
-
-#[tauri::command]
-async fn get_android_service_state() -> Result<AndroidForegroundServiceState, String> {
-    Ok(get_android_bridge_state())
-}
-
-#[tauri::command]
-async fn set_android_foreground_service_enabled(
-    enabled: bool,
-    state: State<'_, AppCoreState>,
-) -> Result<AndroidForegroundServiceState, String> {
-    let cfg = state
-        .embedded_runtime
-        .node_config()
-        .map_err(|e| e.to_string())?;
-    let is_computing =
-        state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-    Ok(sync_kotlin_foreground_service(
-        enabled,
-        cfg.idle_policy.share_enabled,
-        enabled && cfg.idle_policy.share_enabled && is_computing,
-        cfg.idle_policy.max_battery_temp_celsius,
-        cfg.idle_policy.screen_guard,
-        "",
-    ))
-}
-
-#[tauri::command]
-async fn request_android_battery_exemption() -> Result<bool, String> {
-    Ok(launch_android_battery_exemption_prompt())
-}
-
-fn discover_embedded_catalog(
-    state: &AppCoreState,
-    workspace_id: Option<&str>,
-) -> Result<SkillCatalog, String> {
-    let gdir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
-    let ws_root = match workspace_id {
-        Some(raw) if !raw.trim().is_empty() => {
-            let wid =
-                Uuid::parse_str(raw.trim()).map_err(|e| format!("invalid workspace UUID: {e}"))?;
-            state
-                .embedded_runtime
-                .store()
-                .get_workspace(wid)
-                .map_err(|e| e.to_string())?
-                .map(|w| PathBuf::from(w.root_path))
-        }
-        _ => None,
-    };
-    Ok(SkillCatalog::discover(Some(&gdir), ws_root.as_deref()))
-}
-
-#[tauri::command]
-async fn list_skills(
-    workspace_id: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<SkillSummary>, String> {
-    let catalog = discover_embedded_catalog(&state, workspace_id.as_deref())?;
-    Ok(catalog.list_summaries())
-}
-
-#[tauri::command]
-async fn get_skill(
-    name: String,
-    workspace_id: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<SkillDocument, String> {
-    let catalog = discover_embedded_catalog(&state, workspace_id.as_deref())?;
-    catalog
-        .get(&name)
-        .cloned()
-        .ok_or_else(|| format!("skill '{name}' not found"))
-}
-
-#[tauri::command]
-async fn save_custom_skill(
-    name: String,
-    content: String,
-    state: State<'_, AppCoreState>,
-) -> Result<SkillDocument, String> {
-    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
-    save_custom_skill_on_disk(&dir, &name, &content).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn delete_custom_skill(
-    name: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
-    delete_custom_skill_on_disk(&dir, &name).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_agent_tools(state: State<'_, AppCoreState>) -> Result<Vec<ToolDefinition>, String> {
-    let mut reg = ToolRegistry::with_builtins();
-    state.embedded_mcp.sync_into_registry(&mut reg);
-    Ok(reg.list_all())
-}
-
-#[tauri::command]
-async fn list_mcp_servers(state: State<'_, AppCoreState>) -> Result<Vec<McpServerView>, String> {
-    let configs = state.embedded_mcp.list_configs();
-    let statuses = state.embedded_mcp.list_statuses();
-    let views = configs
-        .into_iter()
-        .map(|cfg| {
-            let status = statuses
-                .iter()
-                .find(|s| s.name == cfg.name)
-                .cloned()
-                .unwrap_or(McpServerStatus {
-                    name: cfg.name.clone(),
-                    enabled: cfg.enabled,
-                    connected: false,
-                    tools_count: 0,
-                    last_error: None,
-                });
-            McpServerView {
-                config: cfg,
-                status,
-            }
-        })
-        .collect();
-    Ok(views)
-}
-
-#[tauri::command]
-async fn upsert_mcp_server(
-    name: String,
-    transport: McpTransport,
-    enabled: Option<bool>,
-    state: State<'_, AppCoreState>,
-) -> Result<McpServerView, String> {
-    let enabled = enabled.unwrap_or(true);
-    let trimmed = name.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("MCP server name cannot be empty".into());
-    }
-    let transport_json = serde_json::to_string(&transport).map_err(|e| e.to_string())?;
-    state
-        .embedded_runtime
-        .store()
-        .upsert_mcp_server(&trimmed, &transport_json, enabled)
-        .map_err(|e| e.to_string())?;
-    let cfg = McpServerConfig {
-        name: trimmed.clone(),
-        transport,
-        enabled,
-    };
-    state.embedded_mcp.upsert_config(cfg.clone());
-    let status = state
-        .embedded_mcp
-        .refresh_server(&trimmed)
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Some(ref mesh) = *state.embedded_mesh.lock().await {
-        mesh.mcp_manager().upsert_config(cfg.clone());
-        let _ = mesh.mcp_manager().refresh_server(&trimmed).await;
-    }
-    Ok(McpServerView {
-        config: cfg,
-        status,
-    })
-}
-
-#[tauri::command]
-async fn delete_mcp_server(name: String, state: State<'_, AppCoreState>) -> Result<bool, String> {
-    let _ = state.embedded_mcp.remove_config(&name);
-    if let Some(ref mesh) = *state.embedded_mesh.lock().await {
-        let _ = mesh.mcp_manager().remove_config(&name);
-    }
-    state
-        .embedded_runtime
-        .store()
-        .delete_mcp_server(&name)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn refresh_mcp_server(
-    name: String,
-    state: State<'_, AppCoreState>,
-) -> Result<McpServerStatus, String> {
-    let status = state
-        .embedded_mcp
-        .refresh_server(&name)
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Some(ref mesh) = *state.embedded_mesh.lock().await {
-        let _ = mesh.mcp_manager().refresh_server(&name).await;
-    }
-    Ok(status)
-}
-
-#[tauri::command]
-async fn list_goal_tool_invocations(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<ToolInvocationRecord>, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    state
-        .embedded_runtime
-        .store()
-        .list_tool_invocations_for_goal(parsed)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_workspace_memories(
-    workspace_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<WorkspaceMemory>, String> {
-    let parsed =
-        Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
-    state
-        .embedded_runtime
-        .store()
-        .list_workspace_memories(parsed, None)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn delete_workspace_memory(
-    workspace_id: String,
-    memory_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let _wid = Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
-    let mid = Uuid::parse_str(&memory_id).map_err(|e| format!("invalid memory UUID: {e}"))?;
-    state
-        .embedded_runtime
-        .store()
-        .delete_workspace_memory(mid)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_automations(
-    app: AppHandle,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<AutomationView>, String> {
-    let sched = state.ensure_embedded_scheduler().await?;
-    state.attach_automation_bridge(&app, &sched);
-    sched.list_automations().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn create_automation(
-    app: AppHandle,
-    req: UpsertAutomationRequest,
-    state: State<'_, AppCoreState>,
-) -> Result<AutomationView, String> {
-    let sched = state.ensure_embedded_scheduler().await?;
-    state.attach_automation_bridge(&app, &sched);
-    sched.create_automation(req).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn update_automation(
-    app: AppHandle,
-    id: String,
-    req: UpsertAutomationRequest,
-    state: State<'_, AppCoreState>,
-) -> Result<AutomationView, String> {
-    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
-    let sched = state.ensure_embedded_scheduler().await?;
-    state.attach_automation_bridge(&app, &sched);
-    sched
-        .update_automation(parsed, req)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn toggle_automation(
-    app: AppHandle,
-    id: String,
-    enabled: bool,
-    state: State<'_, AppCoreState>,
-) -> Result<AutomationView, String> {
-    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
-    let sched = state.ensure_embedded_scheduler().await?;
-    state.attach_automation_bridge(&app, &sched);
-    sched
-        .toggle_automation(parsed, enabled)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn delete_automation(
-    id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
-    let sched = state.ensure_embedded_scheduler().await?;
-    sched.delete_automation(parsed).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn run_automation_now(
-    app: AppHandle,
-    id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<AutomationRun, String> {
-    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    state.attach_live_chat_bridge(&app, &mesh);
-    let sched = state.ensure_embedded_scheduler().await?;
-    state.attach_automation_bridge(&app, &sched);
-    sched
-        .trigger_automation(parsed, AutomationTriggerSource::Manual)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn cancel_automation_run(
-    id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed = Uuid::parse_str(&id).map_err(|e| format!("invalid automation UUID: {e}"))?;
-    let sched = state.ensure_embedded_scheduler().await?;
-    sched
-        .cancel_automation_run(parsed)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_automation_runs(
-    automation_id: Option<String>,
-    limit: Option<usize>,
-    state: State<'_, AppCoreState>,
-) -> Result<Vec<AutomationRun>, String> {
-    let parsed = match automation_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => Some(Uuid::parse_str(raw).map_err(|e| format!("invalid automation UUID: {e}"))?),
-        None => None,
-    };
-    let sched = state.ensure_embedded_scheduler().await?;
-    sched
-        .list_runs(parsed, limit.unwrap_or(50))
-        .map_err(|e| e.to_string())
 }
 
 fn bootstrap_core_state() -> Result<AppCoreState, String> {
@@ -1623,8 +234,8 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
         node_cfg.mesh_port = mp;
     }
 
-    let creds = load_or_bootstrap_node_credentials(&paths, &node_cfg.node_id)
-        .map_err(|e| e.to_string())?;
+    let creds =
+        load_or_bootstrap_node_credentials(&paths, &node_cfg.node_id).map_err(|e| e.to_string())?;
     let daemon_port = node_cfg.daemon_port;
 
     let embedded_runtime =
@@ -1775,72 +386,72 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_foundation_status,
-            set_autostart_enabled,
-            set_share_idle_compute,
-            get_fleet_overview,
-            sync_mesh_peers,
-            generate_pairing_preview,
-            join_mesh_peer,
-            remove_paired_peer,
-            set_idle_share_preset,
-            update_idle_policy,
-            trigger_fast_yield,
-            add_static_mesh_peer,
-            remove_static_mesh_peer,
-            get_models_inventory,
-            start_catalog_model_download,
-            start_custom_model_download,
-            cancel_model_download,
-            import_local_gguf,
-            delete_installed_model,
-            load_local_model,
-            unload_local_model,
-            list_chat_sessions,
-            create_chat_session,
-            delete_chat_session,
-            list_chat_messages,
-            list_active_chat_streams,
-            send_chat_message,
-            get_attachment_blob,
-            abort_chat_generation,
-            set_code_exec_enabled,
-            list_workspaces,
-            register_workspace,
-            clone_project_repository,
-            pick_project_folder,
-            remove_workspace,
-            list_coding_goals,
-            submit_coding_goal,
-            run_queued_coding_goals,
-            get_coding_goal_detail,
-            approve_and_merge_goal,
-            request_goal_revision,
-            discard_coding_goal,
-            delete_coding_goal,
-            get_android_service_state,
-            set_android_foreground_service_enabled,
-            request_android_battery_exemption,
-            list_skills,
-            get_skill,
-            save_custom_skill,
-            delete_custom_skill,
-            list_agent_tools,
-            list_mcp_servers,
-            upsert_mcp_server,
-            delete_mcp_server,
-            refresh_mcp_server,
-            list_goal_tool_invocations,
-            list_workspace_memories,
-            delete_workspace_memory,
-            list_automations,
-            create_automation,
-            update_automation,
-            toggle_automation,
-            delete_automation,
-            run_automation_now,
-            cancel_automation_run,
-            list_automation_runs,
+            commands::system::get_foundation_status,
+            commands::system::set_autostart_enabled,
+            commands::system::set_share_idle_compute,
+            commands::fleet::get_fleet_overview,
+            commands::fleet::sync_mesh_peers,
+            commands::fleet::generate_pairing_preview,
+            commands::fleet::join_mesh_peer,
+            commands::fleet::remove_paired_peer,
+            commands::fleet::set_idle_share_preset,
+            commands::fleet::update_idle_policy,
+            commands::fleet::trigger_fast_yield,
+            commands::fleet::add_static_mesh_peer,
+            commands::fleet::remove_static_mesh_peer,
+            commands::models::get_models_inventory,
+            commands::models::start_catalog_model_download,
+            commands::models::start_custom_model_download,
+            commands::models::cancel_model_download,
+            commands::models::import_local_gguf,
+            commands::models::delete_installed_model,
+            commands::models::load_local_model,
+            commands::models::unload_local_model,
+            commands::chat::list_chat_sessions,
+            commands::chat::create_chat_session,
+            commands::chat::delete_chat_session,
+            commands::chat::list_chat_messages,
+            commands::chat::list_active_chat_streams,
+            commands::chat::send_chat_message,
+            commands::chat::get_attachment_blob,
+            commands::chat::abort_chat_generation,
+            commands::goals::set_code_exec_enabled,
+            commands::goals::list_workspaces,
+            commands::goals::register_workspace,
+            commands::goals::clone_project_repository,
+            commands::goals::pick_project_folder,
+            commands::goals::remove_workspace,
+            commands::goals::list_coding_goals,
+            commands::goals::submit_coding_goal,
+            commands::goals::run_queued_coding_goals,
+            commands::goals::get_coding_goal_detail,
+            commands::goals::approve_and_merge_goal,
+            commands::goals::request_goal_revision,
+            commands::goals::discard_coding_goal,
+            commands::goals::delete_coding_goal,
+            commands::system::get_android_service_state,
+            commands::system::set_android_foreground_service_enabled,
+            commands::system::request_android_battery_exemption,
+            commands::skills::list_skills,
+            commands::skills::get_skill,
+            commands::skills::save_custom_skill,
+            commands::skills::delete_custom_skill,
+            commands::skills::list_agent_tools,
+            commands::skills::list_mcp_servers,
+            commands::skills::upsert_mcp_server,
+            commands::skills::delete_mcp_server,
+            commands::skills::refresh_mcp_server,
+            commands::skills::list_goal_tool_invocations,
+            commands::skills::list_workspace_memories,
+            commands::skills::delete_workspace_memory,
+            commands::automations::list_automations,
+            commands::automations::create_automation,
+            commands::automations::update_automation,
+            commands::automations::toggle_automation,
+            commands::automations::delete_automation,
+            commands::automations::run_automation_now,
+            commands::automations::cancel_automation_run,
+            commands::automations::list_automation_runs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Symphony Tauri application");

@@ -44,8 +44,8 @@ pub use runtime::{
     CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE, DEFAULT_SYSTEM_PROMPT,
 };
 pub use supervisor::{
-    ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor, SupervisorState,
-    SupervisorStatus, ToolChatCompletionOutput,
+    ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor,
+    SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
 };
 pub use tool_parser::{
     parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ContentPart, ImageUrlPart,
@@ -151,7 +151,12 @@ fn find_in_system_path(binary_name: &str) -> Option<PathBuf> {
             return Some(local_bin);
         }
     }
-    for fallback_dir in ["/app/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+    for fallback_dir in [
+        "/app/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+    ] {
         let candidate = Path::new(fallback_dir).join(binary_name);
         if candidate.is_file() {
             return Some(candidate);
@@ -213,9 +218,7 @@ mod tests {
         }
 
         assert_eq!(
-            normalize_gguf_url(
-                "https://huggingface.co/Qwen/Test/blob/main/qwen-7b-q4_k_m.gguf"
-            ),
+            normalize_gguf_url("https://huggingface.co/Qwen/Test/blob/main/qwen-7b-q4_k_m.gguf"),
             "https://huggingface.co/Qwen/Test/resolve/main/qwen-7b-q4_k_m.gguf"
         );
     }
@@ -262,10 +265,7 @@ CPU revision\t: 1
             fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::Fast
         );
-        assert_eq!(
-            fit_for("qwen3.5-9b-ud-q4_k_xl"),
-            HardwareFitBadge::TooLarge
-        );
+        assert_eq!(fit_for("qwen3.5-9b-ud-q4_k_xl"), HardwareFitBadge::TooLarge);
         assert_eq!(
             fit_for("gemma-4-12b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
@@ -330,7 +330,9 @@ CPU revision\t: 1
 
     #[test]
     fn low_vram_4gb_nvidia_gpu_sizes_catalog_and_caps_context_safely() {
-        use symphony_core::domain::{CpuArch, HardwareFitBadge, ModelTier, OsFamily, PlatformTarget};
+        use symphony_core::domain::{
+            CpuArch, HardwareFitBadge, ModelTier, OsFamily, PlatformTarget,
+        };
 
         let usable_4gb = size_nvidia_usable_vram_mb(4_096);
         assert_eq!(usable_4gb, 3_712);
@@ -356,10 +358,7 @@ CPU revision\t: 1
             fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::Balanced
         );
-        assert_eq!(
-            fit_for("qwen3.5-9b-ud-q4_k_xl"),
-            HardwareFitBadge::TooLarge
-        );
+        assert_eq!(fit_for("qwen3.5-9b-ud-q4_k_xl"), HardwareFitBadge::TooLarge);
 
         let hw_4gb = HardwareProfile {
             os: OsFamily::Linux,
@@ -393,19 +392,28 @@ CPU revision\t: 1
         };
 
         let compact_4b = make_model(2_436_420_768, 16_384);
-        assert_eq!(effective_context_for_hardware(&hw_4gb, &compact_4b, None), Some(8_192));
+        assert_eq!(
+            effective_context_for_hardware(&hw_4gb, &compact_4b, None),
+            Some(8_192)
+        );
         assert_eq!(
             effective_context_for_hardware(&hw_4gb, &compact_4b, Some(12_288)),
             Some(12_288)
         );
 
         let tiny_2b = make_model(1_339_752_704, 32_768);
-        assert_eq!(effective_context_for_hardware(&hw_4gb, &tiny_2b, None), Some(16_384));
+        assert_eq!(
+            effective_context_for_hardware(&hw_4gb, &tiny_2b, None),
+            Some(16_384)
+        );
 
         let mut hw_8gb = hw_4gb.clone();
         hw_8gb.discrete_vram_mb = Some(8_192);
         hw_8gb.usable_mem_mb = size_nvidia_usable_vram_mb(8_192);
-        assert_eq!(effective_context_for_hardware(&hw_8gb, &compact_4b, None), None);
+        assert_eq!(
+            effective_context_for_hardware(&hw_8gb, &compact_4b, None),
+            None
+        );
     }
 
     #[tokio::test]
@@ -630,7 +638,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 "#;
         std::fs::write(&fake_server_script, script_body).unwrap();
-        let mut perms = std::fs::metadata(&fake_server_script).unwrap().permissions();
+        let mut perms = std::fs::metadata(&fake_server_script)
+            .unwrap()
+            .permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&fake_server_script, perms).unwrap();
 
@@ -666,7 +676,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     role: "user".into(),
                     content: "Hi".into(),
                 }],
-                Some(0.2),
+                ChatCompletionOptions::new().with_temperature(Some(0.2)),
                 |piece| deltas.push(piece.to_string()),
             )
             .await
@@ -693,12 +703,21 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
         use tokio_util::sync::CancellationToken;
 
-        let cpp_src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/symphony-app/src-tauri/gen/android/app/src/main/cpp/symphony_llama_jni.cpp");
-        assert!(cpp_src.is_file(), "C++ JNI source exists at {}", cpp_src.display());
+        let cpp_src = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../apps/symphony-app/src-tauri/gen/android/app/src/main/cpp/symphony_llama_jni.cpp",
+        );
+        assert!(
+            cpp_src.is_file(),
+            "C++ JNI source exists at {}",
+            cpp_src.display()
+        );
 
         let tmp = tempfile::tempdir().unwrap();
-        let lib_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let lib_ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
         let lib_out = tmp.path().join(format!("libsymphony_llama_jni.{lib_ext}"));
 
         let compile_status = Command::new("c++")
@@ -713,7 +732,10 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             ])
             .status()
             .expect("host C++17 compiler available");
-        assert!(compile_status.success(), "symphony_llama_jni.cpp compiled cleanly");
+        assert!(
+            compile_status.success(),
+            "symphony_llama_jni.cpp compiled cleanly"
+        );
 
         let driver = Arc::new(
             DynamicNdkLlamaDriver::open(Some(&lib_out)).expect("dlopen libsymphony_llama_jni"),
@@ -800,7 +822,10 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             supports_audio: false,
             installed_at: chrono::Utc::now(),
         };
-        let loaded = engine.load_model(&small_1_5b, None).await.expect("load 1.5B GGUF");
+        let loaded = engine
+            .load_model(&small_1_5b, None)
+            .await
+            .expect("load 1.5B GGUF");
         assert_eq!(loaded.state, SupervisorState::Ready);
         assert_eq!(loaded.context_length, Some(8_192));
 
@@ -961,8 +986,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     role: "user".into(),
                     content: "Role: Researcher\nSummarize module".into(),
                 }],
-                Some("qwen-1.5b".into()),
-                Some(0.2),
+                ChatCompletionOptions::new()
+                    .with_model_hint(Some("qwen-1.5b".into()))
+                    .with_temperature(Some(0.2)),
                 |_| {},
             )
             .await
@@ -1034,8 +1060,14 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
         assert_eq!(ThinkingLevel::from_opt_str(Some("OFF")), ThinkingLevel::Off);
         assert_eq!(ThinkingLevel::from_opt_str(Some("low")), ThinkingLevel::Low);
-        assert_eq!(ThinkingLevel::from_opt_str(Some("Medium")), ThinkingLevel::Medium);
-        assert_eq!(ThinkingLevel::from_opt_str(Some("high")), ThinkingLevel::High);
+        assert_eq!(
+            ThinkingLevel::from_opt_str(Some("Medium")),
+            ThinkingLevel::Medium
+        );
+        assert_eq!(
+            ThinkingLevel::from_opt_str(Some("high")),
+            ThinkingLevel::High
+        );
         assert_eq!(ThinkingLevel::from_opt_str(None), ThinkingLevel::Auto);
     }
 
@@ -1116,13 +1148,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
         // Qwen 3 Coder Next preset
         let mut coder = serde_json::json!({});
-        apply_sampling_preset(
-            &mut coder,
-            "qwen3-coder-next-ud-q4_k_xl",
-            None,
-            None,
-            true,
-        );
+        apply_sampling_preset(&mut coder, "qwen3-coder-next-ud-q4_k_xl", None, None, true);
         assert_eq!(coder["temperature"], 0.7);
         assert_eq!(coder["top_p"], 0.8);
         assert_eq!(coder["top_k"], 20);
@@ -1149,7 +1175,10 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let mut bridge = ReasoningStreamBridge::default();
         assert_eq!(bridge.push_reasoning("Step 1. "), "<think>Step 1. ");
         assert_eq!(bridge.push_reasoning("Step 2."), "Step 2.");
-        assert_eq!(bridge.push_content("Final answer."), "</think>\n\nFinal answer.");
+        assert_eq!(
+            bridge.push_content("Final answer."),
+            "</think>\n\nFinal answer."
+        );
         assert_eq!(bridge.push_content(" More."), " More.");
         assert_eq!(bridge.finish(), None);
 
@@ -1191,18 +1220,12 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert!(!gemma_off.contains("<|think|>"));
         assert!(gemma_off.ends_with("<|turn>model\n<|channel>thought\n<channel|>"));
 
-        let qwen_off = format_prompt_for_model(
-            "qwen3.5-4b-ud-q4_k_xl",
-            &msgs,
-            Some(ThinkingLevel::Off),
-        );
+        let qwen_off =
+            format_prompt_for_model("qwen3.5-4b-ud-q4_k_xl", &msgs, Some(ThinkingLevel::Off));
         assert!(qwen_off.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
 
-        let qwen_low = format_prompt_for_model(
-            "qwen3.5-4b-ud-q4_k_xl",
-            &msgs,
-            Some(ThinkingLevel::Low),
-        );
+        let qwen_low =
+            format_prompt_for_model("qwen3.5-4b-ud-q4_k_xl", &msgs, Some(ThinkingLevel::Low));
         assert!(qwen_low.ends_with("<|im_start|>assistant\n<think>\n"));
     }
 

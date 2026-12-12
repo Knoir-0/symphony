@@ -1,0 +1,3265 @@
+use super::context::build_tool_output_preview;
+use super::*;
+use chrono::Utc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use symphony_core::domain::{
+    ComputeTelemetry, CpuArch, NodeCapability, NodeId, NodeLifecycleState, OsFamily,
+    PowerTelemetry, ThermalStatus,
+};
+use symphony_exec::{
+    execute_exec_tool, ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult,
+    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
+    WorktreeProvisionResult,
+};
+use symphony_inference::ToolCallRequest;
+
+struct LocalTestExecPort;
+
+impl WorkspaceExecPort for LocalTestExecPort {
+    fn provision_worktree(
+        &self,
+        _ws: RegisteredWorkspace,
+        _g: Uuid,
+    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+        unimplemented!()
+    }
+    fn snapshot_files(
+        &self,
+        _ws: RegisteredWorkspace,
+        _wt: String,
+    ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+        unimplemented!()
+    }
+    fn read_files(
+        &self,
+        _ws: RegisteredWorkspace,
+        _wt: String,
+        _p: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+        unimplemented!()
+    }
+    fn apply_coder_output(
+        &self,
+        _ws: RegisteredWorkspace,
+        _wt: String,
+        _o: String,
+    ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+        unimplemented!()
+    }
+    fn run_verification(
+        &self,
+        _ws: RegisteredWorkspace,
+        _wt: String,
+        _c: Option<String>,
+    ) -> BoxFuture<'_, Result<VerificationReport>> {
+        unimplemented!()
+    }
+    fn capture_diff_and_checkpoint(
+        &self,
+        _ws: RegisteredWorkspace,
+        _wt: String,
+        _m: String,
+    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+        unimplemented!()
+    }
+    fn merge_worktree(
+        &self,
+        _ws: RegisteredWorkspace,
+        _g: Uuid,
+        _t: String,
+    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+        unimplemented!()
+    }
+    fn discard_worktree(
+        &self,
+        _ws: RegisteredWorkspace,
+        _g: Uuid,
+    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+        unimplemented!()
+    }
+    fn execute_tool(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        tool_name: String,
+        arguments: Value,
+    ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+        Box::pin(async move {
+            let manifest = symphony_core::domain::CapabilityManifest {
+                node_id: NodeId::new("node_local_test").unwrap(),
+                display_name: "Test".into(),
+                os: OsFamily::Macos,
+                arch: CpuArch::Arm64,
+                state: NodeLifecycleState::IdleEligible,
+                power: PowerTelemetry {
+                    on_ac: true,
+                    battery_pct: 100,
+                    thermal: ThermalStatus::Nominal,
+                    battery_temp_c: None,
+                    silicon_temp_c: None,
+                    gpu_temp_c: None,
+                },
+                compute: ComputeTelemetry {
+                    share_enabled: true,
+                    loaded_model: None,
+                    param_billions: 14,
+                    context_length: 16_384,
+                    bench_tok_per_sec: 30.0,
+                    free_mem_mb: 16_000,
+                    supports_vision: false,
+                    supports_audio: false,
+                },
+                capabilities: vec![NodeCapability::Inference, NodeCapability::CodeExec],
+            };
+            execute_exec_tool(
+                &manifest,
+                std::path::Path::new(&workspace.root_path),
+                std::path::Path::new(&worktree_path),
+                &tool_name,
+                &arguments,
+            )
+            .await
+        })
+    }
+}
+
+struct ScriptedMultiTurnLlm {
+    step: AtomicUsize,
+}
+
+impl AgentLlmPort for ScriptedMultiTurnLlm {
+    fn complete_turn<'a>(
+        &'a self,
+        _messages: Vec<AgentChatMessage>,
+        _openai_tools: Vec<Value>,
+    ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+        let turn = self.step.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            match turn {
+                0 => Ok(ToolChatCompletionOutput {
+                    content: "I will load the debugger skill and read app.py.".into(),
+                    tool_calls: vec![
+                        ToolCallRequest {
+                            id: "c1".into(),
+                            name: "load_skill".into(),
+                            arguments: json!({"name": "bug-hunter-debugger"}),
+                        },
+                        ToolCallRequest {
+                            id: "c2".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "app.py"}),
+                        },
+                    ],
+                    tokens_generated: 24,
+                    tok_per_sec: 40.0,
+                    model_id: "mock-14b".into(),
+                }),
+                1 => Ok(ToolChatCompletionOutput {
+                    content: "Found the bug! Editing app.py and saving a memory note.".into(),
+                    tool_calls: vec![
+                        ToolCallRequest {
+                            id: "c3".into(),
+                            name: "edit_file".into(),
+                            arguments: json!({
+                                "path": "app.py",
+                                "target": "return a - b",
+                                "replacement": "return a + b"
+                            }),
+                        },
+                        ToolCallRequest {
+                            id: "c4".into(),
+                            name: "save_memory".into(),
+                            arguments: json!({
+                                "key": "math-module",
+                                "content": "app.py contains core addition helper"
+                            }),
+                        },
+                    ],
+                    tokens_generated: 30,
+                    tok_per_sec: 42.0,
+                    model_id: "mock-14b".into(),
+                }),
+                _ => Ok(ToolChatCompletionOutput {
+                    content: "Fixed `add` in `app.py` and verified.".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 12,
+                    tok_per_sec: 45.0,
+                    model_id: "mock-14b".into(),
+                }),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("app.py"), "def add(a, b):\n    return a - b\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Fix add bug", "Fix add bug in app.py", None)
+        .unwrap();
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: None,
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: true,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = ScriptedMultiTurnLlm {
+        step: AtomicUsize::new(0),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let mut events = Vec::new();
+    let res = run_agent_loop(
+        &cfg,
+        "You are Symphony Coder.",
+        "Fix the bug in app.py",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |ev| events.push(ev),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.tool_calls_executed, 4);
+    assert_eq!(res.modified_files, vec!["app.py".to_string()]);
+    assert!(res.final_content.contains("Fixed `add`"));
+
+    let updated_file = std::fs::read_to_string(repo.join("app.py")).unwrap();
+    assert!(updated_file.contains("return a + b"));
+
+    let invocations = store.list_tool_invocations_for_goal(goal.id).unwrap();
+    assert_eq!(invocations.len(), 4);
+    assert!(invocations.iter().all(|i| i.success));
+
+    let memories = store.list_workspace_memories(ws.id, Some("math")).unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0].key, "math-module");
+    let _ = Utc::now();
+}
+
+#[tokio::test]
+async fn compact_context_tool_compacts_history_and_continues() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("notes.txt"), "hello world\n".repeat(400)).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Compact test", "Inspect notes.txt", None)
+        .unwrap();
+
+    struct CompactingLlm {
+        step: AtomicUsize,
+        seen_compacted_msg: std::sync::atomic::AtomicBool,
+        seen_notice: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for CompactingLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            if messages.iter().any(|m| {
+                m.content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("choose one of two options")
+            }) {
+                self.seen_notice.store(true, Ordering::SeqCst);
+            }
+            if messages.iter().any(|m| {
+                m.content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("[Context Compacted]")
+            }) {
+                self.seen_compacted_msg.store(true, Ordering::SeqCst);
+            }
+            Box::pin(async move {
+                match turn {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Reading notes.txt".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "notes.txt"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 30.0,
+                        model_id: "mock".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "Compacting context to free space.".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "c1".into(),
+                            name: "compact_context".into(),
+                            arguments: json!({
+                                "summary": "Read notes.txt containing repeated hello world lines. Ready to finish."
+                            }),
+                        }],
+                        tokens_generated: 15,
+                        tok_per_sec: 30.0,
+                        model_id: "mock".into(),
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Finished cleanly after compacting context.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 12,
+                        tok_per_sec: 30.0,
+                        model_id: "mock".into(),
+                    }),
+                }
+            })
+        }
+    }
+
+    // Choose a context_length such that reading notes.txt pushes usage into the 78%-90% nudge band
+    // without triggering the 90% hard wrap-up ceiling.
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: None,
+        context_length: Some(4_600),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = CompactingLlm {
+        step: AtomicUsize::new(0),
+        seen_compacted_msg: std::sync::atomic::AtomicBool::new(false),
+        seen_notice: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Inspect notes.txt",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.seen_notice.load(Ordering::SeqCst));
+    assert!(llm.seen_compacted_msg.load(Ordering::SeqCst));
+    assert!(res
+        .final_content
+        .contains("Finished cleanly after compacting"));
+    assert_eq!(res.turns_used, 3);
+}
+
+#[tokio::test]
+async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("huge.txt"), "abcdefghij".repeat(800)).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Wrap up test", "Read huge.txt", None)
+        .unwrap();
+
+    struct WrapUpLlm {
+        step: AtomicUsize,
+        saw_tools_disabled_on_wrap_up: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for WrapUpLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            if turn == 1 && openai_tools.is_empty() {
+                self.saw_tools_disabled_on_wrap_up
+                    .store(true, Ordering::SeqCst);
+            }
+            Box::pin(async move {
+                if turn == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Reading huge.txt".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "h1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "huge.txt"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 30.0,
+                        model_id: "mock".into(),
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Graceful wrap-up summary: read huge.txt and summarized progress."
+                            .into(),
+                        tool_calls: vec![],
+                        tokens_generated: 20,
+                        tok_per_sec: 30.0,
+                        model_id: "mock".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: None,
+        context_length: Some(1_500),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = WrapUpLlm {
+        step: AtomicUsize::new(0),
+        saw_tools_disabled_on_wrap_up: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Read huge.txt",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.saw_tools_disabled_on_wrap_up.load(Ordering::SeqCst));
+    assert!(res.final_content.contains("Graceful wrap-up summary"));
+    assert_eq!(res.turns_used, 2);
+}
+
+#[tokio::test]
+async fn uncapped_loop_runs_past_former_12_turn_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for i in 0..15 {
+        std::fs::write(repo.join(format!("f{i}.txt")), format!("content {i}")).unwrap();
+    }
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Long task", "Read 15 files", None)
+        .unwrap();
+
+    struct FifteenTurnLlm {
+        step: AtomicUsize,
+    }
+
+    impl AgentLlmPort for FifteenTurnLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if turn < 15 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: format!("c{turn}"),
+                            name: "read_file".into(),
+                            arguments: json!({"path": format!("f{turn}.txt")}),
+                        }],
+                        tokens_generated: 5,
+                        tok_per_sec: 50.0,
+                        model_id: "mock".into(),
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Read all 15 files successfully.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "mock".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: None,
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = FifteenTurnLlm {
+        step: AtomicUsize::new(0),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Read 15 files",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.tool_calls_executed, 15);
+    assert_eq!(res.turns_used, 16);
+    assert!(res.final_content.contains("Read all 15 files"));
+}
+
+#[tokio::test]
+async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Concurrent reads", "Read 3 files", None)
+        .unwrap();
+
+    struct DelayedReadExecPort;
+
+    impl WorkspaceExecPort for DelayedReadExecPort {
+        fn provision_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+            unimplemented!()
+        }
+        fn snapshot_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            unimplemented!()
+        }
+        fn read_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _p: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            unimplemented!()
+        }
+        fn apply_coder_output(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _o: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            unimplemented!()
+        }
+        fn run_verification(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _c: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            unimplemented!()
+        }
+        fn capture_diff_and_checkpoint(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _m: String,
+        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+            unimplemented!()
+        }
+        fn merge_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+            _t: String,
+        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+            unimplemented!()
+        }
+        fn discard_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+            unimplemented!()
+        }
+        fn execute_tool(
+            &self,
+            _workspace: RegisteredWorkspace,
+            _worktree_path: String,
+            tool_name: String,
+            arguments: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            Box::pin(async move {
+                let path = arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                Ok(ToolExecutionOutput::ok(
+                    tool_name,
+                    format!("contents:{path}"),
+                    120,
+                ))
+            })
+        }
+    }
+
+    struct ParallelBatchLlm {
+        step: AtomicUsize,
+        observed_order: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl AgentLlmPort for ParallelBatchLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let s = self.step.fetch_add(1, Ordering::SeqCst);
+                if s == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "c1".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "a.rs" }),
+                            },
+                            ToolCallRequest {
+                                id: "c2".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "b.rs" }),
+                            },
+                            ToolCallRequest {
+                                id: "c3".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "c.rs" }),
+                            },
+                        ],
+                        tokens_generated: 15,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    })
+                } else {
+                    let tool_results: Vec<String> = messages
+                        .iter()
+                        .filter(|m| m.role == "tool")
+                        .filter_map(|m| m.content.clone())
+                        .collect();
+                    *self.observed_order.lock().unwrap() = tool_results;
+                    Ok(ToolChatCompletionOutput {
+                        content: "All 3 files read concurrently.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(4),
+        context_length: Some(16_384),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(0),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(DelayedReadExecPort);
+    let llm = ParallelBatchLlm {
+        step: AtomicUsize::new(0),
+        observed_order: std::sync::Mutex::new(Vec::new()),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let started = Instant::now();
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Read a.rs, b.rs, c.rs",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(res.tool_calls_executed, 3);
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "expected 3x120ms reads to run concurrently in <300ms, took {:?}",
+        elapsed
+    );
+    assert_eq!(
+        *llm.observed_order.lock().unwrap(),
+        vec!["contents:a.rs", "contents:b.rs", "contents:c.rs"]
+    );
+}
+
+#[tokio::test]
+async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Async grace test",
+            "Run tests and read file",
+            None,
+        )
+        .unwrap();
+
+    struct SlowTestExecPort;
+
+    impl WorkspaceExecPort for SlowTestExecPort {
+        fn provision_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+            unimplemented!()
+        }
+        fn snapshot_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            unimplemented!()
+        }
+        fn read_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _p: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            unimplemented!()
+        }
+        fn apply_coder_output(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _o: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            unimplemented!()
+        }
+        fn run_verification(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _c: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            unimplemented!()
+        }
+        fn capture_diff_and_checkpoint(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _m: String,
+        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+            unimplemented!()
+        }
+        fn merge_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+            _t: String,
+        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+            unimplemented!()
+        }
+        fn discard_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+            unimplemented!()
+        }
+        fn execute_tool(
+            &self,
+            _workspace: RegisteredWorkspace,
+            _worktree_path: String,
+            tool_name: String,
+            _arguments: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            Box::pin(async move {
+                if tool_name == "run_tests" {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    Ok(ToolExecutionOutput::ok(
+                        "run_tests",
+                        "PASSED 42 tests in 120ms",
+                        120,
+                    ))
+                } else {
+                    // Simulate doing other work while tests finish in background.
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    Ok(ToolExecutionOutput::ok(tool_name, "README contents", 150))
+                }
+            })
+        }
+    }
+
+    struct AsyncGraceLlm {
+        step: AtomicUsize,
+        saw_running_handle: std::sync::atomic::AtomicBool,
+        saw_auto_delivered_result: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for AsyncGraceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let s = self.step.fetch_add(1, Ordering::SeqCst);
+                match s {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "t1".into(),
+                            name: "run_tests".into(),
+                            arguments: json!({}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => {
+                        let has_handle = messages.iter().any(|m| {
+                            m.role == "tool"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| {
+                                        c.contains("\"status\":\"running\"") && c.contains("job-1")
+                                    })
+                                    .unwrap_or(false)
+                        });
+                        if has_handle {
+                            self.saw_running_handle.store(true, Ordering::SeqCst);
+                        }
+                        // Continue processing with another tool while `run_tests` finishes.
+                        Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "t2".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "README.md" }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                    _ => {
+                        let has_completed = messages.iter().any(|m| {
+                            m.role == "user"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| {
+                                        c.contains("[Background Job Completed: job-1")
+                                            && c.contains("PASSED 42 tests")
+                                    })
+                                    .unwrap_or(false)
+                        });
+                        if has_completed {
+                            self.saw_auto_delivered_result.store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Tests passed and README reviewed!".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(6),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(30),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowTestExecPort);
+    let llm = AsyncGraceLlm {
+        step: AtomicUsize::new(0),
+        saw_running_handle: std::sync::atomic::AtomicBool::new(false),
+        saw_auto_delivered_result: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+    let mut saw_bg_event = false;
+    let mut saw_completed_event = false;
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Run tests and check README",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |ev| match ev {
+            AgentLoopEvent::ToolBackgrounded {
+                job_id, tool_name, ..
+            } => {
+                assert_eq!(job_id, "job-1");
+                assert_eq!(tool_name, "run_tests");
+                saw_bg_event = true;
+            }
+            AgentLoopEvent::BackgroundJobCompleted {
+                job_id,
+                tool_name,
+                success,
+                ..
+            } => {
+                assert_eq!(job_id, "job-1");
+                assert_eq!(tool_name, "run_tests");
+                assert!(success);
+                saw_completed_event = true;
+            }
+            _ => {}
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.saw_running_handle.load(Ordering::SeqCst));
+    assert!(llm.saw_auto_delivered_result.load(Ordering::SeqCst));
+    assert!(saw_bg_event);
+    assert!(saw_completed_event);
+    assert_eq!(res.tool_calls_executed, 2);
+    assert!(res.final_content.contains("Tests passed"));
+}
+
+#[tokio::test]
+async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Manage job test",
+            "Start and manage background jobs",
+            None,
+        )
+        .unwrap();
+
+    struct VariableShellExecPort;
+
+    impl WorkspaceExecPort for VariableShellExecPort {
+        fn provision_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+            unimplemented!()
+        }
+        fn snapshot_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            unimplemented!()
+        }
+        fn read_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _p: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            unimplemented!()
+        }
+        fn apply_coder_output(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _o: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            unimplemented!()
+        }
+        fn run_verification(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _c: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            unimplemented!()
+        }
+        fn capture_diff_and_checkpoint(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _m: String,
+        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+            unimplemented!()
+        }
+        fn merge_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+            _t: String,
+        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+            unimplemented!()
+        }
+        fn discard_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+            unimplemented!()
+        }
+        fn execute_tool(
+            &self,
+            _workspace: RegisteredWorkspace,
+            _worktree_path: String,
+            tool_name: String,
+            arguments: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            Box::pin(async move {
+                let cmd = arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if cmd == "short-bg" {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    Ok(ToolExecutionOutput::ok(tool_name, "short-bg done!", 80))
+                } else {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    Ok(ToolExecutionOutput::ok(tool_name, "never", 30_000))
+                }
+            })
+        }
+    }
+
+    struct ManageJobLlm {
+        step: AtomicUsize,
+        saw_wait_output: std::sync::atomic::AtomicBool,
+        saw_cancel_output: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for ManageJobLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let s = self.step.fetch_add(1, Ordering::SeqCst);
+                match s {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "bg1".into(),
+                                name: "run_shell".into(),
+                                arguments: json!({ "command": "short-bg", "background": true }),
+                            },
+                            ToolCallRequest {
+                                id: "bg2".into(),
+                                name: "run_shell".into(),
+                                arguments: json!({ "command": "forever-bg", "background": true }),
+                            },
+                        ],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "m1".into(),
+                                name: "manage_job".into(),
+                                arguments: json!({ "action": "list" }),
+                            },
+                            ToolCallRequest {
+                                id: "m2".into(),
+                                name: "manage_job".into(),
+                                arguments: json!({ "action": "wait", "job_id": "job-1", "timeout_secs": 5 }),
+                            },
+                            ToolCallRequest {
+                                id: "m3".into(),
+                                name: "manage_job".into(),
+                                arguments: json!({ "action": "cancel", "job_id": "job-2" }),
+                            },
+                        ],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => {
+                        for m in &messages {
+                            if m.role == "tool" {
+                                if let Some(c) = m.content.as_deref() {
+                                    if c.contains("short-bg done!") {
+                                        self.saw_wait_output.store(true, Ordering::SeqCst);
+                                    }
+                                    if c.contains("Cancelled job `job-2`") {
+                                        self.saw_cancel_output.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Managed both jobs cleanly.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(6),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        // Even with auto-grace disabled (`Some(0)`), explicit `background: true` detaches!
+        background_tool_grace_ms: Some(0),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(VariableShellExecPort);
+    let llm = ManageJobLlm {
+        step: AtomicUsize::new(0),
+        saw_wait_output: std::sync::atomic::AtomicBool::new(false),
+        saw_cancel_output: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Manage background jobs",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.saw_wait_output.load(Ordering::SeqCst));
+    assert!(llm.saw_cancel_output.load(Ordering::SeqCst));
+    assert!(res.final_content.contains("Managed both jobs cleanly"));
+}
+
+#[tokio::test]
+async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Bg delegation", "Delegate in background", None)
+        .unwrap();
+
+    struct MockDelegationPort;
+    impl SubagentDelegationPort for MockDelegationPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: "Peer analysis complete".into(),
+                        responder_display_name: "Mac Studio".into(),
+                        model_id: "qwen-32b".into(),
+                        tok_per_sec: 55.0,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                    })
+                    .collect())
+            })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            unimplemented!()
+        }
+    }
+
+    struct BgDelegationLlm {
+        step: AtomicUsize,
+        saw_peer_result: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for BgDelegationLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let s = self.step.fetch_add(1, Ordering::SeqCst);
+                match s {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "d1".into(),
+                            name: "delegate_subtasks".into(),
+                            arguments: json!({
+                                "background": true,
+                                "subtasks": [{ "title": "Audit auth", "prompt": "Check auth flow" }]
+                            }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "w1".into(),
+                            name: "manage_job".into(),
+                            arguments: json!({ "action": "wait", "job_id": "job-1" }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => {
+                        if messages.iter().any(|m| {
+                            m.role == "tool"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| c.contains("Peer analysis complete"))
+                                    .unwrap_or(false)
+                        }) {
+                            self.saw_peer_result.store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Delegation complete.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(5),
+        context_length: Some(16_384),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(MockDelegationPort);
+    let llm = BgDelegationLlm {
+        step: AtomicUsize::new(0),
+        saw_peer_result: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Audit auth in background",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.saw_peer_result.load(Ordering::SeqCst));
+    assert!(res.final_content.contains("Delegation complete"));
+}
+
+#[tokio::test]
+async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Concurrent delegation",
+            "Read and delegate",
+            None,
+        )
+        .unwrap();
+
+    struct FastDelegationPort;
+    impl SubagentDelegationPort for FastDelegationPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: "Subagent brief ready".into(),
+                        responder_display_name: "Peer".into(),
+                        model_id: "qwen".into(),
+                        tok_per_sec: 40.0,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                    })
+                    .collect())
+            })
+        }
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            unimplemented!()
+        }
+    }
+
+    struct ConcurrentLlm {
+        step: AtomicUsize,
+        saw_subagent: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for ConcurrentLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                match self.step.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "c1".into(),
+                                name: "read_file".into(),
+                                arguments: json!({ "path": "README.md" }),
+                            },
+                            ToolCallRequest {
+                                id: "c2".into(),
+                                name: "delegate_subtasks".into(),
+                                arguments: json!({
+                                    "subtasks": [{ "title": "Audit", "prompt": "Check docs" }]
+                                }),
+                            },
+                        ],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => {
+                        if messages.iter().any(|m| {
+                            m.role == "tool"
+                                && m.tool_call_id.as_deref() == Some("c2")
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| c.contains("Subagent brief ready"))
+                                    .unwrap_or(false)
+                        }) {
+                            self.saw_subagent.store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Done.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 5,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(4),
+        context_length: Some(16_384),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(0),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FastDelegationPort);
+    let llm = ConcurrentLlm {
+        step: AtomicUsize::new(0),
+        saw_subagent: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Read README and delegate audit",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.saw_subagent.load(Ordering::SeqCst));
+    assert_eq!(res.final_content, "Done.");
+}
+
+#[tokio::test]
+async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "BG notices", "Run two bg jobs", None)
+        .unwrap();
+
+    struct TwoJobExecPort;
+    impl WorkspaceExecPort for TwoJobExecPort {
+        fn provision_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+            unimplemented!()
+        }
+        fn snapshot_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            unimplemented!()
+        }
+        fn read_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _p: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            unimplemented!()
+        }
+        fn apply_coder_output(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _o: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            unimplemented!()
+        }
+        fn run_verification(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _c: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            unimplemented!()
+        }
+        fn capture_diff_and_checkpoint(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _m: String,
+        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+            unimplemented!()
+        }
+        fn merge_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+            _t: String,
+        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+            unimplemented!()
+        }
+        fn discard_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+            unimplemented!()
+        }
+        fn execute_tool(
+            &self,
+            _workspace: RegisteredWorkspace,
+            _worktree_path: String,
+            tool_name: String,
+            arguments: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            Box::pin(async move {
+                let cmd = arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match cmd {
+                    "job-a" => {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        Ok(ToolExecutionOutput::ok(tool_name, "result-from-job-1", 40))
+                    }
+                    "job-b" => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok(ToolExecutionOutput::ok(tool_name, "result-from-job-2", 20))
+                    }
+                    _ => {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        Ok(ToolExecutionOutput::ok(tool_name, "result-from-job-3", 60))
+                    }
+                }
+            })
+        }
+    }
+
+    struct BgPreserveLlm {
+        step: AtomicUsize,
+        saw_job2_notice: std::sync::atomic::AtomicBool,
+        saw_job3_after_exit_wait: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for BgPreserveLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                // Assert no consecutive user messages on any turn.
+                for pair in messages.windows(2) {
+                    assert!(
+                        !(pair[0].role == "user" && pair[1].role == "user"),
+                        "consecutive user messages found: {:?}",
+                        messages
+                    );
+                }
+                match self.step.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "j1".into(),
+                                name: "run_shell".into(),
+                                arguments: json!({ "command": "job-a", "background": true }),
+                            },
+                            ToolCallRequest {
+                                id: "j2".into(),
+                                name: "run_shell".into(),
+                                arguments: json!({ "command": "job-b", "background": true }),
+                            },
+                        ],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "w1".into(),
+                            name: "manage_job".into(),
+                            arguments: json!({ "action": "wait", "job_id": "job-1", "timeout_secs": 5 }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    2 => {
+                        if messages.iter().any(|m| {
+                            m.role == "user"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| c.contains("result-from-job-2"))
+                                    .unwrap_or(false)
+                        }) {
+                            self.saw_job2_notice.store(true, Ordering::SeqCst);
+                        }
+                        // Launch job-3 in background, then on turn 3 emit no tool calls
+                        // to verify the loop waits for job-3 before exiting.
+                        Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "j3".into(),
+                                name: "run_shell".into(),
+                                arguments: json!({ "command": "job-c", "background": true }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                    3 => Ok(ToolChatCompletionOutput {
+                        content: "Waiting for job-3...".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 5,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => {
+                        if messages.iter().any(|m| {
+                            m.role == "user"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| c.contains("result-from-job-3"))
+                                    .unwrap_or(false)
+                        }) {
+                            self.saw_job3_after_exit_wait.store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "All three background jobs observed!".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(8),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(0),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(TwoJobExecPort);
+    let llm = BgPreserveLlm {
+        step: AtomicUsize::new(0),
+        saw_job2_notice: std::sync::atomic::AtomicBool::new(false),
+        saw_job3_after_exit_wait: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Run background jobs",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm.saw_job2_notice.load(Ordering::SeqCst));
+    assert!(llm.saw_job3_after_exit_wait.load(Ordering::SeqCst));
+    assert!(res
+        .final_content
+        .contains("All three background jobs observed"));
+}
+
+#[tokio::test]
+async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Edit and re-read", "Update lib.rs", None)
+        .unwrap();
+
+    struct EditRereadLlm {
+        step: AtomicUsize,
+        saw_duplicate_warning: std::sync::atomic::AtomicBool,
+        saw_same_turn_edit_in_compact: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for EditRereadLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                // Verify no mid-conversation system messages and no consecutive user messages.
+                for (idx, m) in messages.iter().enumerate() {
+                    if idx > 0 {
+                        assert_ne!(m.role, "system", "unexpected mid-conversation system msg");
+                    }
+                }
+                for pair in messages.windows(2) {
+                    assert!(
+                        !(pair[0].role == "user" && pair[1].role == "user"),
+                        "consecutive user messages found: {:?}",
+                        messages
+                    );
+                }
+                if messages.iter().any(|m| {
+                    m.content
+                        .as_deref()
+                        .map(|c| c.contains("You repeated identical tool calls"))
+                        .unwrap_or(false)
+                }) {
+                    self.saw_duplicate_warning.store(true, Ordering::SeqCst);
+                }
+                match self.step.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({ "path": "lib.rs" }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "e1".into(),
+                            name: "edit_file".into(),
+                            arguments: json!({
+                                "path": "lib.rs",
+                                "target": "1",
+                                "replacement": "2"
+                            }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    2 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r2".into(),
+                            name: "read_file".into(),
+                            arguments: json!({ "path": "lib.rs" }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    3 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "e2".into(),
+                                name: "edit_file".into(),
+                                arguments: json!({
+                                    "path": "lib.rs",
+                                    "target": "2",
+                                    "replacement": "3"
+                                }),
+                            },
+                            ToolCallRequest {
+                                id: "cmp".into(),
+                                name: "compact_context".into(),
+                                arguments: json!({
+                                    "summary": "Bumped v() to 3",
+                                    "keep_recent_messages": 2
+                                }),
+                            },
+                        ],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => {
+                        if messages.iter().any(|m| {
+                            m.role == "user"
+                                && m.content
+                                    .as_deref()
+                                    .map(|c| {
+                                        c.contains(
+                                            "Results from other tools executed in the same turn",
+                                        ) && c.contains("edit_file")
+                                    })
+                                    .unwrap_or(false)
+                        }) {
+                            self.saw_same_turn_edit_in_compact
+                                .store(true, Ordering::SeqCst);
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: "Updated lib.rs to 3.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(8),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = EditRereadLlm {
+        step: AtomicUsize::new(0),
+        saw_duplicate_warning: std::sync::atomic::AtomicBool::new(false),
+        saw_same_turn_edit_in_compact: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    // Include a mid-conversation system message in history to verify sanitization.
+    let history = vec![
+        AgentChatMessage::user("Earlier question"),
+        AgentChatMessage::system("Background note from daemon"),
+        AgentChatMessage::assistant("Earlier answer"),
+    ];
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Update lib.rs",
+        history,
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(!llm.saw_duplicate_warning.load(Ordering::SeqCst));
+    assert!(llm.saw_same_turn_edit_in_compact.load(Ordering::SeqCst));
+    assert!(res.final_content.contains("Updated lib.rs to 3"));
+}
+
+#[tokio::test]
+async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo-repo", repo.display().to_string(), "main")
+        .unwrap();
+    let other_ws = store
+        .register_workspace("other-repo", "/tmp/other-repo", "develop")
+        .unwrap();
+    let chat_goal = store
+        .create_goal(Some(ws.id), "Chat Session", "Inspect fleet & goals", None)
+        .unwrap();
+    let coding_goal = store
+        .create_goal(
+            Some(ws.id),
+            "Add Auth Middleware",
+            "Implement JWT auth",
+            None,
+        )
+        .unwrap();
+    store
+        .update_goal_status(
+            coding_goal.id,
+            symphony_core::domain::GoalStatus::ReadyForReview,
+        )
+        .unwrap();
+    store
+        .set_goal_worktree(
+            coding_goal.id,
+            Some("/tmp/wt/auth"),
+            Some("symphony/goal-auth"),
+        )
+        .unwrap();
+    let _task = store
+        .create_task(
+            coding_goal.id,
+            None,
+            AgentRole::Coder,
+            "Implement auth layer",
+            vec![],
+            symphony_core::domain::TaskPacket {
+                instructions: "Implement JWT auth".into(),
+                target_files: vec![],
+                interfaces_summary: String::new(),
+                constraints: vec![],
+                acceptance_checks: vec![],
+                max_context_tokens: 4096,
+            },
+        )
+        .unwrap();
+
+    struct FullOrchestrationMockPort {
+        store: SymphonyStore,
+        revised_calls: Arc<std::sync::Mutex<Vec<RequestGoalRevision>>>,
+        run_queued_count: Arc<AtomicUsize>,
+    }
+
+    impl SubagentDelegationPort for FullOrchestrationMockPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+
+        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+            Box::pin(async {
+                Ok(MeshStatusReport {
+                    local_node_id: "node_local_mac".into(),
+                    local_display_name: "Mac Studio".into(),
+                    devices: vec![
+                        MeshDeviceStatus {
+                            node_id: "node_gpu_rig".into(),
+                            display_name: "Linux GPU Rig".into(),
+                            online: true,
+                            platform: Some(PlatformTarget::LinuxX86_64),
+                            state: Some(NodeLifecycleState::ModelWarm),
+                            share_enabled: true,
+                            available_for_work: true,
+                            capabilities: vec![NodeCapability::Inference, NodeCapability::CodeExec],
+                            loaded_model: Some("qwen2.5-coder-32b".into()),
+                            has_cached_models: true,
+                            param_billions: 32,
+                            context_length: 32_768,
+                            bench_tok_per_sec: 54.2,
+                            free_mem_mb: 24_576,
+                            on_ac: Some(true),
+                            battery_pct: Some(100),
+                            thermal: Some(ThermalStatus::Nominal),
+                            peak_silicon_temp_c: Some(61.5),
+                            in_flight_slots: 0,
+                            max_slots: 1,
+                        },
+                        MeshDeviceStatus {
+                            node_id: "node_pixel_offline".into(),
+                            display_name: "Pixel 9".into(),
+                            online: false,
+                            platform: None,
+                            state: None,
+                            share_enabled: false,
+                            available_for_work: false,
+                            capabilities: vec![],
+                            loaded_model: None,
+                            has_cached_models: false,
+                            param_billions: 0,
+                            context_length: 0,
+                            bench_tok_per_sec: 0.0,
+                            free_mem_mb: 0,
+                            on_ac: None,
+                            battery_pct: None,
+                            thermal: None,
+                            peak_silicon_temp_c: None,
+                            in_flight_slots: 0,
+                            max_slots: 1,
+                        },
+                    ],
+                    active_delegations: vec![],
+                })
+            })
+        }
+
+        fn local_node_identity(&self) -> Option<(String, String)> {
+            Some(("node_local_mac".into(), "Mac Studio".into()))
+        }
+
+        fn revise_coding_goal(
+            &self,
+            req: RequestGoalRevision,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            let store = self.store.clone();
+            let calls = Arc::clone(&self.revised_calls);
+            Box::pin(async move {
+                let goal_id = req.goal_id;
+                calls.lock().unwrap().push(req);
+                store.update_goal_status(goal_id, symphony_core::domain::GoalStatus::Planning)?;
+                store
+                    .get_goal_bundle(goal_id)?
+                    .ok_or_else(|| SymphonyError::NotFound("goal".into()))
+            })
+        }
+
+        fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
+            let counter = Arc::clone(&self.run_queued_count);
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(2)
+            })
+        }
+    }
+
+    struct OrchestrationTestLlm {
+        step: AtomicUsize,
+        coding_goal_id: Uuid,
+        observed_tool_outputs: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl AgentLlmPort for OrchestrationTestLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let step = self.step.fetch_add(1, Ordering::SeqCst);
+            let goal_id = self.coding_goal_id;
+            let observed = Arc::clone(&self.observed_tool_outputs);
+            Box::pin(async move {
+                for msg in messages.iter().filter(|m| m.role == "tool") {
+                    if let Some(c) = &msg.content {
+                        observed.lock().unwrap().push(c.clone());
+                    }
+                }
+                match step {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        // Batch all 3 Tier-1 read-only context tools concurrently.
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "c1".into(),
+                                name: "get_mesh_status".into(),
+                                arguments: json!({ "include_offline": true }),
+                            },
+                            ToolCallRequest {
+                                id: "c2".into(),
+                                name: "get_goal_status".into(),
+                                arguments: json!({ "goal_id": goal_id.to_string() }),
+                            },
+                            ToolCallRequest {
+                                id: "c3".into(),
+                                name: "get_workspace_context".into(),
+                                arguments: json!({ "include_all_workspaces": true }),
+                            },
+                        ],
+                        tokens_generated: 15,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        // Invoke both Tier-2 lifecycle tools.
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "c4".into(),
+                                name: "revise_coding_goal".into(),
+                                arguments: json!({
+                                    "goal_id": goal_id.to_string(),
+                                    "revision_prompt": "Add token expiry check"
+                                }),
+                            },
+                            ToolCallRequest {
+                                id: "c5".into(),
+                                name: "run_queued_goals".into(),
+                                arguments: json!({}),
+                            },
+                        ],
+                        tokens_generated: 15,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "All orchestration checks complete.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    }),
+                }
+            })
+        }
+    }
+
+    let revised_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let run_queued_count = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FullOrchestrationMockPort {
+        store: store.clone(),
+        revised_calls: Arc::clone(&revised_calls),
+        run_queued_count: Arc::clone(&run_queued_count),
+    });
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(6),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: chat_goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = OrchestrationTestLlm {
+        step: AtomicUsize::new(0),
+        coding_goal_id: coding_goal.id,
+        observed_tool_outputs: Arc::clone(&observed),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a helpful orchestrator.",
+        "Check fleet, inspect goal, revise it, and run queued goals.",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.tool_calls_executed, 5);
+    assert!(res
+        .final_content
+        .contains("All orchestration checks complete"));
+
+    let all_outputs = observed.lock().unwrap().join("\n");
+    assert!(all_outputs.contains("Linux GPU Rig"));
+    assert!(all_outputs.contains("qwen2.5-coder-32b"));
+    assert!(all_outputs.contains("Pixel 9"));
+    assert!(all_outputs.contains("OFFLINE"));
+    assert!(all_outputs.contains("Add Auth Middleware"));
+    assert!(all_outputs.contains("Implement auth layer"));
+    assert!(all_outputs.contains(&other_ws.name));
+    assert!(all_outputs.contains("Started revision cycle"));
+    assert!(all_outputs.contains("Started 2 queued coding goal(s)"));
+
+    assert_eq!(revised_calls.lock().unwrap().len(), 1);
+    assert_eq!(revised_calls.lock().unwrap()[0].goal_id, coding_goal.id);
+    assert_eq!(run_queued_count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace(
+            "orchestration-guidance-ws",
+            repo.display().to_string(),
+            "main",
+        )
+        .unwrap();
+    let chat_goal = store
+        .create_goal(Some(ws.id), "Chat", "Chat", None)
+        .unwrap();
+
+    struct FleetMockPort {
+        devices: Vec<MeshDeviceStatus>,
+    }
+
+    impl SubagentDelegationPort for FleetMockPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+
+        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+            let devices = self.devices.clone();
+            Box::pin(async move {
+                Ok(MeshStatusReport {
+                    local_node_id: "node_local".into(),
+                    local_display_name: "MacBook".into(),
+                    devices,
+                    active_delegations: vec![],
+                })
+            })
+        }
+    }
+
+    struct CaptureSystemPromptLlm {
+        captured_system: Arc<std::sync::Mutex<String>>,
+    }
+
+    impl AgentLlmPort for CaptureSystemPromptLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let captured = Arc::clone(&self.captured_system);
+            Box::pin(async move {
+                if let Some(sys) = messages
+                    .iter()
+                    .find(|m| m.role == "system")
+                    .and_then(|m| m.content.clone())
+                {
+                    *captured.lock().unwrap() = sys;
+                }
+                Ok(ToolChatCompletionOutput {
+                    content: "done".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 40.0,
+                    model_id: "test-model".into(),
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    // 1. Agent mode with an idle remote peer online -> announces live peer + pushes delegate & escalate.
+    let captured_agent = Arc::new(std::sync::Mutex::new(String::new()));
+    let llm_agent = CaptureSystemPromptLlm {
+        captured_system: Arc::clone(&captured_agent),
+    };
+    let port_ready: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort {
+        devices: vec![MeshDeviceStatus {
+            node_id: "node_gpu".into(),
+            display_name: "Linux GPU Rig".into(),
+            online: true,
+            platform: Some(PlatformTarget::LinuxX86_64),
+            state: Some(NodeLifecycleState::ModelWarm),
+            share_enabled: true,
+            available_for_work: true,
+            capabilities: vec![NodeCapability::Inference],
+            loaded_model: Some("qwen2.5-coder-32b".into()),
+            has_cached_models: true,
+            param_billions: 32,
+            context_length: 32_768,
+            bench_tok_per_sec: 55.0,
+            free_mem_mb: 24_000,
+            on_ac: Some(true),
+            battery_pct: Some(100),
+            thermal: Some(ThermalStatus::Nominal),
+            peak_silicon_temp_c: Some(58.0),
+            in_flight_slots: 0,
+            max_slots: 1,
+        }],
+    });
+    let cfg_agent = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(2),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: chat_goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+    run_agent_loop(
+        &cfg_agent,
+        "Base prompt.",
+        "Audit this codebase.",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_agent,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(port_ready.clone()),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let sys_agent = captured_agent.lock().unwrap().clone();
+    assert!(sys_agent.contains("Mesh Orchestration:"));
+    assert!(sys_agent
+        .contains("1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b))"));
+    assert!(sys_agent.contains("Be proactive about parallelizing work"));
+    assert!(sys_agent.contains("escalate_to_coding_goal"));
+
+    // 2. Plan mode (read_only=true) -> keeps proactive delegate_subtasks, omits escalate_to_coding_goal.
+    let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
+    let llm_plan = CaptureSystemPromptLlm {
+        captured_system: Arc::clone(&captured_plan),
+    };
+    let cfg_plan = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        read_only: true,
+        ..cfg_agent.clone()
+    };
+    run_agent_loop(
+        &cfg_plan,
+        "Base prompt.",
+        "Plan this change.",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_plan,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(port_ready),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let sys_plan = captured_plan.lock().unwrap().clone();
+    assert!(sys_plan.contains("Mesh Orchestration:"));
+    assert!(sys_plan.contains("Be proactive about parallelizing work"));
+    assert!(!sys_plan.contains("- Autonomous Coding Goals ("));
+
+    // 3. No remote peers online -> warns local-only and avoids needless fan-out.
+    let captured_local = Arc::new(std::sync::Mutex::new(String::new()));
+    let llm_local = CaptureSystemPromptLlm {
+        captured_system: Arc::clone(&captured_local),
+    };
+    let port_empty: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort { devices: vec![] });
+    run_agent_loop(
+        &cfg_agent,
+        "Base prompt.",
+        "Hello.",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_local,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(port_empty),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let sys_local = captured_local.lock().unwrap().clone();
+    assert!(sys_local.contains("No remote peers are currently online (local node only)"));
+    assert!(sys_local.contains("avoid unnecessary `delegate_subtasks` fan-out"));
+}
+
+#[tokio::test]
+async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("batch-ws", repo.display().to_string(), "main")
+        .unwrap();
+
+    struct EchoBatchPort {
+        payload_len: usize,
+    }
+
+    impl SubagentDelegationPort for EchoBatchPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            let len = self.payload_len;
+            Box::pin(async move {
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: "x".repeat(len),
+                        responder_display_name: "Worker".into(),
+                        model_id: "qwen2.5-coder".into(),
+                        tok_per_sec: 42.0,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                    })
+                    .collect())
+            })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+    // 1. 10 subtasks (above former cap of 6) all execute and render without truncation note.
+    let port_10: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 32 });
+    let ten_items: Vec<Value> = (1..=10)
+        .map(|i| json!({ "title": format!("Slice {i}"), "prompt": format!("Inspect slice {i}") }))
+        .collect();
+    let out_10 = execute_delegate_subtasks(
+        port_10,
+        Arc::clone(&exec_port),
+        ws.clone(),
+        repo.display().to_string(),
+        json!({ "subtasks": ten_items }),
+        Some(16_384),
+        false,
+        "call-10".into(),
+        None,
+    )
+    .await;
+    assert!(out_10.success);
+    assert!(out_10.output.contains("### Subagent 10: Slice 10"));
+    assert!(!out_10.output.contains("skipped"));
+    assert!(!out_10.output.contains("[truncated to fit parent context]"));
+
+    // 2. 26 subtasks (> MAX_DELEGATED_SUBTASKS) executes 24, emits explicit note, and budgets verbose output.
+    let port_26: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 3_000 });
+    let twenty_six_items: Vec<Value> = (1..=26)
+        .map(|i| json!({ "title": format!("Slice {i}"), "prompt": format!("Inspect slice {i}") }))
+        .collect();
+    let out_26 = execute_delegate_subtasks(
+        port_26,
+        Arc::clone(&exec_port),
+        ws.clone(),
+        repo.display().to_string(),
+        json!({ "subtasks": twenty_six_items }),
+        Some(8_192),
+        false,
+        "call-26".into(),
+        None,
+    )
+    .await;
+    assert!(out_26.success);
+    assert!(out_26
+        .output
+        .contains("26 subtasks were requested; executed the first 24 and skipped 2"));
+    assert!(out_26.output.contains("### Subagent 24: Slice 24"));
+    assert!(!out_26.output.contains("### Subagent 25:"));
+    assert!(out_26
+        .output
+        .contains("...[truncated to fit parent context]"));
+
+    // 3. Single subagent can use up to 24,000 chars without being prematurely capped at 6,000.
+    let port_1: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort {
+        payload_len: 12_000,
+    });
+    let out_1 = execute_delegate_subtasks(
+        port_1,
+        exec_port,
+        ws,
+        repo.display().to_string(),
+        json!({ "subtasks": [{ "title": "Single deep brief", "prompt": "Return full code" }] }),
+        Some(32_768),
+        false,
+        "call-1".into(),
+        None,
+    )
+    .await;
+    assert!(out_1.success);
+    assert!(!out_1.output.contains("[truncated to fit parent context]"));
+    assert!(out_1.output.len() >= 12_000);
+}
+
+#[test]
+fn strip_think_blocks_removes_reasoning_and_handles_unclosed_fallback() {
+    assert_eq!(
+        strip_think_blocks("<think>step 1\nstep 2</think>\nFinal answer here."),
+        "Final answer here."
+    );
+    assert_eq!(
+        strip_think_blocks("<THINK>hidden</THINK> Visible <think>more</think> end."),
+        "Visible  end."
+    );
+    assert_eq!(
+        strip_think_blocks("Prefix answer.<think>trailing unclosed reasoning"),
+        "Prefix answer."
+    );
+    let fallback = strip_think_blocks("<think>only unclosed reasoning");
+    assert!(fallback.contains("[Incomplete reasoning — no final answer emitted]"));
+    assert!(fallback.contains("only unclosed reasoning"));
+}
+
+#[test]
+fn build_tool_output_preview_truncates_cleanly_with_ellipsis() {
+    assert_eq!(build_tool_output_preview("short text", 50), "short text");
+    let long = "alpha beta gamma delta epsilon zeta eta theta";
+    let preview = build_tool_output_preview(long, 20);
+    assert!(preview.ends_with('…'));
+    assert!(preview.chars().count() <= 20);
+}
+
+#[tokio::test]
+async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    // Create a 400-line file so we verify target_files attachment reads past the 250-line default!
+    let mut big_js = String::new();
+    for i in 1..=400 {
+        big_js.push_str(&format!("const line_{i} = {i};\n"));
+    }
+    std::fs::write(repo.join("script.js"), &big_js).unwrap();
+
+    let ws = RegisteredWorkspace {
+        id: Uuid::new_v4(),
+        name: "games".into(),
+        root_path: repo.display().to_string(),
+        default_branch: "main".into(),
+        test_command: None,
+        owner_node_id: Some(NodeId::new("node_local").unwrap()),
+        owner_display_name: Some("Local".into()),
+        created_at: Utc::now(),
+    };
+
+    struct InspectingPort {
+        captured_prompts: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl SubagentDelegationPort for InspectingPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            let captured = Arc::clone(&self.captured_prompts);
+            Box::pin(async move {
+                let mut guard = captured.lock().unwrap();
+                let mut results = Vec::new();
+                for s in subtasks {
+                    assert!(s.workspace.is_some());
+                    assert!(s.worktree_path.is_some());
+                    guard.push(s.user_prompt.clone());
+                    // Simulate a thinking model emitting a huge <think> block before a concise answer.
+                    let huge_think = "reasoning ".repeat(400);
+                    results.push(SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: format!("<think>{huge_think}</think>\nBug 1: script.js:399"),
+                        responder_display_name: "macOS".into(),
+                        model_id: "qwen4-35b".into(),
+                        tok_per_sec: 60.0,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                    });
+                }
+                Ok(results)
+            })
+        }
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+    }
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let port: Arc<dyn SubagentDelegationPort> = Arc::new(InspectingPort {
+        captured_prompts: Arc::clone(&captured),
+    });
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+    let out = execute_delegate_subtasks(
+        port,
+        exec_port,
+        ws,
+        repo.display().to_string(),
+        json!({
+            "subtasks": [{
+                "title": "Audit game",
+                "prompt": "Find bugs in script.js",
+                "target_files": ["script.js", "missing.css"]
+            }]
+        }),
+        Some(8_192),
+        false,
+        "call-audit".into(),
+        None,
+    )
+    .await;
+
+    assert!(out.success);
+    // Output should contain the real answer, NOT <think>, and NOT be truncated by the huge think block!
+    assert!(out.output.contains("Bug 1: script.js:399"));
+    assert!(!out.output.contains("<think>"));
+    assert!(!out.output.contains("[truncated to fit parent context]"));
+
+    // Verify the subagent received lines past 250 AND an explicit unavailable note for missing.css!
+    let prompts = captured.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("const line_400 = 400;"));
+    assert!(prompts[0].contains("`missing.css` (unavailable:"));
+}
+
+#[tokio::test]
+async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("a.js"), "const a = 1;\n").unwrap();
+    std::fs::write(repo.join("b.js"), "const b = 2;\n").unwrap();
+
+    let ws = RegisteredWorkspace {
+        id: Uuid::new_v4(),
+        name: "games".into(),
+        root_path: repo.display().to_string(),
+        default_branch: "main".into(),
+        test_command: None,
+        owner_node_id: Some(NodeId::new("node_local").unwrap()),
+        owner_display_name: Some("Local".into()),
+        created_at: Utc::now(),
+    };
+
+    struct PanicPort;
+    impl SubagentDelegationPort for PanicPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            panic!("validation should fail before dispatching to workers")
+        }
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            unimplemented!()
+        }
+    }
+
+    let port: Arc<dyn SubagentDelegationPort> = Arc::new(PanicPort);
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+    // 1. Overlapping target_files across two write-enabled Coder subagents must fail!
+    let overlap = execute_delegate_subtasks(
+        Arc::clone(&port),
+        Arc::clone(&exec_port),
+        ws.clone(),
+        repo.display().to_string(),
+        json!({
+            "allow_writes": true,
+            "subtasks": [
+                { "title": "Fix A", "role": "coder", "prompt": "Edit a.js", "target_files": ["./a.js"] },
+                { "title": "Fix A2", "role": "coder", "prompt": "Also edit a.js", "target_files": ["a.js"] }
+            ]
+        }),
+        Some(8_192),
+        false,
+        "c-overlap".into(),
+        None,
+    )
+    .await;
+    assert!(!overlap.success);
+    assert!(overlap
+        .output
+        .contains("overlapping write target_file 'a.js'"));
+
+    // 2. Researcher requesting allow_writes=true must fail!
+    let researcher_write = execute_delegate_subtasks(
+        Arc::clone(&port),
+        Arc::clone(&exec_port),
+        ws.clone(),
+        repo.display().to_string(),
+        json!({
+            "subtasks": [
+                { "title": "Research A", "role": "researcher", "allow_writes": true, "prompt": "Edit a.js", "target_files": ["a.js"] }
+            ]
+        }),
+        Some(8_192),
+        false,
+        "c-res".into(),
+        None,
+    )
+    .await;
+    assert!(!researcher_write.success);
+    assert!(researcher_write
+        .output
+        .contains("only permitted for role='coder'"));
+
+    // 3. Read-only session rejects allow_writes=true!
+    let ro_session = execute_delegate_subtasks(
+        port,
+        exec_port,
+        ws,
+        repo.display().to_string(),
+        json!({
+            "allow_writes": true,
+            "subtasks": [
+                { "title": "Fix A", "role": "coder", "prompt": "Edit a.js", "target_files": ["a.js"] }
+            ]
+        }),
+        Some(8_192),
+        true,
+        "c-ro".into(),
+        None,
+    )
+    .await;
+    assert!(!ro_session.success);
+    assert!(ro_session
+        .output
+        .contains("not permitted in a read-only session"));
+}
+
+#[tokio::test]
+async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let ws = RegisteredWorkspace {
+        id: Uuid::new_v4(),
+        name: "arcade".into(),
+        root_path: repo.display().to_string(),
+        default_branch: "main".into(),
+        test_command: None,
+        owner_node_id: Some(NodeId::new("node_local").unwrap()),
+        owner_display_name: Some("Local".into()),
+        created_at: Utc::now(),
+    };
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<SubagentTaskSpec>::new()));
+    struct CapturePort {
+        captured: Arc<std::sync::Mutex<Vec<SubagentTaskSpec>>>,
+    }
+    impl SubagentDelegationPort for CapturePort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            let captured = Arc::clone(&self.captured);
+            Box::pin(async move {
+                captured.lock().unwrap().extend(subtasks.clone());
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: "Done.".into(),
+                        responder_display_name: "macOS".into(),
+                        model_id: "qwen4-35b".into(),
+                        tok_per_sec: 60.0,
+                        modified_files: Vec::new(),
+                        routing_notes: vec!["Android failed (HTTP 500)".into()],
+                    })
+                    .collect())
+            })
+        }
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            unimplemented!()
+        }
+    }
+
+    let port: Arc<dyn SubagentDelegationPort> = Arc::new(CapturePort {
+        captured: Arc::clone(&captured),
+    });
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+    let out = execute_delegate_subtasks(
+        port,
+        exec_port,
+        ws,
+        repo.display().to_string(),
+        json!({
+            "subtasks": [
+                {
+                    "title": "Build game",
+                    "role": "coder",
+                    "prompt": "Create the game files",
+                    "target_files": ["games/gw/index.html", "games/gw/script.js"]
+                },
+                {
+                    "title": "Read-only coder",
+                    "role": "coder",
+                    "allow_writes": false,
+                    "prompt": "Review only",
+                    "target_files": ["games/gw/styles.css"]
+                }
+            ]
+        }),
+        Some(32_768),
+        false,
+        "c-auto".into(),
+        None,
+    )
+    .await;
+
+    assert!(out.success);
+    assert!(out.output.contains("[Routing: Android failed (HTTP 500)]"));
+
+    let specs = captured.lock().unwrap();
+    assert_eq!(specs.len(), 2);
+    assert!(specs[0].allow_writes);
+    assert_eq!(
+        specs[0].owned_target_files,
+        vec!["games/gw/index.html", "games/gw/script.js"]
+    );
+    assert!(specs[0]
+        .user_prompt
+        .contains("new file — does not exist yet; create it with `write_file`"));
+    assert!(!specs[1].allow_writes);
+    assert!(specs[1].owned_target_files.is_empty());
+}
+
+#[tokio::test]
+async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
+    struct SlowToolExecPort;
+    impl WorkspaceExecPort for SlowToolExecPort {
+        fn provision_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
+            unimplemented!()
+        }
+        fn snapshot_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            unimplemented!()
+        }
+        fn read_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _p: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            unimplemented!()
+        }
+        fn apply_coder_output(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _o: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            unimplemented!()
+        }
+        fn run_verification(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _c: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            unimplemented!()
+        }
+        fn capture_diff_and_checkpoint(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _m: String,
+        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
+            unimplemented!()
+        }
+        fn merge_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+            _t: String,
+        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
+            unimplemented!()
+        }
+        fn discard_worktree(
+            &self,
+            _ws: RegisteredWorkspace,
+            _g: Uuid,
+        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
+            unimplemented!()
+        }
+        fn execute_tool(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            tool_name: String,
+            _args: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(ToolExecutionOutput::ok(&tool_name, "slow done", 10_000))
+            })
+        }
+    }
+
+    struct SingleToolCallLlm;
+    impl AgentLlmPort for SingleToolCallLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: String::new(),
+                    tool_calls: vec![ToolCallRequest {
+                        id: "call_slow_1".into(),
+                        name: "read_file".into(),
+                        arguments: json!({ "path": "README.md" }),
+                    }],
+                    tokens_generated: 5,
+                    tok_per_sec: 10.0,
+                    model_id: "test-model".into(),
+                })
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("cancel-ws", dir.path().display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Cancel test", "run slow tool", None)
+        .unwrap();
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(8192),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(0),
+    };
+
+    let cancel_token = CancellationToken::new();
+    let cancel_trigger = cancel_token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        cancel_trigger.cancel();
+    });
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowToolExecPort);
+    let llm = SingleToolCallLlm;
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+    let mut events = Vec::new();
+    let started = Instant::now();
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a test agent.",
+        "List files",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: Some(cancel_token),
+        },
+        |ev| events.push(ev),
+    )
+    .await
+    .expect("cancelled loop should return cleanly");
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "expected cancellation within 500ms, took {elapsed:?}"
+    );
+    assert_eq!(res.turns_used, 1);
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AgentLoopEvent::ToolEnd {
+                call_id,
+                success: false,
+                ..
+            } if call_id == "call_slow_1"
+        )),
+        "expected cancelled ToolEnd event for in-flight tool"
+    );
+}

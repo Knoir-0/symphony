@@ -1,0 +1,292 @@
+mod automations;
+mod goals;
+mod migrations;
+mod models;
+mod peers;
+mod skills;
+mod tasks;
+mod workspaces;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::domain::{CapabilityManifest, NodeId};
+use crate::error::{Result, SymphonyError};
+
+/// Append-only domain event entry used to sync Task DAG state across Conductor failovers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DomainEventRecord {
+    pub seq: i64,
+    pub event_type: String,
+    pub aggregate_id: String,
+    pub payload: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Paired mesh peer record stored locally in SQLite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairedPeerRecord {
+    pub node_id: NodeId,
+    pub display_name: String,
+    pub cert_sha256: String,
+    pub endpoint: Option<String>,
+    pub last_manifest: Option<CapabilityManifest>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+/// Thread-safe, event-sourced SQLite WAL persistence store for Symphony (PLAN.md §6.4).
+#[derive(Clone)]
+pub struct SymphonyStore {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl SymphonyStore {
+    /// Opens (or initializes) an on-disk SQLite database with WAL mode enabled.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        if let Some(parent) = path.as_ref().parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        Self::init_connection(conn)
+    }
+
+    /// Opens an isolated in-memory SQLite database (useful for tests and ephemeral simulations).
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init_connection(conn)
+    }
+
+    fn init_connection(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+
+        migrations::run_migrations(&conn)?;
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Returns the active SQLite `journal_mode` (e.g. `"wal"` for on-disk stores).
+    pub fn journal_mode(&self) -> Result<String> {
+        let guard = self.lock()?;
+        let mode: String = guard.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        Ok(mode.to_lowercase())
+    }
+
+    pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| SymphonyError::Validation("SQLite connection mutex poisoned".into()))
+    }
+}
+
+pub(super) fn append_event_tx(
+    tx: &rusqlite::Transaction<'_>,
+    event_type: &str,
+    aggregate_id: &str,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO domain_events (event_type, aggregate_id, payload_json, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            event_type,
+            aggregate_id,
+            serde_json::to_string(payload)?,
+            Utc::now().to_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn to_json_enum<T: Serialize>(val: T) -> Result<String> {
+    match serde_json::to_value(val)? {
+        serde_json::Value::String(s) => Ok(s),
+        other => Ok(other.to_string()),
+    }
+}
+
+pub(super) fn from_json_enum<T: for<'de> Deserialize<'de>>(raw: &str) -> Result<T> {
+    Ok(serde_json::from_value(serde_json::Value::String(
+        raw.to_string(),
+    ))?)
+}
+
+pub(super) fn parse_uuid(s: &str) -> Uuid {
+    Uuid::parse_str(s).unwrap_or_else(|_| Uuid::nil())
+}
+
+pub(super) fn parse_dt(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+#[cfg(test)]
+mod workspace_sync_tests {
+    use chrono::Duration;
+
+    use crate::domain::{
+        Automation, AutomationRun, AutomationRunStatus, AutomationTriggerSource,
+        RegisteredWorkspace, ThinkingLevel,
+    };
+    use crate::schedule::AutomationSchedule;
+
+    use super::*;
+
+    #[test]
+    fn same_root_path_across_different_owners_coexists_and_prunes_cleanly() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let mac_id = NodeId::new("node_macos_11111111").unwrap();
+        let linux_id = NodeId::new("node_linux_22222222").unwrap();
+
+        let local_ws = store
+            .register_workspace_with_meta(
+                "symphony",
+                "/shared/path/symphony",
+                "main",
+                None,
+                Some(mac_id.clone()),
+                Some("MacBook".into()),
+            )
+            .unwrap();
+
+        let remote_ws = RegisteredWorkspace {
+            id: Uuid::now_v7(),
+            name: "symphony".into(),
+            root_path: "/shared/path/symphony".into(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(linux_id.clone()),
+            owner_display_name: Some("Linux Workstation".into()),
+            created_at: Utc::now(),
+        };
+        store.upsert_workspace_record(&remote_ws).unwrap();
+
+        let all = store.list_workspaces().unwrap();
+        assert_eq!(
+            all.len(),
+            2,
+            "same root_path on different owners must coexist"
+        );
+        assert!(all.iter().any(|w| w.id == local_ws.id));
+        assert!(all.iter().any(|w| w.id == remote_ws.id));
+
+        // Pruning remote peer's workspaces with empty keep_ids removes only remote_ws
+        let pruned = store.prune_peer_workspaces(&linux_id, &[]).unwrap();
+        assert_eq!(pruned, 1);
+
+        let remaining = store.list_workspaces().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, local_ws.id);
+    }
+
+    #[test]
+    fn update_goal_title_replaces_default_title() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let goal = store
+            .create_goal(None, "New Chat", "New Chat", None)
+            .unwrap();
+        assert_eq!(goal.title, "New Chat");
+
+        store
+            .update_goal_title(goal.id, "Fix Rust Lifetime Error")
+            .unwrap();
+        let reloaded = store.get_goal(goal.id).unwrap().unwrap();
+        assert_eq!(reloaded.title, "Fix Rust Lifetime Error");
+    }
+
+    #[test]
+    fn deleted_goal_tombstone_blocks_bundle_resurrection() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let goal = store
+            .create_goal(None, "Temporary Chat", "Temporary Chat", None)
+            .unwrap();
+        let bundle = store.get_goal_bundle(goal.id).unwrap().unwrap();
+
+        assert!(store.delete_goal(goal.id).unwrap());
+        assert!(store.get_goal(goal.id).unwrap().is_none());
+        assert!(store.is_goal_deleted(goal.id).unwrap());
+        assert!(store.list_deleted_goal_ids().unwrap().contains(&goal.id));
+
+        // Re-syncing the same bundle from a stale peer must NOT resurrect the deleted goal.
+        store.sync_goal_bundle(&bundle).unwrap();
+        assert!(store.get_goal(goal.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn automations_crud_due_queries_runs_and_stale_recovery() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo-repo", "/tmp/demo-repo", "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Daily Check · Run 1", "Run tests", None)
+            .unwrap();
+
+        let now = Utc::now();
+        let auto = Automation {
+            id: Uuid::now_v7(),
+            name: "Daily Check".into(),
+            prompt: "Run cargo test".into(),
+            workspace_id: Some(ws.id),
+            agent_mode: "agent".into(),
+            thinking_level: ThinkingLevel::Auto,
+            model_id: None,
+            target_node_id: None,
+            schedule: AutomationSchedule::Interval { every_minutes: 30 },
+            enabled: true,
+            next_run_at: Some(now - Duration::minutes(1)),
+            last_run_at: None,
+            last_run_status: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.insert_automation(&auto).unwrap();
+
+        let due = store.list_due_automations(now).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, auto.id);
+
+        let run = AutomationRun {
+            id: Uuid::now_v7(),
+            automation_id: auto.id,
+            goal_id: Some(goal.id),
+            trigger: AutomationTriggerSource::Schedule,
+            status: AutomationRunStatus::Running,
+            output_preview: None,
+            error_text: None,
+            tool_calls_count: 0,
+            started_at: now,
+            ended_at: None,
+        };
+        store.insert_automation_run(&run).unwrap();
+
+        // Simulate daemon restart while a run was still in-flight.
+        let cleaned = store.mark_stale_running_automation_runs_failed().unwrap();
+        assert_eq!(cleaned, 1);
+
+        let runs = store.list_automation_runs(Some(auto.id), 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, AutomationRunStatus::Failed);
+        assert!(runs[0].error_text.is_some());
+
+        // Deleting the automation cascades runs, but preserves the linked Orchestrate goal.
+        assert!(store.delete_automation(auto.id).unwrap());
+        assert!(store
+            .list_automation_runs(Some(auto.id), 10)
+            .unwrap()
+            .is_empty());
+        assert!(store.get_goal(goal.id).unwrap().is_some());
+    }
+}

@@ -63,7 +63,10 @@ pub struct ApplyChangesResult {
 
 /// Resolves a relative file path strictly inside `confined_root`, rejecting absolute paths,
 /// `..` traversal, `.git` / `.symphony` internal directories, and symlink escapes.
-pub fn resolve_confined_relative_path(confined_root: &Path, relative_path: &str) -> Result<PathBuf> {
+pub fn resolve_confined_relative_path(
+    confined_root: &Path,
+    relative_path: &str,
+) -> Result<PathBuf> {
     let trimmed = relative_path.trim().trim_start_matches("./");
     if trimmed.is_empty() {
         return Err(SymphonyError::Validation(
@@ -519,7 +522,10 @@ pub fn apply_unified_diff_patch(
     let canon_wt = worktree_root.canonicalize()?;
     let mut touched = Vec::new();
     for line in unified_diff.lines() {
-        if let Some(rest) = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")) {
+        if let Some(rest) = line
+            .strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("--- "))
+        {
             let path_tok = rest.split_whitespace().next().unwrap_or("");
             if path_tok == "/dev/null" || path_tok.is_empty() {
                 continue;

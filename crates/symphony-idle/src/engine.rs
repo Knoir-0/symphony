@@ -179,7 +179,9 @@ impl EngineState {
             return false;
         }
         match self.thermal_spike_since {
-            Some(since) => now.saturating_duration_since(since) < self.thermal_spike_debounce_duration,
+            Some(since) => {
+                now.saturating_duration_since(since) < self.thermal_spike_debounce_duration
+            }
             None => !self.thermal_spike_debounce_duration.is_zero(),
         }
     }
@@ -215,8 +217,8 @@ impl IdlePreemptionEngine {
         let cooldown_dur = configured_thermal_cooldown_duration();
         let debounce_dur = configured_thermal_spike_debounce_duration();
         let now = Instant::now();
-        let initial_debounced =
-            !debounce_dur.is_zero() && is_debounceable_silicon_spike(&initial_policy, &initial_snap);
+        let initial_debounced = !debounce_dur.is_zero()
+            && is_debounceable_silicon_spike(&initial_policy, &initial_snap);
         initial_snap.power.thermal = if initial_debounced {
             ThermalStatus::Fair
         } else {
@@ -548,11 +550,14 @@ impl IdlePreemptionEngine {
         let snap = guard.last_snapshot.clone();
         drop(guard);
 
-        let _ = self.inner.events_tx.send(IdleTransitionEvent::StateChanged {
-            from: prev_state,
-            to: next_state,
-            snapshot: snap,
-        });
+        let _ = self
+            .inner
+            .events_tx
+            .send(IdleTransitionEvent::StateChanged {
+                from: prev_state,
+                to: next_state,
+                snapshot: snap,
+            });
         self.inner.wakeup.notify_one();
 
         Ok(PreemptionHandle {
@@ -710,7 +715,8 @@ impl IdlePreemptionEngine {
                     guard.thermal_recovery_pending = false;
                 }
             }
-            let thermal_hold = guard.thermal_cooldown_until.is_some() || guard.thermal_recovery_pending;
+            let thermal_hold =
+                guard.thermal_cooldown_until.is_some() || guard.thermal_recovery_pending;
 
             match guard.lifecycle {
                 NodeLifecycleState::ActiveUser => {
@@ -954,11 +960,14 @@ impl IdlePreemptionEngine {
             (slot, unload)
         };
 
-        let _ = self.inner.events_tx.send(IdleTransitionEvent::StateChanged {
-            from: NodeLifecycleState::Computing,
-            to: NodeLifecycleState::Yielding,
-            snapshot: snapshot.clone(),
-        });
+        let _ = self
+            .inner
+            .events_tx
+            .send(IdleTransitionEvent::StateChanged {
+                from: NodeLifecycleState::Computing,
+                to: NodeLifecycleState::Yielding,
+                snapshot: snapshot.clone(),
+            });
 
         // 1. Fire cancellation token immediately so SSE token loop exits in microseconds.
         if let Some(ref slot) = lease_slot {
@@ -976,18 +985,17 @@ impl IdlePreemptionEngine {
         let wall_ms = started.elapsed().as_millis() as u32;
         let abort_latency_ms = wall_ms.max(controller_ms);
 
-        let (task_id, lease_id, generated_tokens, partial_output) = if let Some(ref slot) =
-            lease_slot
-        {
-            let (toks, partial) = slot
-                .progress
-                .lock()
-                .map(|g| (g.0, (!g.1.is_empty()).then(|| g.1.clone())))
-                .unwrap_or((0, None));
-            (slot.task_id, slot.lease_id, toks, partial)
-        } else {
-            (Uuid::nil(), Uuid::nil(), 0, None)
-        };
+        let (task_id, lease_id, generated_tokens, partial_output) =
+            if let Some(ref slot) = lease_slot {
+                let (toks, partial) = slot
+                    .progress
+                    .lock()
+                    .map(|g| (g.0, (!g.1.is_empty()).then(|| g.1.clone())))
+                    .unwrap_or((0, None));
+                (slot.task_id, slot.lease_id, toks, partial)
+            } else {
+                (Uuid::nil(), Uuid::nil(), 0, None)
+            };
 
         let yield_event = YieldEvent {
             task_id,
@@ -1028,11 +1036,14 @@ impl IdlePreemptionEngine {
         let _ = self.inner.events_tx.send(IdleTransitionEvent::Preempted {
             event: yield_event.clone(),
         });
-        let _ = self.inner.events_tx.send(IdleTransitionEvent::StateChanged {
-            from: NodeLifecycleState::Yielding,
-            to: NodeLifecycleState::ActiveUser,
-            snapshot,
-        });
+        let _ = self
+            .inner
+            .events_tx
+            .send(IdleTransitionEvent::StateChanged {
+                from: NodeLifecycleState::Yielding,
+                to: NodeLifecycleState::ActiveUser,
+                snapshot,
+            });
 
         Some(yield_event)
     }

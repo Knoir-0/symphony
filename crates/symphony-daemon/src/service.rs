@@ -116,8 +116,18 @@ pub fn default_service_unit_path() -> Option<PathBuf> {
 /// Renders the macOS `launchd` user agent plist XML.
 pub fn render_launchd_plist(daemon_bin: &Path, logs_dir: &Path) -> String {
     let bin_escaped = xml_escape(&daemon_bin.display().to_string());
-    let out_log = xml_escape(&logs_dir.join("symphony-daemon.out.log").display().to_string());
-    let err_log = xml_escape(&logs_dir.join("symphony-daemon.err.log").display().to_string());
+    let out_log = xml_escape(
+        &logs_dir
+            .join("symphony-daemon.out.log")
+            .display()
+            .to_string(),
+    );
+    let err_log = xml_escape(
+        &logs_dir
+            .join("symphony-daemon.err.log")
+            .display()
+            .to_string(),
+    );
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -251,7 +261,8 @@ pub fn install_user_service(
         Some(p) => p.to_path_buf(),
         None => discover_daemon_binary().ok_or_else(|| {
             SymphonyError::NotFound(
-                "symphony-daemon binary not found; build `cargo build -p symphony-daemon` first".into(),
+                "symphony-daemon binary not found; build `cargo build -p symphony-daemon` first"
+                    .into(),
             )
         })?,
     };

@@ -1,0 +1,103 @@
+use std::path::PathBuf;
+
+use symphony_core::domain::InstalledModel;
+use symphony_inference::{
+    CustomModelDownloadRequest, DownloadProgress, ModelsInventorySnapshot, SupervisorStatus,
+};
+use tauri::State;
+
+use crate::AppCoreState;
+
+#[tauri::command]
+pub async fn get_models_inventory(
+    state: State<'_, AppCoreState>,
+) -> Result<ModelsInventorySnapshot, String> {
+    let _ = state.ensure_embedded_mesh().await;
+    state
+        .embedded_runtime
+        .models_inventory()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn start_catalog_model_download(
+    model_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<DownloadProgress, String> {
+    let _ = state.ensure_embedded_mesh().await;
+    state
+        .embedded_runtime
+        .start_catalog_download(&model_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn start_custom_model_download(
+    req: CustomModelDownloadRequest,
+    state: State<'_, AppCoreState>,
+) -> Result<DownloadProgress, String> {
+    let _ = state.ensure_embedded_mesh().await;
+    state
+        .embedded_runtime
+        .start_custom_download(req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cancel_model_download(
+    model_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    Ok(state.embedded_runtime.cancel_download(&model_id))
+}
+
+#[tauri::command]
+pub async fn import_local_gguf(
+    path: String,
+    display_name: Option<String>,
+    state: State<'_, AppCoreState>,
+) -> Result<InstalledModel, String> {
+    state
+        .embedded_runtime
+        .import_local_gguf(PathBuf::from(path), display_name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_installed_model(
+    model_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    state
+        .embedded_runtime
+        .delete_installed_model(&model_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn load_local_model(
+    model_id: String,
+    context_length: Option<u32>,
+    state: State<'_, AppCoreState>,
+) -> Result<SupervisorStatus, String> {
+    state
+        .embedded_runtime
+        .load_model(&model_id, context_length)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn unload_local_model(
+    state: State<'_, AppCoreState>,
+) -> Result<SupervisorStatus, String> {
+    state
+        .embedded_runtime
+        .unload_model()
+        .await
+        .map_err(|e| e.to_string())
+}

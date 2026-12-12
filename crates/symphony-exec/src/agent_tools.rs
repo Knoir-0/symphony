@@ -9,12 +9,12 @@ use symphony_core::{Result, SymphonyError};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use crate::authorize_workspace_access;
 use crate::runner::{detect_default_test_command, run_sandboxed_verification};
 use crate::tools::{
     apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
 };
 use crate::worktree::run_git_sync;
-use crate::authorize_workspace_access;
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
 const MAX_WEB_FETCH_BYTES: usize = 256 * 1024;
@@ -95,26 +95,54 @@ pub async fn execute_exec_tool(
     match tool_name {
         "web_search" => {
             let query = req_str(arguments, "query")?;
-            let max_results = opt_usize(arguments, "max_results").unwrap_or(5).clamp(1, 10);
+            let max_results = opt_usize(arguments, "max_results")
+                .unwrap_or(5)
+                .clamp(1, 10);
             return match tool_web_search(query, max_results).await {
-                Ok(out) => Ok(ToolExecutionOutput::ok(tool_name, out, started.elapsed().as_millis() as u64)),
-                Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), started.elapsed().as_millis() as u64)),
+                Ok(out) => Ok(ToolExecutionOutput::ok(
+                    tool_name,
+                    out,
+                    started.elapsed().as_millis() as u64,
+                )),
+                Err(e) => Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                )),
             };
         }
         "fetch_url" => {
             let url = req_str(arguments, "url")?;
-            let max_chars = opt_usize(arguments, "max_chars").unwrap_or(12_000).clamp(500, MAX_TOOL_OUTPUT_CHARS);
+            let max_chars = opt_usize(arguments, "max_chars")
+                .unwrap_or(12_000)
+                .clamp(500, MAX_TOOL_OUTPUT_CHARS);
             return match tool_fetch_url(url, max_chars).await {
-                Ok(out) => Ok(ToolExecutionOutput::ok(tool_name, out, started.elapsed().as_millis() as u64)),
-                Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), started.elapsed().as_millis() as u64)),
+                Ok(out) => Ok(ToolExecutionOutput::ok(
+                    tool_name,
+                    out,
+                    started.elapsed().as_millis() as u64,
+                )),
+                Err(e) => Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                )),
             };
         }
         "lookup_package_docs" => {
             let ecosystem = req_str(arguments, "ecosystem")?;
             let package = req_str(arguments, "package")?;
             return match tool_lookup_package_docs(ecosystem, package).await {
-                Ok(out) => Ok(ToolExecutionOutput::ok(tool_name, out, started.elapsed().as_millis() as u64)),
-                Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), started.elapsed().as_millis() as u64)),
+                Ok(out) => Ok(ToolExecutionOutput::ok(
+                    tool_name,
+                    out,
+                    started.elapsed().as_millis() as u64,
+                )),
+                Err(e) => Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    e.to_string(),
+                    started.elapsed().as_millis() as u64,
+                )),
             };
         }
         _ => {}
@@ -136,7 +164,9 @@ pub async fn execute_exec_tool(
         }
         "find_files" => {
             let pattern = opt_str(arguments, "pattern").unwrap_or("");
-            let max_results = opt_usize(arguments, "max_results").unwrap_or(80).clamp(1, 300);
+            let max_results = opt_usize(arguments, "max_results")
+                .unwrap_or(80)
+                .clamp(1, 300);
             tool_find_files(&canon_wt, pattern, max_results).map(|s| (s, vec![]))
         }
         "read_file" => {
@@ -149,12 +179,16 @@ pub async fn execute_exec_tool(
             let query = req_str(arguments, "query")?;
             let path_filter = opt_str(arguments, "path");
             let file_glob = opt_str(arguments, "file_glob");
-            let context_lines = opt_usize(arguments, "context_lines").unwrap_or(0).clamp(0, 5);
+            let context_lines = opt_usize(arguments, "context_lines")
+                .unwrap_or(0)
+                .clamp(0, 5);
             let case_sensitive = arguments
                 .get("case_sensitive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let max_matches = opt_usize(arguments, "max_matches").unwrap_or(50).clamp(1, 200);
+            let max_matches = opt_usize(arguments, "max_matches")
+                .unwrap_or(50)
+                .clamp(1, 200);
             tool_grep_search(
                 &canon_wt,
                 query,
@@ -206,7 +240,9 @@ pub async fn execute_exec_tool(
         }
         "run_shell" => {
             let command = req_str(arguments, "command")?;
-            let timeout_secs = opt_usize(arguments, "timeout_secs").unwrap_or(60).clamp(5, 300) as u64;
+            let timeout_secs = opt_usize(arguments, "timeout_secs")
+                .unwrap_or(60)
+                .clamp(5, 300) as u64;
             let report = run_sandboxed_verification(
                 host_manifest,
                 workspace_root,
@@ -226,7 +262,9 @@ pub async fn execute_exec_tool(
         }
         "run_tests" => {
             let command_override = opt_str(arguments, "command");
-            let timeout_secs = opt_usize(arguments, "timeout_secs").unwrap_or(120).clamp(10, 600) as u64;
+            let timeout_secs = opt_usize(arguments, "timeout_secs")
+                .unwrap_or(120)
+                .clamp(10, 600) as u64;
             let report = run_sandboxed_verification(
                 host_manifest,
                 workspace_root,
@@ -250,7 +288,9 @@ pub async fn execute_exec_tool(
                 .map(ToString::to_string)
                 .or_else(|| detect_default_linter_command(&canon_wt))
                 .or_else(|| detect_default_test_command(&canon_wt));
-            let timeout_secs = opt_usize(arguments, "timeout_secs").unwrap_or(90).clamp(10, 300) as u64;
+            let timeout_secs = opt_usize(arguments, "timeout_secs")
+                .unwrap_or(90)
+                .clamp(10, 300) as u64;
             let report = run_sandboxed_verification(
                 host_manifest,
                 workspace_root,
@@ -268,15 +308,20 @@ pub async fn execute_exec_tool(
                 modified_files: vec![],
             });
         }
-        "git_status" => {
-            match ensure_git_workspace_root(&canon_wt) {
-                Err(e) => Err(e),
-                Ok(()) => {
-                    let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
-                    Ok((if out.trim().is_empty() { "Working tree clean.".to_string() } else { out }, vec![]))
-                }
+        "git_status" => match ensure_git_workspace_root(&canon_wt) {
+            Err(e) => Err(e),
+            Ok(()) => {
+                let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
+                Ok((
+                    if out.trim().is_empty() {
+                        "Working tree clean.".to_string()
+                    } else {
+                        out
+                    },
+                    vec![],
+                ))
             }
-        }
+        },
         "git_diff" => {
             if let Err(e) = ensure_git_workspace_root(&canon_wt) {
                 return Ok(ToolExecutionOutput::err(
@@ -285,7 +330,10 @@ pub async fn execute_exec_tool(
                     started.elapsed().as_millis() as u64,
                 ));
             }
-            let staged = arguments.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            let staged = arguments
+                .get("staged")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let path = opt_str(arguments, "path");
             let base_ref = opt_str(arguments, "base_ref");
             let mut args: Vec<&str> = vec!["diff", "--no-color"];
@@ -308,7 +356,14 @@ pub async fn execute_exec_tool(
                 args.push(p);
             }
             let out = run_git_sync(&canon_wt, &args)?;
-            Ok((if out.trim().is_empty() { "(no diff)".to_string() } else { out }, vec![]))
+            Ok((
+                if out.trim().is_empty() {
+                    "(no diff)".to_string()
+                } else {
+                    out
+                },
+                vec![],
+            ))
         }
         "git_show" => {
             if let Err(e) = ensure_git_workspace_root(&canon_wt) {
@@ -374,7 +429,9 @@ pub async fn execute_exec_tool(
             let path = req_str(arguments, "path")?;
             let _ = resolve_confined_relative_path(&canon_wt, path)?;
             let start = opt_usize(arguments, "start_line").unwrap_or(1).max(1);
-            let end = opt_usize(arguments, "end_line").unwrap_or(start + 60).max(start);
+            let end = opt_usize(arguments, "end_line")
+                .unwrap_or(start + 60)
+                .max(start);
             let range = format!("{start},{end}");
             let out = run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
             Ok((out, vec![]))
@@ -433,7 +490,10 @@ pub async fn execute_exec_tool(
             let title = req_str(arguments, "title")?;
             let body = opt_str(arguments, "body").unwrap_or("");
             let base = opt_str(arguments, "base");
-            let draft = arguments.get("draft").and_then(Value::as_bool).unwrap_or(false);
+            let draft = arguments
+                .get("draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let out = tool_create_pr(&canon_wt, title, body, base, draft).await?;
             Ok((out, vec![]))
         }
@@ -463,7 +523,9 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| SymphonyError::Validation(format!("missing required string parameter '{key}'")))
+        .ok_or_else(|| {
+            SymphonyError::Validation(format!("missing required string parameter '{key}'"))
+        })
 }
 
 fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -474,9 +536,7 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn opt_usize(args: &Value, key: &str) -> Option<usize> {
-    args.get(key)
-        .and_then(Value::as_u64)
-        .map(|v| v as usize)
+    args.get(key).and_then(Value::as_u64).map(|v| v as usize)
 }
 
 fn format_verification_report(report: &crate::runner::VerificationReport) -> String {
@@ -551,7 +611,9 @@ fn tool_list_dir(canon_wt: &Path, rel: &str, max_depth: usize) -> Result<String>
         resolve_confined_relative_path(canon_wt, rel)?
     };
     if !target.is_dir() {
-        return Err(SymphonyError::NotFound(format!("directory '{rel}' not found")));
+        return Err(SymphonyError::NotFound(format!(
+            "directory '{rel}' not found"
+        )));
     }
 
     let mut lines = Vec::new();
@@ -574,9 +636,7 @@ fn collect_dir_entries(
     if depth >= max_depth || out.len() >= limit {
         return Ok(());
     }
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .collect();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
 
     let indent = "  ".repeat(depth);
@@ -741,7 +801,9 @@ fn tool_read_file_range(
 ) -> Result<String> {
     let full = resolve_confined_relative_path(canon_wt, path)?;
     if !full.is_file() {
-        return Err(SymphonyError::NotFound(format!("file '{path}' does not exist")));
+        return Err(SymphonyError::NotFound(format!(
+            "file '{path}' does not exist"
+        )));
     }
     let raw = std::fs::read(&full)?;
     if raw.iter().take(2048).any(|&b| b == 0) {
@@ -810,7 +872,8 @@ async fn tool_grep_search(
         if output.status.success() || output.status.code() == Some(1) {
             let stdout = String::from_utf8_lossy(&output.stdout);
             // Cap output lines globally (allowing extra lines when context_lines > 0).
-            let line_cap = max_matches.saturating_mul(context_lines.saturating_mul(2).saturating_add(1));
+            let line_cap =
+                max_matches.saturating_mul(context_lines.saturating_mul(2).saturating_add(1));
             let lines: Vec<&str> = stdout.lines().take(line_cap).collect();
             return Ok(if lines.is_empty() {
                 format!("No matches for '{query}'.")
@@ -939,7 +1002,9 @@ fn tool_edit_file(
                 .get("target")
                 .or_else(|| item.get("search"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| SymphonyError::Validation("each edit requires a 'target' string".into()))?;
+                .ok_or_else(|| {
+                    SymphonyError::Validation("each edit requires a 'target' string".into())
+                })?;
             let replace = item
                 .get("replacement")
                 .or_else(|| item.get("replace"))
@@ -958,7 +1023,9 @@ fn tool_edit_file(
             .get("target")
             .or_else(|| arguments.get("search"))
             .and_then(Value::as_str)
-            .ok_or_else(|| SymphonyError::Validation("edit_file requires 'target' (or 'edits' array)".into()))?;
+            .ok_or_else(|| {
+                SymphonyError::Validation("edit_file requires 'target' (or 'edits' array)".into())
+            })?;
         let replace = arguments
             .get("replacement")
             .or_else(|| arguments.get("replace"))
@@ -1048,7 +1115,11 @@ async fn tool_create_pr(
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|e| SymphonyError::Exec(format!("failed invoking `gh` CLI (ensure GitHub CLI is installed & authenticated): {e}")))?;
+        .map_err(|e| {
+            SymphonyError::Exec(format!(
+                "failed invoking `gh` CLI (ensure GitHub CLI is installed & authenticated): {e}"
+            ))
+        })?;
     if !output.status.success() {
         return Err(SymphonyError::Exec(format!(
             "gh pr create failed: {}",
@@ -1126,7 +1197,10 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
                     for item in arr.iter().take(max_results) {
                         let title = item.get("title").and_then(Value::as_str).unwrap_or("");
                         let url = item.get("url").and_then(Value::as_str).unwrap_or("");
-                        let desc = item.get("description").and_then(Value::as_str).unwrap_or("");
+                        let desc = item
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
                         if !title.is_empty() {
                             out.push(format!(
                                 "{}. {}\n   URL: {}\n   {}",
@@ -1174,7 +1248,11 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
         let href = extract_attr(slice, "href").unwrap_or_default();
         let title = slice
             .find('>')
-            .and_then(|s| slice[s + 1..].find("</a>").map(|e| strip_html_tags(&slice[s + 1..s + 1 + e])))
+            .and_then(|s| {
+                slice[s + 1..]
+                    .find("</a>")
+                    .map(|e| strip_html_tags(&slice[s + 1..s + 1 + e]))
+            })
             .unwrap_or_default();
         let snippet = slice
             .find("class=\"result__snippet\"")
@@ -1190,7 +1268,13 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
             .unwrap_or_default();
 
         if !title.is_empty() {
-            results.push(format!("{}. {}\n   URL: {}\n   {}", results.len() + 1, title, href, snippet));
+            results.push(format!(
+                "{}. {}\n   URL: {}\n   {}",
+                results.len() + 1,
+                title,
+                href,
+                snippet
+            ));
         }
         cursor = &slice[17..];
     }
@@ -1324,10 +1408,15 @@ async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<Stri
             Ok(format!(
                 "Crate: {}\nLatest: {}\nDescription: {}\nDocs: https://docs.rs/{}\nRepository: {}",
                 c.get("name").and_then(Value::as_str).unwrap_or(package),
-                c.get("max_stable_version").or_else(|| c.get("max_version")).and_then(Value::as_str).unwrap_or("unknown"),
+                c.get("max_stable_version")
+                    .or_else(|| c.get("max_version"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
                 c.get("description").and_then(Value::as_str).unwrap_or(""),
                 package,
-                c.get("repository").and_then(Value::as_str).unwrap_or("none"),
+                c.get("repository")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none"),
             ))
         }
         "npm" | "node" | "js" | "ts" => {
@@ -1343,7 +1432,9 @@ async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<Stri
             Ok(format!(
                 "npm Package: {}\nLatest: {}\nDescription: {}\nHomepage: {}",
                 v.get("name").and_then(Value::as_str).unwrap_or(package),
-                v.get("version").and_then(Value::as_str).unwrap_or("unknown"),
+                v.get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
                 v.get("description").and_then(Value::as_str).unwrap_or(""),
                 v.get("homepage").and_then(Value::as_str).unwrap_or("none"),
             ))
@@ -1362,9 +1453,14 @@ async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<Stri
             Ok(format!(
                 "PyPI Package: {}\nLatest: {}\nSummary: {}\nDocs/Home: {}",
                 info.get("name").and_then(Value::as_str).unwrap_or(package),
-                info.get("version").and_then(Value::as_str).unwrap_or("unknown"),
+                info.get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
                 info.get("summary").and_then(Value::as_str).unwrap_or(""),
-                info.get("home_page").or_else(|| info.get("project_url")).and_then(Value::as_str).unwrap_or("none"),
+                info.get("home_page")
+                    .or_else(|| info.get("project_url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("none"),
             ))
         }
         "nuget" | "dotnet" | "csharp" | "c#" => {
@@ -1408,10 +1504,7 @@ async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<Stri
                 .json()
                 .await
                 .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let doc = v
-                .pointer("/response/docs/0")
-                .cloned()
-                .unwrap_or(json!({}));
+            let doc = v.pointer("/response/docs/0").cloned().unwrap_or(json!({}));
             let group = doc.get("g").and_then(Value::as_str).unwrap_or("");
             let artifact = doc.get("a").and_then(Value::as_str).unwrap_or(package);
             let coords = if group.is_empty() {
@@ -1448,7 +1541,9 @@ async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<Stri
             Ok(format!(
                 "Go Module: {}\nLatest: {}\nPublished: {}\nDocs: https://pkg.go.dev/{}",
                 package,
-                v.get("Version").and_then(Value::as_str).unwrap_or("unknown"),
+                v.get("Version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
                 v.get("Time").and_then(Value::as_str).unwrap_or("unknown"),
                 package,
             ))
@@ -1581,10 +1676,14 @@ mod tests {
 
         let m = test_manifest();
 
-        let listed = execute_exec_tool(&m, &repo, &repo, "list_dir", &json!({})).await.unwrap();
+        let listed = execute_exec_tool(&m, &repo, &repo, "list_dir", &json!({}))
+            .await
+            .unwrap();
         assert!(listed.success && listed.output.contains("src/"));
 
-        let found = execute_exec_tool(&m, &repo, &repo, "find_files", &json!({"pattern": "*.rs"})).await.unwrap();
+        let found = execute_exec_tool(&m, &repo, &repo, "find_files", &json!({"pattern": "*.rs"}))
+            .await
+            .unwrap();
         assert!(found.success && found.output.contains("src/lib.rs"));
 
         let read = execute_exec_tool(
@@ -1598,15 +1697,9 @@ mod tests {
         .unwrap();
         assert!(read.success && read.output.contains("1 | pub fn greet"));
 
-        let grep = execute_exec_tool(
-            &m,
-            &repo,
-            &repo,
-            "grep_search",
-            &json!({"query": "Hello"}),
-        )
-        .await
-        .unwrap();
+        let grep = execute_exec_tool(&m, &repo, &repo, "grep_search", &json!({"query": "Hello"}))
+            .await
+            .unwrap();
         assert!(grep.success && grep.output.contains("src/lib.rs:2:"));
 
         let edited = execute_exec_tool(
@@ -1625,21 +1718,55 @@ mod tests {
         assert!(edited.success);
         assert_eq!(edited.modified_files, vec!["src/lib.rs".to_string()]);
 
-        let diff = execute_exec_tool(&m, &repo, &repo, "git_diff", &json!({})).await.unwrap();
+        let diff = execute_exec_tool(&m, &repo, &repo, "git_diff", &json!({}))
+            .await
+            .unwrap();
         assert!(diff.success && diff.output.contains("+    format!(\"Welcome, {name}!\")"));
 
-        let outline = execute_exec_tool(&m, &repo, &repo, "symbol_outline", &json!({"path": "src/lib.rs"})).await.unwrap();
+        let outline = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "symbol_outline",
+            &json!({"path": "src/lib.rs"}),
+        )
+        .await
+        .unwrap();
         assert!(outline.success && outline.output.contains("L1: pub fn greet"));
 
-        let show = execute_exec_tool(&m, &repo, &repo, "git_show", &json!({"rev": "HEAD", "stat_only": true})).await.unwrap();
+        let show = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "git_show",
+            &json!({"rev": "HEAD", "stat_only": true}),
+        )
+        .await
+        .unwrap();
         assert!(show.success && show.output.contains("init"));
 
-        let moved = execute_exec_tool(&m, &repo, &repo, "move_file", &json!({"from": "src/lib.rs", "to": "src/greet.rs"})).await.unwrap();
+        let moved = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "move_file",
+            &json!({"from": "src/lib.rs", "to": "src/greet.rs"}),
+        )
+        .await
+        .unwrap();
         assert!(moved.success);
         assert!(repo.join("src/greet.rs").is_file());
         assert!(!repo.join("src/lib.rs").exists());
 
-        let ssrf = execute_exec_tool(&m, &repo, &repo, "fetch_url", &json!({"url": "http://127.0.0.1:7331/api/v1/health"})).await.unwrap();
+        let ssrf = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "fetch_url",
+            &json!({"url": "http://127.0.0.1:7331/api/v1/health"}),
+        )
+        .await
+        .unwrap();
         assert!(!ssrf.success && ssrf.output.contains("blocked"));
     }
 
@@ -1669,21 +1796,43 @@ mod tests {
         let m = test_manifest();
 
         // File search & grep must work inside the subfolder and never see parent files
-        let found = execute_exec_tool(&m, &subfolder, &subfolder, "find_files", &json!({"pattern": ""}))
-            .await
-            .unwrap();
-        assert!(found.success, "find_files should succeed in subfolder: {}", found.output);
+        let found = execute_exec_tool(
+            &m,
+            &subfolder,
+            &subfolder,
+            "find_files",
+            &json!({"pattern": ""}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            found.success,
+            "find_files should succeed in subfolder: {}",
+            found.output
+        );
         assert!(found.output.contains("game.js"));
         assert!(!found.output.contains("secret.txt"));
 
-        let grep = execute_exec_tool(&m, &subfolder, &subfolder, "grep_search", &json!({"query": "PLAYGROUND_OK"}))
-            .await
-            .unwrap();
+        let grep = execute_exec_tool(
+            &m,
+            &subfolder,
+            &subfolder,
+            "grep_search",
+            &json!({"query": "PLAYGROUND_OK"}),
+        )
+        .await
+        .unwrap();
         assert!(grep.success && grep.output.contains("game.js"));
 
-        let parent_grep = execute_exec_tool(&m, &subfolder, &subfolder, "grep_search", &json!({"query": "TOP_SECRET_PARENT"}))
-            .await
-            .unwrap();
+        let parent_grep = execute_exec_tool(
+            &m,
+            &subfolder,
+            &subfolder,
+            "grep_search",
+            &json!({"query": "TOP_SECRET_PARENT"}),
+        )
+        .await
+        .unwrap();
         assert!(!parent_grep.output.contains("secret.txt"));
 
         // Git tools must be rejected so they cannot inspect or mutate the parent repo

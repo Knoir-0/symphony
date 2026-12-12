@@ -243,9 +243,10 @@ impl PlatformIdleMonitor for AndroidIdleMonitor {
 
         // Pre-JNI fallback using Android `/proc/meminfo` + `/sys/class/power_supply` if accessible.
         let (free_mem_mb, memory_pressure) = read_proc_memory_status(Path::new("/proc"));
-        let (on_ac, battery_pct, battery_temp_c) =
-            read_sysfs_power_supply(Path::new("/sys/class/power_supply"))
-                .unwrap_or((false, 80, Some(32.0)));
+        let (on_ac, battery_pct, battery_temp_c) = read_sysfs_power_supply(Path::new(
+            "/sys/class/power_supply",
+        ))
+        .unwrap_or((false, 80, Some(32.0)));
 
         Ok(HostActivitySnapshot {
             user_idle_secs: 0,

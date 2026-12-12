@@ -14,14 +14,14 @@ use symphony_core::domain::{
 };
 
 pub use agent_loop::{
-    run_agent_loop, run_agent_loop_with_delegation, run_agent_loop_with_delegation_and_cancel,
-    AgentLlmPort, AgentLoopConfig, AgentLoopEvent, AgentLoopResult, MeshDeviceStatus,
-    MeshStatusReport, SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult,
-    SubagentTaskSpec,
+    run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent,
+    AgentLoopResult, MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort,
+    SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
 };
 pub use engine::{
-    ActiveDelegationView, BoxFuture, InferenceMeshPort, OrchestratorEngine, RequestGoalRevision,
-    SubmitCodingGoalRequest, WorkerCompletionPayload, WorkerSubtaskStep, WorkspaceExecPort,
+    ActiveDelegationView, BoxFuture, InferenceMeshPort, LocalWorkspaceExecPort, OrchestratorEngine,
+    RequestGoalRevision, SubmitCodingGoalRequest, WorkerCompletionPayload, WorkerSubtaskStep,
+    WorkspaceExecPort,
 };
 pub use packer::{
     build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
@@ -97,7 +97,14 @@ pub fn rank_workers_for_role(
     excluded_nodes: &[NodeId],
 ) -> Vec<NodeId> {
     let empty_slots = HashMap::new();
-    rank_workers_for_role_with_load(role, candidates, excluded_nodes, &empty_slots, usize::MAX, None)
+    rank_workers_for_role_with_load(
+        role,
+        candidates,
+        excluded_nodes,
+        &empty_slots,
+        usize::MAX,
+        None,
+    )
 }
 
 /// Role-aware worker ranking that also enforces per-worker concurrency caps (`busy_slots` /
@@ -149,7 +156,8 @@ pub fn rank_workers_for_role_with_load(
             } else {
                 0.0
             };
-            let load_penalty = (busy_slots.get(&c.manifest.node_id).copied().unwrap_or(0) as f64) * 30.0;
+            let load_penalty =
+                (busy_slots.get(&c.manifest.node_id).copied().unwrap_or(0) as f64) * 30.0;
             let tier = ModelTier::from_param_billions(c.manifest.compute.param_billions);
             let role_tier_score = match (role, tier) {
                 (AgentRole::Researcher, ModelTier::Small) => 28.0,
@@ -183,7 +191,8 @@ pub fn rank_workers_for_role_with_load(
             let tps_score = (c.manifest.compute.bench_tok_per_sec as f64).clamp(1.0, 80.0) * 0.5;
             (
                 c,
-                warm_bonus + sticky_bonus + role_tier_score + worker_affinity + tps_score - load_penalty,
+                warm_bonus + sticky_bonus + role_tier_score + worker_affinity + tps_score
+                    - load_penalty,
             )
         })
         .collect();
@@ -276,7 +285,9 @@ mod tests {
             workspace: RegisteredWorkspace,
             goal_id: Uuid,
         ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            Box::pin(async move { provision_goal_worktree(&self.host_manifest, &workspace, goal_id) })
+            Box::pin(
+                async move { provision_goal_worktree(&self.host_manifest, &workspace, goal_id) },
+            )
         }
 
         fn snapshot_files(
@@ -296,7 +307,12 @@ mod tests {
             paths: Vec<String>,
         ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
             Box::pin(async move {
-                read_confined_files(&self.host_manifest, Path::new(&worktree_path), &paths, 16_384)
+                read_confined_files(
+                    &self.host_manifest,
+                    Path::new(&worktree_path),
+                    &paths,
+                    16_384,
+                )
             })
         }
 
@@ -611,7 +627,10 @@ if __name__ == "__main__":
 
         let finished = engine.execute_goal_blocking(initial.goal.id).await.unwrap();
         assert_eq!(finished.goal.status, GoalStatus::ReadyForReview);
-        assert!(finished.tasks.iter().all(|t| t.status == TaskStatus::Completed));
+        assert!(finished
+            .tasks
+            .iter()
+            .all(|t| t.status == TaskStatus::Completed));
 
         // Verify that the Steam Deck yield was durably recorded as `AbortedOnYield` and seamlessly handed off!
         assert!(finished
@@ -621,20 +640,23 @@ if __name__ == "__main__":
         assert!(finished
             .artifacts
             .iter()
-            .any(|a| a.kind == ArtifactKind::UnifiedDiff && a.content_preview.contains("+def refresh_token")));
+            .any(|a| a.kind == ArtifactKind::UnifiedDiff
+                && a.content_preview.contains("+def refresh_token")));
         assert!(finished
             .artifacts
             .iter()
             .any(|a| a.kind == ArtifactKind::TestReport && a.title.starts_with("PASSED")));
 
         // Main workspace branch is untouched before Approve & Merge!
-        let main_before = std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
+        let main_before =
+            std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
         assert!(!main_before.contains("refresh_token"));
 
         // Approve & Merge!
         let merged = engine.approve_and_merge(initial.goal.id).await.unwrap();
         assert_eq!(merged.goal.status, GoalStatus::Merged);
-        let main_after = std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
+        let main_after =
+            std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
         assert!(main_after.contains("def refresh_token"));
     }
 
@@ -741,14 +763,8 @@ if __name__ == "__main__":
         // automatically spreads to node_cold_cached instead of piling onto node_warm!
         let mut busy = HashMap::new();
         busy.insert(NodeId::new("node_warm").unwrap(), 1);
-        let spread = rank_workers_for_role_with_load(
-            AgentRole::Coder,
-            &candidates,
-            &[],
-            &busy,
-            1,
-            None,
-        );
+        let spread =
+            rank_workers_for_role_with_load(AgentRole::Coder, &candidates, &[], &busy, 1, None);
         assert_eq!(spread.len(), 1);
         assert_eq!(spread[0].as_str(), "node_cold_cached");
 
@@ -808,11 +824,23 @@ if __name__ == "__main__":
                 Box::pin(async move {
                     Ok(vec![
                         ElectionCandidate::new(
-                            make_manifest(a.as_str(), "Worker A", 14, NodeLifecycleState::ModelWarm, false),
+                            make_manifest(
+                                a.as_str(),
+                                "Worker A",
+                                14,
+                                NodeLifecycleState::ModelWarm,
+                                false,
+                            ),
                             PlatformTarget::LinuxX86_64,
                         ),
                         ElectionCandidate::new(
-                            make_manifest(b.as_str(), "Worker B", 14, NodeLifecycleState::ModelWarm, false),
+                            make_manifest(
+                                b.as_str(),
+                                "Worker B",
+                                14,
+                                NodeLifecycleState::ModelWarm,
+                                false,
+                            ),
                             PlatformTarget::LinuxX86_64,
                         ),
                     ])
@@ -1304,7 +1332,10 @@ if __name__ == "__main__":
                     t.pointer("/function/name").and_then(|v| v.as_str()) == Some("edit_file")
                 });
                 assert!(has_read_file, "subagent should receive read_file tool");
-                assert!(!has_edit_file, "subagent must NOT receive mutating edit_file tool");
+                assert!(
+                    !has_edit_file,
+                    "subagent must NOT receive mutating edit_file tool"
+                );
 
                 if turn == 0 {
                     Box::pin(async move {
@@ -1499,8 +1530,14 @@ if __name__ == "__main__":
                 let has_delete = openai_tools.iter().any(|t| {
                     t.pointer("/function/name").and_then(|v| v.as_str()) == Some("delete_file")
                 });
-                assert!(has_edit, "write-enabled coder subagent should receive edit_file");
-                assert!(!has_delete, "delete_file must not be exposed to scoped coder subagents");
+                assert!(
+                    has_edit,
+                    "write-enabled coder subagent should receive edit_file"
+                );
+                assert!(
+                    !has_delete,
+                    "delete_file must not be exposed to scoped coder subagents"
+                );
 
                 if turn == 0 {
                     // Turn 0: attempt to write owned.js (allowed) AND other.js (must be blocked)
@@ -1604,7 +1641,9 @@ if __name__ == "__main__":
 
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].modified_files, vec!["owned.js".to_string()]);
-        assert!(results[0].content.contains("Failover was halted to avoid duplicate writes"));
+        assert!(results[0]
+            .content
+            .contains("Failover was halted to avoid duplicate writes"));
         assert!(mesh
             .saw_outside_blocked
             .load(std::sync::atomic::Ordering::SeqCst));

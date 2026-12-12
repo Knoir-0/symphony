@@ -56,7 +56,10 @@ pub fn select_relevant_files(
                 }
             }
             // Slight boost for test & entrypoint files when building broad workspace context.
-            if path_lower.contains("test") || path_lower.ends_with("lib.rs") || path_lower.ends_with("main.rs") {
+            if path_lower.contains("test")
+                || path_lower.ends_with("lib.rs")
+                || path_lower.ends_with("main.rs")
+            {
                 score += 3;
             }
             (f, score)

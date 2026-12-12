@@ -258,7 +258,10 @@ fn stage_clean_untracked_files(canon_wt: &Path, intent_only: bool) {
 
 /// Captures a complete unified diff (including newly created files) inside an isolated goal worktree
 /// relative to `base_branch`.
-pub fn capture_worktree_diff(worktree_path: &Path, base_branch: &str) -> Result<WorktreeDiffSummary> {
+pub fn capture_worktree_diff(
+    worktree_path: &Path,
+    base_branch: &str,
+) -> Result<WorktreeDiffSummary> {
     let canon_wt = worktree_path.canonicalize()?;
 
     // Mark clean untracked source files with intent-to-add (`git add -N`) so `git diff` includes newly created files
@@ -281,8 +284,11 @@ pub fn capture_worktree_diff(worktree_path: &Path, base_branch: &str) -> Result<
 
     let unified_diff = String::from_utf8_lossy(&raw_diff_out.stdout).to_string();
 
-    let name_only = run_git_sync(&canon_wt, &["diff", "--name-only", compare_target, "--", "."])
-        .unwrap_or_default();
+    let name_only = run_git_sync(
+        &canon_wt,
+        &["diff", "--name-only", compare_target, "--", "."],
+    )
+    .unwrap_or_default();
     let changed_files: Vec<String> = name_only
         .lines()
         .map(str::trim)

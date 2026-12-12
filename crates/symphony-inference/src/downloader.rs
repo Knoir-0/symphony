@@ -528,8 +528,7 @@ impl GgufDownloadManager {
         &self,
         req: CustomModelDownloadRequest,
     ) -> Result<DownloadProgress> {
-        let meta =
-            resolve_remote_gguf_metadata(&req.url, req.expected_sha256.as_deref()).await?;
+        let meta = resolve_remote_gguf_metadata(&req.url, req.expected_sha256.as_deref()).await?;
         let (inferred_id, inferred_name, inferred_quant, inferred_params) =
             infer_model_details_from_url(&meta.normalized_url);
 
@@ -615,9 +614,10 @@ impl GgufDownloadManager {
         let size_bytes = tokio::fs::metadata(&source_path).await?.len();
 
         let src_for_hash = source_path.clone();
-        let sha256 = tokio::task::spawn_blocking(move || compute_file_sha256_streaming(src_for_hash))
-            .await
-            .map_err(|e| SymphonyError::Inference(format!("hash worker join error: {e}")))??;
+        let sha256 =
+            tokio::task::spawn_blocking(move || compute_file_sha256_streaming(src_for_hash))
+                .await
+                .map_err(|e| SymphonyError::Inference(format!("hash worker join error: {e}")))??;
 
         let installed = InstalledModel {
             model_id,
@@ -665,10 +665,7 @@ impl GgufDownloadManager {
             (entry.size_bytes > 0).then_some(entry.size_bytes)
         } else {
             let extra_sum: u64 = entry.extra_shards.iter().map(|s| s.size_bytes).sum();
-            entry
-                .size_bytes
-                .checked_sub(extra_sum)
-                .filter(|&b| b > 0)
+            entry.size_bytes.checked_sub(extra_sum).filter(|&b| b > 0)
         };
         shard_plan.push((
             primary_filename.clone(),
@@ -694,8 +691,8 @@ impl GgufDownloadManager {
         }
 
         let mmproj_bytes = entry.mmproj.as_ref().map(|m| m.size_bytes).unwrap_or(0);
-        let overall_total_bytes = (entry.size_bytes + mmproj_bytes > 0)
-            .then_some(entry.size_bytes + mmproj_bytes);
+        let overall_total_bytes =
+            (entry.size_bytes + mmproj_bytes > 0).then_some(entry.size_bytes + mmproj_bytes);
         let mut completed_bytes: u64 = 0;
         let mut primary_final_path: Option<PathBuf> = None;
         let mut mmproj_final_path: Option<PathBuf> = None;
@@ -752,7 +749,9 @@ impl GgufDownloadManager {
                         )
                     })
                     .await
-                    .map_err(|e| SymphonyError::Inference(format!("SHA-256 worker panicked: {e}")))?;
+                    .map_err(|e| {
+                        SymphonyError::Inference(format!("SHA-256 worker panicked: {e}"))
+                    })?;
 
                     match verify_res {
                         Ok(()) => true,
@@ -782,7 +781,9 @@ impl GgufDownloadManager {
                 let mut shard_from_lan = false;
                 for candidate in self.lan_candidates(&expected_sha) {
                     if cancel_token.is_cancelled() {
-                        return Err(SymphonyError::Validation("download cancelled by user".into()));
+                        return Err(SymphonyError::Validation(
+                            "download cancelled by user".into(),
+                        ));
                     }
                     info!(
                         model_id = %entry.model_id,

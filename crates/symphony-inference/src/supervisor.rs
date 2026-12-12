@@ -15,9 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::jni_backend::InProcessLlamaEngine;
-use crate::tool_parser::{
-    parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest,
-};
+use crate::tool_parser::{parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest};
 
 /// Operational state of the local `llama-server` child process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +76,47 @@ impl ChatMessageInput {
             role: role.into(),
             content: MessageContent::Text(content.into()),
         }
+    }
+}
+
+/// Optional parameters controlling a chat completion / inference turn.
+#[derive(Debug, Clone, Default)]
+pub struct ChatCompletionOptions {
+    pub model_id_hint: Option<String>,
+    pub temperature: Option<f32>,
+    pub max_tokens: Option<u32>,
+    pub thinking_level: Option<ThinkingLevel>,
+    pub cancel_token: Option<CancellationToken>,
+}
+
+impl ChatCompletionOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_model_hint(mut self, model_id_hint: Option<String>) -> Self {
+        self.model_id_hint = model_id_hint;
+        self
+    }
+
+    pub fn with_temperature(mut self, temperature: Option<f32>) -> Self {
+        self.temperature = temperature;
+        self
+    }
+
+    pub fn with_max_tokens(mut self, max_tokens: Option<u32>) -> Self {
+        self.max_tokens = max_tokens;
+        self
+    }
+
+    pub fn with_thinking(mut self, thinking_level: Option<ThinkingLevel>) -> Self {
+        self.thinking_level = thinking_level;
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel_token: Option<CancellationToken>) -> Self {
+        self.cancel_token = cancel_token;
+        self
     }
 }
 
@@ -176,7 +215,10 @@ impl LlamaServerSupervisor {
             if !is_llama {
                 return;
             }
-            warn!(pid, "reaping orphaned llama-server process from previous run");
+            warn!(
+                pid,
+                "reaping orphaned llama-server process from previous run"
+            );
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .status();
@@ -481,9 +523,8 @@ impl LlamaServerSupervisor {
                 if let Some(proc_state) = guard.as_mut() {
                     if let Ok(Some(exit)) = proc_state.child.try_wait() {
                         let tail = join_stderr_tail(&proc_state.stderr_tail);
-                        let err_msg = format!(
-                            "llama-server exited during model startup ({exit}): {tail}"
-                        );
+                        let err_msg =
+                            format!("llama-server exited during model startup ({exit}): {tail}");
                         *guard = None;
                         self.mutate_status(|s| {
                             s.state = SupervisorState::Error;
@@ -526,9 +567,8 @@ impl LlamaServerSupervisor {
             if Instant::now() >= deadline {
                 let tail = join_stderr_tail(&stderr_tail);
                 let _ = self.unload_model().await;
-                let err_msg = format!(
-                    "timed out waiting for llama-server /health readiness ({tail})"
-                );
+                let err_msg =
+                    format!("timed out waiting for llama-server /health readiness ({tail})");
                 self.mutate_status(|s| {
                     s.state = SupervisorState::Error;
                     s.last_error = Some(err_msg.clone());
@@ -559,11 +599,8 @@ impl LlamaServerSupervisor {
                     .status();
             }
 
-            let graceful = tokio::time::timeout(
-                Duration::from_millis(250),
-                proc_state.child.wait(),
-            )
-            .await;
+            let graceful =
+                tokio::time::timeout(Duration::from_millis(250), proc_state.child.wait()).await;
 
             if graceful.is_err() {
                 warn!(
@@ -594,42 +631,11 @@ impl LlamaServerSupervisor {
     }
 
     /// Streams chat completion tokens from `llama-server` (`/v1/chat/completions`),
-    /// invoking `on_delta` for each streamed token piece and computing `tok/s`.
+    /// honoring optional `temperature`, `max_tokens`, `thinking_level`, and `<500ms` preemption `cancel_token`.
     pub async fn stream_chat_completion<F>(
         &self,
         messages: &[ChatMessageInput],
-        temperature: Option<f32>,
-        on_delta: F,
-    ) -> Result<ChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_chat_completion_with_thinking(messages, temperature, None, on_delta)
-            .await
-    }
-
-    /// Streams chat completion tokens from `llama-server` with an optional [`ThinkingLevel`] override.
-    pub async fn stream_chat_completion_with_thinking<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        on_delta: F,
-    ) -> Result<ChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_chat_completion_inner(messages, temperature, None, thinking_level, None, on_delta)
-            .await
-    }
-
-    /// Streams chat completion tokens with an explicit `max_tokens` cap (e.g. for short title summaries).
-    /// Disables model thinking so short bounded summaries do not exhaust `max_tokens` inside `<think>` blocks.
-    pub async fn stream_chat_completion_bounded<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        temperature: Option<f32>,
-        max_tokens: Option<u32>,
+        opts: ChatCompletionOptions,
         on_delta: F,
     ) -> Result<ChatCompletionOutput>
     where
@@ -637,54 +643,10 @@ impl LlamaServerSupervisor {
     {
         self.stream_chat_completion_inner(
             messages,
-            temperature,
-            max_tokens,
-            Some(ThinkingLevel::Off),
-            None,
-            on_delta,
-        )
-        .await
-    }
-
-    /// Streams chat completion tokens while honoring an optional `<500ms` preemption `CancellationToken`.
-    pub async fn stream_chat_completion_cancellable<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        temperature: Option<f32>,
-        external_cancel: Option<CancellationToken>,
-        on_delta: F,
-    ) -> Result<ChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_chat_completion_cancellable_with_thinking(
-            messages,
-            temperature,
-            None,
-            external_cancel,
-            on_delta,
-        )
-        .await
-    }
-
-    /// Streams chat completion tokens with an optional [`ThinkingLevel`] override and preemption token.
-    pub async fn stream_chat_completion_cancellable_with_thinking<F>(
-        &self,
-        messages: &[ChatMessageInput],
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
-        on_delta: F,
-    ) -> Result<ChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_chat_completion_inner(
-            messages,
-            temperature,
-            None,
-            thinking_level,
-            external_cancel,
+            opts.temperature,
+            opts.max_tokens,
+            opts.thinking_level,
+            opts.cancel_token,
             on_delta,
         )
         .await
@@ -740,9 +702,9 @@ impl LlamaServerSupervisor {
                 "no local model is currently loaded in llama-server".into(),
             ));
         }
-        let endpoint = current.endpoint.ok_or_else(|| {
-            SymphonyError::Inference("missing llama-server endpoint".into())
-        })?;
+        let endpoint = current
+            .endpoint
+            .ok_or_else(|| SymphonyError::Inference("missing llama-server endpoint".into()))?;
         let model_id = current
             .loaded_model_id
             .unwrap_or_else(|| "local-model".to_string());
@@ -941,37 +903,15 @@ impl LlamaServerSupervisor {
         &self,
         messages: &[AgentChatMessage],
         tools: Option<&[serde_json::Value]>,
-        temperature: Option<f32>,
-        external_cancel: Option<CancellationToken>,
-        on_delta: F,
-    ) -> Result<ToolChatCompletionOutput>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.stream_chat_completion_with_tools_and_thinking(
-            messages,
-            tools,
-            temperature,
-            None,
-            external_cancel,
-            on_delta,
-        )
-        .await
-    }
-
-    /// Variant of [`Self::stream_chat_completion_with_tools`] accepting an optional [`ThinkingLevel`] override.
-    pub async fn stream_chat_completion_with_tools_and_thinking<F>(
-        &self,
-        messages: &[AgentChatMessage],
-        tools: Option<&[serde_json::Value]>,
-        temperature: Option<f32>,
-        thinking_level: Option<ThinkingLevel>,
-        external_cancel: Option<CancellationToken>,
+        opts: ChatCompletionOptions,
         mut on_delta: F,
     ) -> Result<ToolChatCompletionOutput>
     where
         F: FnMut(&str) + Send,
     {
+        let temperature = opts.temperature;
+        let thinking_level = opts.thinking_level;
+        let external_cancel = opts.cancel_token;
         let throttle_tps = self.current_thermal_throttle_tps();
         if let Some(ref jni) = self.embedded_jni {
             let flat_msgs = flatten_messages_for_jni_with_xml_tools(messages, tools);
@@ -1019,9 +959,9 @@ impl LlamaServerSupervisor {
                 "no local model is currently loaded in llama-server".into(),
             ));
         }
-        let endpoint = current.endpoint.ok_or_else(|| {
-            SymphonyError::Inference("missing llama-server endpoint".into())
-        })?;
+        let endpoint = current
+            .endpoint
+            .ok_or_else(|| SymphonyError::Inference("missing llama-server endpoint".into()))?;
         let model_id = current
             .loaded_model_id
             .unwrap_or_else(|| "local-model".to_string());

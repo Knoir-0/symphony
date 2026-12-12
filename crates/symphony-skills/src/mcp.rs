@@ -69,11 +69,7 @@ struct PersistentStdioSession {
 }
 
 impl PersistentStdioSession {
-    async fn spawn(
-        command: &str,
-        args: &[String],
-        env: &BTreeMap<String, String>,
-    ) -> Result<Self> {
+    async fn spawn(command: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .envs(env)
@@ -114,9 +110,7 @@ impl PersistentStdioSession {
                 }),
             )
             .await?;
-        session
-            .notify("notifications/initialized", None)
-            .await?;
+        session.notify("notifications/initialized", None).await?;
 
         Ok(session)
     }
@@ -295,7 +289,9 @@ impl McpClientManager {
             .read()
             .ok()
             .and_then(|g| g.get(name).cloned())
-            .ok_or_else(|| SymphonyError::NotFound(format!("MCP server '{name}' not configured")))?;
+            .ok_or_else(|| {
+                SymphonyError::NotFound(format!("MCP server '{name}' not configured"))
+            })?;
 
         if !cfg.enabled {
             if let Ok(mut sessions) = self.stdio_sessions.write() {
@@ -321,11 +317,10 @@ impl McpClientManager {
         }
 
         let res = match &cfg.transport {
-            McpTransport::Stdio { command, args, env } => {
-                self.stdio_request(&cfg.name, command, args, env, "tools/list", json!({}))
-                    .await
-                    .map(|resp| map_mcp_tools(&cfg.name, &resp))
-            }
+            McpTransport::Stdio { command, args, env } => self
+                .stdio_request(&cfg.name, command, args, env, "tools/list", json!({}))
+                .await
+                .map(|resp| map_mcp_tools(&cfg.name, &resp)),
             McpTransport::Http { url, headers } => {
                 discover_http_tools(&cfg.name, url, headers).await
             }
@@ -401,7 +396,9 @@ impl McpClientManager {
             .read()
             .ok()
             .and_then(|g| g.get(server).cloned())
-            .ok_or_else(|| SymphonyError::NotFound(format!("MCP server '{server}' not configured")))?;
+            .ok_or_else(|| {
+                SymphonyError::NotFound(format!("MCP server '{server}' not configured"))
+            })?;
 
         if !cfg.enabled {
             return Err(SymphonyError::Validation(format!(
@@ -433,10 +430,7 @@ impl McpClientManager {
 }
 
 fn map_mcp_tools(server_name: &str, resp: &Value) -> Vec<ToolDefinition> {
-    let Some(arr) = resp
-        .pointer("/result/tools")
-        .and_then(Value::as_array)
-    else {
+    let Some(arr) = resp.pointer("/result/tools").and_then(Value::as_array) else {
         return Vec::new();
     };
     arr.iter()

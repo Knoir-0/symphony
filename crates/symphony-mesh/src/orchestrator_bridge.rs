@@ -1,31 +1,24 @@
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{
-    GoalDetailBundle, NodeCapability, NodeId, RegisteredWorkspace,
-};
+use symphony_core::domain::{GoalDetailBundle, NodeCapability, NodeId, RegisteredWorkspace};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
-    apply_coder_llm_output, capture_worktree_diff, commit_worktree_checkpoint,
-    discard_goal_worktree, execute_exec_tool, merge_goal_worktree, provision_goal_worktree,
-    read_confined_files, run_sandboxed_verification, snapshot_workspace_files, ApplyChangesResult,
-    DiscardWorktreeResult, MergeWorktreeResult, ToolExecutionOutput, VerificationReport,
-    WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary, WorktreeProvisionResult,
+    ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult, ToolExecutionOutput,
+    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
+    WorktreeProvisionResult,
 };
-use symphony_inference::{AgentChatMessage, ChatMessageInput};
+use symphony_inference::{AgentChatMessage, ChatCompletionOptions, ChatMessageInput};
 use symphony_orchestrator::{
-    BoxFuture, ElectionCandidate, InferenceMeshPort, WorkerCompletionPayload, WorkerSubtaskStep,
-    WorkspaceExecPort,
+    BoxFuture, ElectionCandidate, InferenceMeshPort, LocalWorkspaceExecPort,
+    WorkerCompletionPayload, WorkerSubtaskStep, WorkspaceExecPort,
 };
 use uuid::Uuid;
 
-use crate::transport::{
-    build_mtls_http_client, RemoteSubtaskRequest, RemoteSubtaskSseEvent,
-};
+use crate::transport::{build_mtls_http_client, RemoteSubtaskRequest, RemoteSubtaskSseEvent};
 use crate::MeshInner;
 
 /// Authenticated mTLS 1.3 RPC sent from the elected Conductor to a paired `code_exec` dev host
@@ -108,12 +101,12 @@ pub async fn execute_local_exec_rpc(
     }
 
     let load_ws = |ws_id: Uuid| -> Result<RegisteredWorkspace> {
-        inner
-            .runtime
-            .store()
-            .get_workspace(ws_id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("workspace {ws_id} not registered on host")))
+        inner.runtime.store().get_workspace(ws_id)?.ok_or_else(|| {
+            SymphonyError::NotFound(format!("workspace {ws_id} not registered on host"))
+        })
     };
+
+    let local_exec = LocalWorkspaceExecPort::new(manifest);
 
     match req {
         RemoteExecRpcRequest::ProvisionWorktree {
@@ -121,29 +114,18 @@ pub async fn execute_local_exec_rpc(
             goal_id,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                provision_goal_worktree(&manifest, &ws, goal_id)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("worktree task join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Provisioned(res))
+            Ok(RemoteExecRpcResponse::Provisioned(
+                local_exec.provision_worktree(ws, goal_id).await?,
+            ))
         }
         RemoteExecRpcRequest::SnapshotFiles {
             workspace_id,
             worktree_path,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                let confined = symphony_exec::authorize_workspace_access(
-                    &manifest,
-                    Path::new(&ws.root_path),
-                    Path::new(&worktree_path),
-                )?;
-                snapshot_workspace_files(&manifest, &confined, 48, 1_800)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("snapshot task join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Snapshot(res))
+            Ok(RemoteExecRpcResponse::Snapshot(
+                local_exec.snapshot_files(ws, worktree_path).await?,
+            ))
         }
         RemoteExecRpcRequest::ReadFiles {
             workspace_id,
@@ -151,17 +133,9 @@ pub async fn execute_local_exec_rpc(
             paths,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                let confined = symphony_exec::authorize_workspace_access(
-                    &manifest,
-                    Path::new(&ws.root_path),
-                    Path::new(&worktree_path),
-                )?;
-                read_confined_files(&manifest, &confined, &paths, 24_576)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("read_files join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Files(res))
+            Ok(RemoteExecRpcResponse::Files(
+                local_exec.read_files(ws, worktree_path, paths).await?,
+            ))
         }
         RemoteExecRpcRequest::ApplyCoderOutput {
             workspace_id,
@@ -169,17 +143,11 @@ pub async fn execute_local_exec_rpc(
             raw_output,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                let confined = symphony_exec::authorize_workspace_access(
-                    &manifest,
-                    Path::new(&ws.root_path),
-                    Path::new(&worktree_path),
-                )?;
-                apply_coder_llm_output(&manifest, &confined, &raw_output)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("apply_coder join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Applied(res))
+            Ok(RemoteExecRpcResponse::Applied(
+                local_exec
+                    .apply_coder_output(ws, worktree_path, raw_output)
+                    .await?,
+            ))
         }
         RemoteExecRpcRequest::RunVerification {
             workspace_id,
@@ -187,16 +155,11 @@ pub async fn execute_local_exec_rpc(
             command_override,
         } => {
             let ws = load_ws(workspace_id)?;
-            let cmd = command_override.or_else(|| ws.test_command.clone());
-            let rep = run_sandboxed_verification(
-                &manifest,
-                Path::new(&ws.root_path),
-                Path::new(&worktree_path),
-                cmd.as_deref(),
-                Duration::from_secs(90),
-            )
-            .await?;
-            Ok(RemoteExecRpcResponse::Verified(rep))
+            Ok(RemoteExecRpcResponse::Verified(
+                local_exec
+                    .run_verification(ws, worktree_path, command_override)
+                    .await?,
+            ))
         }
         RemoteExecRpcRequest::CaptureDiffAndCheckpoint {
             workspace_id,
@@ -204,19 +167,11 @@ pub async fn execute_local_exec_rpc(
             commit_message,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                let confined = symphony_exec::authorize_workspace_access(
-                    &manifest,
-                    Path::new(&ws.root_path),
-                    Path::new(&worktree_path),
-                )?;
-                let diff = capture_worktree_diff(&confined, &ws.default_branch)?;
-                let _ = commit_worktree_checkpoint(&confined, &commit_message)?;
-                Ok::<WorktreeDiffSummary, SymphonyError>(diff)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("capture_diff join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Diff(res))
+            Ok(RemoteExecRpcResponse::Diff(
+                local_exec
+                    .capture_diff_and_checkpoint(ws, worktree_path, commit_message)
+                    .await?,
+            ))
         }
         RemoteExecRpcRequest::MergeWorktree {
             workspace_id,
@@ -224,24 +179,18 @@ pub async fn execute_local_exec_rpc(
             commit_title,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                merge_goal_worktree(&manifest, &ws, goal_id, &commit_title)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("merge_worktree join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Merged(res))
+            Ok(RemoteExecRpcResponse::Merged(
+                local_exec.merge_worktree(ws, goal_id, commit_title).await?,
+            ))
         }
         RemoteExecRpcRequest::DiscardWorktree {
             workspace_id,
             goal_id,
         } => {
             let ws = load_ws(workspace_id)?;
-            let res = tokio::task::spawn_blocking(move || {
-                discard_goal_worktree(&manifest, &ws, goal_id)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("discard_worktree join error: {e}")))??;
-            Ok(RemoteExecRpcResponse::Discarded(res))
+            Ok(RemoteExecRpcResponse::Discarded(
+                local_exec.discard_worktree(ws, goal_id).await?,
+            ))
         }
         RemoteExecRpcRequest::ExecuteTool {
             workspace_id,
@@ -250,15 +199,11 @@ pub async fn execute_local_exec_rpc(
             arguments,
         } => {
             let ws = load_ws(workspace_id)?;
-            let out = execute_exec_tool(
-                &manifest,
-                Path::new(&ws.root_path),
-                Path::new(&worktree_path),
-                &tool_name,
-                &arguments,
-            )
-            .await?;
-            Ok(RemoteExecRpcResponse::ToolResult(out))
+            Ok(RemoteExecRpcResponse::ToolResult(
+                local_exec
+                    .execute_tool(ws, worktree_path, tool_name, arguments)
+                    .await?,
+            ))
         }
     }
 }
@@ -427,7 +372,11 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     .inner
                     .runtime
                     .supervisor()
-                    .stream_chat_completion(&messages, Some(0.2), &mut noop)
+                    .stream_chat_completion(
+                        &messages,
+                        ChatCompletionOptions::new().with_temperature(Some(0.2)),
+                        &mut noop,
+                    )
                     .await?;
                 let _ = self
                     .inner
@@ -492,7 +441,9 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 })
                 .send()
                 .await
-                .map_err(|e| SymphonyError::Network(format!("remote conductor fallback failed: {e}")))?;
+                .map_err(|e| {
+                    SymphonyError::Network(format!("remote conductor fallback failed: {e}"))
+                })?;
             if !resp.status().is_success() {
                 let raw = resp.text().await.unwrap_or_default();
                 return Err(SymphonyError::Inference(raw));
@@ -501,8 +452,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 .json()
                 .await
                 .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let rid =
-                NodeId::new(&done.responder_node_id).unwrap_or(fallback_peer.node_id);
+            let rid = NodeId::new(&done.responder_node_id).unwrap_or(fallback_peer.node_id);
             Ok(WorkerCompletionPayload {
                 content: done.content,
                 tokens_generated: done.tokens_generated,
@@ -645,8 +595,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     .stream_chat_completion_with_tools(
                         &messages,
                         tools_slice,
-                        None,
-                        None,
+                        ChatCompletionOptions::new(),
                         |_| {},
                     )
                     .await?;
@@ -814,7 +763,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Provisioned(r) => Ok(r),
-                _ => Err(SymphonyError::Exec("unexpected ProvisionWorktree RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected ProvisionWorktree RPC variant".into(),
+                )),
             }
         })
     }
@@ -836,7 +787,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Snapshot(s) => Ok(s),
-                _ => Err(SymphonyError::Exec("unexpected SnapshotFiles RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected SnapshotFiles RPC variant".into(),
+                )),
             }
         })
     }
@@ -860,7 +813,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Files(f) => Ok(f),
-                _ => Err(SymphonyError::Exec("unexpected ReadFiles RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected ReadFiles RPC variant".into(),
+                )),
             }
         })
     }
@@ -884,7 +839,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Applied(a) => Ok(a),
-                _ => Err(SymphonyError::Exec("unexpected ApplyCoderOutput RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected ApplyCoderOutput RPC variant".into(),
+                )),
             }
         })
     }
@@ -908,7 +865,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Verified(v) => Ok(v),
-                _ => Err(SymphonyError::Exec("unexpected RunVerification RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected RunVerification RPC variant".into(),
+                )),
             }
         })
     }
@@ -932,7 +891,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Diff(d) => Ok(d),
-                _ => Err(SymphonyError::Exec("unexpected CaptureDiff RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected CaptureDiff RPC variant".into(),
+                )),
             }
         })
     }
@@ -956,7 +917,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Merged(m) => Ok(m),
-                _ => Err(SymphonyError::Exec("unexpected MergeWorktree RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected MergeWorktree RPC variant".into(),
+                )),
             }
         })
     }
@@ -978,7 +941,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::Discarded(d) => Ok(d),
-                _ => Err(SymphonyError::Exec("unexpected DiscardWorktree RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected DiscardWorktree RPC variant".into(),
+                )),
             }
         })
     }
@@ -1004,7 +969,9 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 .await?
             {
                 RemoteExecRpcResponse::ToolResult(out) => Ok(out),
-                _ => Err(SymphonyError::Exec("unexpected ExecuteTool RPC variant".into())),
+                _ => Err(SymphonyError::Exec(
+                    "unexpected ExecuteTool RPC variant".into(),
+                )),
             }
         })
     }

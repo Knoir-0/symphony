@@ -170,7 +170,10 @@ impl ToolRegistry {
 
     /// Serializes a subset of tools into OpenAI `/v1/chat/completions` `tools` array format.
     pub fn to_openai_tools_json(tools: &[ToolDefinition]) -> Vec<Value> {
-        tools.iter().map(ToolDefinition::to_openai_tool_json).collect()
+        tools
+            .iter()
+            .map(ToolDefinition::to_openai_tool_json)
+            .collect()
     }
 
     /// Formats a compact, token-efficient XML tool-calling specification for smaller local GGUFs (3B–8B)
@@ -187,12 +190,7 @@ impl ToolRegistry {
                 .parameters_schema
                 .get("properties")
                 .and_then(Value::as_object)
-                .map(|m| {
-                    m.keys()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
+                .map(|m| m.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
                 .unwrap_or_default();
             out.push_str(&format!("- `{}` ({}): {}\n", t.name, props, t.description));
         }

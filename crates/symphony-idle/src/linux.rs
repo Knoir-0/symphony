@@ -57,9 +57,8 @@ impl Default for LinuxSensorPaths {
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             steam_registry_files.push(home.join(".steam/registry.vdf"));
             steam_registry_files.push(home.join(".local/share/Steam/registry.vdf"));
-            steam_registry_files.push(
-                home.join(".var/app/com.valvesoftware.Steam/.steam/registry.vdf"),
-            );
+            steam_registry_files
+                .push(home.join(".var/app/com.valvesoftware.Steam/.steam/registry.vdf"));
         }
         Self {
             sys_power_supply: PathBuf::from("/sys/class/power_supply"),
@@ -250,8 +249,8 @@ pub fn read_sysfs_power_supply(power_supply_dir: &Path) -> Option<(bool, u8, Opt
                 mains_online = true;
             }
         } else if kind == "battery" {
-            if let Some(cap) = read_trimmed(&path.join("capacity"))
-                .and_then(|s| s.parse::<u16>().ok())
+            if let Some(cap) =
+                read_trimmed(&path.join("capacity")).and_then(|s| s.parse::<u16>().ok())
             {
                 battery_pct = Some(cap.min(100) as u8);
             }
@@ -265,7 +264,8 @@ pub fn read_sysfs_power_supply(power_supply_dir: &Path) -> Option<(bool, u8, Opt
                 }
             }
             // Kernel power_supply `temp` attribute is reported in tenths of degrees Celsius (e.g. `365` = `36.5°C`).
-            if let Some(raw_t) = read_trimmed(&path.join("temp")).and_then(|s| s.parse::<i32>().ok())
+            if let Some(raw_t) =
+                read_trimmed(&path.join("temp")).and_then(|s| s.parse::<i32>().ok())
             {
                 let c = (raw_t as f32) / 10.0;
                 if (0.0..=90.0).contains(&c) {
@@ -371,7 +371,8 @@ pub fn read_sysfs_thermal_reading(thermal_dir: &Path, hwmon_dir: &Path) -> Linux
                         .to_ascii_lowercase();
 
                     if is_gpu {
-                        if label.contains("edge") || label.contains("junction") || label.is_empty() {
+                        if label.contains("edge") || label.contains("junction") || label.is_empty()
+                        {
                             update_max(&mut gpu_preferred_c, c);
                         } else {
                             update_max(&mut gpu_fallback_c, c);
@@ -462,7 +463,10 @@ fn is_gpu_hwmon_name(hw_lower: &str) -> bool {
 
 fn is_primary_cpu_thermal_zone(z_type: &str) -> bool {
     let z = z_type.trim().to_ascii_lowercase();
-    matches!(z.as_str(), "x86_pkg_temp" | "tcpu" | "soc-thermal" | "soc_thermal")
+    matches!(
+        z.as_str(),
+        "x86_pkg_temp" | "tcpu" | "soc-thermal" | "soc_thermal"
+    )
 }
 
 fn is_primary_cpu_hwmon_channel(hw_lower: &str, label_lower: &str, input_file: &str) -> bool {
@@ -710,7 +714,10 @@ fn is_active_game_app_id(app_id: &str) -> bool {
 }
 
 /// Parses `loginctl show-session` key/value output alongside monotonic clock microseconds.
-pub fn parse_logind_session_properties(output: &str, now_monotonic_usec: u64) -> Option<(u64, bool)> {
+pub fn parse_logind_session_properties(
+    output: &str,
+    now_monotonic_usec: u64,
+) -> Option<(u64, bool)> {
     let mut idle_hint: Option<bool> = None;
     let mut idle_since_mono: Option<u64> = None;
     let mut locked_hint = false;

@@ -1,9 +1,7 @@
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{
-    CpuArch, InferenceBackend, ModelTier, OsFamily, PlatformTarget,
-};
+use symphony_core::domain::{CpuArch, InferenceBackend, ModelTier, OsFamily, PlatformTarget};
 
 /// Point-in-time hardware capability profile for sizing GGUF models and selecting backends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +135,10 @@ fn profile_linux(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
         {
             (vk_name, InferenceBackend::Vulkan)
         } else {
-            ("Linux ARM64 NEON CPU".to_string(), InferenceBackend::CpuNeon)
+            (
+                "Linux ARM64 NEON CPU".to_string(),
+                InferenceBackend::CpuNeon,
+            )
         };
         return HardwareProfile {
             os: OsFamily::Linux,

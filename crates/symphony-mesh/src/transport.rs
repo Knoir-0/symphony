@@ -33,13 +33,10 @@ use symphony_core::domain::{
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
-    AgentChatMessage, ChatMessageInput, PreemptibleCompletionOutcome,
+    AgentChatMessage, ChatCompletionOptions, ChatMessageInput, PreemptibleCompletionOutcome,
     PreemptibleToolCompletionOutcome, ToolCallRequest, DEFAULT_SYSTEM_PROMPT,
 };
-use symphony_orchestrator::{
-    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest,
-};
-use uuid::Uuid;
+use symphony_orchestrator::{ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -49,6 +46,7 @@ use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 use crate::orchestrator_bridge::{
     execute_local_exec_rpc, RemoteExecRpcRequest, RemoteExecRpcResponse,
@@ -393,7 +391,10 @@ fn mesh_err(
     status: StatusCode,
     msg: impl std::fmt::Display,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg.to_string() })))
+    (
+        status,
+        Json(serde_json::json!({ "error": msg.to_string() })),
+    )
 }
 
 /// Middleware enforcing mutual TLS client certificate verification on all `/mesh/v1/*` RPC routes
@@ -421,14 +422,20 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         .route("/mesh/v1/ws", get(handle_ws_upgrade))
         .route("/mesh/v1/chat/completions", post(handle_remote_chat))
         .route("/mesh/v1/chat/agent", post(handle_remote_agent_chat))
-        .route("/mesh/v1/chat/live-events", post(handle_remote_live_chat_events))
+        .route(
+            "/mesh/v1/chat/live-events",
+            post(handle_remote_live_chat_events),
+        )
         .route("/mesh/v1/chat/live", get(handle_mesh_get_live_streams))
         .route("/mesh/v1/chat/abort", post(handle_remote_abort))
         .route("/mesh/v1/subtasks/execute", post(handle_remote_subtask))
         .route("/mesh/v1/yield", post(handle_remote_yield))
         .route("/mesh/v1/models/blobs", get(handle_list_model_blobs))
         .route("/mesh/v1/models/blobs/:sha256", get(handle_get_model_blob))
-        .route("/mesh/v1/attachments/:sha256", get(handle_get_attachment_blob))
+        .route(
+            "/mesh/v1/attachments/:sha256",
+            get(handle_get_attachment_blob),
+        )
         .route("/mesh/v1/exec/rpc", post(handle_remote_exec_rpc))
         .route("/mesh/v1/goals", get(handle_mesh_list_goals))
         .route("/mesh/v1/goals/submit", post(handle_mesh_submit_goal))
@@ -444,7 +451,10 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             "/mesh/v1/goals/:goal_id",
             get(handle_mesh_get_goal_bundle).delete(handle_mesh_delete_goal),
         )
-        .route("/mesh/v1/goals/:goal_id/merge", post(handle_mesh_merge_goal))
+        .route(
+            "/mesh/v1/goals/:goal_id/merge",
+            post(handle_mesh_merge_goal),
+        )
         .route(
             "/mesh/v1/goals/:goal_id/revise",
             post(handle_mesh_revise_goal),
@@ -676,12 +686,7 @@ async fn handle_post_announce(
         let sync_peer_id = peer.node_id.clone();
         tokio::spawn(async move {
             sync_inner
-                .reconcile_peer_chats(
-                    sync_peer_id,
-                    endpoint,
-                    incoming_digests,
-                    incoming_deleted,
-                )
+                .reconcile_peer_chats(sync_peer_id, endpoint, incoming_digests, incoming_deleted)
                 .await;
         });
     }
@@ -812,13 +817,13 @@ async fn handle_remote_chat(
             let tools_opt = (!req.tools.is_empty()).then_some(req.tools);
             return match inner
                 .runtime
-                .stream_peer_chat_with_tools_preemptible_with_thinking(
+                .stream_peer_chat_with_tools_preemptible(
                     &agent_messages,
                     tools_opt.as_deref(),
-                    req.model_id,
-                    req.temperature,
-                    req.thinking_level,
-                    None,
+                    ChatCompletionOptions::new()
+                        .with_model_hint(req.model_id)
+                        .with_temperature(req.temperature)
+                        .with_thinking(req.thinking_level),
                     |_| {},
                 )
                 .await
@@ -846,11 +851,12 @@ async fn handle_remote_chat(
 
         return match inner
             .runtime
-            .stream_peer_chat_preemptible_with_thinking(
+            .stream_peer_chat_preemptible(
                 &req.messages,
-                req.model_id,
-                req.temperature,
-                req.thinking_level,
+                ChatCompletionOptions::new()
+                    .with_model_hint(req.model_id)
+                    .with_temperature(req.temperature)
+                    .with_thinking(req.thinking_level),
                 |_| {},
             )
             .await
@@ -906,13 +912,14 @@ async fn handle_remote_chat(
             let _goal_cancel_guard = goal_cancel_guard;
             let tx_delta = tx.clone();
             let res = runtime
-                .stream_peer_chat_with_tools_preemptible_with_thinking(
+                .stream_peer_chat_with_tools_preemptible(
                     &agent_messages,
                     tools_opt.as_deref(),
-                    req.model_id,
-                    req.temperature,
-                    req.thinking_level,
-                    Some(worker_client_cancel),
+                    ChatCompletionOptions::new()
+                        .with_model_hint(req.model_id)
+                        .with_temperature(req.temperature)
+                        .with_thinking(req.thinking_level)
+                        .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteChatSseEvent::Delta {
                             delta: delta.to_string(),
@@ -950,12 +957,13 @@ async fn handle_remote_chat(
             let _goal_cancel_guard = goal_cancel_guard;
             let tx_delta = tx.clone();
             let res = runtime
-                .stream_peer_chat_preemptible_cancellable_with_thinking(
+                .stream_peer_chat_preemptible(
                     &req.messages,
-                    req.model_id,
-                    req.temperature,
-                    req.thinking_level,
-                    Some(worker_client_cancel),
+                    ChatCompletionOptions::new()
+                        .with_model_hint(req.model_id)
+                        .with_temperature(req.temperature)
+                        .with_thinking(req.thinking_level)
+                        .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteChatSseEvent::Delta {
                             delta: delta.to_string(),
@@ -1114,7 +1122,13 @@ async fn handle_remote_agent_chat(
 
         match res {
             Ok(response) => {
-                let bundle = mesh.inner.runtime.store().get_goal_bundle(req.goal_id).ok().flatten();
+                let bundle = mesh
+                    .inner
+                    .runtime
+                    .store()
+                    .get_goal_bundle(req.goal_id)
+                    .ok()
+                    .flatten();
                 let _ = tx.send(RemoteAgentChatSseEvent::Done { response, bundle });
             }
             Err(err) => {
@@ -1219,15 +1233,16 @@ async fn handle_remote_subtask(
         tokio::spawn(async move {
             let tx_delta = tx.clone();
             let res = runtime
-                .execute_preemptible_subtask_with_tools_cancellable_with_thinking(
+                .execute_preemptible_subtask_with_tools(
                     req.task_id,
                     req.lease_id,
                     &agent_messages,
                     tools_opt.as_deref(),
-                    req.model_id,
-                    req.temperature,
-                    req.thinking_level,
-                    Some(worker_client_cancel),
+                    ChatCompletionOptions::new()
+                        .with_model_hint(req.model_id)
+                        .with_temperature(req.temperature)
+                        .with_thinking(req.thinking_level)
+                        .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
                             delta: delta.to_string(),
@@ -1272,14 +1287,15 @@ async fn handle_remote_subtask(
         tokio::spawn(async move {
             let tx_delta = tx.clone();
             let res = runtime
-                .execute_preemptible_subtask_cancellable_with_thinking(
+                .execute_preemptible_subtask(
                     req.task_id,
                     req.lease_id,
                     &messages,
-                    req.model_id,
-                    req.temperature,
-                    req.thinking_level,
-                    Some(worker_client_cancel),
+                    ChatCompletionOptions::new()
+                        .with_model_hint(req.model_id)
+                        .with_temperature(req.temperature)
+                        .with_thinking(req.thinking_level)
+                        .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
                             delta: delta.to_string(),
@@ -1329,7 +1345,10 @@ async fn handle_remote_subtask(
     let stream = futures_util::stream::unfold((rx, guard), |(mut receiver, guard)| async move {
         let evt = receiver.recv().await?;
         let json = serde_json::to_string(&evt).unwrap_or_default();
-        Some((Ok::<Event, Infallible>(Event::default().data(json)), (receiver, guard)))
+        Some((
+            Ok::<Event, Infallible>(Event::default().data(json)),
+            (receiver, guard),
+        ))
     });
     Sse::new(stream).into_response()
 }
@@ -1376,9 +1395,7 @@ async fn handle_remote_exec_rpc(
     Ok(Json(out))
 }
 
-async fn handle_mesh_list_goals(
-    State(inner): State<Arc<MeshInner>>,
-) -> MeshApiResult<Vec<Goal>> {
+async fn handle_mesh_list_goals(State(inner): State<Arc<MeshInner>>) -> MeshApiResult<Vec<Goal>> {
     let goals = inner
         .runtime
         .store()
@@ -1509,8 +1526,7 @@ async fn handle_get_model_blob(
     let Ok(cfg) = inner.runtime.node_config() else {
         return mesh_err(StatusCode::INTERNAL_SERVER_ERROR, "node config error").into_response();
     };
-    if !cfg.idle_policy.share_enabled
-        || !cfg.capabilities.contains(&NodeCapability::LanModelCache)
+    if !cfg.idle_policy.share_enabled || !cfg.capabilities.contains(&NodeCapability::LanModelCache)
     {
         return mesh_err(
             StatusCode::FORBIDDEN,
@@ -1564,7 +1580,11 @@ async fn handle_get_model_blob(
                 if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{total_size}")) {
                     resp_headers.insert("content-range", cr);
                 }
-                return (StatusCode::RANGE_NOT_SATISFIABLE, resp_headers, Body::empty())
+                return (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    resp_headers,
+                    Body::empty(),
+                )
                     .into_response();
             }
 
@@ -1613,11 +1633,7 @@ fn parse_byte_range(header: &str, total_size: u64) -> Option<(u64, u64)> {
     let end = if end_s.trim().is_empty() {
         total_size - 1
     } else {
-        end_s
-            .trim()
-            .parse::<u64>()
-            .ok()?
-            .min(total_size - 1)
+        end_s.trim().parse::<u64>().ok()?.min(total_size - 1)
     };
     if end < start {
         return None;
@@ -1691,17 +1707,19 @@ pub async fn probe_mtls_websocket_roundtrip(
         .map_err(|e| SymphonyError::Network(format!("WebSocket TCP connect failed: {e}")))?;
     let _ = tcp.set_nodelay(true);
 
-    let tls_stream = tokio::time::timeout(Duration::from_secs(4), connector.connect(server_name, tcp))
-        .await
-        .map_err(|_| SymphonyError::Network("WebSocket mTLS handshake timeout".into()))?
-        .map_err(|e| SymphonyError::Crypto(format!("WebSocket mTLS handshake failed: {e}")))?;
+    let tls_stream =
+        tokio::time::timeout(Duration::from_secs(4), connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| SymphonyError::Network("WebSocket mTLS handshake timeout".into()))?
+            .map_err(|e| SymphonyError::Crypto(format!("WebSocket mTLS handshake failed: {e}")))?;
 
     let ws_url = format!("wss://{sni_host}:{}/mesh/v1/ws", peer_addr.port());
     let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_url, tls_stream)
         .await
         .map_err(|e| SymphonyError::Network(format!("WebSocket upgrade failed: {e}")))?;
 
-    let announce_json = serde_json::to_string(&MeshRpcMessage::AnnounceCapabilities(local_manifest))?;
+    let announce_json =
+        serde_json::to_string(&MeshRpcMessage::AnnounceCapabilities(local_manifest))?;
     ws_stream
         .send(ClientWsMessage::Text(announce_json.into()))
         .await

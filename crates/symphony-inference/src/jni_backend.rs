@@ -31,8 +31,7 @@ type TokenStreamCallback = unsafe extern "C" fn(*const c_char, *mut c_void);
 
 type FnProbeBackend = unsafe extern "C" fn(*mut c_char, usize) -> i32;
 type FnIsRealInference = unsafe extern "C" fn() -> i32;
-type FnLoadModel =
-    unsafe extern "C" fn(*const c_char, u32, u32, u32, *mut c_char, usize) -> i32;
+type FnLoadModel = unsafe extern "C" fn(*const c_char, u32, u32, u32, *mut c_char, usize) -> i32;
 type FnUnloadModel = unsafe extern "C" fn() -> i32;
 type FnAbort = unsafe extern "C" fn();
 type FnIsLoaded = unsafe extern "C" fn() -> i32;
@@ -119,7 +118,8 @@ impl DynamicNdkLlamaDriver {
         let mut loaded_handle: *mut c_void = std::ptr::null_mut();
         for cand in &candidates {
             if let Ok(c_str) = CString::new(cand.as_str()) {
-                let handle = unsafe { libc::dlopen(c_str.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                let handle =
+                    unsafe { libc::dlopen(c_str.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
                 if !handle.is_null() {
                     loaded_handle = handle;
                     break;
@@ -187,7 +187,8 @@ impl DynamicNdkLlamaDriver {
 unsafe fn resolve_sym<T: Copy>(handle: *mut c_void, symbol_with_nul: &[u8]) -> Result<T> {
     let ptr = libc::dlsym(handle, symbol_with_nul.as_ptr() as *const c_char);
     if ptr.is_null() {
-        let name = String::from_utf8_lossy(&symbol_with_nul[..symbol_with_nul.len().saturating_sub(1)]);
+        let name =
+            String::from_utf8_lossy(&symbol_with_nul[..symbol_with_nul.len().saturating_sub(1)]);
         return Err(SymphonyError::NotFound(format!(
             "NDK JNI symbol '{name}' not found in libsymphony_llama_jni"
         )));
@@ -487,7 +488,10 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
 }
 
 fn synthesize_small_worker_reply(prompt: &str) -> String {
-    if prompt.contains("Role: Researcher") || prompt.contains("Summarize") || prompt.contains("summarize") {
+    if prompt.contains("Role: Researcher")
+        || prompt.contains("Summarize")
+        || prompt.contains("summarize")
+    {
         "Android Small-Tier Researcher Brief: Inspected target module interfaces, identified token refresh entrypoints, and distilled compact test invariants for Coder wave.".to_string()
     } else {
         "Android NDK/JNI Small Worker ready on local mTLS mesh.".to_string()

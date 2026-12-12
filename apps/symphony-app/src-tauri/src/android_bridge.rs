@@ -81,7 +81,9 @@ struct AndroidKeystoreSecretStore;
 impl SecretStore for AndroidKeystoreSecretStore {
     fn put_secret(&self, key: &str, value: &[u8]) -> Result<()> {
         let Some(handles) = JVM_HANDLES.get() else {
-            return Err(SymphonyError::Crypto("Android JVM bridge not attached".into()));
+            return Err(SymphonyError::Crypto(
+                "Android JVM bridge not attached".into(),
+            ));
         };
         let mut env = handles
             .vm
@@ -300,9 +302,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         Some(YieldReason::MemoryPressure)
     } else if parsed.battery_temp_c > max_battery_temp_c || parsed.os_thermal_status >= 3 {
         Some(YieldReason::ThermalSpike)
-    } else if !parsed.on_ac_charging
-        && (require_ac_power || parsed.battery_pct < min_battery_pct)
-    {
+    } else if !parsed.on_ac_charging && (require_ac_power || parsed.battery_pct < min_battery_pct) {
         Some(YieldReason::Unplugged)
     } else if parsed.screen_interactive && screen_guard {
         Some(YieldReason::ScreenOn)

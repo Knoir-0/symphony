@@ -71,7 +71,9 @@ pub fn detect_default_test_command(repo_root: &Path) -> Option<String> {
     }
     if repo_root.join("CMakeLists.txt").is_file() {
         if repo_root.join("build").is_dir() {
-            return Some("cmake --build build && ctest --test-dir build --output-on-failure".to_string());
+            return Some(
+                "cmake --build build && ctest --test-dir build --output-on-failure".to_string(),
+            );
         }
         return Some(
             "cmake -B build && cmake --build build && ctest --test-dir build --output-on-failure"
@@ -235,7 +237,10 @@ pub async fn run_sandboxed_verification(
     let read_stdout = tokio::spawn(async move {
         let mut buf = Vec::new();
         if let Some(ref mut out) = stdout_pipe {
-            let _ = out.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut buf).await;
+            let _ = out
+                .take(MAX_OUTPUT_BYTES as u64)
+                .read_to_end(&mut buf)
+                .await;
         }
         String::from_utf8_lossy(&buf).to_string()
     });
@@ -243,7 +248,10 @@ pub async fn run_sandboxed_verification(
     let read_stderr = tokio::spawn(async move {
         let mut buf = Vec::new();
         if let Some(ref mut err) = stderr_pipe {
-            let _ = err.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut buf).await;
+            let _ = err
+                .take(MAX_OUTPUT_BYTES as u64)
+                .read_to_end(&mut buf)
+                .await;
         }
         String::from_utf8_lossy(&buf).to_string()
     });
