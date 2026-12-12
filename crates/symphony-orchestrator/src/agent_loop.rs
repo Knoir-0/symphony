@@ -25,6 +25,38 @@ use crate::engine::{
     WorkspaceExecPort,
 };
 
+/// Live lifecycle & read-only tool activity update for an individual subagent inside a
+/// `delegate_subtasks` fan-out batch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentProgressUpdate {
+    /// Parent `delegate_subtasks` tool `call_id`.
+    pub call_id: String,
+    /// 0-based index of this subagent in the batch.
+    pub subagent_index: usize,
+    /// Total number of subagents in this batch.
+    pub total_subagents: usize,
+    pub title: String,
+    pub role: AgentRole,
+    /// Lifecycle state: `"queued" | "running" | "tool_call" | "yielded" | "completed" | "failed"`.
+    pub status: String,
+    #[serde(default)]
+    pub worker_display_name: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub tok_per_sec: Option<f32>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_detail: Option<String>,
+    #[serde(default)]
+    pub handoff_note: Option<String>,
+    #[serde(default)]
+    pub output_preview: Option<String>,
+}
+
 /// Live event emitted by the multi-turn ReAct agent loop for SSE streaming & UI traces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -67,6 +99,7 @@ pub enum AgentLoopEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentProgress(SubagentProgressUpdate),
 }
 
 /// Configuration for a multi-turn ReAct agent loop execution.
@@ -144,6 +177,11 @@ pub struct SubagentTaskSpec {
     pub role: AgentRole,
     pub system_prompt: String,
     pub user_prompt: String,
+    /// Optional workspace + worktree context enabling bounded read-only tool calls inside the subagent.
+    #[serde(default)]
+    pub workspace: Option<RegisteredWorkspace>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
 }
 
 /// Completed result returned by a subagent worker for `delegate_subtasks`.
@@ -198,6 +236,18 @@ pub trait SubagentDelegationPort: Send + Sync {
         &self,
         subtasks: Vec<SubagentTaskSpec>,
     ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>>;
+
+    /// Variant of [`delegate_subtasks`] that streams live per-subagent lifecycle, tool-call, and
+    /// preemption-handoff updates over `progress_tx`.
+    fn delegate_subtasks_with_progress(
+        &self,
+        subtasks: Vec<SubagentTaskSpec>,
+        call_id: String,
+        progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
+    ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+        let _ = (call_id, progress_tx);
+        self.delegate_subtasks(subtasks)
+    }
 
     fn escalate_to_coding_goal(
         &self,
@@ -424,6 +474,8 @@ where
         .background_tool_grace_ms
         .unwrap_or(DEFAULT_BACKGROUND_TOOL_GRACE_MS);
     let mut job_manager = BackgroundJobManager::new();
+    let (subagent_progress_tx, mut subagent_progress_rx) =
+        tokio::sync::mpsc::unbounded_channel::<SubagentProgressUpdate>();
     let mut total_tokens = 0u32;
     let mut last_tps = 0.0f32;
     let mut last_model_id = "local-model".to_string();
@@ -573,6 +625,7 @@ where
                             exec_port,
                             mcp_manager,
                             delegation_port.as_ref(),
+                            Some(subagent_progress_tx.clone()),
                         ) {
                             let pending =
                                 job_manager.start_task(call.name.clone(), args_json, bg_fut);
@@ -635,6 +688,8 @@ where
                             let workspace = config.workspace.clone();
                             let worktree_path = config.worktree_path.clone();
                             let parent_context_length = config.context_length;
+                            let call_id = call.id.clone();
+                            let progress_tx = Some(subagent_progress_tx.clone());
                             batch_futs.push(Box::pin(async move {
                                 let out = execute_delegate_subtasks(
                                     port,
@@ -643,6 +698,8 @@ where
                                     worktree_path,
                                     clean_args,
                                     parent_context_length,
+                                    call_id,
+                                    progress_tx,
                                 )
                                 .await;
                                 BatchCallOutcome::Finished(out)
@@ -684,7 +741,12 @@ where
                     }
                 }
 
-                let outcomes = join_all(batch_futs).await;
+                let outcomes = await_with_subagent_progress(
+                    join_all(batch_futs),
+                    &mut subagent_progress_rx,
+                    &mut on_event,
+                )
+                .await;
                 for (call, outcome) in batch.calls.iter().zip(outcomes) {
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {
                         let status = if exec_out.success { "ok" } else { "error" };
@@ -796,12 +858,19 @@ where
                                 exec_port,
                                 mcp_manager,
                                 delegation_port.as_ref(),
+                                Some(subagent_progress_tx.clone()),
                             ) {
                                 let args_json = serde_json::to_string(&call.arguments)
                                     .unwrap_or_else(|_| "{}".into());
                                 let pending =
                                     job_manager.start_task(call.name.clone(), args_json, bg_fut);
-                                match pending.await_with_grace(explicit_bg, grace_ms).await {
+                                match await_with_subagent_progress(
+                                    pending.await_with_grace(explicit_bg, grace_ms),
+                                    &mut subagent_progress_rx,
+                                    &mut on_event,
+                                )
+                                .await
+                                {
                                     PendingResolution::Finished(out) => {
                                         BatchCallOutcome::Finished(out)
                                     }
@@ -1404,6 +1473,8 @@ where
                 config.worktree_path.clone(),
                 strip_background_arg(&call.arguments),
                 config.context_length,
+                call.id.clone(),
+                None,
             )
             .await
         }
@@ -1976,7 +2047,7 @@ impl BackgroundJobManager {
             tool_name: completed.tool_name.clone(),
             success: completed.output.success,
             duration_ms: completed.output.duration_ms,
-            output_preview: completed.output.output.chars().take(600).collect(),
+            output_preview: build_tool_output_preview(&completed.output.output, TOOL_OUTPUT_PREVIEW_MAX_CHARS),
             modified_files: completed.output.modified_files.clone(),
         });
 
@@ -2956,8 +3027,132 @@ fn execute_get_workspace_context(
     )
 }
 
+const TOOL_OUTPUT_PREVIEW_MAX_CHARS: usize = 2_400;
+const SUBAGENT_MAX_TARGET_FILES: usize = 8;
+const SUBAGENT_TARGET_FILES_TOTAL_BUDGET: usize = 28_000;
+const SUBAGENT_TARGET_FILE_MAX_LINES: usize = 1_500;
+
+/// Strips `<think>...</think>` reasoning blocks (including unclosed trailing `<think>` blocks)
+/// from subagent outputs so chain-of-thought does not consume parent context or UI preview budgets.
+/// If a model only emitted reasoning and no visible final answer, falls back to a clearly labelled
+/// excerpt of the reasoning so the caller is not handed an empty string.
+pub(crate) fn strip_think_blocks(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let open_tag = "<think>";
+    let close_tag = "</think>";
+
+    let mut visible = String::with_capacity(raw.len());
+    let mut reasoning_fallback = String::new();
+    let mut cursor = 0usize;
+
+    while let Some(rel_start) = lower[cursor..].find(open_tag) {
+        let start = cursor + rel_start;
+        visible.push_str(&raw[cursor..start]);
+        let after_open = start + open_tag.len();
+        if let Some(rel_end) = lower[after_open..].find(close_tag) {
+            let end = after_open + rel_end;
+            let inner = raw[after_open..end].trim();
+            if !inner.is_empty() {
+                if !reasoning_fallback.is_empty() {
+                    reasoning_fallback.push('\n');
+                }
+                reasoning_fallback.push_str(inner);
+            }
+            cursor = end + close_tag.len();
+        } else {
+            let inner = raw[after_open..].trim();
+            if !inner.is_empty() {
+                if !reasoning_fallback.is_empty() {
+                    reasoning_fallback.push('\n');
+                }
+                reasoning_fallback.push_str(inner);
+            }
+            cursor = raw.len();
+            break;
+        }
+    }
+    if cursor < raw.len() {
+        visible.push_str(&raw[cursor..]);
+    }
+
+    let cleaned = visible.trim();
+    if !cleaned.is_empty() {
+        return cleaned.to_string();
+    }
+    let fallback = reasoning_fallback.trim();
+    if !fallback.is_empty() {
+        return format!("[Incomplete reasoning — no final answer emitted]\n{fallback}");
+    }
+    String::new()
+}
+
+/// Builds a clean UI/event preview for tool output, clipping at a word/line boundary with `…`
+/// when exceeding `max_chars`.
+pub(crate) fn build_tool_output_preview(output: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = output.chars().count();
+    if count <= max_chars {
+        return output.to_string();
+    }
+    let mut clipped: String = output.chars().take(max_chars.saturating_sub(1)).collect();
+    if let Some(pos) = clipped.rfind(|c: char| c.is_whitespace()) {
+        if pos > clipped.len() * 3 / 4 {
+            clipped.truncate(pos);
+        }
+    }
+    let trimmed = clipped.trim_end();
+    format!("{trimmed}…")
+}
+
+/// Detects whether a `read_file` header (`File: <path> (lines 1-N of TOTAL)`) indicates more lines
+/// exist beyond `max_lines`.
+fn file_header_indicates_more_lines(read_file_output: &str, max_lines: usize) -> bool {
+    let Some(first_line) = read_file_output.lines().next() else {
+        return false;
+    };
+    let Some(of_idx) = first_line.rfind(" of ") else {
+        return false;
+    };
+    let rest = &first_line[of_idx + 4..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits
+        .parse::<usize>()
+        .map(|total| total > max_lines)
+        .unwrap_or(false)
+}
+
+/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`.
+async fn await_with_subagent_progress<Fut, T, F>(
+    fut: Fut,
+    progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
+    on_event: &mut F,
+) -> T
+where
+    Fut: Future<Output = T>,
+    F: FnMut(AgentLoopEvent),
+{
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            biased;
+            Some(update) = progress_rx.recv() => {
+                on_event(AgentLoopEvent::SubagentProgress(update));
+            }
+            res = &mut fut => {
+                while let Ok(update) = progress_rx.try_recv() {
+                    on_event(AgentLoopEvent::SubagentProgress(update));
+                }
+                return res;
+            }
+        }
+    }
+}
+
 /// Executes the `delegate_subtasks` tool by reading any optional `target_files` and fanning out
 /// subtasks across connected mesh workers via `SubagentDelegationPort`.
+#[allow(clippy::too_many_arguments)]
 async fn execute_delegate_subtasks(
     port: Arc<dyn SubagentDelegationPort>,
     exec_port: Arc<dyn WorkspaceExecPort>,
@@ -2965,6 +3160,8 @@ async fn execute_delegate_subtasks(
     worktree_path: String,
     clean_args: Value,
     parent_context_length: Option<u32>,
+    call_id: String,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
 ) -> ToolExecutionOutput {
     let started = Instant::now();
     let Some(items) = clean_args.get("subtasks").and_then(Value::as_array) else {
@@ -3016,25 +3213,49 @@ async fn execute_delegate_subtasks(
                 .iter()
                 .filter_map(|v| v.as_str().map(str::trim))
                 .filter(|s| !s.is_empty())
-                .take(4)
+                .take(SUBAGENT_MAX_TARGET_FILES)
                 .map(ToString::to_string)
                 .collect();
             if !paths.is_empty() {
+                let per_file_budget =
+                    (SUBAGENT_TARGET_FILES_TOTAL_BUDGET / paths.len().max(1)).clamp(6_000, 24_000);
                 let mut attached = String::new();
                 for p in &paths {
-                    if let Ok(out) = exec_port
+                    match exec_port
                         .execute_tool(
                             workspace.clone(),
                             worktree_path.clone(),
                             "read_file".into(),
-                            json!({ "path": p }),
+                            json!({ "path": p, "start_line": 1, "end_line": SUBAGENT_TARGET_FILE_MAX_LINES }),
                         )
                         .await
                     {
-                        if out.success {
+                        Ok(out) if out.success => {
+                            let char_count = out.output.chars().count();
+                            let clipped_by_budget = char_count > per_file_budget;
+                            let snippet: String = if clipped_by_budget {
+                                out.output.chars().take(per_file_budget).collect()
+                            } else {
+                                out.output.clone()
+                            };
+                            let truncated_by_tool = out.output.contains("...[truncated]...")
+                                || file_header_indicates_more_lines(&out.output, SUBAGENT_TARGET_FILE_MAX_LINES);
+                            attached.push_str(&format!("\n\n--- File: `{p}` ---\n{snippet}\n"));
+                            if clipped_by_budget || truncated_by_tool {
+                                attached.push_str(&format!(
+                                    "[Note: `{p}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n"
+                                ));
+                            }
+                        }
+                        Ok(out) => {
+                            let reason = out.output.lines().next().unwrap_or("unreadable").trim();
                             attached.push_str(&format!(
-                                "\n\n--- File: `{p}` ---\n{}\n",
-                                out.output.chars().take(6_000).collect::<String>()
+                                "\n\n--- File: `{p}` (unavailable: {reason}) ---\n"
+                            ));
+                        }
+                        Err(err) => {
+                            attached.push_str(&format!(
+                                "\n\n--- File: `{p}` (unavailable: {err}) ---\n"
                             ));
                         }
                     }
@@ -3047,11 +3268,11 @@ async fn execute_delegate_subtasks(
 
         let sys_prompt = match role {
             AgentRole::Coder => format!(
-                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Provide concise, accurate code or technical analysis for your assigned subtask.",
                 title, workspace.name
             ),
             _ => format!(
-                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. Analyze the provided context and return a concise, high-signal technical brief.",
+                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Analyze the context and return a concise, high-signal technical brief.",
                 title, workspace.name
             ),
         };
@@ -3061,6 +3282,8 @@ async fn execute_delegate_subtasks(
             role,
             system_prompt: sys_prompt,
             user_prompt: full_prompt,
+            workspace: Some(workspace.clone()),
+            worktree_path: Some(worktree_path.clone()),
         });
     }
 
@@ -3072,7 +3295,10 @@ async fn execute_delegate_subtasks(
         );
     }
 
-    match port.delegate_subtasks(specs).await {
+    match port
+        .delegate_subtasks_with_progress(specs, call_id, progress_tx)
+        .await
+    {
         Ok(results) => {
             let total_char_budget = match parent_context_length.filter(|&c| c > 0) {
                 Some(ctx) => ((ctx as usize).saturating_mul(35) / 100)
@@ -3097,7 +3323,8 @@ async fn execute_delegate_subtasks(
                 if i > 0 {
                     rendered.push_str("\n\n");
                 }
-                let trimmed = r.content.trim();
+                let cleaned = strip_think_blocks(&r.content);
+                let trimmed = cleaned.trim();
                 let body = if trimmed.chars().count() > per_subagent_char_budget {
                     let clipped: String = trimmed.chars().take(per_subagent_char_budget).collect();
                     format!("{clipped}\n...[truncated to fit parent context]")
@@ -3137,6 +3364,7 @@ fn build_backgroundable_tool_future(
     exec_port: &Arc<dyn WorkspaceExecPort>,
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
 ) -> Option<Pin<Box<dyn Future<Output = ToolExecutionOutput> + Send + 'static>>> {
     let clean_args = strip_background_arg(&call.arguments);
 
@@ -3146,6 +3374,7 @@ fn build_backgroundable_tool_future(
         let workspace = config.workspace.clone();
         let worktree_path = config.worktree_path.clone();
         let parent_context_length = config.context_length;
+        let call_id = call.id.clone();
         return Some(Box::pin(execute_delegate_subtasks(
             port,
             exec_clone,
@@ -3153,6 +3382,8 @@ fn build_backgroundable_tool_future(
             worktree_path,
             clean_args,
             parent_context_length,
+            call_id,
+            progress_tx,
         )));
     }
 
@@ -3251,7 +3482,7 @@ fn record_call_outcome<F>(
                 tool_name: call.name.clone(),
                 success: exec_out.success,
                 duration_ms: exec_out.duration_ms,
-                output_preview: exec_out.output.chars().take(600).collect(),
+                output_preview: build_tool_output_preview(&exec_out.output, TOOL_OUTPUT_PREVIEW_MAX_CHARS),
                 modified_files: exec_out.modified_files.clone(),
             });
 
@@ -5620,6 +5851,8 @@ mod tests {
             repo.display().to_string(),
             json!({ "subtasks": ten_items }),
             Some(16_384),
+            "call-10".into(),
+            None,
         )
         .await;
         assert!(out_10.success);
@@ -5639,6 +5872,8 @@ mod tests {
             repo.display().to_string(),
             json!({ "subtasks": twenty_six_items }),
             Some(8_192),
+            "call-26".into(),
+            None,
         )
         .await;
         assert!(out_26.success);
@@ -5646,5 +5881,132 @@ mod tests {
         assert!(out_26.output.contains("### Subagent 24: Slice 24"));
         assert!(!out_26.output.contains("### Subagent 25:"));
         assert!(out_26.output.contains("...[truncated to fit parent context]"));
+    }
+
+    #[test]
+    fn strip_think_blocks_removes_reasoning_and_handles_unclosed_fallback() {
+        assert_eq!(
+            strip_think_blocks("<think>step 1\nstep 2</think>\nFinal answer here."),
+            "Final answer here."
+        );
+        assert_eq!(
+            strip_think_blocks("<THINK>hidden</THINK> Visible <think>more</think> end."),
+            "Visible  end."
+        );
+        assert_eq!(
+            strip_think_blocks("Prefix answer.<think>trailing unclosed reasoning"),
+            "Prefix answer."
+        );
+        let fallback = strip_think_blocks("<think>only unclosed reasoning");
+        assert!(fallback.contains("[Incomplete reasoning — no final answer emitted]"));
+        assert!(fallback.contains("only unclosed reasoning"));
+    }
+
+    #[test]
+    fn build_tool_output_preview_truncates_cleanly_with_ellipsis() {
+        assert_eq!(build_tool_output_preview("short text", 50), "short text");
+        let long = "alpha beta gamma delta epsilon zeta eta theta";
+        let preview = build_tool_output_preview(long, 20);
+        assert!(preview.ends_with('…'));
+        assert!(preview.chars().count() <= 20);
+    }
+
+    #[tokio::test]
+    async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        // Create a 400-line file so we verify target_files attachment reads past the 250-line default!
+        let mut big_js = String::new();
+        for i in 1..=400 {
+            big_js.push_str(&format!("const line_{i} = {i};\n"));
+        }
+        std::fs::write(repo.join("script.js"), &big_js).unwrap();
+
+        let ws = RegisteredWorkspace {
+            id: Uuid::new_v4(),
+            name: "games".into(),
+            root_path: repo.display().to_string(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(NodeId::new("node_local").unwrap()),
+            owner_display_name: Some("Local".into()),
+            created_at: Utc::now(),
+        };
+
+        struct InspectingPort {
+            captured_prompts: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        impl SubagentDelegationPort for InspectingPort {
+            fn delegate_subtasks(
+                &self,
+                subtasks: Vec<SubagentTaskSpec>,
+            ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+                let captured = Arc::clone(&self.captured_prompts);
+                Box::pin(async move {
+                    let mut guard = captured.lock().unwrap();
+                    let mut results = Vec::new();
+                    for s in subtasks {
+                        assert!(s.workspace.is_some());
+                        assert!(s.worktree_path.is_some());
+                        guard.push(s.user_prompt.clone());
+                        // Simulate a thinking model emitting a huge <think> block before a concise answer.
+                        let huge_think = "reasoning ".repeat(400);
+                        results.push(SubagentTaskResult {
+                            title: s.title,
+                            role: s.role,
+                            content: format!("<think>{huge_think}</think>\nBug 1: script.js:399"),
+                            responder_display_name: "macOS".into(),
+                            model_id: "qwen4-35b".into(),
+                            tok_per_sec: 60.0,
+                        });
+                    }
+                    Ok(results)
+                })
+            }
+            fn escalate_to_coding_goal(
+                &self,
+                _req: SubmitCodingGoalRequest,
+            ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+                Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+            }
+        }
+
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port: Arc<dyn SubagentDelegationPort> = Arc::new(InspectingPort {
+            captured_prompts: Arc::clone(&captured),
+        });
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+        let out = execute_delegate_subtasks(
+            port,
+            exec_port,
+            ws,
+            repo.display().to_string(),
+            json!({
+                "subtasks": [{
+                    "title": "Audit game",
+                    "prompt": "Find bugs in script.js",
+                    "target_files": ["script.js", "missing.css"]
+                }]
+            }),
+            Some(8_192),
+            "call-audit".into(),
+            None,
+        )
+        .await;
+
+        assert!(out.success);
+        // Output should contain the real answer, NOT <think>, and NOT be truncated by the huge think block!
+        assert!(out.output.contains("Bug 1: script.js:399"));
+        assert!(!out.output.contains("<think>"));
+        assert!(!out.output.contains("[truncated to fit parent context]"));
+
+        // Verify the subagent received lines past 250 AND an explicit unavailable note for missing.css!
+        let prompts = captured.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("const line_400 = 400;"));
+        assert!(prompts[0].contains("`missing.css` (unavailable:"));
     }
 }

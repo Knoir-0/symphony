@@ -341,6 +341,9 @@ pub enum DaemonChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentProgress {
+        update: symphony_orchestrator::SubagentProgressUpdate,
+    },
     Done {
         response: ChatTurnResponse,
     },
@@ -1167,6 +1170,9 @@ async fn handle_chat_completions(
                     output_preview,
                     modified_files,
                 }),
+                RemoteAgentChatSseEvent::SubagentProgress { update } => {
+                    Some(DaemonChatSseEvent::SubagentProgress { update })
+                }
                 RemoteAgentChatSseEvent::Done { .. } | RemoteAgentChatSseEvent::Error { .. } => {
                     None
                 }

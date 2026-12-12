@@ -23,9 +23,9 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::agent_loop::{
-    run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus,
-    MeshStatusReport, SubagentDelegationPort, SubagentTaskResult, SubagentTaskSpec,
-    MAX_DELEGATED_SUBTASKS,
+    run_agent_loop, strip_think_blocks, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
+    MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort, SubagentProgressUpdate,
+    SubagentTaskResult, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
 };
 use crate::packer::{
     build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
@@ -374,6 +374,16 @@ impl WorkspaceExecPort for WorktreeWriteLockExecPort {
 const DEFAULT_LEASE_TTL_SECS: i64 = 180;
 const MAX_WORKER_HANDOFFS_PER_TASK: usize = 4;
 const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
+const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
+const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
+const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
+const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &[
+    "read_file",
+    "grep_search",
+    "list_dir",
+    "find_files",
+    "symbol_outline",
+];
 
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.
 struct WorkerSlotGuard {
@@ -1449,6 +1459,7 @@ impl OrchestratorEngine {
                     info!(%goal_id, %task_id, %job_id, %tool_name, success, duration_ms, "agent background job completed");
                 }
                 AgentLoopEvent::TextDelta { .. } => {}
+                AgentLoopEvent::SubagentProgress(_) => {}
             },
         )
         .await
@@ -1617,6 +1628,319 @@ impl OrchestratorEngine {
         self.mesh_port
             .execute_on_local_conductor(system_prompt, user_prompt)
             .await
+    }
+
+    /// Executes a single structured inference turn for an ad-hoc delegated subagent with sticky
+    /// worker KV-cache affinity, `<500ms` preemption handoff, and busy-worker slot waiting.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_ad_hoc_turn(
+        &self,
+        task_id: Uuid,
+        role: AgentRole,
+        title: &str,
+        messages: Vec<AgentChatMessage>,
+        openai_tools: Vec<serde_json::Value>,
+        progress: Option<&SubagentProgressCtx>,
+    ) -> Result<WorkerCompletionPayload> {
+        let (local_conductor_id, local_conductor_name) = self.mesh_port.local_node_identity()?;
+        let mut excluded: Vec<NodeId> = Vec::new();
+        let use_structured = !openai_tools.is_empty() || messages.len() > 2;
+        let (flat_sys, flat_user) = flatten_agent_messages(&messages);
+
+        for _wait_round in 0..=MAX_WORKER_HANDOFFS_PER_TASK {
+            if role != AgentRole::Conductor {
+                for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                    let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                        .into_iter()
+                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .collect();
+
+                    let preferred_worker = self
+                        .task_worker_affinity
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(&task_id).cloned());
+
+                    let Some((worker_id, _slot_guard)) = self.try_reserve_best_worker(
+                        role,
+                        &remote_candidates,
+                        &excluded,
+                        preferred_worker.as_ref(),
+                    ) else {
+                        break;
+                    };
+
+                    let worker_name = remote_candidates
+                        .iter()
+                        .find(|c| c.manifest.node_id == worker_id)
+                        .map(|c| c.manifest.display_name.clone())
+                        .unwrap_or_else(|| worker_id.to_string());
+                    let worker_model = remote_candidates
+                        .iter()
+                        .find(|c| c.manifest.node_id == worker_id)
+                        .and_then(|c| c.manifest.compute.loaded_model.clone());
+                    if let Some(p) = progress {
+                        p.emit_running(&worker_name, worker_model);
+                    }
+
+                    let lease_id = Uuid::new_v4();
+                    let step_res = if use_structured {
+                        self.mesh_port
+                            .execute_on_remote_worker_with_tools(
+                                worker_id.clone(),
+                                task_id,
+                                lease_id,
+                                messages.clone(),
+                                openai_tools.clone(),
+                            )
+                            .await
+                    } else {
+                        self.mesh_port
+                            .execute_on_remote_worker(
+                                worker_id.clone(),
+                                task_id,
+                                lease_id,
+                                flat_sys.clone(),
+                                flat_user.clone(),
+                            )
+                            .await
+                    };
+
+                    match step_res {
+                        Ok(WorkerSubtaskStep::Completed(done)) => {
+                            if let Ok(mut aff) = self.task_worker_affinity.write() {
+                                aff.insert(task_id, worker_id);
+                            }
+                            return Ok(done);
+                        }
+                        Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                            info!(
+                                task = %title,
+                                worker = %worker_id,
+                                reason = ?ev.reason,
+                                "ad-hoc tool subagent yielded; failing over to next eligible device"
+                            );
+                            if let Some(p) = progress {
+                                p.emit_yielded(&worker_name, format!("{:?}", ev.reason));
+                            }
+                            excluded.push(worker_id);
+                        }
+                        Err(err) => {
+                            warn!(
+                                task = %title,
+                                worker = %worker_id,
+                                error = %err,
+                                "ad-hoc tool subagent failed; failing over"
+                            );
+                            excluded.push(worker_id);
+                        }
+                    }
+                }
+            }
+
+            if let Some(p) = progress {
+                p.emit_running(&local_conductor_name, None);
+            }
+            let local_res = if use_structured {
+                self.mesh_port
+                    .execute_on_local_conductor_with_tools(messages.clone(), openai_tools.clone())
+                    .await
+            } else {
+                self.mesh_port
+                    .execute_on_local_conductor(flat_sys.clone(), flat_user.clone())
+                    .await
+            };
+
+            match local_res {
+                Ok(done) => return Ok(done),
+                Err(local_err) => {
+                    let candidates = self.mesh_port.list_worker_candidates().await.unwrap_or_default();
+                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                        .into_iter()
+                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .collect();
+                    if role != AgentRole::Conductor
+                        && self.has_busy_eligible_remote_worker(role, &remote_candidates, &excluded)
+                    {
+                        info!(
+                            task = %title,
+                            error = %local_err,
+                            "local conductor fallback unavailable while sibling workers are busy; waiting for next free worker slot"
+                        );
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(30),
+                            self.slot_released.notified(),
+                        )
+                        .await;
+                        continue;
+                    }
+                    return Err(local_err);
+                }
+            }
+        }
+
+        if use_structured {
+            self.mesh_port
+                .execute_on_local_conductor_with_tools(messages, openai_tools)
+                .await
+        } else {
+            self.mesh_port
+                .execute_on_local_conductor(flat_sys, flat_user)
+                .await
+        }
+    }
+
+    /// Executes an ad-hoc delegated subagent with a bounded read-only workspace tool loop
+    /// (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) so the subagent can
+    /// paginate past truncated attachments or inspect additional referenced files on demand.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_ad_hoc_subtask_with_tools(
+        &self,
+        role: AgentRole,
+        title: &str,
+        system_prompt: String,
+        user_prompt: String,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+        progress: Option<&SubagentProgressCtx>,
+    ) -> Result<WorkerCompletionPayload> {
+        let task_id = Uuid::new_v4();
+        let registry = ToolRegistry::with_builtins();
+        let read_only_defs: Vec<_> = registry
+            .tools_for_filter(&symphony_skills::ToolFilter {
+                role: Some(AgentRole::Researcher),
+                read_only: true,
+                allow_web_tools: false,
+                allow_git_push: false,
+                allow_delegation: false,
+                preferred_tools: None,
+            })
+            .into_iter()
+            .filter(|t| SUBAGENT_READ_ONLY_TOOLS.contains(&t.name.as_str()))
+            .collect();
+        let openai_tools = ToolRegistry::to_openai_tools_json(&read_only_defs);
+
+        let mut messages = vec![
+            AgentChatMessage::system(system_prompt),
+            AgentChatMessage::user(user_prompt),
+        ];
+
+        let mut total_tokens: u32 = 0;
+        let mut last_payload: Option<WorkerCompletionPayload> = None;
+
+        for turn in 0..MAX_SUBAGENT_TOOL_TURNS {
+            let is_final_turn = turn + 1 >= MAX_SUBAGENT_TOOL_TURNS;
+            let turn_tools = if is_final_turn {
+                Vec::new()
+            } else {
+                openai_tools.clone()
+            };
+
+            let completion = self
+                .execute_ad_hoc_turn(task_id, role, title, messages.clone(), turn_tools, progress)
+                .await;
+
+            let completion = match completion {
+                Ok(c) => c,
+                Err(err) => {
+                    if let Ok(mut aff) = self.task_worker_affinity.write() {
+                        aff.remove(&task_id);
+                    }
+                    return Err(err);
+                }
+            };
+
+            total_tokens = total_tokens.saturating_add(completion.tokens_generated);
+            let mut tool_calls = completion.tool_calls.clone();
+            if tool_calls.is_empty() && !is_final_turn {
+                tool_calls = parse_xml_tool_calls(&completion.content);
+            }
+
+            if tool_calls.is_empty() || is_final_turn {
+                if let Ok(mut aff) = self.task_worker_affinity.write() {
+                    aff.remove(&task_id);
+                }
+                return Ok(WorkerCompletionPayload {
+                    tokens_generated: total_tokens,
+                    ..completion
+                });
+            }
+
+            let capped_calls: Vec<ToolCallRequest> = tool_calls
+                .into_iter()
+                .take(MAX_SUBAGENT_TOOL_CALLS_PER_TURN)
+                .collect();
+            let assistant_text = (!completion.content.trim().is_empty()).then_some(completion.content.clone());
+            messages.push(AgentChatMessage::assistant_with_tool_calls(
+                assistant_text,
+                &capped_calls,
+            ));
+
+            for call in &capped_calls {
+                if let Some(p) = progress {
+                    let detail = summarize_subagent_tool_args(&call.name, &call.arguments);
+                    p.emit_tool_call(
+                        &completion.responder_display_name,
+                        Some(completion.model_id.clone()),
+                        &call.name,
+                        detail,
+                    );
+                }
+                let tool_output = if SUBAGENT_READ_ONLY_TOOLS.contains(&call.name.as_str()) {
+                    match self
+                        .exec_port
+                        .execute_tool(
+                            workspace.clone(),
+                            worktree_path.clone(),
+                            call.name.clone(),
+                            call.arguments.clone(),
+                        )
+                        .await
+                    {
+                        Ok(out) if out.success => {
+                            if out.output.chars().count() > SUBAGENT_TOOL_RESULT_MAX_CHARS {
+                                let clipped: String = out
+                                    .output
+                                    .chars()
+                                    .take(SUBAGENT_TOOL_RESULT_MAX_CHARS)
+                                    .collect();
+                                format!("{clipped}\n...[truncated to fit subagent context]")
+                            } else {
+                                out.output
+                            }
+                        }
+                        Ok(out) => format!("ERROR: {}", out.output),
+                        Err(err) => format!("ERROR: {err}"),
+                    }
+                } else {
+                    format!(
+                        "ERROR: tool '{}' is not permitted for delegated read-only subagents.",
+                        call.name
+                    )
+                };
+
+                messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_output));
+            }
+
+            if turn + 2 >= MAX_SUBAGENT_TOOL_TURNS {
+                messages.push(AgentChatMessage::user(
+                    "Tool inspection budget reached. Provide your concise final answer now based on everything you inspected.",
+                ));
+            }
+
+            last_payload = Some(completion);
+        }
+
+        if let Ok(mut aff) = self.task_worker_affinity.write() {
+            aff.remove(&task_id);
+        }
+
+        last_payload.ok_or_else(|| {
+            SymphonyError::Orchestration(format!(
+                "delegated subagent '{title}' completed without producing a response"
+            ))
+        })
     }
 
     /// Schedules a single-turn inference `TaskNode` across eligible idle LAN workers.
@@ -1981,11 +2305,42 @@ impl SubagentDelegationPort for OrchestratorEngine {
         &self,
         subtasks: Vec<SubagentTaskSpec>,
     ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+        self.delegate_subtasks_with_progress(subtasks, String::new(), None)
+    }
+
+    fn delegate_subtasks_with_progress(
+        &self,
+        subtasks: Vec<SubagentTaskSpec>,
+        call_id: String,
+        progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
+    ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
         Box::pin(async move {
             let capped: Vec<SubagentTaskSpec> =
                 subtasks.into_iter().take(MAX_DELEGATED_SUBTASKS).collect();
             if capped.is_empty() {
                 return Ok(Vec::new());
+            }
+            let total_subagents = capped.len();
+
+            if let Some(ref tx) = progress_tx {
+                for (idx, spec) in capped.iter().enumerate() {
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: idx,
+                        total_subagents,
+                        title: spec.title.clone(),
+                        role: spec.role,
+                        status: "queued".into(),
+                        worker_display_name: None,
+                        model_id: None,
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: None,
+                        tool_detail: None,
+                        handoff_note: None,
+                        output_preview: None,
+                    });
+                }
             }
 
             // Pace concurrent dispatch to live fleet capacity (+1 local fallback slot) so large
@@ -2012,27 +2367,73 @@ impl SubagentDelegationPort for OrchestratorEngine {
 
             let futs = capped.into_iter().enumerate().map(|(idx, spec)| {
                 let engine = self.clone();
+                let progress = progress_tx.as_ref().map(|tx| SubagentProgressCtx {
+                    tx: tx.clone(),
+                    call_id: call_id.clone(),
+                    subagent_index: idx,
+                    total_subagents,
+                    title: spec.title.clone(),
+                    role: spec.role,
+                });
                 async move {
+                    let started = std::time::Instant::now();
                     let title = spec.title.clone();
                     let role = spec.role;
-                    let res = match engine
-                        .execute_ad_hoc_subtask(
-                            spec.role,
-                            &spec.title,
-                            spec.system_prompt,
-                            spec.user_prompt,
-                        )
-                        .await
-                    {
-                        Ok(payload) => Ok(SubagentTaskResult {
-                            title,
-                            role,
-                            content: payload.content,
-                            responder_display_name: payload.responder_display_name,
-                            model_id: payload.model_id,
-                            tok_per_sec: payload.tok_per_sec,
-                        }),
-                        Err(err) => Err((title, role, err)),
+                    let res = match match (spec.workspace, spec.worktree_path) {
+                        (Some(ws), Some(wt)) => {
+                            engine
+                                .execute_ad_hoc_subtask_with_tools(
+                                    spec.role,
+                                    &spec.title,
+                                    spec.system_prompt,
+                                    spec.user_prompt,
+                                    ws,
+                                    wt,
+                                    progress.as_ref(),
+                                )
+                                .await
+                        }
+                        _ => {
+                            engine
+                                .execute_ad_hoc_subtask(
+                                    spec.role,
+                                    &spec.title,
+                                    spec.system_prompt,
+                                    spec.user_prompt,
+                                )
+                                .await
+                        }
+                    } {
+                        Ok(payload) => {
+                            if let Some(ref p) = progress {
+                                let brief = strip_think_blocks(&payload.content);
+                                let preview: String = brief.chars().take(1_200).collect();
+                                p.emit_completed(
+                                    &payload.responder_display_name,
+                                    &payload.model_id,
+                                    payload.tok_per_sec,
+                                    started.elapsed().as_millis() as u64,
+                                    preview,
+                                );
+                            }
+                            Ok(SubagentTaskResult {
+                                title,
+                                role,
+                                content: payload.content,
+                                responder_display_name: payload.responder_display_name,
+                                model_id: payload.model_id,
+                                tok_per_sec: payload.tok_per_sec,
+                            })
+                        }
+                        Err(err) => {
+                            if let Some(ref p) = progress {
+                                p.emit_failed(
+                                    started.elapsed().as_millis() as u64,
+                                    err.to_string(),
+                                );
+                            }
+                            Err((title, role, err))
+                        }
                     };
                     (idx, res)
                 }
@@ -2205,5 +2606,121 @@ impl SubagentDelegationPort for OrchestratorEngine {
 
     fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
         Box::pin(async move { self.start_queued_goals().await })
+    }
+}
+
+struct SubagentProgressCtx {
+    tx: tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>,
+    call_id: String,
+    subagent_index: usize,
+    total_subagents: usize,
+    title: String,
+    role: AgentRole,
+}
+
+impl SubagentProgressCtx {
+    fn base(&self, status: &str) -> SubagentProgressUpdate {
+        SubagentProgressUpdate {
+            call_id: self.call_id.clone(),
+            subagent_index: self.subagent_index,
+            total_subagents: self.total_subagents,
+            title: self.title.clone(),
+            role: self.role,
+            status: status.into(),
+            worker_display_name: None,
+            model_id: None,
+            tok_per_sec: None,
+            duration_ms: None,
+            tool_name: None,
+            tool_detail: None,
+            handoff_note: None,
+            output_preview: None,
+        }
+    }
+
+    fn emit_running(&self, worker: &str, model_id: Option<String>) {
+        let mut ev = self.base("running");
+        ev.worker_display_name = Some(worker.to_string());
+        ev.model_id = model_id;
+        let _ = self.tx.send(ev);
+    }
+
+    fn emit_yielded(&self, from_worker: &str, reason: String) {
+        let mut ev = self.base("yielded");
+        ev.worker_display_name = Some(from_worker.to_string());
+        ev.handoff_note = Some(format!("{from_worker} yielded ({reason}) → failing over"));
+        let _ = self.tx.send(ev);
+    }
+
+    fn emit_tool_call(
+        &self,
+        worker: &str,
+        model_id: Option<String>,
+        tool_name: &str,
+        tool_detail: String,
+    ) {
+        let mut ev = self.base("tool_call");
+        ev.worker_display_name = Some(worker.to_string());
+        ev.model_id = model_id;
+        ev.tool_name = Some(tool_name.to_string());
+        ev.tool_detail = Some(tool_detail);
+        let _ = self.tx.send(ev);
+    }
+
+    fn emit_completed(
+        &self,
+        worker: &str,
+        model_id: &str,
+        tok_per_sec: f32,
+        duration_ms: u64,
+        output_preview: String,
+    ) {
+        let mut ev = self.base("completed");
+        ev.worker_display_name = Some(worker.to_string());
+        ev.model_id = Some(model_id.to_string());
+        ev.tok_per_sec = Some(tok_per_sec);
+        ev.duration_ms = Some(duration_ms);
+        ev.output_preview = Some(output_preview);
+        let _ = self.tx.send(ev);
+    }
+
+    fn emit_failed(&self, duration_ms: u64, error: String) {
+        let mut ev = self.base("failed");
+        ev.duration_ms = Some(duration_ms);
+        ev.output_preview = Some(error);
+        let _ = self.tx.send(ev);
+    }
+}
+
+fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::Value) -> String {
+    match tool_name {
+        "read_file" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let start = args.get("start_line").and_then(|v| v.as_u64());
+            let end = args.get("end_line").and_then(|v| v.as_u64());
+            match (start, end) {
+                (Some(s), Some(e)) => format!("{path} ({s}–{e})"),
+                (Some(s), None) => format!("{path} (from line {s})"),
+                _ => path.to_string(),
+            }
+        }
+        "grep_search" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            match args.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                Some(p) => format!("\"{q}\" in {p}"),
+                None => format!("\"{q}\""),
+            }
+        }
+        "list_dir" | "symbol_outline" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or(".")
+            .to_string(),
+        "find_files" => args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .unwrap_or("*")
+            .to_string(),
+        _ => String::new(),
     }
 }

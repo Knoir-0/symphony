@@ -263,6 +263,9 @@ pub enum RemoteAgentChatSseEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentProgress {
+        update: symphony_orchestrator::SubagentProgressUpdate,
+    },
     Done {
         response: symphony_inference::ChatTurnResponse,
         #[serde(default)]
@@ -330,6 +333,10 @@ pub enum MeshLiveChatEvent {
         #[serde(default)]
         modified_files: Vec<String>,
     },
+    SubagentProgress {
+        goal_id: Uuid,
+        update: symphony_orchestrator::SubagentProgressUpdate,
+    },
     BundleSynced {
         goal_id: Uuid,
     },
@@ -351,6 +358,7 @@ impl MeshLiveChatEvent {
             | Self::ToolEnd { goal_id, .. }
             | Self::ToolBackgrounded { goal_id, .. }
             | Self::BackgroundJobCompleted { goal_id, .. }
+            | Self::SubagentProgress { goal_id, .. }
             | Self::BundleSynced { goal_id }
             | Self::TurnFinished { goal_id, .. } => *goal_id,
         }

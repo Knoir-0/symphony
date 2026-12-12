@@ -16,7 +16,7 @@ use symphony_core::domain::{
 pub use agent_loop::{
     run_agent_loop, run_agent_loop_with_delegation, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
     AgentLoopResult, MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort,
-    SubagentTaskResult, SubagentTaskSpec,
+    SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
 };
 pub use engine::{
     ActiveDelegationView, BoxFuture, InferenceMeshPort, OrchestratorEngine, RequestGoalRevision,
@@ -365,6 +365,25 @@ mod tests {
             goal_id: Uuid,
         ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
             Box::pin(async move { discard_goal_worktree(&self.host_manifest, &workspace, goal_id) })
+        }
+
+        fn execute_tool(
+            &self,
+            workspace: RegisteredWorkspace,
+            worktree_path: String,
+            tool_name: String,
+            arguments: serde_json::Value,
+        ) -> BoxFuture<'_, Result<symphony_exec::ToolExecutionOutput>> {
+            Box::pin(async move {
+                symphony_exec::execute_exec_tool(
+                    &self.host_manifest,
+                    Path::new(&workspace.root_path),
+                    Path::new(&worktree_path),
+                    &tool_name,
+                    &arguments,
+                )
+                .await
+            })
         }
     }
 
@@ -870,12 +889,16 @@ if __name__ == "__main__":
                     role: AgentRole::Coder,
                     system_prompt: "sys".into(),
                     user_prompt: "A".into(),
+                    workspace: None,
+                    worktree_path: None,
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
                     role: AgentRole::Coder,
                     system_prompt: "sys".into(),
                     user_prompt: "B".into(),
+                    workspace: None,
+                    worktree_path: None,
                 },
             ])
             .await
@@ -1027,12 +1050,16 @@ if __name__ == "__main__":
                     role: AgentRole::Researcher,
                     system_prompt: "sys".into(),
                     user_prompt: "slice-1".into(),
+                    workspace: None,
+                    worktree_path: None,
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
                     role: AgentRole::Researcher,
                     system_prompt: "sys".into(),
                     user_prompt: "slice-2".into(),
+                    workspace: None,
+                    worktree_path: None,
                 },
             ])
             .await
@@ -1171,5 +1198,203 @@ if __name__ == "__main__":
         assert!(!offline.online);
         assert!(!offline.available_for_work);
         assert_eq!(offline.display_name, "Offline Tablet");
+    }
+
+    #[tokio::test]
+    async fn delegate_subtasks_runs_read_only_tool_loop_and_blocks_mutating_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let local_id = NodeId::new("node_conductor").unwrap();
+        let worker_id = NodeId::new("node_worker_gpu").unwrap();
+
+        let repo = dir.path().join("game_repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut content = String::new();
+        for i in 1..=300 {
+            content.push_str(&format!("let row_{i} = {i};\n"));
+        }
+        std::fs::write(repo.join("script.js"), &content).unwrap();
+
+        let ws = RegisteredWorkspace {
+            id: Uuid::new_v4(),
+            name: "games".into(),
+            root_path: repo.display().to_string(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(local_id.clone()),
+            owner_display_name: Some("Conductor".into()),
+            created_at: Utc::now(),
+        };
+
+        struct ToolLoopMesh {
+            local_id: NodeId,
+            worker_manifest: CapabilityManifest,
+            turn_counter: std::sync::atomic::AtomicUsize,
+            saw_read_line_300: std::sync::atomic::AtomicBool,
+            saw_edit_blocked: std::sync::atomic::AtomicBool,
+        }
+
+        impl InferenceMeshPort for ToolLoopMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "Conductor".into()))
+            }
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let c = ElectionCandidate::new(
+                    self.worker_manifest.clone(),
+                    PlatformTarget::LinuxX86_64,
+                )
+                .with_cached_models(true);
+                Box::pin(async move { Ok(vec![c]) })
+            }
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration(
+                        "expected structured tool turn".into(),
+                    ))
+                })
+            }
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration(
+                        "unexpected local fallback".into(),
+                    ))
+                })
+            }
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                let turn = self
+                    .turn_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let has_read_file = openai_tools.iter().any(|t| {
+                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("read_file")
+                });
+                let has_edit_file = openai_tools.iter().any(|t| {
+                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("edit_file")
+                });
+                assert!(has_read_file, "subagent should receive read_file tool");
+                assert!(!has_edit_file, "subagent must NOT receive mutating edit_file tool");
+
+                if turn == 0 {
+                    Box::pin(async move {
+                        Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: 15,
+                            tok_per_sec: 55.0,
+                            model_id: "qwen4-35b".into(),
+                            responder_node_id: worker_id,
+                            responder_display_name: "Linux GPU".into(),
+                            tool_calls: vec![
+                                symphony_inference::ToolCallRequest {
+                                    id: "c_read".into(),
+                                    name: "read_file".into(),
+                                    arguments: serde_json::json!({
+                                        "path": "script.js",
+                                        "start_line": 251,
+                                        "end_line": 300
+                                    }),
+                                },
+                                symphony_inference::ToolCallRequest {
+                                    id: "c_edit".into(),
+                                    name: "edit_file".into(),
+                                    arguments: serde_json::json!({ "path": "script.js" }),
+                                },
+                            ],
+                        }))
+                    })
+                } else {
+                    for m in &messages {
+                        if m.role == "tool" {
+                            if let Some(txt) = m.content.as_deref() {
+                                if txt.contains("let row_300 = 300;") {
+                                    self.saw_read_line_300
+                                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                if txt.contains("not permitted for delegated read-only subagents") {
+                                    self.saw_edit_blocked
+                                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                    Box::pin(async move {
+                        Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                            content: "Inspected script.js through line 300: row_300 confirmed."
+                                .into(),
+                            tokens_generated: 20,
+                            tok_per_sec: 58.0,
+                            model_id: "qwen4-35b".into(),
+                            responder_node_id: worker_id,
+                            responder_display_name: "Linux GPU".into(),
+                            tool_calls: Vec::new(),
+                        }))
+                    })
+                }
+            }
+        }
+
+        let mesh = Arc::new(ToolLoopMesh {
+            local_id: local_id.clone(),
+            worker_manifest: make_manifest(
+                worker_id.as_str(),
+                "Linux GPU",
+                64,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+            turn_counter: std::sync::atomic::AtomicUsize::new(0),
+            saw_read_line_300: std::sync::atomic::AtomicBool::new(false),
+            saw_edit_blocked: std::sync::atomic::AtomicBool::new(false),
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                local_id.as_str(),
+                "Conductor",
+                32,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        let results = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Audit script.js".into(),
+                role: AgentRole::Researcher,
+                system_prompt: "You are a researcher.".into(),
+                user_prompt: "Inspect script.js".into(),
+                workspace: Some(ws),
+                worktree_path: Some(repo.display().to_string()),
+            }])
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].content.contains("row_300 confirmed"));
+        assert!(mesh
+            .saw_read_line_300
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(mesh
+            .saw_edit_blocked
+            .load(std::sync::atomic::Ordering::SeqCst));
     }
 }

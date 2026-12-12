@@ -337,7 +337,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                         | DaemonChatSseEvent::ToolStart { .. }
                         | DaemonChatSseEvent::ToolEnd { .. }
                         | DaemonChatSseEvent::ToolBackgrounded { .. }
-                        | DaemonChatSseEvent::BackgroundJobCompleted { .. } => {}
+                        | DaemonChatSseEvent::BackgroundJobCompleted { .. }
+                        | DaemonChatSseEvent::SubagentProgress { .. } => {}
                     }
                 }
             }

@@ -490,6 +490,43 @@ export interface ActiveChatStreamSnapshot {
   events: MeshLiveChatEvent[];
 }
 
+export interface SubagentProgressUpdate {
+  call_id: string;
+  subagent_index: number;
+  total_subagents: number;
+  title: string;
+  role: AgentRole;
+  status: "queued" | "running" | "tool_call" | "yielded" | "completed" | "failed" | string;
+  worker_display_name?: string | null;
+  model_id?: string | null;
+  tok_per_sec?: number | null;
+  duration_ms?: number | null;
+  tool_name?: string | null;
+  tool_detail?: string | null;
+  handoff_note?: string | null;
+  output_preview?: string | null;
+}
+
+export interface LiveSubagentToolEntry {
+  tool_name: string;
+  detail: string;
+}
+
+export interface LiveSubagentState {
+  index: number;
+  title: string;
+  role: AgentRole;
+  status: "queued" | "running" | "yielded" | "completed" | "failed";
+  worker_display_name: string | null;
+  model_id: string | null;
+  tok_per_sec: number | null;
+  duration_ms: number | null;
+  current_tool: string | null;
+  handoff_note: string | null;
+  tools: LiveSubagentToolEntry[];
+  output_preview: string;
+}
+
 export type ChatToolEventPayload =
   | {
       kind: "skill_loaded";
@@ -533,6 +570,11 @@ export type ChatToolEventPayload =
       duration_ms: number;
       output_preview: string;
       modified_files: string[];
+    }
+  | {
+      kind: "subagent_progress";
+      goal_id: string;
+      update: SubagentProgressUpdate;
     };
 
 export interface LiveToolCallItem {
@@ -545,6 +587,7 @@ export interface LiveToolCallItem {
   modified_files?: string[];
   is_skill?: boolean;
   job_id?: string;
+  subagents?: LiveSubagentState[];
 }
 
 export type LiveStreamBlock =
