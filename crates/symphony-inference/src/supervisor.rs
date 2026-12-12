@@ -974,13 +974,7 @@ impl LlamaServerSupervisor {
     {
         let throttle_tps = self.current_thermal_throttle_tps();
         if let Some(ref jni) = self.embedded_jni {
-            let flat_msgs: Vec<ChatMessageInput> = messages
-                .iter()
-                .map(|m| ChatMessageInput {
-                    role: if m.role == "tool" { "user".into() } else { m.role.clone() },
-                    content: m.to_message_content(),
-                })
-                .collect();
+            let flat_msgs = flatten_messages_for_jni_with_xml_tools(messages, tools);
             let out = jni
                 .stream_chat_completion_cancellable_with_thinking(
                     &flat_msgs,
@@ -1473,4 +1467,170 @@ fn join_stderr_tail(buf: &Arc<Mutex<VecDeque<String>>>) -> String {
                 .join(" | ")
         })
         .unwrap_or_default()
+}
+
+/// Formats OpenAI-schema `tools` JSON definitions into compact XML `<tool_call>` instructions
+/// for Android JNI workers, which parse XML tool calls instead of passing native `--jinja` JSON tools.
+pub(crate) fn format_openai_tools_as_xml_guide(tools: &[serde_json::Value]) -> String {
+    let mut out = String::from(
+        "You have access to tools. To call a tool, emit an XML block with valid JSON arguments:\n\
+         <tool_call name=\"tool_name\">{\"param\": \"value\"}</tool_call>\n\
+         You may emit multiple <tool_call> blocks in one turn. Wait for tool results before giving your final answer.\n\n\
+         Available Tools:\n",
+    );
+    for tool in tools {
+        let Some(func) = tool.get("function") else {
+            continue;
+        };
+        let Some(name) = func.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let desc = func
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let props = func
+            .get("parameters")
+            .and_then(|p| p.get("properties"))
+            .and_then(|p| p.as_object())
+            .map(|m| m.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        out.push_str(&format!("- `{name}` ({props}): {desc}\n"));
+    }
+    out
+}
+
+/// Flattens structured `AgentChatMessage` history for the Android JNI backend and injects an XML
+/// `<tool_call>` guide when `tools` are provided and not already described in the system prompt.
+pub(crate) fn flatten_messages_for_jni_with_xml_tools(
+    messages: &[AgentChatMessage],
+    tools: Option<&[serde_json::Value]>,
+) -> Vec<ChatMessageInput> {
+    let mut flat_msgs: Vec<ChatMessageInput> = messages
+        .iter()
+        .map(|m| {
+            let role = if m.role == "tool" {
+                "user".to_string()
+            } else {
+                m.role.clone()
+            };
+            let content = if m.role == "tool" {
+                let raw = m.to_message_content().as_text_lossy();
+                let formatted = match m.tool_call_id.as_deref().filter(|id| !id.is_empty()) {
+                    Some(id) => format!("[Tool Result ({id})]\n{raw}"),
+                    None => format!("[Tool Result]\n{raw}"),
+                };
+                MessageContent::Text(formatted)
+            } else if m.role == "assistant" {
+                if let Some(ref calls) = m.tool_calls {
+                    let mut text = m.to_message_content().as_text_lossy();
+                    if !calls.is_empty() && !text.contains("<tool_call") {
+                        for c in calls {
+                            let Some(func) = c.get("function") else {
+                                continue;
+                            };
+                            let Some(name) = func.get("name").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let args = func
+                                .get("arguments")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("{}");
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&format!(
+                                "<tool_call name=\"{name}\">{args}</tool_call>"
+                            ));
+                        }
+                    }
+                    MessageContent::Text(text)
+                } else {
+                    m.to_message_content()
+                }
+            } else {
+                m.to_message_content()
+            };
+            ChatMessageInput { role, content }
+        })
+        .collect();
+
+    if let Some(tool_defs) = tools.filter(|t| !t.is_empty()) {
+        let already_has_xml_guide = flat_msgs
+            .iter()
+            .any(|m| m.role == "system" && m.content.as_text_lossy().contains("<tool_call"));
+        if !already_has_xml_guide {
+            let guide = format_openai_tools_as_xml_guide(tool_defs);
+            if let Some(sys) = flat_msgs.iter_mut().find(|m| m.role == "system") {
+                let existing = sys.content.as_text_lossy();
+                let merged = if existing.is_empty() {
+                    guide
+                } else {
+                    format!("{existing}\n\n{guide}")
+                };
+                sys.content = MessageContent::Text(merged);
+            } else {
+                flat_msgs.insert(0, ChatMessageInput::text("system", guide));
+            }
+        }
+    }
+
+    flat_msgs
+}
+
+#[cfg(test)]
+mod jni_tool_prompt_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn jni_tool_flattening_injects_xml_guide_once_and_preserves_tool_turns() {
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Write a file to disk.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "content": { "type": "string" }
+                    }
+                }
+            }
+        })];
+
+        let msgs = vec![
+            AgentChatMessage::system("You are a Coder subagent."),
+            AgentChatMessage::user("Create index.html"),
+            AgentChatMessage::tool_result("call_1", "ok"),
+        ];
+
+        let flat = flatten_messages_for_jni_with_xml_tools(&msgs, Some(&tools));
+        assert_eq!(flat.len(), 3);
+        let sys_text = flat[0].content.as_text_lossy();
+        assert!(sys_text.contains("You are a Coder subagent."));
+        assert!(sys_text.contains("<tool_call name=\"tool_name\">"));
+        assert!(sys_text.contains("`write_file`"));
+        assert_eq!(flat[2].role, "user");
+        assert!(flat[2]
+            .content
+            .as_text_lossy()
+            .contains("[Tool Result (call_1)]"));
+
+        // Must not duplicate XML guide if system prompt already includes `<tool_call`.
+        let preguided = vec![
+            AgentChatMessage::system("Base prompt.\n<tool_call name=\"x\">{}</tool_call>"),
+            AgentChatMessage::user("hi"),
+        ];
+        let flat_pre = flatten_messages_for_jni_with_xml_tools(&preguided, Some(&tools));
+        assert_eq!(
+            flat_pre[0]
+                .content
+                .as_text_lossy()
+                .matches("<tool_call")
+                .count(),
+            1
+        );
+    }
 }

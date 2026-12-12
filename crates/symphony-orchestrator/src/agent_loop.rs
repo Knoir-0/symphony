@@ -2574,10 +2574,14 @@ async fn build_orchestration_guidance(
                 );
             }
             _ => {
-                lines.push(
-                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out self-contained subagents in parallel with `delegate_subtasks` (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself."
-                        .to_string(),
-                );
+                let write_hint = if read_only {
+                    ""
+                } else {
+                    " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
+                };
+                lines.push(format!(
+                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out self-contained subagents in parallel with `delegate_subtasks` (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself.{write_hint}"
+                ));
             }
         }
     }
@@ -3334,9 +3338,15 @@ async fn execute_delegate_subtasks(
                         }
                         Ok(out) => {
                             let reason = out.output.lines().next().unwrap_or("unreadable").trim();
-                            attached.push_str(&format!(
-                                "\n\n--- File: `{p}` (unavailable: {reason}) ---\n"
-                            ));
+                            if allow_writes {
+                                attached.push_str(&format!(
+                                    "\n\n--- File: `{p}` (new file — does not exist yet; create it with `write_file`) ---\n"
+                                ));
+                            } else {
+                                attached.push_str(&format!(
+                                    "\n\n--- File: `{p}` (unavailable: {reason}) ---\n"
+                                ));
+                            }
                         }
                         Err(err) => {
                             attached.push_str(&format!(
@@ -3410,7 +3420,7 @@ async fn execute_delegate_subtasks(
                 None => 24_000,
             };
             let per_subagent_char_budget =
-                (total_char_budget / results.len().max(1)).clamp(600, 6_000);
+                (total_char_budget / results.len().max(1)).clamp(600, 24_000);
 
             let mut rendered = String::new();
             if skipped_count > 0 {
@@ -5982,8 +5992,8 @@ mod tests {
             .collect();
         let out_26 = execute_delegate_subtasks(
             port_26,
-            exec_port,
-            ws,
+            Arc::clone(&exec_port),
+            ws.clone(),
             repo.display().to_string(),
             json!({ "subtasks": twenty_six_items }),
             Some(8_192),
@@ -5997,6 +6007,24 @@ mod tests {
         assert!(out_26.output.contains("### Subagent 24: Slice 24"));
         assert!(!out_26.output.contains("### Subagent 25:"));
         assert!(out_26.output.contains("...[truncated to fit parent context]"));
+
+        // 3. Single subagent can use up to 24,000 chars without being prematurely capped at 6,000.
+        let port_1: Arc<dyn SubagentDelegationPort> = Arc::new(EchoBatchPort { payload_len: 12_000 });
+        let out_1 = execute_delegate_subtasks(
+            port_1,
+            exec_port,
+            ws,
+            repo.display().to_string(),
+            json!({ "subtasks": [{ "title": "Single deep brief", "prompt": "Return full code" }] }),
+            Some(32_768),
+            false,
+            "call-1".into(),
+            None,
+        )
+        .await;
+        assert!(out_1.success);
+        assert!(!out_1.output.contains("[truncated to fit parent context]"));
+        assert!(out_1.output.len() >= 12_000);
     }
 
     #[test]

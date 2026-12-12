@@ -72,6 +72,7 @@ Default to parallelizing and escalating multi-part work instead of grinding thro
 ## 3. Fan Out High-Signal Subtasks
 - Make every subtask self-contained: state the exact question, scope, and expected output format.
 - Always attach relevant `target_files` so remote peers receive the exact source context without guessing.
+- When delegating file creation or edits to a `role: "coder"` subagent (outside read-only/Plan mode), set `"allow_writes": true` and list every file it should create or edit in disjoint `target_files` so it can write directly to disk with `write_file`/`edit_file` instead of returning code in chat.
 - Pass `"background": true` on `delegate_subtasks` when you can run local inspection (`grep_search`, `read_file`, `git_log`) in parallel, then collect results automatically or via `manage_job`.
 
 ## 4. Manage Autonomous Coding Goals Cleanly

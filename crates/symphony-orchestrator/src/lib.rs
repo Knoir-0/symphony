@@ -115,12 +115,8 @@ pub fn rank_workers_for_role_with_load(
         .filter(|c| {
             let m = &c.manifest;
             let in_flight = busy_slots.get(&m.node_id).copied().unwrap_or(0);
-            let small_mobile_on_coder = role == AgentRole::Coder
-                && c.platform == PlatformTarget::Android
-                && m.compute.param_billions <= 4;
             let has_model_or_cache = m.compute.loaded_model.is_some() || c.has_cached_models;
-            !small_mobile_on_coder
-                && in_flight < max_slots_per_worker
+            in_flight < max_slots_per_worker
                 && !excluded_nodes.contains(&m.node_id)
                 && m.compute.share_enabled
                 && m.has_capability(NodeCapability::Inference)
@@ -671,6 +667,12 @@ if __name__ == "__main__":
 
         let coder_ranked = rank_workers_for_role(AgentRole::Coder, &candidates, &[]);
         assert_eq!(coder_ranked[0].as_str(), "node_linux_x86");
+        // Small Android worker remains eligible for Coder (ranked behind larger desktop nodes,
+        // and selected immediately when it is the only idle remote peer).
+        assert_eq!(coder_ranked[1].as_str(), "node_android");
+        let android_only = vec![candidates[0].clone()];
+        let android_coder = rank_workers_for_role(AgentRole::Coder, &android_only, &[]);
+        assert_eq!(android_coder, vec![NodeId::new("node_android").unwrap()]);
 
         // Adding a Linux (arm64) node (7B Q4_K_M) gives top Researcher affinity while keeping 14B Linux (x86_64) #1 for Coder
         let mut with_arm64 = candidates;
@@ -689,6 +691,7 @@ if __name__ == "__main__":
         let coder_with_arm64 = rank_workers_for_role(AgentRole::Coder, &with_arm64, &[]);
         assert_eq!(coder_with_arm64[0].as_str(), "node_linux_x86");
         assert_eq!(coder_with_arm64[1].as_str(), "node_linux_arm64");
+        assert_eq!(coder_with_arm64[2].as_str(), "node_android");
     }
 
     #[test]
