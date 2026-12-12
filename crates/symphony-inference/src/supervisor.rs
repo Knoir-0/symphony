@@ -360,6 +360,18 @@ impl LlamaServerSupervisor {
                 .arg("per_layer_token_embd=CPU");
         }
 
+        // Models with an embedded Multi-Token Prediction (MTP) head (e.g. Qwen4-35B-A3B)
+        // gain ~1.4x–2x decode throughput via `llama-server --spec-type draft-mtp` with zero
+        // extra downloads. Skip on CPU-only NEON hosts where verification overhead outweighs gain.
+        if backend != InferenceBackend::CpuNeon
+            && supports_bundled_mtp(&model.model_id, &model.file_path)
+        {
+            cmd.arg("--spec-type")
+                .arg("draft-mtp")
+                .arg("--spec-draft-n-max")
+                .arg("2");
+        }
+
         if backend == InferenceBackend::CpuNeon {
             let neon_threads = std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -710,8 +722,8 @@ impl LlamaServerSupervisor {
             "model": model_id,
             "messages": messages,
             "stream": true,
-            "temperature": temperature.unwrap_or(0.3),
         });
+        apply_sampling_preset(&mut body, &model_id, temperature, thinking_level, false);
         if let Some(limit) = max_tokens {
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("max_tokens".to_string(), serde_json::json!(limit));
@@ -968,8 +980,8 @@ impl LlamaServerSupervisor {
             "model": model_id,
             "messages": messages,
             "stream": true,
-            "temperature": temperature.unwrap_or(0.2),
         });
+        apply_sampling_preset(&mut body, &model_id, temperature, thinking_level, true);
         if let Some(tool_defs) = tools {
             if !tool_defs.is_empty() {
                 body["tools"] = serde_json::Value::Array(tool_defs.to_vec());
@@ -1184,6 +1196,127 @@ pub fn apply_thinking_level(body: &mut serde_json::Value, level: Option<Thinking
     if let Some(budget) = level.reasoning_budget() {
         obj.insert("reasoning_budget".to_string(), serde_json::json!(budget));
     }
+}
+
+/// Model- and mode-aware sampling parameters for `llama-server` `/v1/chat/completions`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SamplingPreset {
+    pub temperature: f64,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    pub repeat_penalty: Option<f64>,
+}
+
+/// Returns recommended sampling parameters for the loaded model family and thinking mode.
+pub fn sampling_preset_for_model(
+    model_id: &str,
+    thinking_level: Option<ThinkingLevel>,
+    is_tool_call: bool,
+) -> SamplingPreset {
+    let id = model_id.to_ascii_lowercase();
+    let thinking_off = matches!(thinking_level, Some(ThinkingLevel::Off));
+
+    if id.contains("qwen3-coder") || id.contains("qwen-3-coder") {
+        return SamplingPreset {
+            temperature: 0.7,
+            top_p: Some(0.8),
+            top_k: Some(20),
+            min_p: Some(0.0),
+            presence_penalty: None,
+            repeat_penalty: Some(1.0),
+        };
+    }
+
+    if id.contains("qwen4")
+        || id.contains("qwen-4")
+        || id.contains("qwen3.8")
+        || id.contains("qwen3.5")
+    {
+        if thinking_off {
+            // Qwen hybrid models in non-thinking mode benefit from `presence_penalty: 1.5`
+            // to prevent repetition loops on 4-bit GGUFs.
+            return SamplingPreset {
+                temperature: 0.7,
+                top_p: Some(0.8),
+                top_k: Some(20),
+                min_p: Some(0.0),
+                presence_penalty: Some(1.5),
+                repeat_penalty: Some(1.0),
+            };
+        }
+        return SamplingPreset {
+            temperature: 1.0,
+            top_p: Some(0.95),
+            top_k: Some(20),
+            min_p: Some(0.0),
+            presence_penalty: Some(0.0),
+            repeat_penalty: Some(1.0),
+        };
+    }
+
+    if id.contains("gemma-4") || id.contains("gemma4") {
+        return SamplingPreset {
+            temperature: 1.0,
+            top_p: Some(0.95),
+            top_k: Some(64),
+            min_p: None,
+            presence_penalty: None,
+            repeat_penalty: None,
+        };
+    }
+
+    SamplingPreset {
+        temperature: if is_tool_call { 0.2 } else { 0.3 },
+        top_p: None,
+        top_k: None,
+        min_p: None,
+        presence_penalty: None,
+        repeat_penalty: None,
+    }
+}
+
+/// Applies model- and mode-aware sampling parameters to a `/v1/chat/completions` payload,
+/// honoring an explicit caller `temperature_override` when supplied.
+pub fn apply_sampling_preset(
+    body: &mut serde_json::Value,
+    model_id: &str,
+    temperature_override: Option<f32>,
+    thinking_level: Option<ThinkingLevel>,
+    is_tool_call: bool,
+) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let preset = sampling_preset_for_model(model_id, thinking_level, is_tool_call);
+    let temp = temperature_override
+        .map(f64::from)
+        .unwrap_or(preset.temperature);
+    obj.insert("temperature".to_string(), serde_json::json!(temp));
+    if let Some(top_p) = preset.top_p {
+        obj.insert("top_p".to_string(), serde_json::json!(top_p));
+    }
+    if let Some(top_k) = preset.top_k {
+        obj.insert("top_k".to_string(), serde_json::json!(top_k));
+    }
+    if let Some(min_p) = preset.min_p {
+        obj.insert("min_p".to_string(), serde_json::json!(min_p));
+    }
+    if let Some(pp) = preset.presence_penalty {
+        obj.insert("presence_penalty".to_string(), serde_json::json!(pp));
+    }
+    if let Some(rp) = preset.repeat_penalty {
+        obj.insert("repeat_penalty".to_string(), serde_json::json!(rp));
+    }
+}
+
+/// Returns `true` for models whose primary GGUF bundles an integrated Multi-Token Prediction
+/// (MTP) head that `llama-server --spec-type draft-mtp` can run without a separate draft file.
+pub(crate) fn supports_bundled_mtp(model_id: &str, file_path: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    let path = file_path.to_ascii_lowercase();
+    id.contains("qwen4") || path.contains("qwen4")
 }
 
 /// Returns `true` for architectures with large Per-Layer Embeddings (PLE) or N-gram Engram

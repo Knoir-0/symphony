@@ -858,7 +858,7 @@ impl LocalInferenceRuntime {
             .supervisor
             .stream_chat_completion_cancellable_with_thinking(
                 &llm_messages,
-                Some(0.3),
+                None,
                 thinking_level,
                 Some(cancel_token),
                 on_delta,
@@ -1019,7 +1019,7 @@ impl LocalInferenceRuntime {
             .supervisor
             .stream_chat_completion_cancellable_with_thinking(
                 messages,
-                temperature.or(Some(0.3)),
+                temperature,
                 thinking_level,
                 external_cancel,
                 on_delta,
@@ -1066,7 +1066,7 @@ impl LocalInferenceRuntime {
             .stream_chat_completion_with_tools_and_thinking(
                 messages,
                 tools,
-                temperature.or(Some(0.2)),
+                temperature,
                 thinking_level,
                 external_cancel,
                 on_delta,
@@ -1206,7 +1206,7 @@ impl LocalInferenceRuntime {
             .supervisor
             .stream_chat_completion_cancellable_with_thinking(
                 messages,
-                temperature.or(Some(0.3)),
+                temperature,
                 thinking_level,
                 Some(combined_tok.clone()),
                 |delta| {
@@ -1374,7 +1374,7 @@ impl LocalInferenceRuntime {
             .stream_chat_completion_with_tools_and_thinking(
                 messages,
                 tools,
-                temperature.or(Some(0.2)),
+                temperature,
                 thinking_level,
                 Some(combined_tok.clone()),
                 |delta| {

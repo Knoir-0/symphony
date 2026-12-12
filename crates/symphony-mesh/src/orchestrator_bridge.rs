@@ -650,7 +650,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     .stream_chat_completion_with_tools(
                         &messages,
                         tools_slice,
-                        Some(0.2),
+                        None,
                         None,
                         |_| {},
                     )

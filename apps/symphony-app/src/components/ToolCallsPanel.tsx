@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Loader2,
   Sparkles,
-  Wrench,
   XCircle,
 } from "lucide-react";
 import type { LiveToolCallItem, ToolInvocationRecord } from "../types";
@@ -117,24 +116,29 @@ export function ToolCallsPanel({
     return parts.join(" · ") || `${items.length} step${items.length === 1 ? "" : "s"}`;
   })();
 
+  const toolNamePreview = (() => {
+    const names = Array.from(new Set(items.map((i) => i.tool_name)));
+    if (names.length === 0) return "";
+    if (names.length <= 3) return names.join(", ");
+    return `${names.slice(0, 3).join(", ")} +${names.length - 3}`;
+  })();
+
   const toggleItem = (id: string) => {
     setExpandedItemIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   return (
-    <div
-      className={`rounded-xl border transition ${
-        runningItem || isRunning
-          ? "border-violet-500/35 bg-zinc-900/65"
-          : failedCount > 0
-            ? "border-amber-500/30 bg-zinc-900/50"
-            : "border-zinc-800/90 bg-zinc-900/45"
-      }`}
-    >
+    <div className="my-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-zinc-800/35 rounded-xl transition"
+        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-left text-xs transition ${
+          runningItem || isRunning
+            ? "border-violet-500/30 bg-violet-500/5 hover:bg-violet-500/10"
+            : failedCount > 0
+              ? "border-amber-500/25 bg-amber-500/5 hover:bg-amber-500/10"
+              : "border-transparent hover:border-zinc-800/80 hover:bg-zinc-900/55"
+        }`}
       >
         <div className="flex items-center gap-2 min-w-0">
           {runningItem || isRunning ? (
@@ -144,10 +148,14 @@ export function ToolCallsPanel({
           ) : (
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
           )}
-          <Wrench className="h-3 w-3 text-zinc-500 shrink-0" />
-          <span className="font-medium text-zinc-200 truncate">
+          <span className="font-medium text-zinc-300 shrink-0">
             {summaryText}
           </span>
+          {!runningItem && toolNamePreview && (
+            <span className="font-mono text-[11px] text-zinc-500 truncate">
+              — {toolNamePreview}
+            </span>
+          )}
           {runningItem && toolCount > 1 && (
             <span className="text-[11px] font-mono text-zinc-400 shrink-0">
               ({toolCount} calls)
@@ -160,18 +168,18 @@ export function ToolCallsPanel({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono text-zinc-500">
+        <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-zinc-500">
           {totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>}
           {open ? (
-            <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+            <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+            <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
           )}
         </div>
       </button>
 
       {open && (
-        <div className="border-t border-zinc-800/80 divide-y divide-zinc-800/60">
+        <div className="mt-1 ml-3 pl-3 border-l border-zinc-800/80 space-y-0.5 py-1">
           {items.map((item) => {
             const argSummary = summarizeArguments(item.arguments_json);
             const isExpanded = !!expandedItemIds[item.id];
@@ -180,13 +188,15 @@ export function ToolCallsPanel({
               !!item.output_preview;
 
             return (
-              <div key={item.id} className="px-3 py-1.5">
+              <div key={item.id} className="py-0.5">
                 <button
                   type="button"
                   disabled={!hasDetails}
                   onClick={() => hasDetails && toggleItem(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 ${
-                    hasDetails ? "cursor-pointer hover:text-zinc-100" : "cursor-default"
+                  className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1.5 transition ${
+                    hasDetails
+                      ? "cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100"
+                      : "cursor-default"
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -223,13 +233,13 @@ export function ToolCallsPanel({
                 </button>
 
                 {isExpanded && hasDetails && (
-                  <div className="mt-1.5 mb-1 ml-5 space-y-1.5">
+                  <div className="mt-1.5 mb-1 ml-6 space-y-1.5">
                     {item.arguments_json && item.arguments_json !== "{}" && (
                       <div>
                         <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-0.5">
                           Arguments
                         </div>
-                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 p-2 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">
+                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">
                           {formatArgsPretty(item.arguments_json)}
                         </pre>
                       </div>
@@ -239,7 +249,7 @@ export function ToolCallsPanel({
                         <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-0.5">
                           Output
                         </div>
-                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 p-2 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap break-words">
+                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap break-words">
                           {item.output_preview}
                         </pre>
                       </div>

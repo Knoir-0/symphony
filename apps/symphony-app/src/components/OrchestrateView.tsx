@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useState, type FormEvent, type RefObject } from "react";
 import {
-  Brain,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
+import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   Clock,
   Download,
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Layers,
   Loader2,
   Menu,
   MessageSquare,
@@ -27,7 +33,6 @@ import {
   Square,
   TerminalSquare,
   Trash2,
-  Wifi,
   X,
 } from "lucide-react";
 import type {
@@ -47,7 +52,6 @@ import type {
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
 import { ToolCallsPanel } from "./ToolCallsPanel";
-import { SegmentedControl } from "./ui/SegmentedControl";
 import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
@@ -102,7 +106,6 @@ export interface OrchestrateViewProps {
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
 
-  chatEndRef: RefObject<HTMLDivElement | null>;
   composerControlsRef: RefObject<HTMLDivElement | null>;
 
   onSetSection: (
@@ -149,6 +152,24 @@ export interface OrchestrateViewProps {
   onTriggerFastYield: () => void;
 }
 
+const MODE_OPTIONS: ReadonlyArray<{
+  id: OrchestrateComposeMode;
+  label: string;
+  description: string;
+}> = [
+  { id: "chat", label: "Chat", description: "Direct conversation without tools" },
+  { id: "plan", label: "Plan", description: "Read-only inspection & plan draft" },
+  { id: "agent", label: "Agent", description: "Full tools, skills & MCP access" },
+];
+
+const THINKING_OPTIONS: ReadonlyArray<{ id: ThinkingLevel; label: string }> = [
+  { id: "auto", label: "Auto" },
+  { id: "off", label: "Off" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Med" },
+  { id: "high", label: "High" },
+];
+
 function sessionStatusDot(status: string): string | null {
   if (status === "ready_for_review") return "bg-amber-400";
   if (status === "running" || status === "planning")
@@ -158,36 +179,24 @@ function sessionStatusDot(status: string): string | null {
   return null;
 }
 
-function sessionStatusBadge(status: string) {
-  if (status === "ready_for_review") {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-400/30 bg-amber-500/15 text-amber-200 text-[11px] font-medium shrink-0">
-        Review
-      </span>
-    );
-  }
-  if (status === "running" || status === "planning") {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-violet-400/30 bg-violet-500/15 text-violet-200 text-[11px] font-medium shrink-0">
-        <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
-        Running
-      </span>
-    );
-  }
-  if (status === "merged") {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 text-emerald-200 text-[11px] font-medium shrink-0">
-        Merged
-      </span>
-    );
-  }
-  return null;
-}
-
 function formatShortTime(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return "";
   return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatRelativeTime(iso: string): string {
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d`;
+  return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
 export function OrchestrateView(props: OrchestrateViewProps) {
@@ -203,9 +212,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     isTauri,
     isServingRemoteCompute,
     activeTps,
-    lastRoutedLabel,
     projects,
-    expandedProjectIds,
     activeProjectId,
     activeProject,
     projectSessionsMap,
@@ -228,7 +235,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     composeMode,
     thinkingLevel,
     routePopoverOpen,
-    modelPopoverOpen,
     targetNodeId,
     selectedModelId,
     isModelBusy,
@@ -236,7 +242,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     queuedPrompts,
     isGenerating,
     generatingGoalIds,
-    chatEndRef,
     composerControlsRef,
     onSetSection,
     onSetProjectAddMode,
@@ -254,7 +259,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onSetPromptInput,
     onSetActiveGoalId,
     onSetActiveProjectId,
-    onToggleProjectExpanded,
     onSelectProjectFolder,
     onAddManualFolder,
     onBrowseCloneDest,
@@ -274,6 +278,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   } = props;
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+  const [modePopoverOpen, setModePopoverOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [projectFilter, setProjectFilter] = useState<string>("all");
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<
     string | null
   >(null);
@@ -281,22 +288,107 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     string | null
   >(null);
 
+  const projectMenuRef = useRef<HTMLDivElement | null>(null);
+
   const timeline = useMemo(
     () => buildOrchestrateTimeline(messages, toolInvocations),
     [messages, toolInvocations],
   );
 
+  // Keep projectFilter synced with available projects and activeProjectId
   useEffect(() => {
-    if (!mobileProjectsOpen && !mobileRuntimeSheetOpen) return;
+    if (projects.length === 0) {
+      setProjectFilter("all");
+      return;
+    }
+    if (
+      projectFilter !== "all" &&
+      !projects.some((p) => p.id === projectFilter)
+    ) {
+      setProjectFilter(activeProjectId ?? projects[0].id);
+    }
+  }, [projects, projectFilter, activeProjectId]);
+
+  // Default to active project when first loaded if filter is still "all" and activeProjectId is set
+  const initializedFilterRef = useRef(false);
+  useEffect(() => {
+    if (!initializedFilterRef.current && activeProjectId && projects.length > 0) {
+      initializedFilterRef.current = true;
+      setProjectFilter(activeProjectId);
+    }
+  }, [activeProjectId, projects.length]);
+
+  useEffect(() => {
+    if (
+      !mobileProjectsOpen &&
+      !mobileRuntimeSheetOpen &&
+      !modePopoverOpen &&
+      !projectMenuOpen
+    ) {
+      return;
+    }
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         onSetMobileProjectsOpen(false);
         setMobileRuntimeSheetOpen(false);
+        setModePopoverOpen(false);
+        setProjectMenuOpen(false);
+      }
+    }
+    function handlePointerDown(e: MouseEvent) {
+      const target = e.target as Node;
+      if (
+        modePopoverOpen &&
+        composerControlsRef.current &&
+        !composerControlsRef.current.contains(target)
+      ) {
+        setModePopoverOpen(false);
+      }
+      if (
+        projectMenuOpen &&
+        projectMenuRef.current &&
+        !projectMenuRef.current.contains(target)
+      ) {
+        setProjectMenuOpen(false);
       }
     }
     document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [mobileProjectsOpen, mobileRuntimeSheetOpen, onSetMobileProjectsOpen]);
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [
+    mobileProjectsOpen,
+    mobileRuntimeSheetOpen,
+    modePopoverOpen,
+    projectMenuOpen,
+    composerControlsRef,
+    onSetMobileProjectsOpen,
+  ]);
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of projects) {
+      map.set(p.id, p.name);
+    }
+    return map;
+  }, [projects]);
+
+  const filteredProject = useMemo(
+    () =>
+      projectFilter === "all"
+        ? null
+        : (projects.find((p) => p.id === projectFilter) ?? null),
+    [projects, projectFilter],
+  );
+
+  const visibleThreads = useMemo(() => {
+    if (projectFilter === "all") {
+      return sessions;
+    }
+    return projectSessionsMap.get(projectFilter) ?? [];
+  }, [projectFilter, sessions, projectSessionsMap]);
 
   const selectedPeer = onlineInferencePeers.find(
     (p) => p.node_id === targetNodeId,
@@ -318,13 +410,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const routeShortLabel =
     targetNodeId === "auto"
       ? electedConductor
-        ? `Auto · ${electedConductor.display_name}`
-        : "Auto · Best Node"
+        ? electedConductor.display_name
+        : "Auto"
       : targetNodeId === "local"
         ? status.display_name
         : selectedPeer
           ? selectedPeer.display_name
-          : "Auto · Best Node";
+          : "Auto";
 
   const routeStatusDotClass =
     targetNodeId === "local"
@@ -337,12 +429,61 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           ? "bg-emerald-400"
           : "bg-amber-400";
 
+  const modeDisplayLabel =
+    composeMode === "agent"
+      ? "Agent"
+      : composeMode === "plan"
+        ? "Plan"
+        : "Chat";
+
+  const modeAccentTextClass =
+    composeMode === "agent"
+      ? "text-emerald-400"
+      : composeMode === "plan"
+        ? "text-violet-300"
+        : "text-zinc-300";
+
+  const thinkingShortLabel =
+    thinkingLevel === "auto"
+      ? null
+      : thinkingLevel === "off"
+        ? "No think"
+        : thinkingLevel === "medium"
+          ? "Med"
+          : thinkingLevel.charAt(0).toUpperCase() + thinkingLevel.slice(1);
+
+  const mobileStatusSubtitle = (() => {
+    const parts: string[] = [];
+    if (isServingRemoteCompute) parts.push("Serving compute");
+    if (activeProject) parts.push(activeProject.name);
+    if (activeTps != null) {
+      parts.push(`${activeTps.toFixed(1)} tok/s`);
+    } else if (sup.state === "ready") {
+      parts.push(`Warm · ${sup.backend}`);
+    } else if (canServeRemotely) {
+      parts.push(
+        `${onlineInferencePeers.length} LAN peer${onlineInferencePeers.length > 1 ? "s" : ""}`,
+      );
+    } else if (electedConductor) {
+      parts.push(electedConductor.display_name);
+    } else {
+      parts.push("mTLS 1.3");
+    }
+    return parts.join(" · ");
+  })();
+
+  const activeSessionDotClass = activeSession
+    ? generatingGoalIds[activeSession.id]
+      ? "bg-violet-400 animate-pulse"
+      : sessionStatusDot(activeSession.status)
+    : null;
+
   const renderAddProjectForms = () => (
     <>
       {canCreateProjects && projectAddMode === "clone" && (
         <form
           onSubmit={onCloneProjectRepo}
-          className="mb-3 rounded-xl border border-violet-500/30 bg-zinc-950/90 p-3 space-y-2"
+          className="mb-2.5 rounded-xl border border-violet-500/30 bg-zinc-950/90 p-2.5 space-y-2"
         >
           <div className="flex items-center justify-between text-xs font-medium text-violet-300">
             <span>Clone Repository</span>
@@ -392,7 +533,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             ) : (
               <GitBranch className="h-3.5 w-3.5" />
             )}
-            {isProjectBusy ? "Cloning…" : "Clone & Add Project"}
+            {isProjectBusy ? "Cloning…" : "Clone & Add"}
           </button>
         </form>
       )}
@@ -400,7 +541,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       {canCreateProjects && projectAddMode === "manual_folder" && (
         <form
           onSubmit={onAddManualFolder}
-          className="mb-3 rounded-xl border border-violet-500/30 bg-zinc-950/90 p-3 space-y-2"
+          className="mb-2.5 rounded-xl border border-violet-500/30 bg-zinc-950/90 p-2.5 space-y-2"
         >
           <div className="flex items-center justify-between text-xs font-medium text-violet-300">
             <span>Add Folder Path</span>
@@ -431,72 +572,203 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             ) : (
               <FolderOpen className="h-3.5 w-3.5" />
             )}
-            Add Project Folder
+            Add Folder
           </button>
         </form>
       )}
     </>
   );
 
-  const renderProjectsTree = (compactMobile: boolean) => {
-    const renderUnassignedSection = () => {
-      if (unassignedSessions.length === 0) return null;
+  const renderFlatThreadList = (compactMobile: boolean) => {
+    if (projects.length === 0 && unassignedSessions.length === 0) {
       return (
-        <div className="pt-2.5 mt-2.5 border-t border-zinc-800/80 space-y-1">
-          <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-            General ({unassignedSessions.length})
+        <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-4 text-center space-y-3">
+          <div className="mx-auto h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
+            <FolderGit2 className="h-4 w-4" />
           </div>
-          {unassignedSessions.map((sess) => {
-            const dotClass = generatingGoalIds[sess.id]
-              ? "bg-violet-400 animate-pulse"
-              : sessionStatusDot(sess.status);
-            return (
-              <div
-                key={sess.id}
-                onClick={() => {
-                  onSetActiveGoalId(sess.id);
-                  if (compactMobile) onSetMobileProjectsOpen(false);
-                }}
-                className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition ${
-                  activeGoalId === sess.id
-                    ? "bg-violet-500/15 text-violet-100 border border-violet-500/30 font-medium"
-                    : "text-zinc-300 hover:bg-zinc-800/50 border border-transparent"
-                }`}
-              >
-                <span className="flex items-center gap-1.5 min-w-0">
-                  {dotClass ? (
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
-                    />
+          {canCreateProjects ? (
+            <>
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-zinc-200">
+                  No projects yet
+                </div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Select a folder or clone a Git repo to organize chats across
+                  your mesh.
+                </p>
+              </div>
+              <div className="space-y-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isProjectBusy}
+                  onClick={onSelectProjectFolder}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                >
+                  {isProjectBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />
+                    <FolderOpen className="h-3.5 w-3.5" />
                   )}
-                  <span className="truncate">{sess.title}</span>
-                </span>
-                {confirmDeleteSessionId === sess.id ? (
-                  <div
-                    className="inline-flex items-center gap-1 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmDeleteSessionId(null);
-                        onDeleteSession(sess.id);
-                      }}
-                      className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
-                    >
-                      Delete
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteSessionId(null)}
-                      className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
-                    >
-                      Cancel
-                    </button>
-                  </div>
+                  Select Folder
+                </button>
+                <button
+                  type="button"
+                  disabled={isProjectBusy}
+                  onClick={() => onSetProjectAddMode("clone")}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
+                >
+                  <GitBranch className="h-3.5 w-3.5 text-violet-300" />
+                  Clone Repository
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-zinc-200">
+                  Waiting for projects
+                </div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Projects created on paired desktop or laptop devices sync here
+                  automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isMeshBusy}
+                onClick={() =>
+                  fleet.paired_peers.length > 0
+                    ? onSyncFleet()
+                    : onSetSection("network")
+                }
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+              >
+                {fleet.paired_peers.length > 0 ? (
+                  <>
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isMeshBusy ? "animate-spin" : ""}`}
+                    />
+                    Sync Network
+                  </>
                 ) : (
+                  <>
+                    <QrCode className="h-3.5 w-3.5" />
+                    Connect in Network
+                  </>
+                )}
+              </button>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    if (visibleThreads.length === 0) {
+      return (
+        <div className="px-2 py-6 text-center space-y-2">
+          <div className="text-xs text-zinc-500">
+            No threads in {filteredProject?.name ?? "this view"} yet
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onCreateSession(filteredProject?.id ?? null);
+              if (compactMobile) onSetMobileProjectsOpen(false);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-xs text-zinc-200 transition"
+          >
+            <Plus className="h-3.5 w-3.5 text-violet-300" />
+            New chat
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-0.5">
+        <div className="px-2 py-1 text-[11px] font-medium text-zinc-500 flex items-center justify-between">
+          <span>Recent Threads</span>
+          <span className="font-mono text-[10px]">{visibleThreads.length}</span>
+        </div>
+        {visibleThreads.map((sess) => {
+          const isActive = activeGoalId === sess.id;
+          const dotClass = generatingGoalIds[sess.id]
+            ? "bg-violet-400 animate-pulse"
+            : sessionStatusDot(sess.status);
+          const relTime = formatRelativeTime(sess.updated_at || sess.created_at);
+          const projName =
+            projectFilter === "all" && sess.workspace_id
+              ? projectNameById.get(sess.workspace_id)
+              : null;
+
+          return (
+            <div
+              key={sess.id}
+              onClick={() => {
+                onSetActiveGoalId(sess.id);
+                if (sess.workspace_id) {
+                  onSetActiveProjectId(sess.workspace_id);
+                }
+                if (compactMobile) onSetMobileProjectsOpen(false);
+              }}
+              className={`group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
+                isActive
+                  ? "bg-violet-500/15 text-violet-100 border border-violet-500/30 font-medium"
+                  : "text-zinc-300 hover:bg-zinc-800/50 border border-transparent"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {dotClass ? (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+                  />
+                ) : (
+                  <MessageSquare className="h-3 w-3 shrink-0 opacity-50" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate leading-snug">{sess.title}</div>
+                  {projName && (
+                    <div className="text-[10px] text-zinc-500 truncate">
+                      {projName}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {confirmDeleteSessionId === sess.id ? (
+                <div
+                  className="inline-flex items-center gap-1 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDeleteSessionId(null);
+                      onDeleteSession(sess.id);
+                    }}
+                    className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteSessionId(null)}
+                    className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 shrink-0">
+                  {relTime && (
+                    <span
+                      className={`text-[10px] font-mono text-zinc-500 ${
+                        compactMobile ? "" : "group-hover:hidden"
+                      }`}
+                    >
+                      {relTime}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -506,419 +778,450 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     className={`${
                       compactMobile
                         ? "text-zinc-500"
-                        : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500"
-                    } hover:text-rose-400 transition p-1 rounded shrink-0`}
+                        : "hidden group-hover:inline-flex focus-visible:inline-flex text-zinc-500"
+                    } hover:text-rose-400 transition p-0.5 rounded shrink-0`}
                     aria-label={`Delete chat ${sess.title}`}
                     title="Delete chat"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      );
-    };
-
-    if (projects.length === 0) {
-      return (
-        <div>
-          <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-4 text-center space-y-3">
-            <div className="mx-auto h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
-              <FolderGit2 className="h-4 w-4" />
-            </div>
-            {canCreateProjects ? (
-              <>
-                <div className="space-y-1">
-                  <div className="text-xs font-medium text-zinc-200">
-                    No projects yet
-                  </div>
-                  <p className="text-xs text-zinc-400 leading-relaxed">
-                    Select a folder or clone a Git repo to organize chats across
-                    your mesh.
-                  </p>
-                </div>
-                <div className="space-y-1.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={isProjectBusy}
-                    onClick={onSelectProjectFolder}
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                  >
-                    {isProjectBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <FolderOpen className="h-3.5 w-3.5" />
-                    )}
-                    Select Folder
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isProjectBusy}
-                    onClick={() => onSetProjectAddMode("clone")}
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
-                  >
-                    <GitBranch className="h-3.5 w-3.5 text-violet-300" />
-                    Clone Repository
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="space-y-1">
-                  <div className="text-xs font-medium text-zinc-200">
-                    Waiting for projects
-                  </div>
-                  <p className="text-xs text-zinc-400 leading-relaxed">
-                    Projects created on paired desktop or laptop devices sync here
-                    automatically.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={isMeshBusy}
-                  onClick={() =>
-                    fleet.paired_peers.length > 0
-                      ? onSyncFleet()
-                      : onSetSection("network")
-                  }
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-                >
-                  {fleet.paired_peers.length > 0 ? (
-                    <>
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${isMeshBusy ? "animate-spin" : ""}`}
-                      />
-                      Sync Network
-                    </>
-                  ) : (
-                    <>
-                      <QrCode className="h-3.5 w-3.5" />
-                      Connect in Network
-                    </>
-                  )}
-                </button>
-              </>
-            )}
-          </div>
-          {renderUnassignedSection()}
-        </div>
-      );
-    }
-
-    return (
-      <div className="space-y-1">
-        {projects.map((proj) => {
-          const isExpanded = !!expandedProjectIds[proj.id];
-          const projChats = projectSessionsMap.get(proj.id) ?? [];
-          const isLocalOwner =
-            !proj.owner_node_id || proj.owner_node_id === status.node_id;
-          const isOrphanedRemote =
-            !isLocalOwner &&
-            !!proj.owner_node_id &&
-            !fleet.paired_peers.some(
-              (peer) => peer.node_id === proj.owner_node_id,
-            );
-          const canRemoveProject =
-            (canCreateProjects && isLocalOwner) || isOrphanedRemote;
-
-          return (
-            <div key={proj.id} className="space-y-0.5">
-              <div
-                className={`group flex items-center justify-between gap-1 rounded-xl px-2 py-1.5 text-xs transition ${
-                  activeProjectId === proj.id
-                    ? "bg-zinc-800/75 text-zinc-100"
-                    : "text-zinc-300 hover:bg-zinc-800/40"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onToggleProjectExpanded(proj.id)}
-                  className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
-                  title={proj.root_path}
-                >
-                  {isExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                  )}
-                  <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{proj.name}</div>
-                    {!isLocalOwner && proj.owner_display_name && (
-                      <div className="text-[11px] text-zinc-500 truncate">
-                        on {proj.owner_display_name}
-                      </div>
-                    )}
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <span className="text-[11px] font-mono text-zinc-500 px-1">
-                    {projChats.length}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCreateSession(proj.id);
-                    }}
-                    className="p-1 rounded-md text-zinc-400 hover:text-violet-200 hover:bg-violet-500/20 transition"
-                    aria-label={`New chat in ${proj.name}`}
-                    title={`New chat in ${proj.name}`}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                  {canRemoveProject &&
-                    (confirmRemoveProjectId === proj.id ? (
-                      <div
-                        className="inline-flex items-center gap-1 shrink-0"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmRemoveProjectId(null);
-                            onRemoveProject(proj);
-                          }}
-                          className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
-                        >
-                          Remove
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRemoveProjectId(null)}
-                          className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmRemoveProjectId(proj.id);
-                        }}
-                        className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                        aria-label={`Remove project ${proj.name}`}
-                        title={`Remove project ${proj.name}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    ))}
-                </div>
-              </div>
-
-              {isExpanded && (
-                <div className="ml-3.5 pl-2.5 border-l border-zinc-800/80 space-y-0.5 py-0.5">
-                  {projChats.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => onCreateSession(proj.id)}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-500 hover:text-violet-300 hover:bg-zinc-800/40 transition"
-                    >
-                      + New chat
-                    </button>
-                  ) : (
-                    projChats.map((sess) => {
-                      const dotClass = generatingGoalIds[sess.id]
-                        ? "bg-violet-400 animate-pulse"
-                        : sessionStatusDot(sess.status);
-                      return (
-                        <div
-                          key={sess.id}
-                          onClick={() => {
-                            onSetActiveGoalId(sess.id);
-                            onSetActiveProjectId(proj.id);
-                            if (compactMobile) onSetMobileProjectsOpen(false);
-                          }}
-                          className={`group/chat flex items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition ${
-                            activeGoalId === sess.id
-                              ? "bg-violet-500/15 text-violet-100 border border-violet-500/30 font-medium"
-                              : "text-zinc-300 hover:bg-zinc-800/50 border border-transparent"
-                          }`}
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            {dotClass ? (
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
-                              />
-                            ) : (
-                              <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />
-                            )}
-                            <span className="truncate">{sess.title}</span>
-                          </span>
-                          {confirmDeleteSessionId === sess.id ? (
-                            <div
-                              className="inline-flex items-center gap-1 shrink-0"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setConfirmDeleteSessionId(null);
-                                  onDeleteSession(sess.id);
-                                }}
-                                className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
-                              >
-                                Delete
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteSessionId(null)}
-                                className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteSessionId(sess.id);
-                              }}
-                              className={`${
-                                compactMobile
-                                  ? "text-zinc-500"
-                                  : "opacity-0 group-hover/chat:opacity-100 focus-visible:opacity-100 text-zinc-500"
-                              } hover:text-rose-400 transition p-1 rounded shrink-0`}
-                              aria-label={`Delete chat ${sess.title}`}
-                              title="Delete chat"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
                 </div>
               )}
             </div>
           );
         })}
-
-        {renderUnassignedSection()}
       </div>
     );
   };
 
-  const modeDisplayLabel =
-    composeMode === "agent"
-      ? "Agent"
-      : composeMode === "plan"
-        ? "Plan"
-        : "Chat";
+  const renderProjectFilterBar = (compactMobile: boolean) => {
+    if (projects.length === 0) return null;
+    return (
+      <div
+        ref={compactMobile ? undefined : projectMenuRef}
+        className="relative flex items-center gap-1.5"
+      >
+        <button
+          type="button"
+          onClick={() => setProjectMenuOpen((v) => !v)}
+          className="flex-1 min-w-0 flex items-center justify-between gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition"
+          title={filteredProject?.root_path ?? "Filter threads by project"}
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            {filteredProject ? (
+              <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+            ) : (
+              <Layers className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+            )}
+            <span className="truncate">
+              {filteredProject ? filteredProject.name : "All Projects"}
+            </span>
+          </span>
+          <ChevronDown className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+        </button>
 
-  const modeAccentTextClass =
-    composeMode === "agent"
-      ? "text-emerald-400"
-      : composeMode === "plan"
-        ? "text-violet-300"
-        : "text-zinc-300";
+        <button
+          type="button"
+          onClick={() => {
+            onCreateSession(filteredProject?.id ?? activeProject?.id ?? null);
+            if (compactMobile) onSetMobileProjectsOpen(false);
+          }}
+          className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 text-white flex items-center justify-center shrink-0 transition"
+          aria-label="New chat"
+          title={`New chat${filteredProject ? ` in ${filteredProject.name}` : ""}`}
+        >
+          <Plus className="h-4 w-4" />
+        </button>
 
-  const mobileStatusSubtitle = (() => {
-    const parts: string[] = [];
-    if (isServingRemoteCompute) parts.push("Serving compute");
-    if (activeProject) parts.push(activeProject.name);
-    if (activeTps != null) {
-      parts.push(`${activeTps.toFixed(1)} tok/s`);
-    } else if (sup.state === "ready") {
-      parts.push(`Warm · ${sup.backend}`);
-    } else if (canServeRemotely) {
-      parts.push(
-        `${onlineInferencePeers.length} LAN peer${onlineInferencePeers.length > 1 ? "s" : ""}`,
-      );
-    } else if (electedConductor) {
-      parts.push(electedConductor.display_name);
-    } else {
-      parts.push("mTLS 1.3");
-    }
-    return parts.join(" · ");
-  })();
+        {projectMenuOpen && (
+          <div className="absolute top-full left-0 right-0 mt-1.5 z-30 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setProjectFilter("all");
+                setProjectMenuOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition ${
+                projectFilter === "all"
+                  ? "bg-violet-500/15 text-violet-100 font-medium"
+                  : "text-zinc-300 hover:bg-zinc-800/80"
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <Layers className="h-3.5 w-3.5 text-zinc-400" />
+                <span>All Projects</span>
+              </span>
+              <span className="font-mono text-[11px] text-zinc-500">
+                {sessions.length}
+              </span>
+            </button>
 
-  const activeSessionDotClass = activeSession
-    ? sessionStatusDot(activeSession.status)
-    : null;
+            <div className="my-1 border-t border-zinc-800/80" />
+
+            <div className="max-h-52 overflow-y-auto space-y-0.5">
+              {projects.map((proj) => {
+                const count = (projectSessionsMap.get(proj.id) ?? []).length;
+                const isSelected = projectFilter === proj.id;
+                const isLocalOwner =
+                  !proj.owner_node_id || proj.owner_node_id === status.node_id;
+                const isOrphanedRemote =
+                  !isLocalOwner &&
+                  !!proj.owner_node_id &&
+                  !fleet.paired_peers.some(
+                    (peer) => peer.node_id === proj.owner_node_id,
+                  );
+                const canRemove =
+                  (canCreateProjects && isLocalOwner) || isOrphanedRemote;
+
+                return (
+                  <div
+                    key={proj.id}
+                    className={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs transition ${
+                      isSelected
+                        ? "bg-violet-500/15 text-violet-100 font-medium"
+                        : "text-zinc-300 hover:bg-zinc-800/80"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectFilter(proj.id);
+                        onSetActiveProjectId(proj.id);
+                        setProjectMenuOpen(false);
+                      }}
+                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                      title={proj.root_path}
+                    >
+                      <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{proj.name}</div>
+                        {!isLocalOwner && proj.owner_display_name && (
+                          <div className="text-[10px] text-zinc-500 truncate">
+                            on {proj.owner_display_name}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="font-mono text-[11px] text-zinc-500 px-0.5">
+                        {count}
+                      </span>
+                      {canRemove &&
+                        (confirmRemoveProjectId === proj.id ? (
+                          <div
+                            className="inline-flex items-center gap-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmRemoveProjectId(null);
+                                setProjectMenuOpen(false);
+                                onRemoveProject(proj);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium"
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveProjectId(null)}
+                              className="px-1 py-0.5 rounded text-zinc-400 hover:text-zinc-200 text-[10px]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmRemoveProjectId(proj.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded text-zinc-500 hover:text-rose-400 transition"
+                            aria-label={`Remove project ${proj.name}`}
+                            title={`Remove project ${proj.name}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderUnifiedRuntimePopover = () => {
+    if (!routePopoverOpen) return null;
+    return (
+      <div className="hidden sm:block absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100%-0.5rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
+        {/* Route Execution */}
+        <div className="space-y-1">
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            Route Execution
+          </div>
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => onSetTargetNodeId("auto")}
+              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                targetNodeId === "auto"
+                  ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                  : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="font-medium flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  <span>Auto (Best Node)</span>
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {electedConductor
+                    ? `Conductor: ${electedConductor.display_name}`
+                    : "Local or fastest idle LAN peer"}
+                </div>
+              </div>
+              {targetNodeId === "auto" && (
+                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSetTargetNodeId("local")}
+              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                targetNodeId === "local"
+                  ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                  : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="font-medium flex items-center gap-1.5">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                      sup.state === "ready" ? "bg-emerald-400" : "bg-zinc-500"
+                    }`}
+                  />
+                  <span className="truncate">{status.display_name} (Local)</span>
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {sup.loaded_model_name ||
+                    selectedLocalModel?.display_name ||
+                    "No local model loaded"}
+                </div>
+              </div>
+              {targetNodeId === "local" && (
+                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+              )}
+            </button>
+
+            {onlineInferencePeers.map((peer) => (
+              <button
+                key={peer.node_id}
+                type="button"
+                onClick={() => onSetTargetNodeId(peer.node_id)}
+                className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                  targetNodeId === peer.node_id
+                    ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                    : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="font-medium flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                    <span className="truncate">{peer.display_name}</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate font-mono">
+                    {peer.manifest?.compute.loaded_model || "LAN Peer"}
+                    {peer.manifest?.compute.bench_tok_per_sec
+                      ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
+                      : ""}
+                  </div>
+                </div>
+                {targetNodeId === peer.node_id && (
+                  <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Local Model */}
+        {showLocalModelControl && (
+          <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Local Model
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onSetRoutePopoverOpen(false);
+                  onSetSection("models");
+                }}
+                className="text-[11px] text-violet-300 hover:text-violet-200"
+              >
+                Manage →
+              </button>
+            </div>
+            <div className="max-h-40 overflow-y-auto space-y-0.5">
+              {inventory.installed.map((m) => {
+                const isSelected = m.model_id === selectedLocalModel?.model_id;
+                const isWarm =
+                  sup.state === "ready" && sup.loaded_model_id === m.model_id;
+                return (
+                  <button
+                    key={m.model_id}
+                    type="button"
+                    onClick={() => onSetSelectedModelId(m.model_id)}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                      isSelected
+                        ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                        : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">
+                        {m.display_name}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 font-mono">
+                        {m.quantization}
+                        {isWarm ? ` · Warm (${sup.backend})` : " · Cold"}
+                      </div>
+                    </div>
+                    {isWarm ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    ) : isSelected ? (
+                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            {selectedLocalModel && !isLocalModelWarm && (
+              <button
+                type="button"
+                disabled={isModelBusy === selectedLocalModel.model_id}
+                onClick={() => {
+                  onLoadModel(selectedLocalModel.model_id);
+                  onSetRoutePopoverOpen(false);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+              >
+                {isModelBusy === selectedLocalModel.model_id ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                Load {selectedLocalModel.display_name} Locally
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Thinking Budget */}
+        <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            Thinking Budget
+          </div>
+          <div className="grid grid-cols-5 gap-1">
+            {THINKING_OPTIONS.map((lvl) => (
+              <button
+                key={lvl.id}
+                type="button"
+                onClick={() => onSetThinkingLevel(lvl.id)}
+                className={`py-1.5 rounded-lg border text-xs font-medium transition ${
+                  thinkingLevel === lvl.id
+                    ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
+                    : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                {lvl.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section className="flex-1 flex flex-col min-h-0">
-      {/* Option A: Edge-to-Edge Unified Canvas */}
       <div className="flex-1 flex min-h-0 overflow-hidden bg-zinc-950">
-        {/* Desktop Collapsible Quiet Project Rail */}
+        {/* Desktop Flat Thread Rail */}
         {orchestrateRailOpen && (
-          <aside className="hidden lg:flex lg:w-64 shrink-0 border-r border-zinc-800/80 bg-zinc-900/35 p-3 flex-col justify-between">
-            <div className="flex flex-col min-h-0 flex-1">
-              <div className="flex items-center justify-between gap-2 px-1.5 mb-3">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Projects ({projects.length})
-                </span>
-                {canCreateProjects && (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={isProjectBusy}
-                      onClick={onSelectProjectFolder}
-                      className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 hover:text-zinc-50 text-zinc-300 transition disabled:opacity-50"
-                      title="Select folder from this device"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isProjectBusy}
-                      onClick={() =>
-                        onSetProjectAddMode(
-                          projectAddMode === "clone" ? "none" : "clone",
-                        )
-                      }
-                      className={`p-1.5 rounded-lg border transition disabled:opacity-50 ${
-                        projectAddMode === "clone"
-                          ? "bg-violet-600 border-violet-500 text-white"
-                          : "border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 hover:text-zinc-50 text-zinc-300"
-                      }`}
-                      title="Clone a Git repository"
-                    >
-                      <GitBranch className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
-
+          <aside className="hidden lg:flex lg:w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-900/35 p-2.5 flex-col justify-between">
+            <div className="flex flex-col min-h-0 flex-1 space-y-2.5">
+              {renderProjectFilterBar(false)}
               {renderAddProjectForms()}
-
               <div className="overflow-y-auto pr-0.5 flex-1">
-                {renderProjectsTree(false)}
+                {renderFlatThreadList(false)}
               </div>
             </div>
 
-            <div className="pt-3 mt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2 px-1.5 text-[11px] text-zinc-500 font-mono">
-              <span className="truncate">
-                mTLS Sync · {sessions.length}
-              </span>
-              {status.online_peers_count > 0 ? (
-                <span className="inline-flex items-center gap-1.5 text-emerald-400 shrink-0">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  {status.online_peers_count} online
-                </span>
-              ) : (
-                <span className="text-zinc-500 shrink-0">Local</span>
+            <div className="pt-2.5 mt-2 border-t border-zinc-800/80 space-y-2">
+              {canCreateProjects && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isProjectBusy}
+                    onClick={onSelectProjectFolder}
+                    className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50"
+                    title="Select folder from this device"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-zinc-400" />
+                    Folder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProjectBusy}
+                    onClick={() =>
+                      onSetProjectAddMode(
+                        projectAddMode === "clone" ? "none" : "clone",
+                      )
+                    }
+                    className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs transition disabled:opacity-50 ${
+                      projectAddMode === "clone"
+                        ? "bg-violet-600 border-violet-500 text-white"
+                        : "border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-zinc-300"
+                    }`}
+                    title="Clone a Git repository"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    Clone
+                  </button>
+                </div>
               )}
+
+              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-zinc-500 font-mono">
+                <span className="truncate">mTLS Sync</span>
+                {status.online_peers_count > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-400 shrink-0">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    {status.online_peers_count} online
+                  </span>
+                ) : (
+                  <span className="text-zinc-500 shrink-0">Local</span>
+                )}
+              </div>
             </div>
           </aside>
         )}
 
-        {/* Main Studio Conversation Column */}
+        {/* Main Conversation Column */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
-          {/* Mobile / Tablet Compact Single-Row Top Bar (replaces 3 stacked headers) */}
+          {/* Mobile / Tablet Single-Row Top Bar */}
           <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onSetMobileProjectsOpen(true)}
-              aria-label="Open projects and chats"
+              aria-label="Open projects and threads"
               className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
             >
               <Menu className="h-4 w-4" />
@@ -967,17 +1270,22 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </div>
           </header>
 
-          {/* Desktop Unified Breadcrumb Header */}
-          <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-900/35 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
+          {/* Desktop Quiet Title-Only Header */}
+          <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={onToggleRail}
-                className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 transition shrink-0"
+                className="p-1.5 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 transition shrink-0"
                 title={
                   orchestrateRailOpen
-                    ? "Collapse projects rail"
-                    : "Show projects rail"
+                    ? "Collapse threads rail"
+                    : "Show threads rail"
+                }
+                aria-label={
+                  orchestrateRailOpen
+                    ? "Collapse threads rail"
+                    : "Show threads rail"
                 }
               >
                 {orchestrateRailOpen ? (
@@ -987,7 +1295,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 )}
               </button>
 
-              {activeProject && (
+              {!orchestrateRailOpen && activeProject && (
                 <>
                   <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
                     <FolderGit2 className="h-3.5 w-3.5 text-violet-400" />
@@ -999,17 +1307,21 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
               <span className="text-sm font-medium text-zinc-100 truncate">
                 {activeSession?.title ??
-                  (activeProject ? "New Chat" : "Symphony Studio")}
+                  (activeProject ? "New Chat" : "Symphony")}
               </span>
 
-              {activeSession && sessionStatusBadge(activeSession.status)}
+              {activeSessionDotClass && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${activeSessionDotClass}`}
+                />
+              )}
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               {isServingRemoteCompute && (
                 <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border border-violet-400/40 bg-violet-500/15 text-violet-200 text-xs font-medium">
                   <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
-                  Serving compute
+                  Serving peer
                   <button
                     type="button"
                     onClick={onTriggerFastYield}
@@ -1021,43 +1333,27 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </span>
               )}
 
-              {activeTps != null ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-300 text-xs font-mono">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  {activeTps.toFixed(1)} tok/s
-                </span>
-              ) : sup.state === "ready" ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-300 text-xs font-mono">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  Warm · {sup.backend}
-                </span>
-              ) : canServeRemotely ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-violet-400/25 bg-violet-500/10 text-violet-200 text-xs font-mono">
-                  <Wifi className="h-3 w-3" />
-                  {onlineInferencePeers.length} LAN peer
-                  {onlineInferencePeers.length > 1 ? "s" : ""}
-                </span>
-              ) : null}
-
-              <button
-                type="button"
-                onClick={() => onCreateSession(activeProject?.id ?? null)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New
-              </button>
+              {!orchestrateRailOpen && (
+                <button
+                  type="button"
+                  onClick={() => onCreateSession(activeProject?.id ?? null)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New
+                </button>
+              )}
             </div>
           </header>
 
-          {/* Airy, Centered Messages Stream */}
+          {/* Borderless Editorial Messages Stream */}
           <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6">
             <div className="max-w-3xl mx-auto h-full flex flex-col">
               {timeline.length === 0 &&
               liveStreamBlocks.length === 0 &&
               !isGenerating ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-10 space-y-4">
-                  <div className="h-11 w-11 rounded-2xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
+                  <div className="h-10 w-10 rounded-2xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
                     {projects.length === 0 ? (
                       <FolderGit2 className="h-5 w-5" />
                     ) : (
@@ -1071,21 +1367,20 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         ? activeProject.name
                         : projects.length === 0
                           ? "Get Started with a Project"
-                          : "Symphony Calm Studio"}
+                          : "Symphony"}
                     </h3>
                     <p className="text-xs text-zinc-400 leading-relaxed">
                       {projects.length === 0 && canCreateProjects ? (
-                        "Select a local folder or clone a Git repository on this device. Projects and chats sync automatically across your mTLS 1.3 mesh."
+                        "Select a local folder or clone a Git repository on this device. Projects and threads sync automatically over mTLS 1.3."
                       ) : projects.length === 0 && !canCreateProjects ? (
                         "Create a project on a paired desktop or laptop device. It will appear here automatically so you can orchestrate from mobile."
                       ) : (
                         <>
-                          Shared across your connected mesh and executed locally
-                          on{" "}
+                          Local-first workspace synced over mTLS 1.3, running on{" "}
                           <span className="text-zinc-200 font-medium">
                             {status.hardware.gpu_name}
                           </span>{" "}
-                          or routed to idle LAN peers.
+                          or idle LAN peers.
                         </>
                       )}
                     </p>
@@ -1126,7 +1421,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             key={suggestion}
                             type="button"
                             onClick={() => onSetPromptInput(suggestion)}
-                            className="px-3 py-1.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition"
+                            className="px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-900/60 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition"
                           >
                             {suggestion}
                           </button>
@@ -1135,12 +1430,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     )}
                 </div>
               ) : (
-                <div className="space-y-5">
+                <div className="space-y-6">
                   {timeline.map((entry, entryIdx) => {
                     if (entry.kind === "user") {
                       return (
                         <div key={entry.id} className="flex justify-end">
-                          <div className="max-w-[85%] rounded-2xl rounded-br-md px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words bg-violet-600 text-white shadow-sm">
+                          <div className="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words bg-violet-600 text-white shadow-sm">
                             {entry.message.content}
                           </div>
                         </div>
@@ -1148,8 +1443,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     }
 
                     const senderLabel = entry.sender_node_id
-                      ? nodeDisplayLookup.get(entry.sender_node_id) ??
-                        entry.sender_node_id
+                      ? (nodeDisplayLookup.get(entry.sender_node_id) ??
+                        entry.sender_node_id)
                       : sup.loaded_model_name || "Local LLM";
                     const timeLabel = formatShortTime(entry.created_at);
                     const isLastEntry = entryIdx === timeline.length - 1;
@@ -1161,13 +1456,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     return (
                       <div key={entry.id} className="space-y-2">
                         {entry.hasMessageHeader && (
-                          <div className="flex items-center gap-2 px-1 text-xs text-zinc-400">
-                            <span className="h-2 w-2 rounded-full bg-violet-400 shrink-0" />
+                          <div className="flex items-center gap-2 text-xs text-zinc-400">
+                            <span className="h-1.5 w-1.5 rounded-full bg-violet-400 shrink-0" />
                             <span className="font-medium text-zinc-200 truncate">
                               {senderLabel}
                             </span>
                             {entry.sender_role !== "conductor" && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-zinc-800 text-[11px] font-mono text-zinc-300 uppercase">
+                              <span className="px-1.5 py-0.5 rounded-md bg-zinc-800 text-[10px] font-mono text-zinc-300 uppercase">
                                 {entry.sender_role}
                               </span>
                             )}
@@ -1195,7 +1490,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           return (
                             <div
                               key={block.id}
-                              className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 px-4 py-3.5 text-zinc-100"
+                              className="text-zinc-100 leading-relaxed"
                             >
                               <MarkdownContent content={block.message.content} />
                             </div>
@@ -1207,16 +1502,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
                   {isGenerating && (
                     <div className="space-y-2">
-                      <div className="flex items-center gap-2 px-1 text-xs text-violet-300">
+                      <div className="flex items-center gap-2 text-xs text-violet-300">
                         <Loader2 className="h-3 w-3 animate-spin" />
-                        <span>Streaming over Symphony runtime…</span>
+                        <span>Streaming…</span>
                       </div>
                       {liveStreamBlocks.length === 0 ? (
-                        <div className="rounded-2xl border border-violet-500/35 bg-zinc-900/60 px-4 py-3.5 text-zinc-100">
-                          <span className="text-sm text-zinc-400">
-                            Thinking…
-                          </span>
-                        </div>
+                        <div className="text-sm text-zinc-400">Thinking…</div>
                       ) : (
                         <>
                           {liveStreamBlocks.map((block) => {
@@ -1235,7 +1526,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             return (
                               <div
                                 key={block.id}
-                                className="rounded-2xl border border-violet-500/35 bg-zinc-900/60 px-4 py-3.5 text-zinc-100"
+                                className="text-zinc-100 leading-relaxed"
                               >
                                 <MarkdownContent content={block.content} />
                               </div>
@@ -1252,7 +1543,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               )
                             ) {
                               return (
-                                <div className="px-1 text-xs text-zinc-400">
+                                <div className="text-xs text-zinc-400">
                                   Thinking…
                                 </div>
                               );
@@ -1263,201 +1554,19 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       )}
                     </div>
                   )}
-                  <div ref={chatEndRef} />
                 </div>
               )}
             </div>
           </div>
 
-          {/* Unified Adaptive Composer (Flush on Mobile, Floating on Desktop) */}
-          <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-2 shrink-0">
+          {/* Streamlined Adaptive Composer */}
+          <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">
             <div
               ref={composerControlsRef}
-              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-900/80 sm:bg-zinc-900 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition"
+              className="max-w-3xl mx-auto relative rounded-2xl border border-zinc-800 bg-zinc-900/85 sm:bg-zinc-900 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition"
             >
-              {/* Desktop Route Target Popover */}
-              {routePopoverOpen && (
-                <div className="hidden sm:block absolute bottom-full left-2 mb-2 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-0.5">
-                  <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                    Route Execution To
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetTargetNodeId("auto");
-                      onSetRoutePopoverOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
-                      targetNodeId === "auto"
-                        ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                        : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium flex items-center gap-1.5">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
-                        <span>Auto (Best Node)</span>
-                      </div>
-                      <div className="text-[11px] text-zinc-400 truncate">
-                        {electedConductor
-                          ? `Conductor: ${electedConductor.display_name}`
-                          : "Local or fastest idle LAN peer"}
-                      </div>
-                    </div>
-                    {targetNodeId === "auto" && (
-                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetTargetNodeId("local");
-                      onSetRoutePopoverOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
-                      targetNodeId === "local"
-                        ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                        : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium flex items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                            sup.state === "ready"
-                              ? "bg-emerald-400"
-                              : "bg-zinc-500"
-                          }`}
-                        />
-                        <span className="truncate">
-                          {status.display_name} (Local)
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-zinc-400 truncate">
-                        {sup.loaded_model_name ||
-                          selectedLocalModel?.display_name ||
-                          "No local model loaded"}
-                      </div>
-                    </div>
-                    {targetNodeId === "local" && (
-                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-                    )}
-                  </button>
-
-                  {onlineInferencePeers.map((peer) => (
-                    <button
-                      key={peer.node_id}
-                      type="button"
-                      onClick={() => {
-                        onSetTargetNodeId(peer.node_id);
-                        onSetRoutePopoverOpen(false);
-                      }}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
-                        targetNodeId === peer.node_id
-                          ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                          : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium flex items-center gap-1.5">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
-                          <span className="truncate">{peer.display_name}</span>
-                        </div>
-                        <div className="text-[11px] text-zinc-400 truncate font-mono">
-                          {peer.manifest?.compute.loaded_model || "LAN Peer"}
-                          {peer.manifest?.compute.bench_tok_per_sec
-                            ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
-                            : ""}
-                        </div>
-                      </div>
-                      {targetNodeId === peer.node_id && (
-                        <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Desktop Local Model Popover */}
-              {modelPopoverOpen && showLocalModelControl && (
-                <div className="hidden sm:block absolute bottom-full left-2 sm:left-44 mb-2 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-1">
-                  <div className="flex items-center justify-between px-2.5 py-1">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                      Local Model
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSetModelPopoverOpen(false);
-                        onSetSection("models");
-                      }}
-                      className="text-[11px] text-violet-300 hover:text-violet-200"
-                    >
-                      Manage →
-                    </button>
-                  </div>
-
-                  <div className="max-h-52 overflow-y-auto space-y-0.5">
-                    {inventory.installed.map((m) => {
-                      const isSelected = m.model_id === selectedLocalModel?.model_id;
-                      const isWarm =
-                        sup.state === "ready" && sup.loaded_model_id === m.model_id;
-                      return (
-                        <button
-                          key={m.model_id}
-                          type="button"
-                          onClick={() => {
-                            onSetSelectedModelId(m.model_id);
-                          }}
-                          className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
-                            isSelected
-                              ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
-                              : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="font-medium truncate">
-                              {m.display_name}
-                            </div>
-                            <div className="text-[11px] text-zinc-400 font-mono">
-                              {m.quantization}
-                              {isWarm ? ` · Warm (${sup.backend})` : ""}
-                            </div>
-                          </div>
-                          {isWarm ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                          ) : isSelected ? (
-                            <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {selectedLocalModel && !isLocalModelWarm && (
-                    <div className="pt-1 border-t border-zinc-800">
-                      <button
-                        type="button"
-                        disabled={isModelBusy === selectedLocalModel.model_id}
-                        onClick={() => {
-                          onLoadModel(selectedLocalModel.model_id);
-                          onSetModelPopoverOpen(false);
-                        }}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                      >
-                        {isModelBusy === selectedLocalModel.model_id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Play className="h-3.5 w-3.5" />
-                        )}
-                        Load {selectedLocalModel.display_name} Locally
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* Unified Desktop Runtime Popover (Route + Model + Thinking) */}
+              {renderUnifiedRuntimePopover()}
 
               {/* Queued Follow-Up Prompts Tray */}
               {queuedPrompts.length > 0 && (
@@ -1465,9 +1574,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-1.5 text-zinc-400 font-medium">
                       <Clock className="h-3 w-3 text-violet-400" />
-                      <span>
-                        Queued ({queuedPrompts.length})
-                      </span>
+                      <span>Queued ({queuedPrompts.length})</span>
                       {!isGenerating && (
                         <span className="text-amber-300/90">· Paused</span>
                       )}
@@ -1550,6 +1657,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
+                    setModePopoverOpen(false);
                     onSendPrompt();
                   }
                 }}
@@ -1557,9 +1665,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   isGenerating
                     ? "Queue a follow-up prompt (Enter to queue)…"
                     : composeMode === "agent" && activeProject
-                      ? `Ask Agent to inspect, edit, and run tools/skills in ${activeProject.name}…`
+                      ? `Ask Agent in ${activeProject.name}…`
                       : composeMode === "plan" && activeProject
-                        ? `Ask Symphony to inspect ${activeProject.name} and draft a plan…`
+                        ? `Draft a plan for ${activeProject.name}…`
                         : inventory.installed.length === 0 && !canServeRemotely
                           ? "Install a GGUF model in Models or pair a peer in Network first…"
                           : inventory.installed.length === 0 && canServeRemotely
@@ -1569,7 +1677,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 className="w-full resize-none bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
-              {/* Mobile Single-Row Compact Controls (< sm) */}
+              {/* Mobile Single-Row Controls (< sm) */}
               <div className="flex sm:hidden items-center justify-between gap-2 pt-1.5 mt-1 border-t border-zinc-800/70">
                 {inventory.installed.length === 0 && !canServeRemotely ? (
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -1609,17 +1717,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <span
                       className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
                     />
-                    <span className="truncate">
-                      {routeShortLabel.replace(/^Auto · /, "")}
-                    </span>
+                    <span className="truncate">{routeShortLabel}</span>
                     {showLocalModelControl && selectedLocalModel && (
                       <span className="text-zinc-400 font-mono truncate max-w-[85px] shrink-0">
                         · {selectedLocalModel.display_name}
                       </span>
                     )}
-                    {thinkingLevel !== "auto" && (
+                    {thinkingShortLabel && (
                       <span className="text-violet-300 font-medium shrink-0">
-                        · {thinkingLevel === "off" ? "No Think" : thinkingLevel}
+                        · {thinkingShortLabel}
                       </span>
                     )}
                     <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
@@ -1662,89 +1768,65 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 )}
               </div>
 
-              {/* Desktop Unified Composer Controls Row (>= sm) */}
-              <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {/* Chat / Plan / Agent Mode Toggle */}
+              {/* Desktop Streamlined 2-Zone Controls Row (>= sm) */}
+              <div className="hidden sm:flex items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {/* Compact Mode Dropdown */}
                   {projects.length > 0 && (
-                    <SegmentedControl
-                      size="sm"
-                      ariaLabel="Compose mode"
-                      value={composeMode}
-                      onChange={onSetComposeMode}
-                      options={[
-                        {
-                          value: "chat",
-                          label: "Chat",
-                          title: "Plain chat without workspace tools",
-                        },
-                        {
-                          value: "plan",
-                          label: "Plan",
-                          title:
-                            "Inspect workspace with read-only tools & skills and draft a plan",
-                        },
-                        {
-                          value: "agent",
-                          label: "Agent",
-                          title: "Autonomous workspace tools, skills & MCP",
-                        },
-                      ]}
-                    />
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModePopoverOpen((v) => !v);
+                          onSetRoutePopoverOpen(false);
+                          onSetModelPopoverOpen(false);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
+                          modePopoverOpen
+                            ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
+                            : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-200"
+                        }`}
+                      >
+                        <span className={modeAccentTextClass}>
+                          {modeDisplayLabel}
+                        </span>
+                        <ChevronDown className="h-3 w-3 text-zinc-400" />
+                      </button>
+
+                      {modePopoverOpen && (
+                        <div className="absolute bottom-full left-0 mb-2 w-56 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1 z-30 space-y-0.5">
+                          {MODE_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                onSetComposeMode(opt.id);
+                                setModePopoverOpen(false);
+                              }}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
+                                composeMode === opt.id
+                                  ? "bg-violet-500/15 text-violet-100"
+                                  : "hover:bg-zinc-800/80 text-zinc-200"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium">{opt.label}</div>
+                                <div className="text-[11px] text-zinc-400 truncate">
+                                  {opt.description}
+                                </div>
+                              </div>
+                              {composeMode === opt.id && (
+                                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   )}
 
-                  {/* Route Target Pill */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetRoutePopoverOpen(!routePopoverOpen);
-                      onSetModelPopoverOpen(false);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
-                      routePopoverOpen
-                        ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
-                        : "border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-zinc-200"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
-                    />
-                    <span className="truncate max-w-[150px]">
-                      {routeShortLabel}
-                    </span>
-                    <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
-                  </button>
-
-                  {/* Local Model Pill */}
-                  {showLocalModelControl && selectedLocalModel ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSetModelPopoverOpen(!modelPopoverOpen);
-                        onSetRoutePopoverOpen(false);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition ${
-                        modelPopoverOpen
-                          ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
-                          : "border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-zinc-300"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                          isLocalModelWarm ? "bg-emerald-400" : "bg-zinc-500"
-                        }`}
-                      />
-                      <span className="truncate max-w-[150px] font-mono">
-                        {selectedLocalModel.display_name}
-                      </span>
-                      {!isLocalModelWarm && (
-                        <span className="text-[11px] text-amber-300">
-                          Cold
-                        </span>
-                      )}
-                      <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
-                    </button>
-                  ) : inventory.installed.length === 0 && !canServeRemotely ? (
+                  {/* Single Unified Runtime Chip (Node + Model + Thinking + Live tok/s) */}
+                  {inventory.installed.length === 0 && !canServeRemotely ? (
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -1763,58 +1845,54 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         Pair Peer
                       </button>
                     </div>
-                  ) : null}
-
-                  {/* Thinking Level Selector */}
-                  <div
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-xs text-zinc-300 transition"
-                    title="Control model thinking/reasoning budget (Qwen 3.5/4, Gemma 4, etc.)"
-                  >
-                    <Brain
-                      className={`h-3 w-3 shrink-0 ${
-                        thinkingLevel === "off"
-                          ? "text-zinc-500"
-                          : thinkingLevel === "auto"
-                            ? "text-zinc-400"
-                            : "text-violet-400"
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetRoutePopoverOpen(!routePopoverOpen);
+                        onSetModelPopoverOpen(false);
+                        setModePopoverOpen(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs min-w-0 transition ${
+                        routePopoverOpen
+                          ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
+                          : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100"
                       }`}
-                    />
-                    <select
-                      aria-label="Thinking level"
-                      value={thinkingLevel}
-                      onChange={(e) =>
-                        onSetThinkingLevel(e.target.value as ThinkingLevel)
-                      }
-                      className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer pr-0.5"
                     >
-                      <option value="auto" className="bg-zinc-900 text-zinc-200">
-                        Think: Auto
-                      </option>
-                      <option value="off" className="bg-zinc-900 text-zinc-200">
-                        Think: Off
-                      </option>
-                      <option value="low" className="bg-zinc-900 text-zinc-200">
-                        Think: Low
-                      </option>
-                      <option value="medium" className="bg-zinc-900 text-zinc-200">
-                        Think: Med
-                      </option>
-                      <option value="high" className="bg-zinc-900 text-zinc-200">
-                        Think: High
-                      </option>
-                    </select>
-                  </div>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
+                      />
+                      <span className="truncate font-mono">
+                        {routeShortLabel}
+                        {showLocalModelControl && selectedLocalModel
+                          ? ` · ${selectedLocalModel.display_name}`
+                          : ""}
+                      </span>
+                      {showLocalModelControl &&
+                        selectedLocalModel &&
+                        !isLocalModelWarm && (
+                          <span className="text-[11px] text-amber-300 shrink-0">
+                            Cold
+                          </span>
+                        )}
+                      {thinkingShortLabel && (
+                        <span className="text-[11px] text-violet-300 shrink-0">
+                          · {thinkingShortLabel}
+                        </span>
+                      )}
+                      {activeTps != null && (
+                        <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+                          · {activeTps.toFixed(1)} t/s
+                        </span>
+                      )}
+                      <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
+                    </button>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
-                  {lastRoutedLabel && (
-                    <span className="hidden xl:inline text-[11px] font-mono text-zinc-500 truncate max-w-[190px]">
-                      {lastRoutedLabel}
-                    </span>
-                  )}
-
+                <div className="flex items-center gap-1.5 shrink-0">
                   {isGenerating ? (
-                    <div className="flex items-center gap-1.5">
+                    <>
                       {promptInput.trim() && (
                         <button
                           type="button"
@@ -1833,12 +1911,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <Square className="h-3.5 w-3.5" />
                         Stop
                       </button>
-                    </div>
+                    </>
                   ) : (
                     <button
                       type="button"
                       disabled={!promptInput.trim()}
-                      onClick={onSendPrompt}
+                      onClick={() => {
+                        setModePopoverOpen(false);
+                        onSendPrompt();
+                      }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
                     >
                       <Send className="h-3.5 w-3.5" />
@@ -1852,7 +1933,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         </div>
       </div>
 
-      {/* Mobile / Tablet Left Slide-Over Projects Drawer */}
+      {/* Mobile / Tablet Left Slide-Over Flat Threads Drawer */}
       {mobileProjectsOpen && (
         <div
           className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex"
@@ -1870,7 +1951,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
-                      Projects &amp; Chats
+                      Threads
                     </div>
                     <div className="text-[11px] text-zinc-400 truncate">
                       mTLS Sync · {sessions.length} thread
@@ -1881,13 +1962,22 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <button
                   type="button"
                   onClick={() => onSetMobileProjectsOpen(false)}
-                  aria-label="Close projects drawer"
+                  aria-label="Close threads drawer"
                   className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
+              {renderProjectFilterBar(true)}
+              {renderAddProjectForms()}
+
+              <div className="overflow-y-auto flex-1 pr-0.5">
+                {renderFlatThreadList(true)}
+              </div>
+            </div>
+
+            <div className="pt-3 mt-2 border-t border-zinc-800/80 space-y-2.5">
               {canCreateProjects && (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -1919,37 +2009,31 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               )}
 
-              {renderAddProjectForms()}
+              <div className="flex items-center justify-between gap-2">
+                {status.online_peers_count > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-[11px] font-mono">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    {status.online_peers_count} LAN peer
+                    {status.online_peers_count > 1 ? "s" : ""}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-mono text-zinc-500">
+                    Local Mesh
+                  </span>
+                )}
 
-              <div className="overflow-y-auto flex-1 pr-0.5">
-                {renderProjectsTree(true)}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSetMobileProjectsOpen(false);
+                    onSetSection("settings");
+                  }}
+                  className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-zinc-300 hover:text-zinc-100 transition"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Settings
+                </button>
               </div>
-            </div>
-
-            <div className="pt-3 mt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
-              {status.online_peers_count > 0 ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-[11px] font-mono">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  {status.online_peers_count} LAN peer
-                  {status.online_peers_count > 1 ? "s" : ""}
-                </span>
-              ) : (
-                <span className="text-[11px] font-mono text-zinc-500">
-                  Local Mesh
-                </span>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  onSetMobileProjectsOpen(false);
-                  onSetSection("settings");
-                }}
-                className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-zinc-300 hover:text-zinc-100 transition"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                Settings
-              </button>
             </div>
           </aside>
         </div>
@@ -1987,13 +2071,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   Execution Mode
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: "chat", label: "Chat" },
-                      { id: "plan", label: "Plan" },
-                      { id: "agent", label: "Agent" },
-                    ] as const
-                  ).map((m) => (
+                  {MODE_OPTIONS.map((m) => (
                     <button
                       key={m.id}
                       type="button"
@@ -2016,15 +2094,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 Thinking Level
               </div>
               <div className="grid grid-cols-5 gap-1">
-                {(
-                  [
-                    { id: "auto", label: "Auto" },
-                    { id: "off", label: "Off" },
-                    { id: "low", label: "Low" },
-                    { id: "medium", label: "Med" },
-                    { id: "high", label: "High" },
-                  ] as const
-                ).map((lvl) => (
+                {THINKING_OPTIONS.map((lvl) => (
                   <button
                     key={lvl.id}
                     type="button"

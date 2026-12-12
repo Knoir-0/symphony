@@ -349,7 +349,7 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                         .stream_chat_completion_with_tools_and_thinking(
                             &messages,
                             Some(&openai_tools),
-                            Some(0.2),
+                            None,
                             self.thinking_level,
                             Some(self.cancel_token.clone()),
                             move |delta| {

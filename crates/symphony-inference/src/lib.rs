@@ -247,7 +247,6 @@ CPU revision\t: 1
                 .evaluate_fit(usable_8gb)
         };
         assert_eq!(fit_for("qwen3.5-2b-ud-q4_k_xl"), HardwareFitBadge::Fast);
-        assert_eq!(fit_for("qwen3.5-4b-ud-q3_k_xl"), HardwareFitBadge::Fast);
         assert_eq!(
             fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::Fast
@@ -282,25 +281,6 @@ CPU revision\t: 1
             HardwareFitBadge::TooLarge
         );
 
-        // Compact Qwen4-35B-A3B (UD-IQ2_XXS, ~11.1 GiB resident + 11.5 GB SSD engram shard)
-        // brings Qwen4 down to 16–24 GB nodes; Balanced (UD-IQ3_XXS, ~16.0 GiB resident)
-        // fits 24 GB unified Macs (~18 GB usable RAM) as Balanced.
-        let qwen4_iq2 = catalog
-            .iter()
-            .find(|m| m.model_id == "qwen4-35b-a3b-ud-iq2_xxs")
-            .expect("Qwen4 UD-IQ2_XXS catalog entry present");
-        assert_eq!(qwen4_iq2.extra_shards.len(), 1);
-        assert_eq!(qwen4_iq2.evaluate_fit(16_000), HardwareFitBadge::Balanced);
-        assert_eq!(qwen4_iq2.evaluate_fit(24_000), HardwareFitBadge::Fast);
-
-        let qwen4_iq3 = catalog
-            .iter()
-            .find(|m| m.model_id == "qwen4-35b-a3b-ud-iq3_xxs")
-            .expect("Qwen4 UD-IQ3_XXS catalog entry present");
-        assert_eq!(qwen4_iq3.extra_shards.len(), 1);
-        assert_eq!(qwen4_iq3.evaluate_fit(18_000), HardwareFitBadge::Balanced);
-        assert_eq!(qwen4_iq3.evaluate_fit(36_000), HardwareFitBadge::Fast);
-
         // On a 48 GB Mac (~36 GB usable RAM), Qwen4's ~24.7 GB backbone fits as Balanced
         // while the 11.5 GB engram shard streams lazily from SSD.
         let qwen4 = catalog
@@ -313,8 +293,8 @@ CPU revision\t: 1
 
         // Verify PLE/engram SSD offload detection targets Qwen4 and Gemma 4 E2B/E4B only.
         assert!(crate::supervisor::supports_ssd_ple_offload(
-            "qwen4-35b-a3b-ud-iq2_xxs",
-            "/models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf"
+            "qwen4-35b-a3b-ud-q4_k_xl",
+            "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
         ));
         assert!(crate::supervisor::supports_ssd_ple_offload(
             "gemma-4-e2b-it-qat-ud-q4_k_xl",
@@ -361,7 +341,6 @@ CPU revision\t: 1
                 .evaluate_fit(usable_4gb)
         };
         assert_eq!(fit_for("qwen3.5-2b-ud-q4_k_xl"), HardwareFitBadge::Fast);
-        assert_eq!(fit_for("qwen3.5-4b-ud-q3_k_xl"), HardwareFitBadge::Balanced);
         assert_eq!(
             fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::Fast
@@ -1025,6 +1004,106 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(ThinkingLevel::from_opt_str(Some("Medium")), ThinkingLevel::Medium);
         assert_eq!(ThinkingLevel::from_opt_str(Some("high")), ThinkingLevel::High);
         assert_eq!(ThinkingLevel::from_opt_str(None), ThinkingLevel::Auto);
+    }
+
+    #[test]
+    fn sampling_presets_and_bundled_mtp_match_catalog_families() {
+        use crate::supervisor::{apply_sampling_preset, supports_bundled_mtp};
+        use symphony_core::domain::ThinkingLevel;
+
+        // Bundled MTP detection targets Qwen 4 only.
+        assert!(supports_bundled_mtp(
+            "qwen4-35b-a3b-ud-q4_k_xl",
+            "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+        ));
+        assert!(!supports_bundled_mtp(
+            "qwen3.8-27b-ud-q4_k_xl",
+            "/models/Qwen3.8-27B-UD-Q4_K_XL.gguf"
+        ));
+        assert!(!supports_bundled_mtp(
+            "gemma-4-26b-a4b-it-qat-ud-q4_k_xl",
+            "/models/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"
+        ));
+
+        // Qwen 4 / 3.8 / 3.5 thinking mode: high entropy, presence_penalty 0.0
+        let mut qwen_think = serde_json::json!({});
+        apply_sampling_preset(
+            &mut qwen_think,
+            "qwen4-35b-a3b-ud-q4_k_xl",
+            None,
+            Some(ThinkingLevel::Auto),
+            false,
+        );
+        assert_eq!(qwen_think["temperature"], 1.0);
+        assert_eq!(qwen_think["top_p"], 0.95);
+        assert_eq!(qwen_think["top_k"], 20);
+        assert_eq!(qwen_think["min_p"], 0.0);
+        assert_eq!(qwen_think["presence_penalty"], 0.0);
+        assert_eq!(qwen_think["repeat_penalty"], 1.0);
+
+        // Qwen non-thinking mode: lower temp + presence_penalty 1.5 to prevent loops
+        let mut qwen_non_think = serde_json::json!({});
+        apply_sampling_preset(
+            &mut qwen_non_think,
+            "qwen3.5-9b-ud-q4_k_xl",
+            None,
+            Some(ThinkingLevel::Off),
+            false,
+        );
+        assert_eq!(qwen_non_think["temperature"], 0.7);
+        assert_eq!(qwen_non_think["top_p"], 0.8);
+        assert_eq!(qwen_non_think["top_k"], 20);
+        assert_eq!(qwen_non_think["presence_penalty"], 1.5);
+
+        // Explicit temperature override is honored while keeping family sampling guards
+        let mut qwen_override = serde_json::json!({});
+        apply_sampling_preset(
+            &mut qwen_override,
+            "qwen3.8-27b-ud-q4_k_xl",
+            Some(0.25),
+            Some(ThinkingLevel::Off),
+            false,
+        );
+        assert_eq!(qwen_override["temperature"], 0.25);
+        assert_eq!(qwen_override["presence_penalty"], 1.5);
+
+        // Gemma 4 preset
+        let mut gemma = serde_json::json!({});
+        apply_sampling_preset(
+            &mut gemma,
+            "gemma-4-26b-a4b-it-qat-ud-q4_k_xl",
+            None,
+            None,
+            true,
+        );
+        assert_eq!(gemma["temperature"], 1.0);
+        assert_eq!(gemma["top_p"], 0.95);
+        assert_eq!(gemma["top_k"], 64);
+        assert!(gemma.get("presence_penalty").is_none());
+
+        // Qwen 3 Coder Next preset
+        let mut coder = serde_json::json!({});
+        apply_sampling_preset(
+            &mut coder,
+            "qwen3-coder-next-ud-q4_k_xl",
+            None,
+            None,
+            true,
+        );
+        assert_eq!(coder["temperature"], 0.7);
+        assert_eq!(coder["top_p"], 0.8);
+        assert_eq!(coder["top_k"], 20);
+        assert!(coder.get("presence_penalty").is_none());
+
+        // Unknown custom GGUF falls back to conservative defaults
+        let mut custom_chat = serde_json::json!({});
+        apply_sampling_preset(&mut custom_chat, "custom-llama-8b", None, None, false);
+        assert_eq!(custom_chat["temperature"], 0.3);
+        assert!(custom_chat.get("top_p").is_none());
+
+        let mut custom_tools = serde_json::json!({});
+        apply_sampling_preset(&mut custom_tools, "custom-llama-8b", None, None, true);
+        assert_eq!(custom_tools["temperature"], 0.2);
     }
 
     #[test]

@@ -141,6 +141,8 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
   );
+  const [sidebarExpandedOnOrchestrate, setSidebarExpandedOnOrchestrate] =
+    useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -270,7 +272,6 @@ export default function App() {
     Record<string, QueuedPrompt[]>
   >({});
 
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
   const activeGoalRef = useRef<string | null>(null);
   activeGoalRef.current = activeGoalId;
@@ -478,6 +479,7 @@ export default function App() {
   // Re-hydrate live synced chat state whenever visiting Orchestrate so it's always up to date immediately.
   useEffect(() => {
     if (section === "orchestrate") {
+      setSidebarExpandedOnOrchestrate(false);
       void refreshSessions();
       void hydrateActiveChatStreams();
     }
@@ -694,10 +696,6 @@ export default function App() {
     hydrateActiveChatStreams,
     refreshGoalHistory,
   ]);
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, liveStreamBlocks, toolInvocations]);
 
   useEffect(() => {
     if (!routePopoverOpen && !modelPopoverOpen) return;
@@ -1681,6 +1679,17 @@ export default function App() {
   }, [projects, activeSession, activeProjectId]);
 
   const isOrchestrate = section === "orchestrate";
+  const effectiveSidebarCollapsed = isOrchestrate
+    ? !sidebarExpandedOnOrchestrate
+    : sidebarCollapsed;
+
+  function setEffectiveSidebarCollapsed(nextCollapsed: boolean) {
+    if (isOrchestrate) {
+      setSidebarExpandedOnOrchestrate(!nextCollapsed);
+    } else {
+      setSidebarCollapsed(nextCollapsed);
+    }
+  }
 
   return (
     <div
@@ -1688,18 +1697,18 @@ export default function App() {
         isOrchestrate ? "h-[100dvh] overflow-hidden" : "min-h-screen"
       } flex flex-col md:flex-row bg-zinc-950 text-zinc-100`}
     >
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (auto-collapses to slim icon strip on Orchestrate) */}
       <aside
         className={`hidden md:flex md:border-r border-zinc-800/80 bg-zinc-900/50 flex-col justify-between shrink-0 transition-[width] duration-200 ${
-          sidebarCollapsed ? "md:w-16 p-2.5" : "md:w-68 p-4"
+          effectiveSidebarCollapsed ? "md:w-14 p-2" : "md:w-68 p-4"
         }`}
       >
         <div>
-          {sidebarCollapsed ? (
+          {effectiveSidebarCollapsed ? (
             <div className="flex flex-col items-center gap-2 py-1 mb-5">
               <button
                 type="button"
-                onClick={() => setSidebarCollapsed(false)}
+                onClick={() => setEffectiveSidebarCollapsed(false)}
                 className="h-9 w-9 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 hover:bg-violet-500/30 transition"
                 title="Symphony — Expand sidebar"
                 aria-label="Expand sidebar"
@@ -1708,7 +1717,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setSidebarCollapsed(false)}
+                onClick={() => setEffectiveSidebarCollapsed(false)}
                 className="p-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/80 hover:border-zinc-700 text-zinc-400 hover:text-zinc-100 transition"
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
@@ -1733,7 +1742,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setSidebarCollapsed(true)}
+                onClick={() => setEffectiveSidebarCollapsed(true)}
                 className="p-1.5 rounded-lg border border-transparent hover:border-zinc-700/80 hover:bg-zinc-800/60 text-zinc-400 hover:text-zinc-100 transition shrink-0"
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
@@ -1745,7 +1754,7 @@ export default function App() {
 
           <nav
             className={`grid grid-cols-2 md:grid-cols-1 ${
-              sidebarCollapsed ? "gap-2" : "gap-1.5"
+              effectiveSidebarCollapsed ? "gap-2" : "gap-1.5"
             }`}
           >
             <NavButton
@@ -1753,14 +1762,14 @@ export default function App() {
               onClick={() => setSection("orchestrate")}
               icon={<TerminalSquare className="h-4 w-4 shrink-0" />}
               label="Orchestrate"
-              collapsed={sidebarCollapsed}
+              collapsed={effectiveSidebarCollapsed}
             />
             <NavButton
               active={section === "models"}
               onClick={() => setSection("models")}
               icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
               label="Models"
-              collapsed={sidebarCollapsed}
+              collapsed={effectiveSidebarCollapsed}
               badgePulse={hasActiveDownloads}
               badge={
                 hasActiveDownloads
@@ -1775,7 +1784,7 @@ export default function App() {
               onClick={() => setSection("skills")}
               icon={<Sparkles className="h-4 w-4 shrink-0" />}
               label="Intelligence"
-              collapsed={sidebarCollapsed}
+              collapsed={effectiveSidebarCollapsed}
               badge={
                 skillsCount != null && skillsCount > 0
                   ? String(skillsCount)
@@ -1787,7 +1796,7 @@ export default function App() {
               onClick={() => setSection("sharing")}
               icon={<Share2 className="h-4 w-4 shrink-0" />}
               label="Sharing"
-              collapsed={sidebarCollapsed}
+              collapsed={effectiveSidebarCollapsed}
               badgePulse={isServingRemoteCompute}
               badge={sharingBadge}
             />
@@ -1796,7 +1805,7 @@ export default function App() {
               onClick={() => setSection("network")}
               icon={<Cpu className="h-4 w-4 shrink-0" />}
               label="Network"
-              collapsed={sidebarCollapsed}
+              collapsed={effectiveSidebarCollapsed}
               badge={
                 fleet.paired_peers.length > 0
                   ? `${status.online_peers_count}/${fleet.paired_peers.length}`
@@ -1808,17 +1817,17 @@ export default function App() {
               onClick={() => setSection("settings")}
               icon={<Settings className="h-4 w-4 shrink-0" />}
               label="Settings"
-              collapsed={sidebarCollapsed}
+              collapsed={effectiveSidebarCollapsed}
             />
           </nav>
         </div>
 
         {/* Engine, Mesh & Runtime Status Indicator */}
-        {sidebarCollapsed ? (
+        {effectiveSidebarCollapsed ? (
           <div className="hidden md:flex flex-col items-center gap-2 mt-6">
             <button
               type="button"
-              onClick={() => setSidebarCollapsed(false)}
+              onClick={() => setEffectiveSidebarCollapsed(false)}
               className={`h-10 w-10 rounded-xl border flex items-center justify-center transition ${
                 isServingRemoteCompute
                   ? "border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25"
@@ -2133,7 +2142,6 @@ export default function App() {
             }
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
-            chatEndRef={chatEndRef}
             composerControlsRef={composerControlsRef}
             onSetSection={setSection}
             onSetProjectAddMode={setProjectAddMode}
