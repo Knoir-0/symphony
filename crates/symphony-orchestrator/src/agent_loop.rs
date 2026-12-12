@@ -18,6 +18,7 @@ use symphony_inference::{
 };
 use symphony_skills::{McpClientManager, SkillCatalog, ToolFilter, ToolRegistry};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::engine::{
@@ -360,11 +361,51 @@ pub async fn run_agent_loop_with_delegation<F>(
     skill_catalog: &SkillCatalog,
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<Arc<dyn SubagentDelegationPort>>,
+    on_event: F,
+) -> Result<AgentLoopResult>
+where
+    F: FnMut(AgentLoopEvent) + Send,
+{
+    run_agent_loop_with_delegation_and_cancel(
+        config,
+        base_system_prompt,
+        initial_user_prompt,
+        history_messages,
+        store,
+        exec_port,
+        llm_port,
+        tool_registry,
+        skill_catalog,
+        mcp_manager,
+        delegation_port,
+        None,
+        on_event,
+    )
+    .await
+}
+
+/// Variant of [`run_agent_loop_with_delegation`] that also accepts a [`CancellationToken`] to
+/// immediately abort in-flight LLM turns, tool executions, and background job waits.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_agent_loop_with_delegation_and_cancel<F>(
+    config: &AgentLoopConfig,
+    base_system_prompt: &str,
+    initial_user_prompt: &str,
+    history_messages: Vec<AgentChatMessage>,
+    store: &SymphonyStore,
+    exec_port: &Arc<dyn WorkspaceExecPort>,
+    llm_port: &dyn AgentLlmPort,
+    tool_registry: &ToolRegistry,
+    skill_catalog: &SkillCatalog,
+    mcp_manager: Option<&McpClientManager>,
+    delegation_port: Option<Arc<dyn SubagentDelegationPort>>,
+    cancel_token: Option<CancellationToken>,
     mut on_event: F,
 ) -> Result<AgentLoopResult>
 where
     F: FnMut(AgentLoopEvent) + Send,
 {
+    let cancel_token = cancel_token.unwrap_or_default();
     // Progressive disclosure: compact skill index + auto-matched skills + recalled workspace memories.
     let mut enriched_system = base_system_prompt.to_string();
 
@@ -499,6 +540,11 @@ where
     let final_content;
 
     loop {
+        if cancel_token.is_cancelled() {
+            final_content = String::new();
+            break;
+        }
+
         // Deliver any background jobs that finished before the next LLM turn.
         job_manager.drain_completed_into_messages(
             config,
@@ -511,9 +557,14 @@ where
 
         turns_used += 1;
         let turn = turns_used;
-        let out = llm_port
-            .complete_turn(messages.clone(), openai_tools.clone())
-            .await?;
+        let out = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                final_content = String::new();
+                break;
+            }
+            res = llm_port.complete_turn(messages.clone(), openai_tools.clone()) => res?,
+        };
 
         total_tokens = total_tokens.saturating_add(out.tokens_generated);
         if out.tok_per_sec > 0.0 {
@@ -521,6 +572,11 @@ where
         }
         if !out.model_id.is_empty() {
             last_model_id = out.model_id.clone();
+        }
+
+        if cancel_token.is_cancelled() {
+            final_content = out.content;
+            break;
         }
 
         // If the model emitted no tool calls, check whether background jobs are still running
@@ -539,16 +595,21 @@ where
                     messages.push(AgentChatMessage::assistant(out.content.clone()));
                 }
 
-                let completed_notices = job_manager
-                    .wait_for_any_completion(
+                let completed_notices = tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => {
+                        final_content = out.content;
+                        break;
+                    }
+                    notices = job_manager.wait_for_any_completion(
                         Duration::from_secs(30),
                         config,
                         store,
                         &mut modified_files,
                         &mut tool_calls_executed,
                         &mut on_event,
-                    )
-                    .await;
+                    ) => notices,
+                };
                 if !completed_notices.is_empty() {
                     push_user_notice(&mut messages, completed_notices.join("\n\n"));
                 } else {
@@ -585,8 +646,13 @@ where
 
         // Partition tool calls into consecutive concurrent-safe batches and serial steps.
         let batches = partition_tool_batches(&out.tool_calls);
+        let mut cancelled_in_tools = false;
 
         for batch in batches {
+            if cancel_token.is_cancelled() {
+                cancelled_in_tools = true;
+                break;
+            }
             if batch.concurrent && batch.calls.len() > 1 {
                 // Emit ToolStart for every call in the parallel batch first.
                 for call in &batch.calls {
@@ -753,12 +819,29 @@ where
                     }
                 }
 
-                let outcomes = await_with_subagent_progress(
-                    join_all(batch_futs),
-                    &mut subagent_progress_rx,
-                    &mut on_event,
-                )
-                .await;
+                let outcomes = tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => {
+                        for call in &batch.calls {
+                            on_event(AgentLoopEvent::ToolEnd {
+                                turn,
+                                call_id: call.id.clone(),
+                                tool_name: call.name.clone(),
+                                success: false,
+                                duration_ms: 0,
+                                output_preview: "Cancelled by user.".to_string(),
+                                modified_files: Vec::new(),
+                            });
+                        }
+                        cancelled_in_tools = true;
+                        break;
+                    }
+                    res = await_with_subagent_progress(
+                        join_all(batch_futs),
+                        &mut subagent_progress_rx,
+                        &mut on_event,
+                    ) => res,
+                };
                 for (call, outcome) in batch.calls.iter().zip(outcomes) {
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {
                         let status = if exec_out.success { "ok" } else { "error" };
@@ -783,6 +866,10 @@ where
                 }
             } else {
                 for call in batch.calls {
+                    if cancel_token.is_cancelled() {
+                        cancelled_in_tools = true;
+                        break;
+                    }
                     let is_manage_job = call.name == "manage_job";
                     let sig = format!(
                         "{}:{}",
@@ -847,16 +934,30 @@ where
                                 0,
                             )
                         } else {
-                            job_manager
-                                .handle_manage_job(
+                            tokio::select! {
+                                biased;
+                                _ = cancel_token.cancelled() => {
+                                    on_event(AgentLoopEvent::ToolEnd {
+                                        turn,
+                                        call_id: call.id.clone(),
+                                        tool_name: call.name.clone(),
+                                        success: false,
+                                        duration_ms: 0,
+                                        output_preview: "Cancelled by user.".to_string(),
+                                        modified_files: Vec::new(),
+                                    });
+                                    cancelled_in_tools = true;
+                                    break;
+                                }
+                                res = job_manager.handle_manage_job(
                                     &call.arguments,
                                     config,
                                     store,
                                     &mut modified_files,
                                     &mut tool_calls_executed,
                                     &mut on_event,
-                                )
-                                .await
+                                ) => res,
+                            }
                         };
                         BatchCallOutcome::Finished(out)
                     } else {
@@ -876,13 +977,28 @@ where
                                     .unwrap_or_else(|_| "{}".into());
                                 let pending =
                                     job_manager.start_task(call.name.clone(), args_json, bg_fut);
-                                match await_with_subagent_progress(
-                                    pending.await_with_grace(explicit_bg, grace_ms),
-                                    &mut subagent_progress_rx,
-                                    &mut on_event,
-                                )
-                                .await
-                                {
+                                let resolution = tokio::select! {
+                                    biased;
+                                    _ = cancel_token.cancelled() => {
+                                        on_event(AgentLoopEvent::ToolEnd {
+                                            turn,
+                                            call_id: call.id.clone(),
+                                            tool_name: call.name.clone(),
+                                            success: false,
+                                            duration_ms: 0,
+                                            output_preview: "Cancelled by user.".to_string(),
+                                            modified_files: Vec::new(),
+                                        });
+                                        cancelled_in_tools = true;
+                                        break;
+                                    }
+                                    res = await_with_subagent_progress(
+                                        pending.await_with_grace(explicit_bg, grace_ms),
+                                        &mut subagent_progress_rx,
+                                        &mut on_event,
+                                    ) => res,
+                                };
+                                match resolution {
                                     PendingResolution::Finished(out) => {
                                         BatchCallOutcome::Finished(out)
                                     }
@@ -891,8 +1007,22 @@ where
                                     }
                                 }
                             } else {
-                                BatchCallOutcome::Finished(
-                                    dispatch_single_tool(
+                                let out = tokio::select! {
+                                    biased;
+                                    _ = cancel_token.cancelled() => {
+                                        on_event(AgentLoopEvent::ToolEnd {
+                                            turn,
+                                            call_id: call.id.clone(),
+                                            tool_name: call.name.clone(),
+                                            success: false,
+                                            duration_ms: 0,
+                                            output_preview: "Cancelled by user.".to_string(),
+                                            modified_files: Vec::new(),
+                                        });
+                                        cancelled_in_tools = true;
+                                        break;
+                                    }
+                                    res = dispatch_single_tool(
                                         config,
                                         call,
                                         &allowed_tool_names,
@@ -903,13 +1033,27 @@ where
                                         delegation_port.as_ref(),
                                         &mut loaded_skills,
                                         &mut on_event,
-                                    )
-                                    .await,
-                                )
+                                    ) => res,
+                                };
+                                BatchCallOutcome::Finished(out)
                             }
                         } else {
-                            BatchCallOutcome::Finished(
-                                dispatch_single_tool(
+                            let out = tokio::select! {
+                                biased;
+                                _ = cancel_token.cancelled() => {
+                                    on_event(AgentLoopEvent::ToolEnd {
+                                        turn,
+                                        call_id: call.id.clone(),
+                                        tool_name: call.name.clone(),
+                                        success: false,
+                                        duration_ms: 0,
+                                        output_preview: "Cancelled by user.".to_string(),
+                                        modified_files: Vec::new(),
+                                    });
+                                    cancelled_in_tools = true;
+                                    break;
+                                }
+                                res = dispatch_single_tool(
                                     config,
                                     call,
                                     &allowed_tool_names,
@@ -920,9 +1064,9 @@ where
                                     delegation_port.as_ref(),
                                     &mut loaded_skills,
                                     &mut on_event,
-                                )
-                                .await,
-                            )
+                                ) => res,
+                            };
+                            BatchCallOutcome::Finished(out)
                         }
                     };
 
@@ -966,6 +1110,14 @@ where
                     );
                 }
             }
+            if cancelled_in_tools {
+                break;
+            }
+        }
+
+        if cancelled_in_tools || cancel_token.is_cancelled() {
+            final_content = String::new();
+            break;
         }
 
         let compacted_this_turn = if let Some((summary, keep_recent)) = pending_compaction.take() {
@@ -1047,7 +1199,14 @@ where
                 ),
             );
 
-            let wrap_out = llm_port.complete_turn(messages.clone(), vec![]).await?;
+            let wrap_out = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    final_content = String::new();
+                    break;
+                }
+                res = llm_port.complete_turn(messages.clone(), vec![]) => res?,
+            };
             turns_used += 1;
             total_tokens = total_tokens.saturating_add(wrap_out.tokens_generated);
             if wrap_out.tok_per_sec > 0.0 {
@@ -6395,5 +6554,130 @@ mod tests {
             .contains("new file — does not exist yet; create it with `write_file`"));
         assert!(!specs[1].allow_writes);
         assert!(specs[1].owned_target_files.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
+        struct SlowToolExecPort;
+        impl WorkspaceExecPort for SlowToolExecPort {
+            fn provision_worktree(&self, _ws: RegisteredWorkspace, _g: Uuid) -> BoxFuture<'_, Result<WorktreeProvisionResult>> { unimplemented!() }
+            fn snapshot_files(&self, _ws: RegisteredWorkspace, _wt: String) -> BoxFuture<'_, Result<WorkspaceSnapshot>> { unimplemented!() }
+            fn read_files(&self, _ws: RegisteredWorkspace, _wt: String, _p: Vec<String>) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> { unimplemented!() }
+            fn apply_coder_output(&self, _ws: RegisteredWorkspace, _wt: String, _o: String) -> BoxFuture<'_, Result<ApplyChangesResult>> { unimplemented!() }
+            fn run_verification(&self, _ws: RegisteredWorkspace, _wt: String, _c: Option<String>) -> BoxFuture<'_, Result<VerificationReport>> { unimplemented!() }
+            fn capture_diff_and_checkpoint(&self, _ws: RegisteredWorkspace, _wt: String, _m: String) -> BoxFuture<'_, Result<WorktreeDiffSummary>> { unimplemented!() }
+            fn merge_worktree(&self, _ws: RegisteredWorkspace, _g: Uuid, _t: String) -> BoxFuture<'_, Result<MergeWorktreeResult>> { unimplemented!() }
+            fn discard_worktree(&self, _ws: RegisteredWorkspace, _g: Uuid) -> BoxFuture<'_, Result<DiscardWorktreeResult>> { unimplemented!() }
+            fn execute_tool(
+                &self,
+                _ws: RegisteredWorkspace,
+                _wt: String,
+                tool_name: String,
+                _args: Value,
+            ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    Ok(ToolExecutionOutput::ok(&tool_name, "slow done", 10_000))
+                })
+            }
+        }
+
+        struct SingleToolCallLlm;
+        impl AgentLlmPort for SingleToolCallLlm {
+            fn complete_turn<'a>(
+                &'a self,
+                _messages: Vec<AgentChatMessage>,
+                _openai_tools: Vec<Value>,
+            ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+                Box::pin(async move {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call_slow_1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({ "path": "README.md" }),
+                        }],
+                        tokens_generated: 5,
+                        tok_per_sec: 10.0,
+                        model_id: "test-model".into(),
+                    })
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("cancel-ws", dir.path().display().to_string(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Cancel test", "run slow tool", None)
+            .unwrap();
+
+        let cfg = AgentLoopConfig {
+            role: AgentRole::Coder,
+            max_turns: Some(4),
+            context_length: Some(8192),
+            read_only: false,
+            goal_id: goal.id,
+            task_id: None,
+            workspace: ws,
+            worktree_path: dir.path().display().to_string(),
+            include_xml_tool_guide: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            trim_tools_to_skills: false,
+            background_tool_grace_ms: Some(0),
+        };
+
+        let cancel_token = CancellationToken::new();
+        let cancel_trigger = cancel_token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            cancel_trigger.cancel();
+        });
+
+        let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowToolExecPort);
+        let llm = SingleToolCallLlm;
+        let registry = ToolRegistry::with_builtins();
+        let catalog = SkillCatalog::discover(None, None);
+        let mut events = Vec::new();
+        let started = Instant::now();
+
+        let res = run_agent_loop_with_delegation_and_cancel(
+            &cfg,
+            "You are a test agent.",
+            "List files",
+            Vec::new(),
+            &store,
+            &exec_port,
+            &llm,
+            &registry,
+            &catalog,
+            None,
+            None,
+            Some(cancel_token),
+            |ev| events.push(ev),
+        )
+        .await
+        .expect("cancelled loop should return cleanly");
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "expected cancellation within 500ms, took {elapsed:?}"
+        );
+        assert_eq!(res.turns_used, 1);
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                AgentLoopEvent::ToolEnd {
+                    call_id,
+                    success: false,
+                    ..
+                } if call_id == "call_slow_1"
+            )),
+            "expected cancelled ToolEnd event for in-flight tool"
+        );
     }
 }

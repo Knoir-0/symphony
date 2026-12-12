@@ -27,8 +27,8 @@ use symphony_inference::{
     ToolChatCompletionOutput, XmlToolCallStreamFilter, DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_orchestrator::{
-    run_agent_loop_with_delegation, AgentLlmPort, AgentLoopConfig, AgentLoopEvent, BoxFuture,
-    SubagentDelegationPort, WorkspaceExecPort,
+    run_agent_loop_with_delegation_and_cancel, AgentLlmPort, AgentLoopConfig, AgentLoopEvent,
+    BoxFuture, SubagentDelegationPort, WorkspaceExecPort,
 };
 use symphony_skills::{default_global_skills_dir, McpClientManager, SkillCatalog, ToolRegistry};
 use tokio::sync::mpsc;
@@ -40,7 +40,7 @@ use crate::transport::{
     build_mtls_http_client, MeshLiveChatEvent, RemoteAgentChatRequest, RemoteAgentChatSseEvent,
     RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
 };
-use crate::{LivePeerEntry, MeshManager};
+use crate::{LivePeerEntry, LiveTurnGuard, MeshManager};
 
 /// Unified chat request accepted by [`MeshManager::send_chat_turn`] across Tauri (macOS, Linux,
 /// Android) and `symphony-daemon` HTTP API.
@@ -897,11 +897,10 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         persisted_attachments,
     )?;
 
-    mesh.inner.publish_live_chat_event(
-        MeshLiveChatEvent::TurnStarted {
-            goal_id,
-            origin_node_id: cfg.node_id.to_string(),
-        },
+    let live_turn_guard = LiveTurnGuard::start(
+        mesh.inner.clone(),
+        goal_id,
+        cfg.node_id.to_string(),
         true,
     );
     mesh.broadcast_goal_bundle(goal_id).await;
@@ -977,7 +976,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         route: route.clone(),
         model_id_hint,
         thinking_level,
-        cancel_token,
+        cancel_token: cancel_token.clone(),
         tx: tx.clone(),
         last_responder: Arc::clone(&last_responder),
     };
@@ -1048,7 +1047,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let node_id_ev = cfg.node_id.clone();
     let mesh_for_sync = mesh.clone();
     let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(mesh.orchestrator());
-    let loop_res = run_agent_loop_with_delegation(
+    let loop_res = run_agent_loop_with_delegation_and_cancel(
         &loop_cfg,
         &sys_prompt,
         &initial_prompt_for_loop,
@@ -1060,6 +1059,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         &catalog,
         Some(mcp),
         Some(delegation_port),
+        Some(cancel_token),
         move |ev| {
             if let AgentLoopEvent::TextDelta { ref delta } = ev {
                 let trimmed_prose = delta.trim();
@@ -1156,13 +1156,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let res = match loop_res {
         Ok(r) => r,
         Err(err) => {
-            mesh.inner.publish_live_chat_event(
-                MeshLiveChatEvent::TurnFinished {
-                    goal_id,
-                    error: Some(err.to_string()),
-                },
-                true,
-            );
+            live_turn_guard.finish(Some(err.to_string()));
             return Err(err);
         }
     };
@@ -1185,13 +1179,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     )?;
 
     mesh.broadcast_goal_bundle(goal_id).await;
-    mesh.inner.publish_live_chat_event(
-        MeshLiveChatEvent::TurnFinished {
-            goal_id,
-            error: None,
-        },
-        true,
-    );
+    live_turn_guard.finish(None);
 
     Ok(ChatTurnResponse {
         goal_id,
@@ -1335,11 +1323,10 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         active.insert(goal_id, owner_id.clone());
     }
 
-    mesh.inner.publish_live_chat_event(
-        MeshLiveChatEvent::TurnStarted {
-            goal_id,
-            origin_node_id: local_cfg.node_id.to_string(),
-        },
+    let live_turn_guard = LiveTurnGuard::start(
+        mesh.inner.clone(),
+        goal_id,
+        local_cfg.node_id.to_string(),
         false,
     );
 
@@ -1349,13 +1336,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                 active.remove(&goal_id);
             }
             let _ = mesh.send_remote_abort_to_peer(owner_id, Some(goal_id)).await;
-            mesh.inner.publish_live_chat_event(
-                MeshLiveChatEvent::TurnFinished {
-                    goal_id,
-                    error: Some("generation cancelled".into()),
-                },
-                false,
-            );
+            live_turn_guard.finish(Some("generation cancelled".into()));
             return Err(SymphonyError::Inference("generation cancelled".into()));
         }
         r = client
@@ -1379,13 +1360,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                 active.remove(&goal_id);
             }
-            mesh.inner.publish_live_chat_event(
-                MeshLiveChatEvent::TurnFinished {
-                    goal_id,
-                    error: Some(e.to_string()),
-                },
-                false,
-            );
+            live_turn_guard.finish(Some(e.to_string()));
             return Err(SymphonyError::Network(format!(
                 "remote workspace agent chat request failed: {e}"
             )));
@@ -1399,6 +1374,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
             active.remove(&goal_id);
         }
+        live_turn_guard.disarm();
         drop(_cancel_guard);
         drop(_sse_owned_guard);
         let remote_exec: Arc<dyn WorkspaceExecPort> = Arc::new(MeshWorkspaceExecAdapter {
@@ -1432,13 +1408,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             .ok()
             .and_then(|v| v.get("error").and_then(|s| s.as_str()).map(str::to_string))
             .unwrap_or_else(|| format!("workspace host returned HTTP {status}: {raw}"));
-        mesh.inner.publish_live_chat_event(
-            MeshLiveChatEvent::TurnFinished {
-                goal_id,
-                error: Some(err_msg.clone()),
-            },
-            false,
-        );
+        live_turn_guard.finish(Some(err_msg.clone()));
         return Err(SymphonyError::Inference(err_msg));
     }
 
@@ -1468,13 +1438,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                 if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                     active.remove(&goal_id);
                 }
-                mesh.inner.publish_live_chat_event(
-                    MeshLiveChatEvent::TurnFinished {
-                        goal_id,
-                        error: Some(e.to_string()),
-                    },
-                    false,
-                );
+                live_turn_guard.finish(Some(e.to_string()));
                 return Err(SymphonyError::Network(format!(
                     "remote workspace agent SSE stream error: {e}"
                 )));
@@ -1500,13 +1464,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                             if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                                 active.remove(&goal_id);
                             }
-                            mesh.inner.publish_live_chat_event(
-                                MeshLiveChatEvent::TurnFinished {
-                                    goal_id,
-                                    error: Some(error.clone()),
-                                },
-                                false,
-                            );
+                            live_turn_guard.finish(Some(error.clone()));
                             return Err(SymphonyError::Inference(error));
                         }
                         other => {
@@ -1539,13 +1497,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
 
     mesh.inner
         .publish_live_chat_event(MeshLiveChatEvent::BundleSynced { goal_id }, false);
-    mesh.inner.publish_live_chat_event(
-        MeshLiveChatEvent::TurnFinished {
-            goal_id,
-            error: None,
-        },
-        false,
-    );
+    live_turn_guard.finish(None);
 
     final_response.ok_or_else(|| {
         SymphonyError::Network(

@@ -497,7 +497,7 @@ export const MarkdownContent = memo(function MarkdownContent({
             <ThinkingBlock
               key={`think-${idx}`}
               text={seg.text}
-              isStreaming={seg.isStreaming}
+              isStreaming={isStreaming && seg.isStreaming}
               compact={compact}
             />
           ) : (

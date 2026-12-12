@@ -666,9 +666,7 @@ async fn handle_post_announce(
         )
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     inner.mark_peer_inbound_seen(&peer.node_id);
-    if !incoming_live_streams.is_empty() {
-        inner.reconcile_peer_live_streams(incoming_live_streams);
-    }
+    inner.reconcile_peer_live_streams(&peer.node_id, incoming_live_streams);
 
     if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
         let sync_inner = inner.clone();

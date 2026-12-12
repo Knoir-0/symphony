@@ -220,6 +220,68 @@ pub(crate) struct LivePeerEntry {
     pub(crate) last_inbound_at: Option<DateTime<Utc>>,
 }
 
+/// RAII lifecycle guard that guarantees `MeshLiveChatEvent::TurnFinished` is published (and
+/// `active_chat_streams` is cleaned up) on every exit path, including early `?` returns, errors,
+/// and task cancellation.
+pub(crate) struct LiveTurnGuard {
+    inner: Arc<MeshInner>,
+    goal_id: Uuid,
+    fanout_to_peers: bool,
+    finished: bool,
+}
+
+impl LiveTurnGuard {
+    pub(crate) fn start(
+        inner: Arc<MeshInner>,
+        goal_id: Uuid,
+        origin_node_id: String,
+        fanout_to_peers: bool,
+    ) -> Self {
+        inner.publish_live_chat_event(
+            MeshLiveChatEvent::TurnStarted {
+                goal_id,
+                origin_node_id,
+            },
+            fanout_to_peers,
+        );
+        Self {
+            inner,
+            goal_id,
+            fanout_to_peers,
+            finished: false,
+        }
+    }
+
+    pub(crate) fn finish(mut self, error: Option<String>) {
+        self.finished = true;
+        self.inner.publish_live_chat_event(
+            MeshLiveChatEvent::TurnFinished {
+                goal_id: self.goal_id,
+                error,
+            },
+            self.fanout_to_peers,
+        );
+    }
+
+    pub(crate) fn disarm(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for LiveTurnGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.inner.publish_live_chat_event(
+                MeshLiveChatEvent::TurnFinished {
+                    goal_id: self.goal_id,
+                    error: Some("turn ended unexpectedly".into()),
+                },
+                self.fanout_to_peers,
+            );
+        }
+    }
+}
+
 pub struct MeshInner {
     pub(crate) runtime: LocalInferenceRuntime,
     cred_store: MeshCredentialStore,
@@ -781,7 +843,33 @@ impl MeshInner {
         }
     }
 
-    pub(crate) fn reconcile_peer_live_streams(&self, remote_streams: Vec<ActiveChatStreamSnapshot>) {
+    pub(crate) fn reconcile_peer_live_streams(
+        &self,
+        peer_id: &NodeId,
+        remote_streams: Vec<ActiveChatStreamSnapshot>,
+    ) {
+        let remote_ids: BTreeSet<Uuid> = remote_streams.iter().map(|s| s.goal_id).collect();
+        let mut stale_finished: Vec<Uuid> = Vec::new();
+        if let Ok(mut map) = self.active_chat_streams.write() {
+            let sse_owned = self.sse_owned_goals.lock().ok();
+            map.retain(|gid, snap| {
+                if snap.origin_node_id == peer_id.as_str() && !remote_ids.contains(gid) {
+                    let is_sse = sse_owned.as_ref().is_some_and(|g| g.contains(gid));
+                    if !is_sse {
+                        stale_finished.push(*gid);
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        for gid in stale_finished {
+            let _ = self.live_chat_tx.send(MeshLiveChatEvent::TurnFinished {
+                goal_id: gid,
+                error: None,
+            });
+        }
+
         for snap in remote_streams {
             let gid = snap.goal_id;
             let owned_by_direct_sse = self
@@ -1668,6 +1756,7 @@ impl MeshManager {
 
         const INBOUND_ALIVE_GRACE_SECS: i64 = 12;
         let now = Utc::now();
+        let mut went_offline: Vec<NodeId> = Vec::new();
         if let Ok(mut guard) = self.inner.live_peers.write() {
             for pid in failed_peers {
                 if !succeeded_peers.contains(&pid) {
@@ -1676,11 +1765,18 @@ impl MeshManager {
                             now.signed_duration_since(ts).num_seconds() < INBOUND_ALIVE_GRACE_SECS
                         });
                         if !recently_announced_inbound {
+                            if entry.online {
+                                went_offline.push(pid.clone());
+                            }
                             entry.online = false;
                         }
                     }
                 }
             }
+        }
+        for offline_peer in went_offline {
+            self.inner
+                .reconcile_peer_live_streams(&offline_peer, Vec::new());
         }
 
         Ok(())
@@ -1754,9 +1850,8 @@ impl MeshManager {
             rtt_ms,
         )?;
 
-        if !remote_live_streams.is_empty() {
-            self.inner.reconcile_peer_live_streams(remote_live_streams);
-        }
+        self.inner
+            .reconcile_peer_live_streams(&remote_id, remote_live_streams);
 
         self.inner
             .reconcile_peer_chats(
@@ -2462,11 +2557,10 @@ impl MeshManager {
         )
         .await?;
 
-        self.inner.publish_live_chat_event(
-            MeshLiveChatEvent::TurnStarted {
-                goal_id,
-                origin_node_id: local_cfg.node_id.to_string(),
-            },
+        let live_turn_guard = LiveTurnGuard::start(
+            self.inner.clone(),
+            goal_id,
+            local_cfg.node_id.to_string(),
             true,
         );
 
@@ -2515,23 +2609,11 @@ impl MeshManager {
         match result {
             Ok(res) => {
                 self.inner.broadcast_goal_bundle(goal_id).await;
-                self.inner.publish_live_chat_event(
-                    MeshLiveChatEvent::TurnFinished {
-                        goal_id,
-                        error: None,
-                    },
-                    true,
-                );
+                live_turn_guard.finish(None);
                 Ok(res)
             }
             Err(err) => {
-                self.inner.publish_live_chat_event(
-                    MeshLiveChatEvent::TurnFinished {
-                        goal_id,
-                        error: Some(err.to_string()),
-                    },
-                    true,
-                );
+                live_turn_guard.finish(Some(err.to_string()));
                 Err(err)
             }
         }
@@ -4799,5 +4881,50 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         desktop.shutdown();
         android.shutdown();
         observer.shutdown();
+    }
+
+    #[tokio::test]
+    async fn reconcile_peer_live_streams_prunes_finished_remote_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = spawn_test_mesh_node(
+            &dir.path().join("observer"),
+            "Observer",
+            PlatformTarget::Macos,
+            None,
+        )
+        .await;
+        let mut rx = mesh.subscribe_live_chat_events();
+
+        let peer_id = NodeId::new("node_remote_peer_1").unwrap();
+        let goal_id = Uuid::new_v4();
+        let snap = ActiveChatStreamSnapshot {
+            goal_id,
+            origin_node_id: peer_id.to_string(),
+            started_at: Utc::now(),
+            events: Vec::new(),
+        };
+
+        mesh.inner
+            .reconcile_peer_live_streams(&peer_id, vec![snap]);
+        assert_eq!(mesh.list_active_chat_streams().len(), 1);
+        assert_eq!(mesh.list_active_chat_streams()[0].goal_id, goal_id);
+
+        // Drain the TurnStarted emitted by reconciliation.
+        let started_evt = rx.try_recv().expect("expected TurnStarted");
+        assert!(matches!(
+            started_evt,
+            MeshLiveChatEvent::TurnStarted { goal_id: gid, .. } if gid == goal_id
+        ));
+
+        // Peer announces no active streams: stale stream must be pruned and TurnFinished emitted.
+        mesh.inner.reconcile_peer_live_streams(&peer_id, Vec::new());
+        assert!(mesh.list_active_chat_streams().is_empty());
+        let finished_evt = rx.try_recv().expect("expected TurnFinished on prune");
+        assert!(matches!(
+            finished_evt,
+            MeshLiveChatEvent::TurnFinished { goal_id: gid, error: None } if gid == goal_id
+        ));
+
+        mesh.shutdown();
     }
 }

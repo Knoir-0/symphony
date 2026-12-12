@@ -342,6 +342,7 @@ export default function App() {
   queuedPromptsByGoalRef.current = queuedPromptsByGoal;
   const abortedGoalIdsRef = useRef<Set<string>>(new Set());
   const locallyInitiatedGoalsRef = useRef<Set<string>>(new Set());
+  const recentlyFinishedGoalAtRef = useRef<Map<string, number>>(new Map());
   const daemonPortRef = useRef<number>(status.daemon_port);
   daemonPortRef.current = status.daemon_port;
   const sessionsEpochRef = useRef<number>(0);
@@ -456,6 +457,7 @@ export default function App() {
       for (const snap of streams) {
         if (pendingDeleteGoalIdsRef.current.has(snap.goal_id)) continue;
         if (!locallyInitiatedGoalsRef.current.has(snap.goal_id)) {
+          recentlyFinishedGoalAtRef.current.delete(snap.goal_id);
           const alreadyTracked = Boolean(generatingGoalIdsRef.current[snap.goal_id]);
           if (!alreadyTracked) {
             generatingGoalIdsRef.current = {
@@ -491,9 +493,11 @@ export default function App() {
         }
       }
       if (finishedRemoteGoals.length > 0) {
+        const nowMs = Date.now();
         const nextGen = { ...generatingGoalIdsRef.current };
         for (const gid of finishedRemoteGoals) {
           delete nextGen[gid];
+          recentlyFinishedGoalAtRef.current.set(gid, nowMs);
         }
         generatingGoalIdsRef.current = nextGen;
         setGeneratingGoalIds((prev) => {
@@ -594,6 +598,12 @@ export default function App() {
     let unlistenTool: (() => void) | null = null;
     let unlistenState: (() => void) | null = null;
 
+    const isStaleTrailingEvent = (goalId: string) => {
+      if (generatingGoalIdsRef.current[goalId]) return false;
+      const finishedAt = recentlyFinishedGoalAtRef.current.get(goalId);
+      return finishedAt != null && Date.now() - finishedAt < 5_000;
+    };
+
     const markGoalGeneratingIfRemote = (goalId: string) => {
       if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
       if (!generatingGoalIdsRef.current[goalId]) {
@@ -608,7 +618,11 @@ export default function App() {
     };
 
     subscribeChatDeltas((payload) => {
-      if (cancelled || pendingDeleteGoalIdsRef.current.has(payload.goal_id)) {
+      if (
+        cancelled ||
+        pendingDeleteGoalIdsRef.current.has(payload.goal_id) ||
+        isStaleTrailingEvent(payload.goal_id)
+      ) {
         return;
       }
       markGoalGeneratingIfRemote(payload.goal_id);
@@ -642,7 +656,11 @@ export default function App() {
       }
     });
     subscribeChatToolEvents((payload) => {
-      if (cancelled || pendingDeleteGoalIdsRef.current.has(payload.goal_id)) {
+      if (
+        cancelled ||
+        pendingDeleteGoalIdsRef.current.has(payload.goal_id) ||
+        isStaleTrailingEvent(payload.goal_id)
+      ) {
         return;
       }
       markGoalGeneratingIfRemote(payload.goal_id);
@@ -666,6 +684,7 @@ export default function App() {
       }
       const gid = payload.goal_id;
       if (payload.kind === "turn_started") {
+        recentlyFinishedGoalAtRef.current.delete(gid);
         if (!locallyInitiatedGoalsRef.current.has(gid)) {
           generatingGoalIdsRef.current = {
             ...generatingGoalIdsRef.current,
@@ -688,6 +707,7 @@ export default function App() {
           void refreshGoalHistory(gid);
         }
       } else if (payload.kind === "turn_finished") {
+        recentlyFinishedGoalAtRef.current.set(gid, Date.now());
         if (!locallyInitiatedGoalsRef.current.has(gid)) {
           const nextGen = { ...generatingGoalIdsRef.current };
           delete nextGen[gid];
@@ -1414,6 +1434,7 @@ export default function App() {
         setPendingAttachments([]);
       }
       setLiveStreamBlocksByGoal((prev) => ({ ...prev, [goalId]: [] }));
+      recentlyFinishedGoalAtRef.current.delete(goalId);
       locallyInitiatedGoalsRef.current.add(goalId);
       generatingGoalIdsRef.current = {
         ...generatingGoalIdsRef.current,
@@ -1475,12 +1496,32 @@ export default function App() {
           setToolInvocationsByGoal((prev) => ({ ...prev, [goalId]: freshTools }));
         }
       }
+      // Clear the streaming indicator as soon as persisted messages are loaded,
+      // before awaiting background status/fleet refresh.
+      recentlyFinishedGoalAtRef.current.set(goalId, Date.now());
+      locallyInitiatedGoalsRef.current.delete(goalId);
+      const clearedGen = { ...generatingGoalIdsRef.current };
+      delete clearedGen[goalId];
+      generatingGoalIdsRef.current = clearedGen;
+      setGeneratingGoalIds((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+      setLiveStreamBlocksByGoal((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
     } finally {
       if (targetGoalId) {
         const finishedGoalId = targetGoalId;
+        recentlyFinishedGoalAtRef.current.set(finishedGoalId, Date.now());
         locallyInitiatedGoalsRef.current.delete(finishedGoalId);
         const nextGenerating = { ...generatingGoalIdsRef.current };
         delete nextGenerating[finishedGoalId];
@@ -1545,8 +1586,29 @@ export default function App() {
 
   async function handleStopGeneration() {
     if (!activeGoalId) return;
-    abortedGoalIdsRef.current.add(activeGoalId);
-    await abortChatGeneration(activeGoalId);
+    const targetGoalId = activeGoalId;
+    abortedGoalIdsRef.current.add(targetGoalId);
+    const aborted = await abortChatGeneration(targetGoalId).catch(() => false);
+    if (!aborted && !locallyInitiatedGoalsRef.current.has(targetGoalId)) {
+      recentlyFinishedGoalAtRef.current.set(targetGoalId, Date.now());
+      const nextGen = { ...generatingGoalIdsRef.current };
+      delete nextGen[targetGoalId];
+      generatingGoalIdsRef.current = nextGen;
+      setGeneratingGoalIds((prev) => {
+        if (!(targetGoalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetGoalId];
+        return next;
+      });
+      setLiveStreamBlocksByGoal((prev) => {
+        if (!(targetGoalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetGoalId];
+        return next;
+      });
+      void refreshGoalHistory(targetGoalId);
+      void hydrateActiveChatStreams();
+    }
   }
 
   async function handleLoadModel(modelId: string) {

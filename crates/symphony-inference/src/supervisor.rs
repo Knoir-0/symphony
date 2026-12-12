@@ -1200,26 +1200,31 @@ impl LlamaServerSupervisor {
             on_delta(closing);
         }
 
+        let was_cancelled = cancel_token.is_cancelled() || ext_token.is_cancelled();
         if let Ok(mut guard) = self.active_generation_cancel.lock() {
             *guard = None;
         }
 
-        let mut tool_calls: Vec<ToolCallRequest> = partial_calls
-            .into_values()
-            .filter(|(_, name, _)| !name.trim().is_empty())
-            .map(|(id, name, raw_args)| {
-                let arguments = serde_json::from_str::<serde_json::Value>(&raw_args)
-                    .unwrap_or_else(|_| serde_json::json!({}));
-                ToolCallRequest {
-                    id,
-                    name: name.trim().to_string(),
-                    arguments,
-                }
-            })
-            .collect();
+        let mut tool_calls: Vec<ToolCallRequest> = if was_cancelled {
+            Vec::new()
+        } else {
+            partial_calls
+                .into_values()
+                .filter(|(_, name, _)| !name.trim().is_empty())
+                .map(|(id, name, raw_args)| {
+                    let arguments = serde_json::from_str::<serde_json::Value>(&raw_args)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    ToolCallRequest {
+                        id,
+                        name: name.trim().to_string(),
+                        arguments,
+                    }
+                })
+                .collect()
+        };
 
         // Fallback to XML `<tool_call>` parsing if the model emitted XML tool calls instead of JSON.
-        if tool_calls.is_empty() {
+        if !was_cancelled && tool_calls.is_empty() {
             tool_calls = parse_xml_tool_calls(&full_content);
         }
 
