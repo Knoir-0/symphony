@@ -59,6 +59,12 @@ modules:
   - name: llama-cpp-vulkan
     buildsystem: cmake-ninja
     builddir: true
+    build-options:
+      # Disable DWARF debuginfo for llama.cpp; `ggml-vulkan.cpp` with GCC `-g -O3` can exceed
+      # 4+ GiB RAM per compiler process and trigger OOM kills inside Docker/8 GiB build hosts.
+      no-debuginfo: true
+      cflags: "-g0"
+      cxxflags: "-g0"
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_INSTALL_PREFIX=/app
@@ -94,7 +100,7 @@ modules:
         - --share=network
     build-commands:
       - cd apps/symphony-app && npm ci && npm run build
-      - cargo build --release -p symphony-daemon -p symphony-app --features symphony-app/custom-protocol
+      - cargo build --release -j "${FLATPAK_BUILDER_N_JOBS:-2}" -p symphony-daemon -p symphony-app --features symphony-app/custom-protocol
       - install -Dm755 target/release/symphony-daemon /app/bin/symphony-daemon
       - install -Dm755 target/release/symphony-app /app/bin/symphony-app
       - install -Dm755 packaging/flatpak/symphony-entrypoint.sh /app/bin/symphony-entrypoint.sh

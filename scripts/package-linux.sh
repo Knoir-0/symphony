@@ -21,13 +21,14 @@ DIST_DIR="${ROOT_DIR}/target/linux-dist"
 
 MODE="--validate"
 USE_DOCKER=0
+JOBS_ARG="${FLATPAK_JOBS:-}"
 ARCH_ARG="$(uname -m)"
 if [[ "${ARCH_ARG}" == "arm64" ]]; then
   ARCH_ARG="aarch64"
 fi
 
 usage() {
-  echo "Usage: $0 [--validate | --flatpak [--arch x86_64|aarch64]] [--docker]" >&2
+  echo "Usage: $0 [--validate | --flatpak [--arch x86_64|aarch64] [--jobs N]] [--docker]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -38,6 +39,19 @@ while [[ $# -gt 0 ]]; do
       ;;
     --docker)
       USE_DOCKER=1
+      shift
+      ;;
+    --jobs)
+      if [[ -z "${2:-}" ]]; then
+        echo "Missing value for --jobs (expected positive integer)" >&2
+        usage
+        exit 1
+      fi
+      JOBS_ARG="$2"
+      shift 2
+      ;;
+    --jobs=*)
+      JOBS_ARG="${1#--jobs=}"
       shift
       ;;
     --arch)
@@ -72,6 +86,40 @@ if [[ "${ARCH_ARG}" != "x86_64" && "${ARCH_ARG}" != "aarch64" ]]; then
   echo "Unsupported architecture: ${ARCH_ARG} (expected x86_64 or aarch64)" >&2
   exit 1
 fi
+if [[ -n "${JOBS_ARG}" ]] && ! [[ "${JOBS_ARG}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Invalid --jobs value: ${JOBS_ARG} (expected positive integer)" >&2
+  exit 1
+fi
+
+compute_flatpak_jobs() {
+  if [[ -n "${JOBS_ARG}" ]]; then
+    echo "${JOBS_ARG}"
+    return
+  fi
+  local cpus=1
+  if command -v nproc >/dev/null 2>&1; then
+    cpus="$(nproc)"
+  fi
+  local mem_jobs="${cpus}"
+  if [[ -r /proc/meminfo ]]; then
+    local mem_kb
+    mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)"
+    if [[ -n "${mem_kb}" && "${mem_kb}" -gt 0 ]]; then
+      # Budget ~3 GiB RAM per parallel compiler job to avoid OOM-killing heavy C++/Rust
+      # translation units (e.g. llama.cpp's ggml-vulkan.cpp) inside Docker VMs.
+      local mem_gib=$(( mem_kb / 1048576 ))
+      mem_jobs=$(( mem_gib / 3 ))
+      if [[ "${mem_jobs}" -lt 1 ]]; then
+        mem_jobs=1
+      fi
+    fi
+  fi
+  if [[ "${mem_jobs}" -lt "${cpus}" ]]; then
+    echo "${mem_jobs}"
+  else
+    echo "${cpus}"
+  fi
+}
 
 require_docker() {
   if ! command -v docker >/dev/null 2>&1; then
@@ -164,12 +212,16 @@ case "${MODE}" in
       echo "==> Building Docker Flatpak builder image (${IMAGE_TAG}, ${DOCKER_PLATFORM})..."
       docker build --platform "${DOCKER_PLATFORM}" --target flatpak -f "${DOCKERFILE_PATH}" -t "${IMAGE_TAG}" "${DOCKERFILE_DIR}"
       echo "==> Building Linux (${ARCH_ARG}) Flatpak bundle inside Docker..."
+      DOCKER_CMD=(./scripts/package-linux.sh --flatpak --arch "${ARCH_ARG}")
+      if [[ -n "${JOBS_ARG}" ]]; then
+        DOCKER_CMD+=(--jobs "${JOBS_ARG}")
+      fi
       docker run --rm --privileged --platform "${DOCKER_PLATFORM}" \
         -v "${ROOT_DIR}:/workspace" \
         -v "symphony-linux-flatpak-node-modules-${ARCH_ARG}:/workspace/apps/symphony-app/node_modules" \
         -w /workspace \
         "${IMAGE_TAG}" \
-        ./scripts/package-linux.sh --flatpak --arch "${ARCH_ARG}"
+        "${DOCKER_CMD[@]}"
       exit 0
     fi
     if ! command -v flatpak-builder >/dev/null 2>&1; then
@@ -182,8 +234,10 @@ case "${MODE}" in
     BUILD_DIR="${DIST_DIR}/flatpak-build-${ARCH_ARG}"
     REPO_DIR="${DIST_DIR}/flatpak-repo"
     BUNDLE_OUT="${DIST_DIR}/symphony-linux-${ARCH_ARG}.flatpak"
+    RESOLVED_JOBS="$(compute_flatpak_jobs)"
+    echo "==> Running flatpak-builder for ${ARCH_ARG} with --jobs=${RESOLVED_JOBS}..."
 
-    flatpak-builder --force-clean --user --arch="${ARCH_ARG}" --repo="${REPO_DIR}" "${BUILD_DIR}" "${MANIFEST}"
+    flatpak-builder --force-clean --user --arch="${ARCH_ARG}" --jobs="${RESOLVED_JOBS}" --repo="${REPO_DIR}" "${BUILD_DIR}" "${MANIFEST}"
     flatpak build-bundle --arch="${ARCH_ARG}" "${REPO_DIR}" "${BUNDLE_OUT}" dev.knoir.symphony
     echo "==> Built Linux (${ARCH_ARG}) Flatpak bundle: ${BUNDLE_OUT}"
     ;;
