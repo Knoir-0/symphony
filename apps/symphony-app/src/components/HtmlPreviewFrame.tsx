@@ -92,17 +92,17 @@ function buildThemeCss(theme: "dark" | "light"): string {
   return `
 :root {
   color-scheme: ${theme};
-  --bg: ${isDark ? "#09090b" : "#f4f4f5"};
-  --surface: ${isDark ? "#18181b" : "#ffffff"};
-  --surface-2: ${isDark ? "#27272a" : "#f4f4f5"};
-  --border: ${isDark ? "#27272a" : "#e4e4e7"};
-  --text: ${isDark ? "#f4f4f5" : "#18181b"};
-  --muted: ${isDark ? "#a1a1aa" : "#52525b"};
-  --accent: ${isDark ? "#8b5cf6" : "#7c3aed"};
+  --bg: ${isDark ? "#09090b" : "#e0e0e4"};
+  --surface: ${isDark ? "#18181b" : "#ececef"};
+  --surface-2: ${isDark ? "#27272a" : "#d2d2d8"};
+  --border: ${isDark ? "#27272a" : "#bcbcc4"};
+  --text: ${isDark ? "#f4f4f5" : "#151519"};
+  --muted: ${isDark ? "#a1a1aa" : "#45454e"};
+  --accent: ${isDark ? "#8142f3" : "#651ed0"};
   --accent-fg: #ffffff;
-  --success: ${isDark ? "#34d399" : "#059669"};
-  --warning: ${isDark ? "#fbbf24" : "#d97706"};
-  --danger: ${isDark ? "#fb7185" : "#e11d48"};
+  --success: ${isDark ? "#34d399" : "#047857"};
+  --warning: ${isDark ? "#fbbf24" : "#b45309"};
+  --danger: ${isDark ? "#fb7185" : "#be123c"};
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
