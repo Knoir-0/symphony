@@ -345,19 +345,23 @@ pub enum YieldReason {
 }
 
 fn default_schedule_start_hour() -> u8 {
-    22
+    9
 }
 
 fn default_schedule_end_hour() -> u8 {
-    7
+    17
 }
 
 fn default_schedule_days() -> Vec<u8> {
-    vec![0, 1, 2, 3, 4, 5, 6]
+    vec![1, 2, 3, 4, 5]
 }
 
 fn default_max_silicon_temp_celsius() -> f32 {
     95.0
+}
+
+fn default_max_gpu_temp_celsius() -> f32 {
+    85.0
 }
 
 fn default_screen_guard() -> bool {
@@ -372,11 +376,14 @@ pub struct IdlePolicyConfig {
     pub require_ac_power: bool,
     pub min_battery_pct_when_unplugged: u8,
     pub max_battery_temp_celsius: f32,
-    /// Maximum sustained CPU/GPU silicon temperature (`°C`) before triggering thermal cooldown.
+    /// Maximum sustained CPU/SoC silicon temperature (`°C`) before triggering thermal cooldown.
     #[serde(default = "default_max_silicon_temp_celsius")]
     pub max_silicon_temp_celsius: f32,
+    /// Maximum sustained discrete/integrated GPU temperature (`°C`) before triggering thermal cooldown.
+    #[serde(default = "default_max_gpu_temp_celsius")]
+    pub max_gpu_temp_celsius: f32,
     pub game_guard: bool,
-    /// Automatically stop/pause tasks when the device screen wakes (mobile Screen Guard).
+    /// Automatically stop/pause tasks when the device screen wakes (tied to Idle mode on Android).
     #[serde(default = "default_screen_guard")]
     pub screen_guard: bool,
     pub keep_model_warm: bool,
@@ -457,6 +464,7 @@ impl IdlePolicyConfig {
                 min_battery_pct_when_unplugged: 80,
                 max_battery_temp_celsius: 40.0,
                 max_silicon_temp_celsius: 80.0,
+                max_gpu_temp_celsius: 80.0,
                 game_guard: false,
                 screen_guard: true,
                 keep_model_warm: false,
@@ -473,9 +481,10 @@ impl IdlePolicyConfig {
                 idle_delay_secs: 60,
                 require_ac_power: true,
                 min_battery_pct_when_unplugged: 80,
-                max_battery_temp_celsius: 45.0,
+                max_battery_temp_celsius: 42.0,
                 max_silicon_temp_celsius: 82.0,
-                game_guard: false,
+                max_gpu_temp_celsius: 82.0,
+                game_guard: true,
                 screen_guard: true,
                 keep_model_warm: true,
                 share_while_active: false,
@@ -491,8 +500,9 @@ impl IdlePolicyConfig {
                 idle_delay_secs: 300,
                 require_ac_power: true,
                 min_battery_pct_when_unplugged: 80,
-                max_battery_temp_celsius: 45.0,
+                max_battery_temp_celsius: 42.0,
                 max_silicon_temp_celsius: 95.0,
+                max_gpu_temp_celsius: 85.0,
                 game_guard: true,
                 screen_guard: true,
                 keep_model_warm: true,
@@ -509,8 +519,9 @@ impl IdlePolicyConfig {
                 idle_delay_secs: 300,
                 require_ac_power: true,
                 min_battery_pct_when_unplugged: 80,
-                max_battery_temp_celsius: 45.0,
+                max_battery_temp_celsius: 42.0,
                 max_silicon_temp_celsius: 95.0,
+                max_gpu_temp_celsius: 85.0,
                 game_guard: false,
                 screen_guard: true,
                 keep_model_warm: true,
@@ -533,6 +544,25 @@ pub enum ThermalStatus {
     Fair,
     Serious,
     Critical,
+}
+
+impl ThermalStatus {
+    pub fn severity(self) -> u8 {
+        match self {
+            Self::Nominal => 0,
+            Self::Fair => 1,
+            Self::Serious => 2,
+            Self::Critical => 3,
+        }
+    }
+
+    pub fn max_severity(self, other: Self) -> Self {
+        if other.severity() > self.severity() {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

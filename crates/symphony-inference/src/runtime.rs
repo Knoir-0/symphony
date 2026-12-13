@@ -461,8 +461,15 @@ impl LocalInferenceRuntime {
         }
     }
 
-    pub fn update_idle_policy(&self, policy: IdlePolicyConfig) -> Result<IdlePolicyConfig> {
+    pub fn update_idle_policy(&self, mut policy: IdlePolicyConfig) -> Result<IdlePolicyConfig> {
         let updated = self.update_node_config(|cfg| {
+            policy.screen_guard = !policy.share_while_active;
+            if matches!(
+                cfg.platform,
+                PlatformTarget::LinuxX86_64 | PlatformTarget::LinuxArm64
+            ) {
+                policy.game_guard = true;
+            }
             cfg.idle_policy = policy;
         })?;
         Ok(updated.idle_policy)
@@ -1360,7 +1367,7 @@ impl LocalInferenceRuntime {
         if cfg.idle_policy.game_guard
             || matches!(
                 cfg.platform,
-                PlatformTarget::LinuxArm64 | PlatformTarget::Android
+                PlatformTarget::LinuxX86_64 | PlatformTarget::LinuxArm64 | PlatformTarget::Android
             )
         {
             return self
@@ -1396,7 +1403,7 @@ impl LocalInferenceRuntime {
         if cfg.idle_policy.game_guard
             || matches!(
                 cfg.platform,
-                PlatformTarget::LinuxArm64 | PlatformTarget::Android
+                PlatformTarget::LinuxX86_64 | PlatformTarget::LinuxArm64 | PlatformTarget::Android
             )
         {
             return self

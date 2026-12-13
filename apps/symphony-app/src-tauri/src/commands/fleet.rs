@@ -100,6 +100,7 @@ pub async fn update_idle_policy(
     policy.min_battery_pct_when_unplugged = policy.min_battery_pct_when_unplugged.clamp(5, 100);
     policy.max_battery_temp_celsius = policy.max_battery_temp_celsius.clamp(25.0, 65.0);
     policy.max_silicon_temp_celsius = policy.max_silicon_temp_celsius.clamp(65.0, 100.0);
+    policy.max_gpu_temp_celsius = policy.max_gpu_temp_celsius.clamp(60.0, 95.0);
     policy.schedule_days.retain(|&d| d < 7);
     policy.schedule_days.sort_unstable();
     policy.schedule_days.dedup();

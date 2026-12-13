@@ -109,7 +109,8 @@ pub fn should_hold_android_idle_locks(
     should_hold_android_idle_locks_with_guard(share_enabled, state, max_battery_temp_c, true)
 }
 
-/// Variant of [`should_hold_android_idle_locks`] that respects the user's `screen_guard` setting.
+/// Variant of [`should_hold_android_idle_locks`] that maps `screen_guard` onto `Idle` vs `On`
+/// (`share_while_active = !screen_guard`).
 pub fn should_hold_android_idle_locks_with_guard(
     share_enabled: bool,
     state: &AndroidForegroundServiceState,
@@ -121,12 +122,14 @@ pub fn should_hold_android_idle_locks_with_guard(
     policy.share_enabled = share_enabled;
     policy.max_battery_temp_celsius = max_battery_temp_c;
     policy.screen_guard = screen_guard;
+    policy.share_while_active = !screen_guard;
     should_hold_android_idle_locks_for_policy(&policy, state)
 }
 
 /// Evaluates whether the Android Foreground Service is permitted to hold idle locks and keep
 /// local weights loaded under the full `IdlePolicyConfig` (respecting `require_ac_power`,
-/// `min_battery_pct_when_unplugged`, `screen_guard`, `share_while_active`, thermal, and memory).
+/// `min_battery_pct_when_unplugged`, `share_while_active` — where `Idle` enforces screen-off
+/// and `On` allows screen-on — thermal, and memory).
 pub fn should_hold_android_idle_locks_for_policy(
     policy: &IdlePolicyConfig,
     state: &AndroidForegroundServiceState,
@@ -139,7 +142,7 @@ pub fn should_hold_android_idle_locks_for_policy(
     {
         return false;
     }
-    if !policy.share_while_active && policy.screen_guard && state.screen_interactive {
+    if !policy.share_while_active && state.screen_interactive {
         return false;
     }
     if state.battery_temp_c > policy.max_battery_temp_celsius {

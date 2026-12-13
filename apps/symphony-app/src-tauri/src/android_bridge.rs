@@ -205,7 +205,7 @@ pub fn sync_kotlin_foreground_service(
                         JValue::Bool(jboolean::from(policy.share_enabled)),
                         JValue::Bool(jboolean::from(is_computing)),
                         JValue::Float(policy.max_battery_temp_celsius),
-                        JValue::Bool(jboolean::from(policy.screen_guard)),
+                        JValue::Bool(jboolean::from(!policy.share_while_active)),
                         JValue::Bool(jboolean::from(policy.require_ac_power)),
                         JValue::Int(jint::from(policy.min_battery_pct_when_unplugged)),
                         JValue::Bool(jboolean::from(policy.share_while_active)),
@@ -294,7 +294,6 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         .ok()
         .and_then(|guard| guard.as_ref().and_then(|rt| rt.node_config().ok()))
         .map(|cfg| cfg.idle_policy);
-    let screen_guard = policy.as_ref().map(|p| p.screen_guard).unwrap_or(true);
     let share_while_active = policy
         .as_ref()
         .map(|p| p.share_while_active)
@@ -315,7 +314,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         Some(YieldReason::ThermalSpike)
     } else if !parsed.on_ac_charging && (require_ac_power || parsed.battery_pct < min_battery_pct) {
         Some(YieldReason::Unplugged)
-    } else if parsed.screen_interactive && screen_guard && !share_while_active {
+    } else if parsed.screen_interactive && !share_while_active {
         Some(YieldReason::ScreenOn)
     } else {
         None

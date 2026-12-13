@@ -31,12 +31,13 @@ pub use engine::{
     ModelLifecycleController, PreemptionHandle,
 };
 pub use linux::{
-    classify_arm_soc_temp_celsius, classify_game_process, classify_silicon_temp_celsius,
-    compute_headless_pts_idle_secs, detect_active_steam_or_gamescope_game,
-    parse_linux_psi_full_avg10, parse_logind_session_properties, parse_nvidia_smi_temps,
-    parse_steam_registry_running_app_id, parse_upower_dump, read_proc_memory_status,
-    read_sysfs_power_supply, read_sysfs_thermal_reading, read_sysfs_thermal_status,
-    LinuxIdleMonitor, LinuxSensorPaths, LinuxThermalReading,
+    classify_arm_soc_temp_celsius, classify_game_process, classify_gpu_temp_celsius,
+    classify_silicon_temp_celsius, compute_headless_pts_idle_secs,
+    detect_active_steam_or_gamescope_game, parse_linux_psi_full_avg10,
+    parse_logind_session_properties, parse_nvidia_smi_temps, parse_steam_registry_running_app_id,
+    parse_upower_dump, read_proc_memory_status, read_sysfs_power_supply,
+    read_sysfs_thermal_reading, read_sysfs_thermal_status, LinuxIdleMonitor, LinuxSensorPaths,
+    LinuxThermalReading,
 };
 #[cfg(target_os = "macos")]
 pub use macos::{query_iokit_hid_idle_secs, query_iops_power, MacosIdleMonitor};
@@ -105,22 +106,32 @@ pub fn classify_silicon_temp_for_ceiling(temp_c: f32, max_silicon_temp_c: f32) -
 }
 
 /// Computes the effective `ThermalStatus` for a snapshot under `policy`.
-/// When raw CPU/GPU silicon temperatures are available, evaluates them dynamically against
-/// `policy.max_silicon_temp_celsius`; otherwise uses the OS-provided `snapshot.power.thermal`.
+/// When raw CPU or GPU silicon temperatures are available, evaluates each against its own
+/// configured ceiling (`max_silicon_temp_celsius` for CPU/SoC, `max_gpu_temp_celsius` for GPU)
+/// and returns the higher severity; otherwise uses the OS-provided `snapshot.power.thermal`.
 pub fn effective_thermal_status(
     policy: &IdlePolicyConfig,
     snapshot: &HostActivitySnapshot,
 ) -> ThermalStatus {
-    if let Some(silicon_c) = snapshot.power.peak_silicon_temp_c() {
-        classify_silicon_temp_for_ceiling(silicon_c, policy.max_silicon_temp_celsius)
-    } else {
-        snapshot.power.thermal
+    let cpu_status = snapshot
+        .power
+        .silicon_temp_c
+        .map(|c| classify_silicon_temp_for_ceiling(c, policy.max_silicon_temp_celsius));
+    let gpu_status = snapshot
+        .power
+        .gpu_temp_c
+        .map(|g| classify_silicon_temp_for_ceiling(g, policy.max_gpu_temp_celsius));
+    match (cpu_status, gpu_status) {
+        (Some(c), Some(g)) => c.max_severity(g),
+        (Some(c), None) => c,
+        (None, Some(g)) => g,
+        (None, None) => snapshot.power.thermal,
     }
 }
 
-/// Returns `true` when a thermal spike comes solely from a non-critical silicon temperature excursion
-/// (`max_silicon_temp_celsius <= temp < emergency_cutoff`) while battery thermals remain safe,
-/// making it eligible for the sustained-spike debounce window so laptop fans have time to ramp up.
+/// Returns `true` when a thermal spike comes solely from a non-critical CPU or GPU silicon
+/// excursion (`ceiling <= temp < critical`) while battery thermals remain safe,
+/// making it eligible for the sustained-spike debounce window so fans have time to ramp up.
 pub fn is_debounceable_silicon_spike(
     policy: &IdlePolicyConfig,
     snapshot: &HostActivitySnapshot,
@@ -132,11 +143,10 @@ pub fn is_debounceable_silicon_spike(
     {
         return false;
     }
-    let Some(silicon_c) = snapshot.power.peak_silicon_temp_c() else {
+    if snapshot.power.silicon_temp_c.is_none() && snapshot.power.gpu_temp_c.is_none() {
         return false;
-    };
-    classify_silicon_temp_for_ceiling(silicon_c, policy.max_silicon_temp_celsius)
-        == ThermalStatus::Serious
+    }
+    effective_thermal_status(policy, snapshot) == ThermalStatus::Serious
 }
 
 /// Evaluates whether a node satisfies all user-configured guardrails to enter `IDLE_ELIGIBLE`,
@@ -231,7 +241,7 @@ fn evaluate_idle_guardrails_at_with_debounce(
     if !policy.is_within_schedule(local_weekday, local_hour) {
         return Err(YieldReason::OutsideSchedule);
     }
-    if policy.game_guard && snapshot.active_game_detected {
+    if snapshot.active_game_detected {
         return Err(YieldReason::GameStarted);
     }
     if snapshot.memory_pressure {
@@ -284,7 +294,7 @@ pub fn evaluate_active_preemption_with_debounce(
     match evaluate_idle_guardrails_with_debounce(policy, current, silicon_spike_debounced) {
         Err(hard_reason) => return Some(hard_reason),
         Ok(false) => {
-            if policy.screen_guard
+            if !policy.share_while_active
                 && previous.is_some_and(|prev| !prev.screen_interactive)
                 && current.screen_interactive
             {
@@ -305,13 +315,10 @@ pub fn evaluate_active_preemption_with_debounce(
     // or `user_idle_secs` resetting downward due to keyboard/mouse/controller input).
     if let Some(prev) = previous {
         let screen_just_woke = !prev.screen_interactive && current.screen_interactive;
-        if policy.screen_guard && screen_just_woke {
+        if screen_just_woke {
             return Some(YieldReason::ScreenOn);
         }
-        if !(screen_just_woke && !policy.screen_guard)
-            && prev.user_idle_secs >= 5
-            && current.user_idle_secs + 2 < prev.user_idle_secs
-        {
+        if prev.user_idle_secs >= 5 && current.user_idle_secs + 2 < prev.user_idle_secs {
             return Some(YieldReason::UserInput);
         }
     }
@@ -388,7 +395,8 @@ pub const THERMAL_COOLDOWN_HYSTERESIS_CELSIUS: f32 = 1.5;
 pub const THERMAL_THROTTLE_APPROACH_MARGIN_CELSIUS: f32 = 2.5;
 
 /// Evaluates whether a node that previously hit a `ThermalSpike` has cooled safely past the
-/// hysteresis threshold (`max_battery_temp_celsius - 1.5°C` and `max_silicon_temp_celsius - 3.0°C`).
+/// hysteresis thresholds (`max_battery_temp_celsius - 1.5°C`, `max_silicon_temp_celsius - 3.0°C`,
+/// and `max_gpu_temp_celsius - 3.0°C`).
 pub fn is_within_thermal_cooldown_hysteresis(
     policy: &IdlePolicyConfig,
     snapshot: &HostActivitySnapshot,
@@ -397,8 +405,13 @@ pub fn is_within_thermal_cooldown_hysteresis(
     if matches!(thermal, ThermalStatus::Serious | ThermalStatus::Critical) {
         return false;
     }
-    if let Some(silicon_c) = snapshot.power.peak_silicon_temp_c() {
-        if silicon_c > (policy.max_silicon_temp_celsius - SILICON_COOLDOWN_HYSTERESIS_CELSIUS) {
+    if let Some(cpu_c) = snapshot.power.silicon_temp_c {
+        if cpu_c > (policy.max_silicon_temp_celsius - SILICON_COOLDOWN_HYSTERESIS_CELSIUS) {
+            return false;
+        }
+    }
+    if let Some(gpu_c) = snapshot.power.gpu_temp_c {
+        if gpu_c > (policy.max_gpu_temp_celsius - SILICON_COOLDOWN_HYSTERESIS_CELSIUS) {
             return false;
         }
     }
@@ -584,6 +597,15 @@ mod tests {
         snap.active_game_detected = true;
         assert_eq!(
             evaluate_idle_guardrails(&policy, &snap),
+            Err(YieldReason::GameStarted)
+        );
+
+        // Game Process Guard is permanently enforced whenever a game is detected, even if `game_guard` is false.
+        let mut guard_off_policy = policy.clone();
+        guard_off_policy.game_guard = false;
+        snap.active_game_detected = true;
+        assert_eq!(
+            evaluate_idle_guardrails(&guard_off_policy, &snap),
             Err(YieldReason::GameStarted)
         );
 
@@ -1137,10 +1159,34 @@ mod tests {
         );
         policy.paused_until_epoch_secs = None;
 
-        // 3) Quiet hours / overnight schedule (22:00..07:00) wraps midnight cleanly.
+        // 3) Default schedule is local work hours (Mon–Fri, 09:00..17:00) when enabled.
+        assert_eq!(policy.schedule_start_hour, 9);
+        assert_eq!(policy.schedule_end_hour, 17);
+        assert_eq!(policy.schedule_days, vec![1, 2, 3, 4, 5]);
+        assert_eq!(policy.max_battery_temp_celsius, 42.0);
+        assert_eq!(policy.max_gpu_temp_celsius, 85.0);
+
         policy.schedule_enabled = true;
+        // Wednesday 10:00 -> allowed
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 3, 10),
+            Ok(true)
+        );
+        // Wednesday 18:00 -> outside 9–5 -> blocked
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 3, 18),
+            Err(YieldReason::OutsideSchedule)
+        );
+        // Saturday 11:00 -> weekend -> blocked
+        assert_eq!(
+            evaluate_idle_guardrails_at_day(&policy, &active_snap, 1_000, 6, 11),
+            Err(YieldReason::OutsideSchedule)
+        );
+
+        // 3a) Quiet hours / overnight schedule (22:00..07:00 daily) wraps midnight cleanly.
         policy.schedule_start_hour = 22;
         policy.schedule_end_hour = 7;
+        policy.schedule_days = vec![0, 1, 2, 3, 4, 5, 6];
         assert_eq!(
             evaluate_idle_guardrails_at(&policy, &active_snap, 1_000, 23),
             Ok(true)
@@ -1369,6 +1415,50 @@ mod tests {
         )
         .await
         .expect("emergency >=100°C cutoff bypasses debounce immediately");
+
+        // 7. Discrete GPU ceiling (85°C default) protects GPUs independently of the 95°C CPU ceiling!
+        let mut gpu_policy = IdlePolicyConfig::default_for_platform(PlatformTarget::LinuxX86_64);
+        assert_eq!(gpu_policy.max_silicon_temp_celsius, 95.0);
+        assert_eq!(gpu_policy.max_gpu_temp_celsius, 85.0);
+        assert_eq!(gpu_policy.max_battery_temp_celsius, 42.0);
+        gpu_policy.share_while_active = true;
+
+        // CPU cool (68°C), GPU warm (81°C >= 85 - 5) -> Fair + proactive pacing!
+        let gpu_warm = make_snap(68.0, 81.0);
+        assert_eq!(
+            effective_thermal_status(&gpu_policy, &gpu_warm),
+            ThermalStatus::Fair
+        );
+        assert_eq!(
+            evaluate_thermal_throttle_tok_per_sec(
+                PlatformTarget::LinuxX86_64,
+                &gpu_policy,
+                &gpu_warm
+            ),
+            Some(20.0)
+        );
+        // GPU at 86°C (>= 85°C soft ceiling) -> Serious & debounceable; hysteresis requires <= 82°C.
+        let gpu_hot = make_snap(68.0, 86.0);
+        assert_eq!(
+            effective_thermal_status(&gpu_policy, &gpu_hot),
+            ThermalStatus::Serious
+        );
+        assert!(is_debounceable_silicon_spike(&gpu_policy, &gpu_hot));
+        assert!(!is_within_thermal_cooldown_hysteresis(
+            &gpu_policy,
+            &make_snap(68.0, 83.0)
+        ));
+        assert!(is_within_thermal_cooldown_hysteresis(
+            &gpu_policy,
+            &make_snap(68.0, 81.5)
+        ));
+        // GPU at 90.5°C (>= 90°C emergency cutoff) -> Critical & NOT debounceable.
+        let gpu_crit = make_snap(68.0, 90.5);
+        assert_eq!(
+            effective_thermal_status(&gpu_policy, &gpu_crit),
+            ThermalStatus::Critical
+        );
+        assert!(!is_debounceable_silicon_spike(&gpu_policy, &gpu_crit));
 
         engine.shutdown();
     }

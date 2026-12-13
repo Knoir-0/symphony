@@ -219,6 +219,7 @@ export interface IdlePolicyConfig {
   min_battery_pct_when_unplugged: number;
   max_battery_temp_celsius: number;
   max_silicon_temp_celsius?: number;
+  max_gpu_temp_celsius?: number;
   game_guard: boolean;
   screen_guard?: boolean;
   keep_model_warm: boolean;

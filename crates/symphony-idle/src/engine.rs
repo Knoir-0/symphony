@@ -414,6 +414,7 @@ impl IdlePreemptionEngine {
         if let Ok(mut guard) = self.inner.state.write() {
             let raised_ceiling = policy.max_silicon_temp_celsius
                 > guard.policy.max_silicon_temp_celsius
+                || policy.max_gpu_temp_celsius > guard.policy.max_gpu_temp_celsius
                 || policy.max_battery_temp_celsius > guard.policy.max_battery_temp_celsius;
             guard.policy = policy;
             if raised_ceiling {

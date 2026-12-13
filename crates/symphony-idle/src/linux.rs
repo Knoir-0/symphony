@@ -187,16 +187,25 @@ impl PlatformIdleMonitor for LinuxIdleMonitor {
             (None, Some(b)) => Some(b),
             (None, None) => None,
         };
-        let peak_silicon_c = match (reading.silicon_temp_c, gpu_temp_c) {
-            (Some(cpu), Some(gpu)) => cpu.max(gpu),
-            (Some(cpu), None) => cpu,
-            (None, Some(gpu)) => gpu,
-            (None, None) => 0.0,
-        };
-        let thermal = if reading.is_arm_soc {
-            classify_arm_soc_temp_celsius(peak_silicon_c)
-        } else {
-            classify_silicon_temp_celsius(peak_silicon_c)
+        let cpu_status = reading.silicon_temp_c.map(|cpu| {
+            if reading.is_arm_soc {
+                classify_arm_soc_temp_celsius(cpu)
+            } else {
+                classify_silicon_temp_celsius(cpu)
+            }
+        });
+        let gpu_status = gpu_temp_c.map(|gpu| {
+            if reading.is_arm_soc {
+                classify_arm_soc_temp_celsius(gpu)
+            } else {
+                classify_gpu_temp_celsius(gpu)
+            }
+        });
+        let thermal = match (cpu_status, gpu_status) {
+            (Some(c), Some(g)) => c.max_severity(g),
+            (Some(c), None) => c,
+            (None, Some(g)) => g,
+            (None, None) => ThermalStatus::Nominal,
         };
         let (free_mem_mb, memory_pressure) = read_proc_memory_status(&self.paths.proc_root);
 
@@ -394,17 +403,25 @@ pub fn read_sysfs_thermal_reading(thermal_dir: &Path, hwmon_dir: &Path) -> Linux
     let round_tenth = |v: f32| (v * 10.0).round() / 10.0;
     let silicon_temp_c = primary_cpu_c.or(fallback_cpu_c).map(round_tenth);
     let gpu_temp_c = gpu_temp_c.map(round_tenth);
-    let peak_c = match (silicon_temp_c, gpu_temp_c) {
-        (Some(cpu), Some(gpu)) => cpu.max(gpu),
-        (Some(cpu), None) => cpu,
-        (None, Some(gpu)) => gpu,
-        (None, None) => 0.0,
-    };
-
-    let status = if saw_arm_soc_sensor {
-        classify_arm_soc_temp_celsius(peak_c)
-    } else {
-        classify_silicon_temp_celsius(peak_c)
+    let cpu_status = silicon_temp_c.map(|cpu| {
+        if saw_arm_soc_sensor {
+            classify_arm_soc_temp_celsius(cpu)
+        } else {
+            classify_silicon_temp_celsius(cpu)
+        }
+    });
+    let gpu_status = gpu_temp_c.map(|gpu| {
+        if saw_arm_soc_sensor {
+            classify_arm_soc_temp_celsius(gpu)
+        } else {
+            classify_gpu_temp_celsius(gpu)
+        }
+    });
+    let status = match (cpu_status, gpu_status) {
+        (Some(c), Some(g)) => c.max_severity(g),
+        (Some(c), None) => c,
+        (None, Some(g)) => g,
+        (None, None) => ThermalStatus::Nominal,
     };
 
     LinuxThermalReading {
@@ -509,7 +526,7 @@ pub fn classify_arm_soc_temp_celsius(temp_c: f32) -> ThermalStatus {
     }
 }
 
-/// Default x86_64 desktop/laptop silicon classification anchored at the `95°C` default ceiling
+/// Default x86_64 desktop/laptop CPU silicon classification anchored at the `95°C` default ceiling
 /// (`90°C` soft pacing, `95°C` sustained-spike ceiling, `100°C` emergency TjMax cutoff).
 pub fn classify_silicon_temp_celsius(temp_c: f32) -> ThermalStatus {
     if temp_c >= 100.0 {
@@ -517,6 +534,20 @@ pub fn classify_silicon_temp_celsius(temp_c: f32) -> ThermalStatus {
     } else if temp_c >= 95.0 {
         ThermalStatus::Serious
     } else if temp_c >= 90.0 {
+        ThermalStatus::Fair
+    } else {
+        ThermalStatus::Nominal
+    }
+}
+
+/// Default discrete/integrated GPU classification anchored at the `85°C` default ceiling
+/// (`80°C` soft pacing, `85°C` sustained-spike ceiling, `90°C` emergency cutoff).
+pub fn classify_gpu_temp_celsius(temp_c: f32) -> ThermalStatus {
+    if temp_c >= 90.0 {
+        ThermalStatus::Critical
+    } else if temp_c >= 85.0 {
+        ThermalStatus::Serious
+    } else if temp_c >= 80.0 {
         ThermalStatus::Fair
     } else {
         ThermalStatus::Nominal
