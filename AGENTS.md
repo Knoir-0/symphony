@@ -8,7 +8,7 @@
 
 ## UI & Views
 
-- **Do not make large alterations to UI views without user permission.** Before modifying layouts, styles, or view components (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`), ask for approval first.
+- **Before making large alterations to UI views, generate mock-ups for user approval** Before modifying layouts, styles, or view components (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`), generate mock-ups for user approval.
 - Small, targeted updates to non-visual plumbing (`api.ts`, `types.ts`, `orchestrateTimeline.ts`) to match backend IPC changes are fine without prior UI approval.
 - Keep desktop and mobile (Android) layouts in mind when proposing or making UI changes.
 
