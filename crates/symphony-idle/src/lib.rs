@@ -19,8 +19,8 @@ use symphony_core::Result;
 pub use android::{
     current_epoch_ms, get_android_bridge_state, map_android_thermal_status,
     push_android_bridge_state, should_hold_android_idle_locks,
-    should_hold_android_idle_locks_with_guard, snapshot_from_android_bridge,
-    subscribe_android_sensor_interrupts, update_android_bridge_state,
+    should_hold_android_idle_locks_for_policy, should_hold_android_idle_locks_with_guard,
+    snapshot_from_android_bridge, subscribe_android_sensor_interrupts, update_android_bridge_state,
     AndroidForegroundServiceState, AndroidIdleMonitor, ANDROID_THERMAL_STATUS_CRITICAL,
     ANDROID_THERMAL_STATUS_EMERGENCY, ANDROID_THERMAL_STATUS_LIGHT,
     ANDROID_THERMAL_STATUS_MODERATE, ANDROID_THERMAL_STATUS_NONE, ANDROID_THERMAL_STATUS_SEVERE,
@@ -890,6 +890,34 @@ mod tests {
         fgs.screen_interactive = false;
         fgs.on_ac_charging = false;
         assert!(!should_hold_android_idle_locks(true, &fgs, 40.0));
+        // When the user explicitly disables `require_ac_power` and battery >= min_battery_pct_when_unplugged,
+        // Android idle locks & loaded weights must stay active on battery (matching `evaluate_idle_guardrails`).
+        let mut battery_policy = policy.clone();
+        battery_policy.require_ac_power = false;
+        battery_policy.min_battery_pct_when_unplugged = 80;
+        fgs.battery_pct = 95;
+        assert!(should_hold_android_idle_locks_for_policy(
+            &battery_policy,
+            &fgs
+        ));
+        fgs.battery_pct = 70;
+        assert!(!should_hold_android_idle_locks_for_policy(
+            &battery_policy,
+            &fgs
+        ));
+        fgs.battery_pct = 95;
+        fgs.screen_interactive = true;
+        assert!(!should_hold_android_idle_locks_for_policy(
+            &battery_policy,
+            &fgs
+        ));
+        battery_policy.share_while_active = true;
+        assert!(should_hold_android_idle_locks_for_policy(
+            &battery_policy,
+            &fgs
+        ));
+        fgs.screen_interactive = false;
+        fgs.battery_pct = 88;
         fgs.on_ac_charging = true;
         fgs.battery_temp_c = 40.6;
         assert!(!should_hold_android_idle_locks(true, &fgs, 40.0));

@@ -635,13 +635,26 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         return -4;
     }
 
-    // Truncate oldest prompt tokens if prompt exceeds context window, preserving room to decode.
-    const size_t max_prompt_tokens = st.context_length > 64 ? (st.context_length - 64) : 1;
+    // Truncate oldest prompt tokens if prompt exceeds context window, preserving leading BOS and
+    // generous room to decode instead of starving generation down to a few dozen tokens.
+    const size_t decode_reserve = st.context_length > 1024 ? 512 : 64;
+    const size_t max_prompt_tokens =
+        st.context_length > decode_reserve ? (st.context_length - decode_reserve) : 1;
     if (prompt_tokens.size() > max_prompt_tokens) {
-        prompt_tokens.erase(
-            prompt_tokens.begin(),
-            prompt_tokens.end() - static_cast<std::ptrdiff_t>(max_prompt_tokens)
-        );
+        const llama_token bos_tok = llama_vocab_bos(vocab);
+        const bool has_bos = !prompt_tokens.empty() && bos_tok != LLAMA_TOKEN_NULL && prompt_tokens[0] == bos_tok;
+        if (has_bos && max_prompt_tokens > 1) {
+            const size_t tail_len = max_prompt_tokens - 1;
+            prompt_tokens.erase(
+                prompt_tokens.begin() + 1,
+                prompt_tokens.end() - static_cast<std::ptrdiff_t>(tail_len)
+            );
+        } else {
+            prompt_tokens.erase(
+                prompt_tokens.begin(),
+                prompt_tokens.end() - static_cast<std::ptrdiff_t>(max_prompt_tokens)
+            );
+        }
     }
 
     struct BatchGuard {
@@ -801,7 +814,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         *out_tokens = generated;
     }
     if (out_tps) {
-        *out_tps = static_cast<float>(generated > 0 ? generated : 1) / elapsed_s;
+        *out_tps = generated > 0 ? (static_cast<float>(generated) / elapsed_s) : 0.0f;
     }
 
     return st.abort_requested.load(std::memory_order_acquire) ? 1 : 0;
@@ -872,7 +885,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         *out_tokens = generated;
     }
     if (out_tps) {
-        *out_tps = static_cast<float>(generated > 0 ? generated : 1) / elapsed_s;
+        *out_tps = generated > 0 ? (static_cast<float>(generated) / elapsed_s) : 0.0f;
     }
 
     return st.abort_requested.load(std::memory_order_acquire) ? 1 : 0;

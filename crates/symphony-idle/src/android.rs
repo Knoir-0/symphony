@@ -6,7 +6,7 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{PowerTelemetry, ThermalStatus};
+use symphony_core::domain::{IdlePolicyConfig, PowerTelemetry, ThermalStatus};
 use symphony_core::Result;
 use tokio::sync::broadcast;
 
@@ -116,14 +116,33 @@ pub fn should_hold_android_idle_locks_with_guard(
     max_battery_temp_c: f32,
     screen_guard: bool,
 ) -> bool {
-    if !share_enabled
-        || !state.on_ac_charging
-        || (screen_guard && state.screen_interactive)
-        || state.memory_pressure
+    let mut policy =
+        IdlePolicyConfig::default_for_platform(symphony_core::domain::PlatformTarget::Android);
+    policy.share_enabled = share_enabled;
+    policy.max_battery_temp_celsius = max_battery_temp_c;
+    policy.screen_guard = screen_guard;
+    should_hold_android_idle_locks_for_policy(&policy, state)
+}
+
+/// Evaluates whether the Android Foreground Service is permitted to hold idle locks and keep
+/// local weights loaded under the full `IdlePolicyConfig` (respecting `require_ac_power`,
+/// `min_battery_pct_when_unplugged`, `screen_guard`, `share_while_active`, thermal, and memory).
+pub fn should_hold_android_idle_locks_for_policy(
+    policy: &IdlePolicyConfig,
+    state: &AndroidForegroundServiceState,
+) -> bool {
+    if !policy.share_enabled || state.memory_pressure {
+        return false;
+    }
+    if !state.on_ac_charging
+        && (policy.require_ac_power || state.battery_pct < policy.min_battery_pct_when_unplugged)
     {
         return false;
     }
-    if state.battery_temp_c > max_battery_temp_c {
+    if !policy.share_while_active && policy.screen_guard && state.screen_interactive {
+        return false;
+    }
+    if state.battery_temp_c > policy.max_battery_temp_celsius {
         return false;
     }
     !matches!(

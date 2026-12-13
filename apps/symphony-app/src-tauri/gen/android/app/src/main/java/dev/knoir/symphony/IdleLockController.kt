@@ -31,8 +31,18 @@ object IdleLockPolicy {
         maxBatteryTempC: Float,
         osThermalStatus: Int,
         screenGuard: Boolean = true,
+        requireAcPower: Boolean = true,
+        minBatteryPctWhenUnplugged: Int = 80,
+        batteryPct: Int = 100,
+        shareWhileActive: Boolean = false,
     ): Boolean {
-        if (!shareEnabled || !onAcCharging || (screenGuard && screenInteractive) || memoryPressure) {
+        if (!shareEnabled || memoryPressure) {
+            return false
+        }
+        if (!onAcCharging && (requireAcPower || batteryPct < minBatteryPctWhenUnplugged)) {
+            return false
+        }
+        if (!shareWhileActive && screenGuard && screenInteractive) {
             return false
         }
         if (batteryTempC > maxBatteryTempC) {

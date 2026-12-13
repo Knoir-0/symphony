@@ -68,10 +68,15 @@ impl MeshInner {
                     .and_then(|pid| installed.iter().find(|m| &m.model_id == pid))
                     .or_else(|| installed.first())
                     .expect("non-empty installed models");
+                let advertised_ctx = if cfg.platform == PlatformTarget::Android {
+                    chosen.recommended_context.clamp(2_048, 8_192)
+                } else {
+                    chosen.recommended_context
+                };
                 (
                     Some(chosen.model_id.clone()),
                     chosen.param_billions,
-                    chosen.recommended_context,
+                    advertised_ctx,
                     chosen.bench_tok_per_sec.unwrap_or(18.0),
                 )
             } else {

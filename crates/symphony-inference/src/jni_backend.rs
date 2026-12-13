@@ -344,6 +344,13 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
         finished.store(true, Ordering::Release);
 
         // `rc == 1` denotes cooperative abort via `symphony_ndk_llama_abort()` (`<500ms` fast-yield).
+        // If `cancel` was NOT triggered by Rust, the abort came out-of-band (e.g. Kotlin emergency
+        // eviction) and must NEVER be reported as a clean `Ok` completion with empty/truncated output.
+        if rc == 1 && !cancel.is_cancelled() {
+            return Err(SymphonyError::Preempted {
+                reason: "Android NDK llama.cpp decode aborted natively".into(),
+            });
+        }
         if rc != 0 && rc != 1 {
             let detail = c_buf_to_string(&err_buf);
             return Err(SymphonyError::Inference(if detail.is_empty() {
@@ -353,10 +360,15 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
             }));
         }
 
+        let effective_tps = if out_tokens > 0 && out_tps.is_finite() && out_tps > 0.0 {
+            out_tps
+        } else {
+            0.0
+        };
         Ok(ChatCompletionOutput {
             content: full_content,
-            tokens_generated: out_tokens.max(1),
-            tok_per_sec: if out_tps > 0.0 { out_tps } else { 18.0 },
+            tokens_generated: out_tokens,
+            tok_per_sec: effective_tps,
             model_id: model_id.to_string(),
         })
     }
@@ -554,7 +566,7 @@ pub fn format_prompt_for_model(
         }
 
         out.push_str("<|turn>model\n");
-        if enable_thinking == Some(false) {
+        if !want_think {
             out.push_str("<|channel>thought\n<channel|>");
         }
         return out;
@@ -972,9 +984,11 @@ impl InProcessLlamaEngine {
             ))
         })?;
 
-        self.mutate_status(|s| {
-            s.last_tok_per_sec = Some(out.tok_per_sec);
-        });
+        if out.tokens_generated > 0 && out.tok_per_sec > 0.0 {
+            self.mutate_status(|s| {
+                s.last_tok_per_sec = Some(out.tok_per_sec);
+            });
+        }
 
         Ok(out)
     }

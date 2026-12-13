@@ -98,7 +98,7 @@ function buildThemeCss(theme: "dark" | "light"): string {
   --border: ${isDark ? "#27272a" : "#bcbcc4"};
   --text: ${isDark ? "#f4f4f5" : "#151519"};
   --muted: ${isDark ? "#a1a1aa" : "#45454e"};
-  --accent: ${isDark ? "#8142f3" : "#651ed0"};
+  --accent: ${isDark ? "#712aba" : "#6726aa"};
   --accent-fg: #ffffff;
   --success: ${isDark ? "#34d399" : "#047857"};
   --warning: ${isDark ? "#fbbf24" : "#b45309"};

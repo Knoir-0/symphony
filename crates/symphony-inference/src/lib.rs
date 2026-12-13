@@ -1220,6 +1220,12 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert!(!gemma_off.contains("<|think|>"));
         assert!(gemma_off.ends_with("<|turn>model\n<|channel>thought\n<channel|>"));
 
+        // Default (`None` / `Auto`) without `<|think|>` also closes the empty Gemma 4 thought channel
+        // so subagent turns do not emit stray `thought\n` tokens or burn decode budget.
+        let gemma_default = format_prompt_for_model("gemma-4-e4b-it-qat-ud-q4_k_xl", &msgs, None);
+        assert!(!gemma_default.contains("<|think|>"));
+        assert!(gemma_default.ends_with("<|turn>model\n<|channel>thought\n<channel|>"));
+
         let qwen_off =
             format_prompt_for_model("qwen3.5-4b-ud-q4_k_xl", &msgs, Some(ThinkingLevel::Off));
         assert!(qwen_off.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));

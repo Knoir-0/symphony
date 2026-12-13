@@ -67,10 +67,8 @@ pub async fn set_idle_share_preset(
             state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
         let _ = sync_kotlin_foreground_service(
             policy.share_enabled,
-            policy.share_enabled,
             policy.share_enabled && is_computing,
-            policy.max_battery_temp_celsius,
-            policy.screen_guard,
+            &policy,
             "",
         );
     }
@@ -108,10 +106,8 @@ pub async fn update_idle_policy(
                 state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
             let _ = sync_kotlin_foreground_service(
                 true,
-                updated_policy.share_enabled,
                 updated_policy.share_enabled && is_computing,
-                updated_policy.max_battery_temp_celsius,
-                updated_policy.screen_guard,
+                &updated_policy,
                 "",
             );
         }

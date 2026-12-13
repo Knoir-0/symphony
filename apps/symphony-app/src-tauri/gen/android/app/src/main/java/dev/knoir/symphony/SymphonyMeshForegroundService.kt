@@ -52,6 +52,9 @@ class SymphonyMeshForegroundService : Service() {
         const val EXTRA_IS_COMPUTING = "extra_is_computing"
         const val EXTRA_MAX_BATTERY_TEMP_C = "extra_max_battery_temp_c"
         const val EXTRA_SCREEN_GUARD = "extra_screen_guard"
+        const val EXTRA_REQUIRE_AC_POWER = "extra_require_ac_power"
+        const val EXTRA_MIN_BATTERY_PCT = "extra_min_battery_pct"
+        const val EXTRA_SHARE_WHILE_ACTIVE = "extra_share_while_active"
         const val EXTRA_STATUS_LINE = "extra_status_line"
 
         /** Brief grace window so Rust can flush `YieldEvent` over Wi-Fi before locks drop. */
@@ -75,6 +78,9 @@ class SymphonyMeshForegroundService : Service() {
     private var isComputing: Boolean = false
     private var maxBatteryTempC: Float = 40.0f
     private var screenGuard: Boolean = true
+    private var requireAcPower: Boolean = true
+    private var minBatteryPctWhenUnplugged: Int = 80
+    private var shareWhileActive: Boolean = false
     private var customStatusLine: String? = null
 
     private var screenInteractive: Boolean = true
@@ -99,11 +105,12 @@ class SymphonyMeshForegroundService : Service() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenInteractive = true
                     screenOffSinceEpochMs = null
-                    evaluateGuardsAndPublish(emergencyWake = screenGuard)
+                    evaluateGuardsAndPublish(emergencyWake = screenGuard && !shareWhileActive)
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
                     onAcCharging = false
-                    evaluateGuardsAndPublish(emergencyWake = true)
+                    val powerBlocked = requireAcPower || batteryPct < minBatteryPctWhenUnplugged
+                    evaluateGuardsAndPublish(emergencyWake = powerBlocked)
                 }
                 Intent.ACTION_POWER_CONNECTED -> {
                     onAcCharging = true
@@ -111,7 +118,9 @@ class SymphonyMeshForegroundService : Service() {
                 }
                 Intent.ACTION_BATTERY_CHANGED -> {
                     applyBatteryIntent(intent)
-                    val overTemp = batteryTempC > maxBatteryTempC || !onAcCharging
+                    val powerBlocked =
+                        !onAcCharging && (requireAcPower || batteryPct < minBatteryPctWhenUnplugged)
+                    val overTemp = batteryTempC > maxBatteryTempC || powerBlocked
                     evaluateGuardsAndPublish(emergencyWake = overTemp)
                 }
             }
@@ -167,6 +176,11 @@ class SymphonyMeshForegroundService : Service() {
                 isComputing = intent.getBooleanExtra(EXTRA_IS_COMPUTING, isComputing)
                 maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
                 screenGuard = intent.getBooleanExtra(EXTRA_SCREEN_GUARD, screenGuard)
+                requireAcPower = intent.getBooleanExtra(EXTRA_REQUIRE_AC_POWER, requireAcPower)
+                minBatteryPctWhenUnplugged =
+                    intent.getIntExtra(EXTRA_MIN_BATTERY_PCT, minBatteryPctWhenUnplugged)
+                shareWhileActive =
+                    intent.getBooleanExtra(EXTRA_SHARE_WHILE_ACTIVE, shareWhileActive)
                 customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
                 if (!shareEnabled) {
                     isComputing = false
@@ -272,6 +286,10 @@ class SymphonyMeshForegroundService : Service() {
             maxBatteryTempC = maxBatteryTempC,
             osThermalStatus = osThermalStatus,
             screenGuard = screenGuard,
+            requireAcPower = requireAcPower,
+            minBatteryPctWhenUnplugged = minBatteryPctWhenUnplugged,
+            batteryPct = batteryPct,
+            shareWhileActive = shareWhileActive,
         )
 
         val wasHoldingLocks = lockController.isWakeLockHeld || lockController.isWifiLockHeld
@@ -407,12 +425,17 @@ class SymphonyMeshForegroundService : Service() {
         val isCoolingDown =
             batteryTempC > maxBatteryTempC || osThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
 
+        val powerAllowed =
+            onAcCharging || (!requireAcPower && batteryPct >= minBatteryPctWhenUnplugged)
+        val screenBlocked = screenInteractive && screenGuard && !shareWhileActive
+
         val stateHeadline = when {
             isComputing && shareEnabled -> "Sharing Compute Now"
             !shareEnabled -> "Sharing Paused"
             isCoolingDown -> "Cooling Down ($tempFmt)"
             lockController.isWakeLockHeld -> "Ready to Share"
-            onAcCharging && screenInteractive && screenGuard -> "Waiting for Screen Off"
+            powerAllowed && screenBlocked -> "Waiting for Screen Off"
+            !onAcCharging && !requireAcPower -> "Standby (Battery < ${minBatteryPctWhenUnplugged}%)"
             else -> "Standby (Unplugged)"
         }
 
@@ -425,8 +448,10 @@ class SymphonyMeshForegroundService : Service() {
                 "Paused temporarily to keep your device cool ($tempFmt)."
             lockController.isWakeLockHeld ->
                 "Connected and ready to help your other devices ($batteryPct% · $tempFmt)."
-            onAcCharging && screenInteractive && screenGuard ->
+            powerAllowed && screenBlocked ->
                 "Sharing starts automatically when your screen turns off ($batteryPct%)."
+            !onAcCharging && !requireAcPower ->
+                "Battery is at $batteryPct% (minimum ${minBatteryPctWhenUnplugged}% configured for unplugged sharing)."
             else ->
                 "Plug in your device to share compute with your other devices ($batteryPct%)."
         }

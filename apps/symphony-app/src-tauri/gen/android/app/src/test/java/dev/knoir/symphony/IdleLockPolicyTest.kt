@@ -85,5 +85,57 @@ class IdleLockPolicyTest {
                 osThermalStatus = 3,
             )
         )
+
+        // Unplugged sharing enabled (`requireAcPower = false`) with battery >= threshold -> holds locks!
+        assertTrue(
+            IdleLockPolicy.shouldHoldIdleLocks(
+                shareEnabled = true,
+                onAcCharging = false,
+                screenInteractive = false,
+                memoryPressure = false,
+                batteryTempC = 34.5f,
+                maxBatteryTempC = 40.0f,
+                osThermalStatus = 0,
+                screenGuard = true,
+                requireAcPower = false,
+                minBatteryPctWhenUnplugged = 80,
+                batteryPct = 95,
+            )
+        )
+
+        // Unplugged sharing enabled (`requireAcPower = false`) but battery < threshold -> releases locks!
+        assertFalse(
+            IdleLockPolicy.shouldHoldIdleLocks(
+                shareEnabled = true,
+                onAcCharging = false,
+                screenInteractive = false,
+                memoryPressure = false,
+                batteryTempC = 34.5f,
+                maxBatteryTempC = 40.0f,
+                osThermalStatus = 0,
+                screenGuard = true,
+                requireAcPower = false,
+                minBatteryPctWhenUnplugged = 80,
+                batteryPct = 70,
+            )
+        )
+
+        // Dedicated `shareWhileActive = true` holds locks even while screen is interactive!
+        assertTrue(
+            IdleLockPolicy.shouldHoldIdleLocks(
+                shareEnabled = true,
+                onAcCharging = false,
+                screenInteractive = true,
+                memoryPressure = false,
+                batteryTempC = 34.5f,
+                maxBatteryTempC = 40.0f,
+                osThermalStatus = 0,
+                screenGuard = true,
+                requireAcPower = false,
+                minBatteryPctWhenUnplugged = 80,
+                batteryPct = 100,
+                shareWhileActive = true,
+            )
+        )
     }
 }

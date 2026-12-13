@@ -20,6 +20,10 @@ use super::{
     SUBAGENT_SCOPED_WRITE_TOOLS, SUBAGENT_TOOL_RESULT_MAX_CHARS,
 };
 
+fn is_empty_worker_completion(done: &WorkerCompletionPayload) -> bool {
+    done.content.trim().is_empty() && done.tool_calls.is_empty()
+}
+
 impl OrchestratorEngine {
     /// Atomically selects the highest-ranked available remote worker for `role` that still has free
     /// concurrency capacity (`< max_slots_per_worker`) and reserves a slot via an RAII `WorkerSlotGuard`.
@@ -184,6 +188,16 @@ impl OrchestratorEngine {
                         .await;
 
                     match step_res {
+                        Ok(WorkerSubtaskStep::Completed(done))
+                            if is_empty_worker_completion(&done) =>
+                        {
+                            warn!(
+                                task = %title,
+                                worker = %worker_id,
+                                "ad-hoc subagent returned empty output; failing over"
+                            );
+                            excluded.push(worker_id);
+                        }
                         Ok(WorkerSubtaskStep::Completed(done)) => return Ok(done),
                         Ok(WorkerSubtaskStep::Yielded(ev)) => {
                             info!(
@@ -355,6 +369,33 @@ impl OrchestratorEngine {
                     };
 
                     match step_res {
+                        Ok(WorkerSubtaskStep::Completed(done))
+                            if is_empty_worker_completion(&done) =>
+                        {
+                            warn!(
+                                task = %title,
+                                worker = %worker_id,
+                                allow_failover,
+                                "ad-hoc tool subagent returned empty output"
+                            );
+                            let note = format!("{worker_name} returned empty output");
+                            if !routing_notes.contains(&note) {
+                                routing_notes.push(note);
+                            }
+                            if let Some(p) = progress {
+                                p.emit_failover(&worker_name, "returned empty output".into());
+                            }
+                            if let Ok(mut aff) = self.task_worker_affinity.write() {
+                                aff.remove(&task_id);
+                            }
+                            if !allow_failover {
+                                return Err(SymphonyError::Inference(format!(
+                                    "worker '{}' returned empty output after modifying files; halting failover to avoid duplicate edits",
+                                    worker_name
+                                )));
+                            }
+                            excluded.push(worker_id);
+                        }
                         Ok(WorkerSubtaskStep::Completed(done)) => {
                             if let Ok(mut aff) = self.task_worker_affinity.write() {
                                 aff.insert(task_id, worker_id);
@@ -851,6 +892,27 @@ impl OrchestratorEngine {
                     self.clear_active_delegation(task.id);
 
                     match step_res {
+                        Ok(WorkerSubtaskStep::Completed(done))
+                            if is_empty_worker_completion(&done) =>
+                        {
+                            if let Ok(mut aff) = self.task_worker_affinity.write() {
+                                aff.remove(&task.id);
+                            }
+                            warn!(
+                                goal_id = %goal.id,
+                                task_id = %task.id,
+                                worker = %worker_id,
+                                "remote worker returned empty output; failing over"
+                            );
+                            let _ = self.store.fail_task_lease(
+                                lease.id,
+                                Some(run.id),
+                                "remote worker returned empty output",
+                                true,
+                            );
+                            excluded.push(worker_id);
+                            self.publish_bundle(goal.id).await;
+                        }
                         Ok(WorkerSubtaskStep::Completed(done)) => {
                             if let Ok(mut aff) = self.task_worker_affinity.write() {
                                 aff.insert(task.id, worker_id.clone());

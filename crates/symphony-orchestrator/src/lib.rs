@@ -1656,4 +1656,192 @@ if __name__ == "__main__":
             "const secret = 42;\n"
         );
     }
+
+    #[tokio::test]
+    async fn delegate_subtasks_fails_over_when_remote_worker_returns_empty_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let local_id = NodeId::new("node_conductor").unwrap();
+        let android_id = NodeId::new("node_android_phone").unwrap();
+
+        let repo = dir.path().join("empty_failover_repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("game.js"), "function tick() {}\n").unwrap();
+
+        let ws = RegisteredWorkspace {
+            id: Uuid::new_v4(),
+            name: "playground".into(),
+            root_path: repo.display().to_string(),
+            default_branch: "main".into(),
+            test_command: None,
+            owner_node_id: Some(local_id.clone()),
+            owner_display_name: Some("macOS".into()),
+            created_at: Utc::now(),
+        };
+
+        struct EmptyRemoteMesh {
+            local_id: NodeId,
+            android_manifest: CapabilityManifest,
+            remote_attempts: std::sync::atomic::AtomicUsize,
+            local_fallbacks: std::sync::atomic::AtomicUsize,
+        }
+
+        impl InferenceMeshPort for EmptyRemoteMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let c =
+                    ElectionCandidate::new(self.android_manifest.clone(), PlatformTarget::Android)
+                        .with_cached_models(true);
+                Box::pin(async move { Ok(vec![c]) })
+            }
+            fn execute_on_remote_worker(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: String::new(),
+                        tokens_generated: 0,
+                        tok_per_sec: 0.0,
+                        model_id: "gemma-4-e4b".into(),
+                        responder_node_id: worker_id,
+                        responder_display_name: "Android".into(),
+                        tool_calls: Vec::new(),
+                    }))
+                })
+            }
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                self.local_fallbacks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let lid = self.local_id.clone();
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "Fallback audit: no bugs found.".into(),
+                        tokens_generated: 10,
+                        tok_per_sec: 65.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: lid,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: "   \n ".into(),
+                        tokens_generated: 0,
+                        tok_per_sec: 0.0,
+                        model_id: "gemma-4-e4b".into(),
+                        responder_node_id: worker_id,
+                        responder_display_name: "Android".into(),
+                        tool_calls: Vec::new(),
+                    }))
+                })
+            }
+            fn execute_on_local_conductor_with_tools(
+                &self,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                self.local_fallbacks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let lid = self.local_id.clone();
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "<|channel>thought\nChecked game.js.<channel|>Audit brief: clean."
+                            .into(),
+                        tokens_generated: 16,
+                        tok_per_sec: 64.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: lid,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let mesh = Arc::new(EmptyRemoteMesh {
+            local_id: local_id.clone(),
+            android_manifest: make_manifest(
+                android_id.as_str(),
+                "Android",
+                8,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+            remote_attempts: std::sync::atomic::AtomicUsize::new(0),
+            local_fallbacks: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                local_id.as_str(),
+                "macOS",
+                64,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        let results = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Audit game.js".into(),
+                role: AgentRole::Researcher,
+                system_prompt: "You are a researcher.".into(),
+                user_prompt: "Audit game.js".into(),
+                workspace: Some(ws),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: false,
+                owned_target_files: Vec::new(),
+            }])
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            mesh.remote_attempts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            mesh.local_fallbacks
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(results[0].responder_display_name, "macOS");
+        assert!(results[0]
+            .routing_notes
+            .iter()
+            .any(|n| n.contains("Android returned empty output")));
+        assert_eq!(
+            crate::agent_loop::strip_think_blocks(&results[0].content),
+            "Audit brief: clean."
+        );
+    }
 }

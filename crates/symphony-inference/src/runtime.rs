@@ -1164,9 +1164,11 @@ impl LocalInferenceRuntime {
         match stream_res {
             Ok(out) => {
                 engine.finish_computing(lease_id).await;
-                let _ = self
-                    .store
-                    .update_model_benchmark(&out.model_id, out.tok_per_sec);
+                if out.tokens_generated > 0 && out.tok_per_sec > 0.0 {
+                    let _ = self
+                        .store
+                        .update_model_benchmark(&out.model_id, out.tok_per_sec);
+                }
                 Ok(PreemptibleCompletionOutcome::Completed(out))
             }
             Err(err) => {
@@ -1282,9 +1284,11 @@ impl LocalInferenceRuntime {
         match stream_res {
             Ok(out) => {
                 engine.finish_computing(lease_id).await;
-                let _ = self
-                    .store
-                    .update_model_benchmark(&out.model_id, out.tok_per_sec);
+                if out.tokens_generated > 0 && out.tok_per_sec > 0.0 {
+                    let _ = self
+                        .store
+                        .update_model_benchmark(&out.model_id, out.tok_per_sec);
+                }
                 Ok(PreemptibleToolCompletionOutcome::Completed(out))
             }
             Err(err) => {

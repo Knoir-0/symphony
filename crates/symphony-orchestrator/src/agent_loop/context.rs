@@ -238,21 +238,32 @@ pub(super) const SUBAGENT_MAX_TARGET_FILES: usize = 8;
 pub(super) const SUBAGENT_TARGET_FILES_TOTAL_BUDGET: usize = 28_000;
 pub(super) const SUBAGENT_TARGET_FILE_MAX_LINES: usize = 1_500;
 
-/// Strips `<think>...</think>` reasoning blocks (including unclosed trailing `<think>` blocks)
-/// from subagent outputs so chain-of-thought does not consume parent context or UI preview budgets.
+/// Strips `<think>...</think>` and Gemma 4 `<|channel>thought...<channel|>` reasoning blocks
+/// (including unclosed trailing blocks) from subagent outputs so chain-of-thought does not
+/// consume parent context or UI preview budgets.
 /// If a model only emitted reasoning and no visible final answer, falls back to a clearly labelled
 /// excerpt of the reasoning so the caller is not handed an empty string.
 pub(crate) fn strip_think_blocks(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    let open_tag = "<think>";
-    let close_tag = "</think>";
+    let tag_pairs = [("<think>", "</think>"), ("<|channel>thought", "<channel|>")];
 
     let mut visible = String::with_capacity(raw.len());
     let mut reasoning_fallback = String::new();
     let mut cursor = 0usize;
 
-    while let Some(rel_start) = lower[cursor..].find(open_tag) {
-        let start = cursor + rel_start;
+    while cursor < raw.len() {
+        let next_match = tag_pairs
+            .iter()
+            .filter_map(|&(open_tag, close_tag)| {
+                lower[cursor..]
+                    .find(open_tag)
+                    .map(|rel| (cursor + rel, open_tag, close_tag))
+            })
+            .min_by_key(|&(pos, _, _)| pos);
+
+        let Some((start, open_tag, close_tag)) = next_match else {
+            break;
+        };
         visible.push_str(&raw[cursor..start]);
         let after_open = start + open_tag.len();
         if let Some(rel_end) = lower[after_open..].find(close_tag) {

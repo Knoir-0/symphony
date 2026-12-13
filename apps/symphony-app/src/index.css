@@ -1,18 +1,18 @@
 @import "tailwindcss";
 
 @theme {
-  /* Deep violet brand palette (OKLCH hue ~292.5°–294°, richer & deeper than default Tailwind violet) */
-  --color-violet-50: oklch(96.6% 0.016 294);
-  --color-violet-100: oklch(93.6% 0.032 294);
-  --color-violet-200: oklch(87.5% 0.064 293.5);
-  --color-violet-300: oklch(78.5% 0.118 293.5);
-  --color-violet-400: oklch(66.5% 0.194 293.5);
-  --color-violet-500: oklch(56% 0.245 293);
-  --color-violet-600: oklch(49% 0.248 293);
-  --color-violet-700: oklch(43% 0.222 293);
-  --color-violet-800: oklch(37% 0.188 293);
-  --color-violet-900: oklch(31.5% 0.152 293);
-  --color-violet-950: oklch(23% 0.112 292.5);
+  /* Nightshade brand palette (OKLCH hue ~300.5°–301.5°, deep violet-plum midpoint) */
+  --color-violet-50: oklch(96.2% 0.014 301.5);
+  --color-violet-100: oklch(92.8% 0.028 301.5);
+  --color-violet-200: oklch(86% 0.058 301.5);
+  --color-violet-300: oklch(75.5% 0.11 301);
+  --color-violet-400: oklch(62.5% 0.172 301);
+  --color-violet-500: oklch(47% 0.208 301);
+  --color-violet-600: oklch(39% 0.192 301);
+  --color-violet-700: oklch(33.5% 0.168 301);
+  --color-violet-800: oklch(29% 0.142 301);
+  --color-violet-900: oklch(24% 0.115 301);
+  --color-violet-950: oklch(18.5% 0.088 300.5);
 }
 
 @layer base {
@@ -47,13 +47,13 @@
     --color-zinc-100: #151519;
     --color-zinc-50: #09090b;
 
-    /* Deep violet accent: keep 500/600 rich for solid buttons, deepen light text & soften 900/950 tints */
-    --color-violet-950: #e8e4f6;
-    --color-violet-900: #ddd6f4;
-    --color-violet-400: #651ed0;
-    --color-violet-300: #5414b0;
-    --color-violet-200: #43108c;
-    --color-violet-100: #330d6b;
+    /* Nightshade accent: keep 500/600 rich for solid buttons, deepen light text & soften 900/950 tints */
+    --color-violet-950: #e8e0f7;
+    --color-violet-900: #dcd1f3;
+    --color-violet-400: #6726aa;
+    --color-violet-300: #53178c;
+    --color-violet-200: #40116d;
+    --color-violet-100: #2e0b50;
 
     /* Semantic Emerald */
     --color-emerald-950: #dcf0e6;

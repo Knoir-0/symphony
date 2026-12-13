@@ -6,13 +6,13 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use base64::Engine;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::jboolean;
+use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use symphony_core::config::set_platform_data_root;
 use symphony_core::crypto::{register_platform_secret_store, SecretStore};
 #[cfg(target_os = "android")]
 use symphony_core::domain::NodeLifecycleState;
-use symphony_core::domain::YieldReason;
+use symphony_core::domain::{IdlePolicyConfig, YieldReason};
 use symphony_core::{Result, SymphonyError};
 #[cfg(target_os = "android")]
 use symphony_idle::IdleTransitionEvent;
@@ -45,6 +45,18 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
     }
     #[cfg(target_os = "android")]
     {
+        if let Ok(cfg) = runtime.node_config() {
+            let fgs = get_android_bridge_state();
+            if fgs.service_running {
+                let is_computing = runtime.idle_status().state == NodeLifecycleState::Computing;
+                let _ = sync_kotlin_foreground_service(
+                    true,
+                    cfg.idle_policy.share_enabled && is_computing,
+                    &cfg.idle_policy,
+                    "",
+                );
+            }
+        }
         let rt_for_listener = runtime;
         tauri::async_runtime::spawn(async move {
             let mut rx = rt_for_listener.ensure_idle_engine().subscribe();
@@ -60,14 +72,8 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
                         }
                         IdleTransitionEvent::Preempted { .. } => false,
                     };
-                    let _ = sync_kotlin_foreground_service(
-                        true,
-                        cfg.idle_policy.share_enabled,
-                        is_computing,
-                        cfg.idle_policy.max_battery_temp_celsius,
-                        cfg.idle_policy.screen_guard,
-                        "",
-                    );
+                    let _ =
+                        sync_kotlin_foreground_service(true, is_computing, &cfg.idle_policy, "");
                 }
             }
         });
@@ -182,10 +188,8 @@ impl SecretStore for AndroidKeystoreSecretStore {
 /// and synchronize `WakeLock` / `WifiLock` / persistent notification text.
 pub fn sync_kotlin_foreground_service(
     service_enabled: bool,
-    share_enabled: bool,
     is_computing: bool,
-    max_battery_temp_c: f32,
-    screen_guard: bool,
+    policy: &IdlePolicyConfig,
     status_line: &str,
 ) -> AndroidForegroundServiceState {
     if let Some(handles) = JVM_HANDLES.get() {
@@ -195,13 +199,16 @@ pub fn sync_kotlin_foreground_service(
                 let _ = env.call_static_method(
                     cls,
                     "onRustSyncServicePolicy",
-                    "(ZZZFZLjava/lang/String;)V",
+                    "(ZZZFZZIZLjava/lang/String;)V",
                     &[
                         JValue::Bool(jboolean::from(service_enabled)),
-                        JValue::Bool(jboolean::from(share_enabled)),
+                        JValue::Bool(jboolean::from(policy.share_enabled)),
                         JValue::Bool(jboolean::from(is_computing)),
-                        JValue::Float(max_battery_temp_c),
-                        JValue::Bool(jboolean::from(screen_guard)),
+                        JValue::Float(policy.max_battery_temp_celsius),
+                        JValue::Bool(jboolean::from(policy.screen_guard)),
+                        JValue::Bool(jboolean::from(policy.require_ac_power)),
+                        JValue::Int(jint::from(policy.min_battery_pct_when_unplugged)),
+                        JValue::Bool(jboolean::from(policy.share_while_active)),
                         JValue::Object(&j_line),
                     ],
                 );
@@ -214,7 +221,7 @@ pub fn sync_kotlin_foreground_service(
     update_android_bridge_state(|st| {
         st.service_running = service_enabled;
         st.notification_visible = service_enabled;
-        if !service_enabled || !share_enabled {
+        if !service_enabled || !policy.share_enabled {
             st.wake_lock_held = false;
             st.wifi_lock_held = false;
             st.multicast_lock_held = false;
@@ -288,6 +295,10 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         .and_then(|guard| guard.as_ref().and_then(|rt| rt.node_config().ok()))
         .map(|cfg| cfg.idle_policy);
     let screen_guard = policy.as_ref().map(|p| p.screen_guard).unwrap_or(true);
+    let share_while_active = policy
+        .as_ref()
+        .map(|p| p.share_while_active)
+        .unwrap_or(false);
     let max_battery_temp_c = policy
         .as_ref()
         .map(|p| p.max_battery_temp_celsius)
@@ -304,7 +315,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         Some(YieldReason::ThermalSpike)
     } else if !parsed.on_ac_charging && (require_ac_power || parsed.battery_pct < min_battery_pct) {
         Some(YieldReason::Unplugged)
-    } else if parsed.screen_interactive && screen_guard {
+    } else if parsed.screen_interactive && screen_guard && !share_while_active {
         Some(YieldReason::ScreenOn)
     } else {
         None

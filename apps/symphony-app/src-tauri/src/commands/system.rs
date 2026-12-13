@@ -170,21 +170,15 @@ pub async fn set_share_idle_compute(
         .set_share_enabled(enabled)
         .map_err(|e| e.to_string())?;
     if cfg!(target_os = "android") {
-        let policy = state
+        let mut policy = state
             .embedded_runtime
             .node_config()
             .map(|c| c.idle_policy)
             .unwrap_or_else(|_| IdlePolicyConfig::default_for_platform(PlatformTarget::Android));
+        policy.share_enabled = res;
         let is_computing =
             state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-        let _ = sync_kotlin_foreground_service(
-            res,
-            res,
-            res && is_computing,
-            policy.max_battery_temp_celsius,
-            policy.screen_guard,
-            "",
-        );
+        let _ = sync_kotlin_foreground_service(res, res && is_computing, &policy, "");
     }
     let _ = state
         .embedded_runtime
@@ -214,10 +208,8 @@ pub async fn set_android_foreground_service_enabled(
     let is_computing = state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
     Ok(sync_kotlin_foreground_service(
         enabled,
-        cfg.idle_policy.share_enabled,
         enabled && cfg.idle_policy.share_enabled && is_computing,
-        cfg.idle_policy.max_battery_temp_celsius,
-        cfg.idle_policy.screen_guard,
+        &cfg.idle_policy,
         "",
     ))
 }
