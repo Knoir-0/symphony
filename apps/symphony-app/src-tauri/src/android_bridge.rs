@@ -2,6 +2,7 @@
 //! `BatteryManager`/`PowerManager` telemetry interrupts, `WakeLock`/`WifiLock` coordination,
 //! and hardware-backed `AndroidKeyStore` AES-256-GCM secret storage (`PLAN.md` §4.2, §5, Phase 5).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use base64::Engine;
@@ -30,6 +31,7 @@ struct JvmBridgeHandles {
 
 static JVM_HANDLES: OnceLock<JvmBridgeHandles> = OnceLock::new();
 static EMBEDDED_RUNTIME_HOOK: OnceLock<RwLock<Option<LocalInferenceRuntime>>> = OnceLock::new();
+static KOTLIN_POLICY_SYNCED: AtomicBool = AtomicBool::new(false);
 
 fn runtime_hook_cell() -> &'static RwLock<Option<LocalInferenceRuntime>> {
     EMBEDDED_RUNTIME_HOOK.get_or_init(|| RwLock::new(None))
@@ -46,16 +48,13 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
     #[cfg(target_os = "android")]
     {
         if let Ok(cfg) = runtime.node_config() {
-            let fgs = get_android_bridge_state();
-            if fgs.service_running {
-                let is_computing = runtime.idle_status().state == NodeLifecycleState::Computing;
-                let _ = sync_kotlin_foreground_service(
-                    true,
-                    cfg.idle_policy.share_enabled && is_computing,
-                    &cfg.idle_policy,
-                    "",
-                );
-            }
+            let is_computing = runtime.idle_status().state == NodeLifecycleState::Computing;
+            let _ = sync_kotlin_foreground_service(
+                true,
+                cfg.idle_policy.share_enabled && is_computing,
+                &cfg.idle_policy,
+                "",
+            );
         }
         let rt_for_listener = runtime;
         tauri::async_runtime::spawn(async move {
@@ -196,22 +195,27 @@ pub fn sync_kotlin_foreground_service(
         if let Ok(mut env) = handles.vm.attach_current_thread() {
             if let Ok(j_line) = env.new_string(status_line) {
                 let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
-                let _ = env.call_static_method(
-                    cls,
-                    "onRustSyncServicePolicy",
-                    "(ZZZFZZIZLjava/lang/String;)V",
-                    &[
-                        JValue::Bool(jboolean::from(service_enabled)),
-                        JValue::Bool(jboolean::from(policy.share_enabled)),
-                        JValue::Bool(jboolean::from(is_computing)),
-                        JValue::Float(policy.max_battery_temp_celsius),
-                        JValue::Bool(jboolean::from(!policy.share_while_active)),
-                        JValue::Bool(jboolean::from(policy.require_ac_power)),
-                        JValue::Int(jint::from(policy.min_battery_pct_when_unplugged)),
-                        JValue::Bool(jboolean::from(policy.share_while_active)),
-                        JValue::Object(&j_line),
-                    ],
-                );
+                if env
+                    .call_static_method(
+                        cls,
+                        "onRustSyncServicePolicy",
+                        "(ZZZFZZIZLjava/lang/String;)V",
+                        &[
+                            JValue::Bool(jboolean::from(service_enabled)),
+                            JValue::Bool(jboolean::from(policy.share_enabled)),
+                            JValue::Bool(jboolean::from(is_computing)),
+                            JValue::Float(policy.max_battery_temp_celsius),
+                            JValue::Bool(jboolean::from(!policy.share_while_active)),
+                            JValue::Bool(jboolean::from(policy.require_ac_power)),
+                            JValue::Int(jint::from(policy.min_battery_pct_when_unplugged)),
+                            JValue::Bool(jboolean::from(policy.share_while_active)),
+                            JValue::Object(&j_line),
+                        ],
+                    )
+                    .is_ok()
+                {
+                    KOTLIN_POLICY_SYNCED.store(true, Ordering::Release);
+                }
             }
         }
         return get_android_bridge_state();
@@ -321,6 +325,16 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
     };
 
     push_android_bridge_state(parsed);
+
+    // If the foreground service started before Rust attached its runtime hook, push the
+    // persisted `IdlePolicyConfig` to Kotlin immediately so lock discipline matches `node_config`.
+    if !KOTLIN_POLICY_SYNCED.load(Ordering::Acquire) {
+        if let Some(cfg_policy) = policy.clone() {
+            tauri::async_runtime::spawn(async move {
+                let _ = sync_kotlin_foreground_service(true, false, &cfg_policy, "");
+            });
+        }
+    }
 
     if let Some(reason) = emergency_reason {
         if let Ok(guard) = runtime_hook_cell().read() {

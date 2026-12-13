@@ -69,12 +69,17 @@ class IdleLockController(context: Context) {
         .createMulticastLock("symphony:mdns_multicast")
         .apply { setReferenceCounted(false) }
 
+    private var wakeLockRenewedAtMs: Long = 0L
+
     @Synchronized
     fun reconcileLocks(shouldHold: Boolean) {
         if (shouldHold) {
-            if (!wakeLock.isHeld) {
-                // Bounded 6-hour safety timeout renewed on periodic battery broadcasts.
+            val nowMs = System.currentTimeMillis()
+            // Bounded 6-hour safety timeout; refresh periodically on battery broadcasts so
+            // overnight screen-off sessions never drop their wake lock mid-compute.
+            if (!wakeLock.isHeld || (nowMs - wakeLockRenewedAtMs) >= 30 * 60 * 1000L) {
                 wakeLock.acquire(6 * 60 * 60 * 1000L)
+                wakeLockRenewedAtMs = nowMs
             }
             if (!wifiLock.isHeld) {
                 wifiLock.acquire()
@@ -98,6 +103,7 @@ class IdleLockController(context: Context) {
         if (wakeLock.isHeld) {
             wakeLock.release()
         }
+        wakeLockRenewedAtMs = 0L
     }
 
     val isWakeLockHeld: Boolean

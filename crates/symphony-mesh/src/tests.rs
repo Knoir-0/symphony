@@ -1536,14 +1536,49 @@ async fn subtask_completion_reconciles_stale_computing_state_and_blocks_late_pol
         );
     }
 
-    // 1. Subtask completes on SSE stream -> immediately flips stale Computing -> ModelWarm.
+    // 1. Subtask completes on SSE stream -> immediately flips stale Computing -> ModelWarm
+    //    and smooths `bench_tok_per_sec` via EMA instead of single-sample overwrite.
     host.inner
         .mark_peer_subtask_completed(&android_id, "gemma-4-e4b", 12.5);
     {
         let guard = host.inner.live_peers.read().unwrap();
         let entry = guard.get(&android_id).unwrap();
         assert_eq!(entry.manifest.state, NodeLifecycleState::ModelWarm);
-        assert!((entry.manifest.compute.bench_tok_per_sec - 12.5).abs() < 0.01);
+        let expected = symphony_core::domain::smooth_tok_per_sec(Some(9.0), 12.5);
+        assert!(
+            (entry.manifest.compute.bench_tok_per_sec - expected).abs() < 0.01,
+            "expected EMA-smoothed tok/s {expected}, got {}",
+            entry.manifest.compute.bench_tok_per_sec
+        );
+    }
+
+    // 1b. A single low outlier (e.g. background-throttled 0.5 tok/s turn) is damped instead of
+    //     immediately pinning the peer at 0.5 tok/s; switching models resets cleanly.
+    host.inner
+        .mark_peer_subtask_completed(&android_id, "gemma-4-e4b", 0.5);
+    {
+        let guard = host.inner.live_peers.read().unwrap();
+        let tps = guard
+            .get(&android_id)
+            .unwrap()
+            .manifest
+            .compute
+            .bench_tok_per_sec;
+        assert!(
+            tps > 6.0 && tps < 9.0,
+            "single low outlier should damp smoothly without collapsing to 0.5 (got {tps})"
+        );
+    }
+    host.inner
+        .mark_peer_subtask_completed(&android_id, "gemma-4-e2b", 18.0);
+    {
+        let guard = host.inner.live_peers.read().unwrap();
+        let entry = guard.get(&android_id).unwrap();
+        assert_eq!(
+            entry.manifest.compute.loaded_model.as_deref(),
+            Some("gemma-4-e2b")
+        );
+        assert!((entry.manifest.compute.bench_tok_per_sec - 18.0).abs() < 0.01);
     }
 
     // 2. An in-flight peer-sync manifest carrying stale Computing arrives milliseconds later ->

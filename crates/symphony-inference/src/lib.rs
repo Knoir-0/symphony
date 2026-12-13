@@ -1541,4 +1541,161 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             "second concurrent load_model must reuse the ready model instead of reloading"
         );
     }
+
+    #[tokio::test]
+    async fn android_jni_scales_max_tokens_caps_threads_and_smooths_tok_per_sec() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use symphony_core::domain::{
+            smooth_tok_per_sec, CpuArch, InstalledModel, ModelTier, OsFamily, PlatformTarget,
+        };
+
+        assert_eq!(jni_backend::default_jni_max_tokens(Some(2_048)), 1_024);
+        assert_eq!(jni_backend::default_jni_max_tokens(Some(4_096)), 2_048);
+        assert_eq!(jni_backend::default_jni_max_tokens(Some(8_192)), 4_096);
+        assert_eq!(jni_backend::default_jni_max_tokens(Some(16_384)), 8_192);
+        assert_eq!(jni_backend::default_jni_max_tokens(Some(32_768)), 8_192);
+        assert_eq!(jni_backend::default_jni_max_tokens(None), 2_048);
+
+        struct RecordingDriver {
+            loaded: AtomicBool,
+            last_threads: AtomicU32,
+            last_max_tokens: AtomicU32,
+            next_tps_tenths: AtomicU32,
+        }
+        impl EmbeddedLlamaDriver for RecordingDriver {
+            fn backend_kind(&self) -> InferenceBackend {
+                InferenceBackend::CpuNeon
+            }
+            fn backend_description(&self) -> String {
+                "RecordingDriver".into()
+            }
+            fn load_model(
+                &self,
+                _model: &InstalledModel,
+                _context_length: u32,
+                _gpu_layers: u32,
+                threads: u32,
+            ) -> symphony_core::Result<()> {
+                self.last_threads.store(threads, Ordering::SeqCst);
+                self.loaded.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            fn unload_model(&self) -> symphony_core::Result<()> {
+                self.loaded.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+            fn abort_active_decode(&self) {}
+            fn is_loaded(&self) -> bool {
+                self.loaded.load(Ordering::SeqCst)
+            }
+            fn generate_streaming(
+                &self,
+                _prompt: &str,
+                model_id: &str,
+                _temperature: f32,
+                max_tokens: u32,
+                _min_token_interval: Option<Duration>,
+                _cancel: tokio_util::sync::CancellationToken,
+                _on_delta: &mut (dyn FnMut(&str) + Send),
+            ) -> symphony_core::Result<ChatCompletionOutput> {
+                self.last_max_tokens.store(max_tokens, Ordering::SeqCst);
+                let tps = self.next_tps_tenths.load(Ordering::SeqCst) as f32 / 10.0;
+                Ok(ChatCompletionOutput {
+                    content: "ok".into(),
+                    tokens_generated: 32,
+                    tok_per_sec: tps,
+                    model_id: model_id.to_string(),
+                })
+            }
+        }
+
+        let driver = Arc::new(RecordingDriver {
+            loaded: AtomicBool::new(false),
+            last_threads: AtomicU32::new(0),
+            last_max_tokens: AtomicU32::new(0),
+            next_tps_tenths: AtomicU32::new(90), // 9.0 tok/s
+        });
+        let hw = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "ARM64".into(),
+            cpu_cores: 8,
+            gpu_name: "Adreno".into(),
+            total_ram_mb: 8_192,
+            usable_mem_mb: 4_096,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::CpuNeon,
+            recommended_tier: ModelTier::Small,
+        };
+        let engine = InProcessLlamaEngine::new(driver.clone(), &hw);
+        let model = InstalledModel {
+            model_id: "gemma-4-e4b-it-qat-ud-q4_k_xl".into(),
+            display_name: "Gemma 4 E4B".into(),
+            file_path: "/tmp/gemma4.gguf".into(),
+            size_bytes: 2_600_000_000,
+            sha256: "ef".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 4,
+            recommended_context: 32_768, // clamped to 8,192 on Android
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            installed_at: chrono::Utc::now(),
+        };
+        let loaded = engine.load_model(&model, None).await.unwrap();
+        assert_eq!(loaded.context_length, Some(8_192));
+        assert_eq!(
+            driver.last_threads.load(Ordering::SeqCst),
+            4,
+            "Android 8-core SoC should cap requested decode threads at 4"
+        );
+
+        let msgs = [ChatMessageInput {
+            role: "user".into(),
+            content: "scan bugs".into(),
+        }];
+
+        // Default max_tokens scales to 4,096 for an 8,192-token Android context.
+        engine
+            .stream_chat_completion_cancellable_with_thinking(
+                &msgs,
+                Some(0.2),
+                None,
+                None,
+                None,
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(driver.last_max_tokens.load(Ordering::SeqCst), 4_096);
+        assert!((engine.status().last_tok_per_sec.unwrap() - 9.0).abs() < 0.01);
+
+        // Explicit caller max_tokens is honored, and a single 0.5 tok/s dip is smoothed via EMA.
+        driver.next_tps_tenths.store(5, Ordering::SeqCst);
+        engine
+            .stream_chat_completion_cancellable_with_thinking(
+                &msgs,
+                Some(0.2),
+                Some(2_048),
+                None,
+                None,
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(driver.last_max_tokens.load(Ordering::SeqCst), 2_048);
+        let expected_smoothed = smooth_tok_per_sec(Some(9.0), 0.5);
+        assert!(
+            (engine.status().last_tok_per_sec.unwrap() - expected_smoothed).abs() < 0.01,
+            "expected EMA-smoothed tok/s {expected_smoothed}, got {:?}",
+            engine.status().last_tok_per_sec
+        );
+    }
 }

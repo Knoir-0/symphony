@@ -606,6 +606,25 @@ pub struct ComputeTelemetry {
     pub supports_audio: bool,
 }
 
+/// Exponential moving average smoothing factor for live `tok/s` telemetry updates.
+/// Keeps advertised throughput responsive to sustained shifts while preventing a single
+/// transient slowdown (e.g. OS background throttling or a short turn) from pinning a peer.
+pub const TOK_PER_SEC_EMA_ALPHA: f32 = 0.35;
+
+/// Blends a freshly observed `tok/s` `sample` into an optional `previous` smoothed rate using an
+/// exponential moving average (`alpha = 0.35`). Invalid (`<= 0` or non-finite) samples leave the
+/// previous valid rate intact.
+pub fn smooth_tok_per_sec(previous: Option<f32>, sample: f32) -> f32 {
+    let valid_prev = previous.filter(|v| v.is_finite() && *v > 0.0);
+    if !sample.is_finite() || sample <= 0.0 {
+        return valid_prev.unwrap_or(0.0);
+    }
+    match valid_prev {
+        Some(prev) => prev * (1.0 - TOK_PER_SEC_EMA_ALPHA) + sample * TOK_PER_SEC_EMA_ALPHA,
+        None => sample,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeCapability {

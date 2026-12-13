@@ -11,8 +11,9 @@ use symphony_core::crypto::{
     PairingTicket,
 };
 use symphony_core::domain::{
-    CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch, GoalDetailBundle,
-    IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PlatformTarget, RegisteredWorkspace,
+    smooth_tok_per_sec, CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch,
+    GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PlatformTarget,
+    RegisteredWorkspace,
 };
 use symphony_core::protocol::{SignedCapabilityManifest, YieldEvent, DEFAULT_MESH_PORT};
 use symphony_core::store::PairedPeerRecord;
@@ -837,11 +838,26 @@ impl MeshInner {
         if let Ok(mut guard) = self.live_peers.write() {
             if let Some(entry) = guard.get_mut(peer_id) {
                 let now = Utc::now();
-                if !model_id.is_empty() && entry.manifest.compute.loaded_model.is_none() {
+                let model_changed = !model_id.is_empty()
+                    && entry
+                        .manifest
+                        .compute
+                        .loaded_model
+                        .as_deref()
+                        .is_some_and(|prev| prev != model_id);
+                if !model_id.is_empty()
+                    && (entry.manifest.compute.loaded_model.is_none() || model_changed)
+                {
                     entry.manifest.compute.loaded_model = Some(model_id.to_string());
                 }
                 if tok_per_sec.is_finite() && tok_per_sec > 0.0 {
-                    entry.manifest.compute.bench_tok_per_sec = tok_per_sec;
+                    let previous = if model_changed {
+                        None
+                    } else {
+                        Some(entry.manifest.compute.bench_tok_per_sec)
+                    };
+                    entry.manifest.compute.bench_tok_per_sec =
+                        smooth_tok_per_sec(previous, tok_per_sec);
                 }
                 if entry.manifest.state == NodeLifecycleState::Computing {
                     entry.manifest.state = if entry.manifest.compute.loaded_model.is_some() {

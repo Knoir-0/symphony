@@ -57,6 +57,14 @@ class SymphonyMeshForegroundService : Service() {
         const val EXTRA_SHARE_WHILE_ACTIVE = "extra_share_while_active"
         const val EXTRA_STATUS_LINE = "extra_status_line"
 
+        private const val PREFS_NAME = "symphony_fgs_policy"
+        private const val PREF_SHARE_ENABLED = "share_enabled"
+        private const val PREF_MAX_BATTERY_TEMP_C = "max_battery_temp_c"
+        private const val PREF_SCREEN_GUARD = "screen_guard"
+        private const val PREF_REQUIRE_AC_POWER = "require_ac_power"
+        private const val PREF_MIN_BATTERY_PCT = "min_battery_pct_when_unplugged"
+        private const val PREF_SHARE_WHILE_ACTIVE = "share_while_active"
+
         /** Brief grace window so Rust can flush `YieldEvent` over Wi-Fi before locks drop. */
         private const val LOCK_RELEASE_GRACE_MS = 300L
     }
@@ -142,6 +150,7 @@ class SymphonyMeshForegroundService : Service() {
         lockController = IdleLockController(applicationContext)
 
         ensureNotificationChannel()
+        restorePersistedPolicy()
 
         screenInteractive = powerManager.isInteractive
         if (!screenInteractive) {
@@ -182,6 +191,7 @@ class SymphonyMeshForegroundService : Service() {
                 shareWhileActive =
                     intent.getBooleanExtra(EXTRA_SHARE_WHILE_ACTIVE, shareWhileActive)
                 customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
+                persistPolicy()
                 if (!shareEnabled) {
                     isComputing = false
                     SymphonyNativeBridge.notifyShareToggleFromNotification(false)
@@ -193,6 +203,7 @@ class SymphonyMeshForegroundService : Service() {
                 if (!shareEnabled) {
                     isComputing = false
                 }
+                persistPolicy()
                 SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
                 if (!shareEnabled) {
                     LlamaJniBridge.emergencyAbortAndUnload()
@@ -247,6 +258,28 @@ class SymphonyMeshForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun restorePersistedPolicy() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        shareEnabled = prefs.getBoolean(PREF_SHARE_ENABLED, shareEnabled)
+        maxBatteryTempC = prefs.getFloat(PREF_MAX_BATTERY_TEMP_C, maxBatteryTempC)
+        screenGuard = prefs.getBoolean(PREF_SCREEN_GUARD, screenGuard)
+        requireAcPower = prefs.getBoolean(PREF_REQUIRE_AC_POWER, requireAcPower)
+        minBatteryPctWhenUnplugged =
+            prefs.getInt(PREF_MIN_BATTERY_PCT, minBatteryPctWhenUnplugged)
+        shareWhileActive = prefs.getBoolean(PREF_SHARE_WHILE_ACTIVE, shareWhileActive)
+    }
+
+    private fun persistPolicy() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(PREF_SHARE_ENABLED, shareEnabled)
+            .putFloat(PREF_MAX_BATTERY_TEMP_C, maxBatteryTempC)
+            .putBoolean(PREF_SCREEN_GUARD, screenGuard)
+            .putBoolean(PREF_REQUIRE_AC_POWER, requireAcPower)
+            .putInt(PREF_MIN_BATTERY_PCT, minBatteryPctWhenUnplugged)
+            .putBoolean(PREF_SHARE_WHILE_ACTIVE, shareWhileActive)
+            .apply()
+    }
 
     private fun applyBatteryIntent(intent: Intent) {
         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)

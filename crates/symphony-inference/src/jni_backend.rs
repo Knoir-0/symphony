@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use symphony_core::domain::{InferenceBackend, InstalledModel, PlatformTarget, ThinkingLevel};
+use symphony_core::domain::{
+    smooth_tok_per_sec, InferenceBackend, InstalledModel, PlatformTarget, ThinkingLevel,
+};
 use symphony_core::{Result, SymphonyError};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -486,7 +488,7 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
         prompt: &str,
         model_id: &str,
         _temperature: f32,
-        _max_tokens: u32,
+        max_tokens: u32,
         min_token_interval: Option<Duration>,
         cancel: CancellationToken,
         on_delta: &mut (dyn FnMut(&str) + Send),
@@ -510,6 +512,9 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
 
         for piece in pieces {
             if cancel.is_cancelled() || self.abort_flag.load(Ordering::Acquire) {
+                break;
+            }
+            if max_tokens > 0 && emitted >= max_tokens {
                 break;
             }
             full.push_str(piece);
@@ -646,6 +651,16 @@ pub fn format_prompt_for_model(
         None => {}
     }
     out
+}
+
+/// Default per-turn generation cap for embedded NDK/JNI completions when the caller did not
+/// specify `max_tokens`. Scales with the loaded context window (`ctx / 2`, clamped to
+/// `1_024..=8_192`) so an 8K mobile context gets 4,096 output tokens instead of cutting off at 1,024.
+pub(crate) fn default_jni_max_tokens(context_length: Option<u32>) -> u32 {
+    context_length
+        .filter(|&c| c > 0)
+        .map(|c| (c / 2).clamp(1_024, 8_192))
+        .unwrap_or(2_048)
 }
 
 /// High-level in-process supervisor mirroring `LlamaServerSupervisor` semantics for Android NDK/JNI.
@@ -861,7 +876,16 @@ impl InProcessLlamaEngine {
         } else {
             0
         };
-        let threads = (self.cpu_cores.clamp(2, 6)) as u32;
+        // Keep Android decode threads within the typical 4-core performance cluster so screen-off
+        // cpusets never oversubscribe `ggml_barrier` spin loops (C++ clamps further to live cpuset).
+        let threads = if self.platform == PlatformTarget::Android {
+            self.cpu_cores.clamp(2, 4)
+        } else {
+            self.cpu_cores.clamp(2, 6)
+        } as u32;
+
+        let prev_model_id = self.status().loaded_model_id;
+        let same_model = prev_model_id.as_deref() == Some(model.model_id.as_str());
 
         self.mutate_status(|s| {
             s.state = SupervisorState::Starting;
@@ -871,6 +895,9 @@ impl InProcessLlamaEngine {
             s.endpoint = Some(IN_PROCESS_JNI_SENTINEL_PATH.to_string());
             s.pid = Some(std::process::id());
             s.context_length = Some(ctx_len);
+            if !same_model {
+                s.last_tok_per_sec = None;
+            }
             s.last_error = None;
         });
 
@@ -934,6 +961,7 @@ impl InProcessLlamaEngine {
             messages,
             temperature,
             None,
+            None,
             max_tok_per_sec,
             external_cancel,
             on_delta,
@@ -941,10 +969,12 @@ impl InProcessLlamaEngine {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn stream_chat_completion_cancellable_with_thinking<F>(
         &self,
         messages: &[ChatMessageInput],
         temperature: Option<f32>,
+        max_tokens: Option<u32>,
         thinking_level: Option<ThinkingLevel>,
         max_tok_per_sec: Option<f32>,
         external_cancel: Option<CancellationToken>,
@@ -1018,6 +1048,9 @@ impl InProcessLlamaEngine {
         let temp = temperature.unwrap_or_else(|| {
             sampling_preset_for_model(&model_id, thinking_level, false).temperature as f32
         });
+        let effective_max_tokens = max_tokens
+            .filter(|&limit| limit > 0)
+            .unwrap_or_else(|| default_jni_max_tokens(curr.context_length));
         let gen_cancel = combined_cancel.clone();
 
         let blocking_fut = tokio::task::spawn_blocking(move || {
@@ -1028,7 +1061,7 @@ impl InProcessLlamaEngine {
                 &prompt,
                 &model_id_clone,
                 temp,
-                1_024,
+                effective_max_tokens,
                 min_interval,
                 gen_cancel,
                 &mut push,
@@ -1072,7 +1105,7 @@ impl InProcessLlamaEngine {
 
         if out.tokens_generated > 0 && out.tok_per_sec > 0.0 {
             self.mutate_status(|s| {
-                s.last_tok_per_sec = Some(out.tok_per_sec);
+                s.last_tok_per_sec = Some(smooth_tok_per_sec(s.last_tok_per_sec, out.tok_per_sec));
             });
         }
 

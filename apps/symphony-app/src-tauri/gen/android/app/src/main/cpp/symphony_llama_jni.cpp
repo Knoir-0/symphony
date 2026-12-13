@@ -7,6 +7,7 @@
 //    `SymphonyMeshForegroundService` for hardware backend telemetry and emergency `<500ms`
 //    `ACTION_SCREEN_ON` / `onTrimMemory` decode eviction.
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -21,8 +22,14 @@
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <sched.h>
+#include <sys/resource.h>
+#endif
+
 #ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "ggml.h"
 #include "llama.h"
 #endif
@@ -101,6 +108,11 @@ struct EngineRuntimeState {
 #ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
+    ggml_threadpool_t threadpool = nullptr;
+    ggml_threadpool_t threadpool_batch = nullptr;
+    uint64_t active_allowed_cpu_mask = 0;
+    uint32_t active_decode_threads = 0;
+    uint32_t active_batch_threads = 0;
     std::vector<llama_token> kv_tokens;
 #endif
 };
@@ -275,8 +287,26 @@ bool llama_abort_callback(void* user_data) {
     return st != nullptr && st->abort_requested.load(std::memory_order_acquire);
 }
 
+void free_threadpools_locked(EngineRuntimeState& st) {
+    if (st.ctx != nullptr) {
+        llama_detach_threadpool(st.ctx);
+    }
+    if (st.threadpool_batch != nullptr && st.threadpool_batch != st.threadpool) {
+        ggml_threadpool_free(st.threadpool_batch);
+    }
+    st.threadpool_batch = nullptr;
+    if (st.threadpool != nullptr) {
+        ggml_threadpool_free(st.threadpool);
+        st.threadpool = nullptr;
+    }
+    st.active_allowed_cpu_mask = 0;
+    st.active_decode_threads = 0;
+    st.active_batch_threads = 0;
+}
+
 void free_llama_handles_locked(EngineRuntimeState& st) {
     st.kv_tokens.clear();
+    free_threadpools_locked(st);
     if (st.ctx != nullptr) {
         llama_free(st.ctx);
         st.ctx = nullptr;
@@ -288,6 +318,230 @@ void free_llama_handles_locked(EngineRuntimeState& st) {
     st.loaded_model_path.clear();
     st.gguf_tensor_count = 0;
     st.model_loaded.store(false, std::memory_order_release);
+}
+
+struct CpuSelectionPlan {
+    uint64_t allowed_mask_bits = 0;
+    uint32_t decode_threads = 4;
+    uint32_t batch_threads = 4;
+    std::vector<int> decode_cpus;
+    std::vector<int> batch_cpus;
+    bool apply_decode_cpumask = false;
+    bool apply_batch_cpumask = false;
+};
+
+#ifdef __linux__
+std::vector<int> parse_proc_cpus_allowed_list() {
+    std::vector<int> cpus;
+    std::ifstream in("/proc/self/status");
+    if (!in.is_open()) {
+        return cpus;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::string prefix = "Cpus_allowed_list:";
+        if (line.rfind(prefix, 0) != 0) {
+            continue;
+        }
+        std::string list = line.substr(prefix.size());
+        size_t pos = 0;
+        while (pos < list.size()) {
+            while (pos < list.size() && (list[pos] == ' ' || list[pos] == '\t' || list[pos] == ',')) {
+                ++pos;
+            }
+            if (pos >= list.size()) {
+                break;
+            }
+            size_t end = list.find(',', pos);
+            if (end == std::string::npos) {
+                end = list.size();
+            }
+            const std::string token = list.substr(pos, end - pos);
+            const size_t dash = token.find('-');
+            if (dash != std::string::npos) {
+                const int lo = std::atoi(token.substr(0, dash).c_str());
+                const int hi = std::atoi(token.substr(dash + 1).c_str());
+                for (int c = lo; c <= hi && c < GGML_MAX_N_THREADS; ++c) {
+                    if (c >= 0) {
+                        cpus.push_back(c);
+                    }
+                }
+            } else {
+                const int c = std::atoi(token.c_str());
+                if (c >= 0 && c < GGML_MAX_N_THREADS) {
+                    cpus.push_back(c);
+                }
+            }
+            pos = end + 1;
+        }
+        break;
+    }
+    return cpus;
+}
+
+uint64_t read_cpu_max_freq_khz(int cpu_id) {
+    std::string path =
+        "/sys/devices/system/cpu/cpu" + std::to_string(cpu_id) + "/cpufreq/cpuinfo_max_freq";
+    std::ifstream in(path);
+    uint64_t khz = 0;
+    if (in >> khz) {
+        return khz;
+    }
+    return 0;
+}
+#endif
+
+// Computes a live cpuset-aware CPU plan so Android screen-off cgroup restrictions never cause
+// `n_threads > allowed_cpus` `ggml_barrier` spin-lock convoys, while preferring non-LITTLE
+// performance cores when available inside the currently permitted cpuset.
+CpuSelectionPlan compute_live_cpu_selection(uint32_t requested_threads) {
+    CpuSelectionPlan plan{};
+    const uint32_t base_req = requested_threads > 0 ? requested_threads : 4;
+    plan.decode_threads = base_req;
+    plan.batch_threads = base_req;
+
+#ifdef __linux__
+    std::vector<int> allowed = parse_proc_cpus_allowed_list();
+    if (allowed.empty()) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
+            for (int c = 0; c < CPU_SETSIZE && c < GGML_MAX_N_THREADS; ++c) {
+                if (CPU_ISSET(c, &mask)) {
+                    allowed.push_back(c);
+                }
+            }
+        }
+    }
+    if (allowed.empty()) {
+        return plan;
+    }
+
+    uint64_t mask_bits = 0;
+    uint64_t min_freq = UINT64_MAX;
+    uint64_t max_freq = 0;
+    std::vector<std::pair<int, uint64_t>> cpu_freqs;
+    cpu_freqs.reserve(allowed.size());
+    for (int cpu : allowed) {
+        if (cpu >= 0 && cpu < 64) {
+            mask_bits |= (1ULL << cpu);
+        }
+        const uint64_t f = read_cpu_max_freq_khz(cpu);
+        cpu_freqs.push_back({cpu, f});
+        if (f > 0) {
+            min_freq = std::min(min_freq, f);
+            max_freq = std::max(max_freq, f);
+        }
+    }
+    plan.allowed_mask_bits = mask_bits;
+
+    // On heterogeneous big.LITTLE SoCs, isolate performance cores (above the LITTLE cluster's
+    // max frequency) for autoregressive decode so barriers never stall on slow efficiency cores.
+    std::vector<int> perf_cpus;
+    if (max_freq > 0 && min_freq < max_freq) {
+        for (const auto& entry : cpu_freqs) {
+            if (entry.second > min_freq) {
+                perf_cpus.push_back(entry.first);
+            }
+        }
+    }
+
+    const uint32_t allowed_count = static_cast<uint32_t>(allowed.size());
+    if (perf_cpus.size() >= 2) {
+        const uint32_t perf_count = static_cast<uint32_t>(perf_cpus.size());
+        plan.decode_cpus = perf_cpus;
+        plan.decode_threads = std::max<uint32_t>(1, std::min<uint32_t>({base_req, perf_count, 4}));
+        plan.apply_decode_cpumask = perf_count < allowed_count;
+
+        plan.batch_cpus = perf_cpus;
+        plan.batch_threads = std::max<uint32_t>(1, std::min<uint32_t>({base_req, perf_count, 6}));
+        plan.apply_batch_cpumask = perf_count < allowed_count;
+    } else {
+        plan.decode_cpus = allowed;
+        plan.decode_threads = std::max<uint32_t>(1, std::min<uint32_t>({base_req, allowed_count, 4}));
+        plan.apply_decode_cpumask = false;
+
+        plan.batch_cpus = allowed;
+        plan.batch_threads = std::max<uint32_t>(1, std::min<uint32_t>({base_req, allowed_count, 6}));
+        plan.apply_batch_cpumask = false;
+    }
+#endif
+
+    return plan;
+}
+
+void ensure_persistent_threadpools_locked(EngineRuntimeState& st) {
+    if (st.ctx == nullptr) {
+        return;
+    }
+    const CpuSelectionPlan plan = compute_live_cpu_selection(st.cpu_threads);
+    if (st.threadpool != nullptr &&
+        st.active_allowed_cpu_mask == plan.allowed_mask_bits &&
+        st.active_decode_threads == plan.decode_threads &&
+        st.active_batch_threads == plan.batch_threads) {
+        return;
+    }
+
+    free_threadpools_locked(st);
+
+    struct ggml_threadpool_params tp_decode =
+        ggml_threadpool_params_default(static_cast<int>(plan.decode_threads));
+    tp_decode.prio = GGML_SCHED_PRIO_NORMAL;
+    // Keep poll = 0 so worker threads sleep cleanly on condvar between tokens and during thermal
+    // pacing instead of busy-spinning on mobile batteries / screen-off cpusets.
+    tp_decode.poll = 0;
+    tp_decode.strict_cpu = false;
+    tp_decode.paused = true;
+    if (plan.apply_decode_cpumask) {
+        for (int cpu : plan.decode_cpus) {
+            if (cpu >= 0 && cpu < GGML_MAX_N_THREADS) {
+                tp_decode.cpumask[cpu] = true;
+            }
+        }
+    }
+
+    st.threadpool = ggml_threadpool_new(&tp_decode);
+    if (plan.batch_threads == plan.decode_threads &&
+        plan.apply_batch_cpumask == plan.apply_decode_cpumask &&
+        plan.batch_cpus == plan.decode_cpus) {
+        st.threadpool_batch = st.threadpool;
+    } else {
+        struct ggml_threadpool_params tp_batch =
+            ggml_threadpool_params_default(static_cast<int>(plan.batch_threads));
+        tp_batch.prio = GGML_SCHED_PRIO_NORMAL;
+        tp_batch.poll = 0;
+        tp_batch.strict_cpu = false;
+        tp_batch.paused = true;
+        if (plan.apply_batch_cpumask) {
+            for (int cpu : plan.batch_cpus) {
+                if (cpu >= 0 && cpu < GGML_MAX_N_THREADS) {
+                    tp_batch.cpumask[cpu] = true;
+                }
+            }
+        }
+        st.threadpool_batch = ggml_threadpool_new(&tp_batch);
+    }
+
+    llama_set_n_threads(
+        st.ctx,
+        static_cast<int32_t>(plan.decode_threads),
+        static_cast<int32_t>(plan.batch_threads)
+    );
+    if (st.threadpool != nullptr) {
+        llama_attach_threadpool(st.ctx, st.threadpool, st.threadpool_batch);
+    }
+
+    st.active_allowed_cpu_mask = plan.allowed_mask_bits;
+    st.active_decode_threads = plan.decode_threads;
+    st.active_batch_threads = plan.batch_threads;
+
+    SYM_LOGI(
+        "Configured persistent ggml threadpool (decode=%u, batch=%u, allowed_mask=0x%llx, perf_pin=%s)",
+        plan.decode_threads,
+        plan.batch_threads,
+        static_cast<unsigned long long>(plan.allowed_mask_bits),
+        plan.apply_decode_cpumask ? "yes" : "no"
+    );
 }
 
 void batch_set_tokens(
@@ -539,6 +793,8 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_load_model(
     st.ctx = new_ctx;
     st.batch_size = effective_batch;
     st.gpu_layers = static_cast<uint32_t>(effective_ngl);
+    st.cpu_threads = effective_threads;
+    ensure_persistent_threadpools_locked(st);
 #else
     st.gpu_layers = n_gpu_layers;
 #endif
@@ -618,6 +874,43 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     st.abort_requested.store(false, std::memory_order_release);
     st.live_min_token_interval_us.store(min_token_interval_us, std::memory_order_release);
     llama_set_abort_callback(st.ctx, llama_abort_callback, &st);
+
+#ifdef __linux__
+    // Ensure the decode thread does not inherit a lowered background nice value, and save/restore
+    // the calling Tokio blocking thread's affinity mask so worker threadpool pinning cannot leak.
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+    cpu_set_t saved_affinity;
+    CPU_ZERO(&saved_affinity);
+    const bool have_saved_affinity =
+        (sched_getaffinity(0, sizeof(saved_affinity), &saved_affinity) == 0);
+#endif
+    ensure_persistent_threadpools_locked(st);
+
+    struct ThreadpoolSessionGuard {
+        EngineRuntimeState& st;
+#ifdef __linux__
+        cpu_set_t saved_mask;
+        bool restore_mask;
+#endif
+        ~ThreadpoolSessionGuard() {
+            if (st.threadpool != nullptr) {
+                ggml_threadpool_pause(st.threadpool);
+            }
+            if (st.threadpool_batch != nullptr && st.threadpool_batch != st.threadpool) {
+                ggml_threadpool_pause(st.threadpool_batch);
+            }
+#ifdef __linux__
+            if (restore_mask) {
+                (void)sched_setaffinity(0, sizeof(saved_mask), &saved_mask);
+            }
+#endif
+        }
+    } tp_guard{
+        st
+#ifdef __linux__
+        , saved_affinity, have_saved_affinity
+#endif
+    };
 
     const llama_vocab* vocab = llama_model_get_vocab(st.model);
     const int32_t prompt_bytes = static_cast<int32_t>(std::strlen(prompt_utf8));

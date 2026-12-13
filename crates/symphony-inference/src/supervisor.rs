@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{InferenceBackend, InstalledModel, ThinkingLevel};
+use symphony_core::domain::{smooth_tok_per_sec, InferenceBackend, InstalledModel, ThinkingLevel};
 use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -696,6 +696,7 @@ impl LlamaServerSupervisor {
                 .stream_chat_completion_cancellable_with_thinking(
                     messages,
                     temperature,
+                    max_tokens,
                     thinking_level,
                     throttle_tps,
                     external_cancel,
@@ -914,9 +915,11 @@ impl LlamaServerSupervisor {
             server_reported_tps.unwrap_or(wall_tps)
         };
 
-        self.mutate_status(|s| {
-            s.last_tok_per_sec = Some(tok_per_sec);
-        });
+        if estimated_tokens > 0 && tok_per_sec > 0.0 {
+            self.mutate_status(|s| {
+                s.last_tok_per_sec = Some(smooth_tok_per_sec(s.last_tok_per_sec, tok_per_sec));
+            });
+        }
 
         Ok(ChatCompletionOutput {
             content: full_content,
@@ -950,6 +953,7 @@ impl LlamaServerSupervisor {
                 .stream_chat_completion_cancellable_with_thinking(
                     &flat_msgs,
                     temperature,
+                    max_tokens,
                     thinking_level,
                     throttle_tps,
                     external_cancel,
@@ -1292,9 +1296,11 @@ impl LlamaServerSupervisor {
             server_reported_tps.unwrap_or(wall_tps)
         };
 
-        self.mutate_status(|s| {
-            s.last_tok_per_sec = Some(tok_per_sec);
-        });
+        if estimated_tokens > 0 && tok_per_sec > 0.0 {
+            self.mutate_status(|s| {
+                s.last_tok_per_sec = Some(smooth_tok_per_sec(s.last_tok_per_sec, tok_per_sec));
+            });
+        }
 
         Ok(ToolChatCompletionOutput {
             content: full_content,
