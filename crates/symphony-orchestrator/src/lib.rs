@@ -15,8 +15,8 @@ use symphony_core::domain::{
 
 pub use agent_loop::{
     run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent,
-    AgentLoopResult, MeshDeviceStatus, MeshStatusReport, SubagentDelegationPort,
-    SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
+    AgentLoopResult, MeshDeviceStatus, MeshStatusReport, SubagentAttachedFile,
+    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
 };
 pub use engine::{
     ActiveDelegationView, BoxFuture, InferenceMeshPort, LocalWorkspaceExecPort, OrchestratorEngine,
@@ -926,6 +926,9 @@ if __name__ == "__main__":
                     allow_writes: false,
                     owned_target_files: Vec::new(),
                     prefer_remote_workers: false,
+                    base_user_prompt: None,
+                    attached_files: Vec::new(),
+                    local_context_length: None,
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
@@ -937,6 +940,9 @@ if __name__ == "__main__":
                     allow_writes: false,
                     owned_target_files: Vec::new(),
                     prefer_remote_workers: false,
+                    base_user_prompt: None,
+                    attached_files: Vec::new(),
+                    local_context_length: None,
                 },
             ])
             .await
@@ -1093,6 +1099,9 @@ if __name__ == "__main__":
                     allow_writes: false,
                     owned_target_files: Vec::new(),
                     prefer_remote_workers: false,
+                    base_user_prompt: None,
+                    attached_files: Vec::new(),
+                    local_context_length: None,
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
@@ -1104,6 +1113,9 @@ if __name__ == "__main__":
                     allow_writes: false,
                     owned_target_files: Vec::new(),
                     prefer_remote_workers: false,
+                    base_user_prompt: None,
+                    attached_files: Vec::new(),
+                    local_context_length: None,
                 },
             ])
             .await
@@ -1434,6 +1446,9 @@ if __name__ == "__main__":
                 allow_writes: false,
                 owned_target_files: Vec::new(),
                 prefer_remote_workers: false,
+                base_user_prompt: None,
+                attached_files: Vec::new(),
+                local_context_length: None,
             }])
             .await
             .unwrap();
@@ -1641,6 +1656,9 @@ if __name__ == "__main__":
                 allow_writes: true,
                 owned_target_files: vec!["owned.js".into()],
                 prefer_remote_workers: false,
+                base_user_prompt: None,
+                attached_files: Vec::new(),
+                local_context_length: None,
             }])
             .await
             .unwrap();
@@ -1826,6 +1844,9 @@ if __name__ == "__main__":
                 allow_writes: false,
                 owned_target_files: Vec::new(),
                 prefer_remote_workers: false,
+                base_user_prompt: None,
+                attached_files: Vec::new(),
+                local_context_length: None,
             }])
             .await
             .unwrap();
@@ -1958,6 +1979,9 @@ if __name__ == "__main__":
                 allow_writes: false,
                 owned_target_files: Vec::new(),
                 prefer_remote_workers: true,
+                base_user_prompt: None,
+                attached_files: Vec::new(),
+                local_context_length: None,
             })
             .collect();
 
@@ -2145,6 +2169,9 @@ if __name__ == "__main__":
                 allow_writes: false,
                 owned_target_files: Vec::new(),
                 prefer_remote_workers: false,
+                base_user_prompt: None,
+                attached_files: Vec::new(),
+                local_context_length: None,
             }])
             .await
             .unwrap();
@@ -2169,6 +2196,9 @@ if __name__ == "__main__":
                 allow_writes: false,
                 owned_target_files: Vec::new(),
                 prefer_remote_workers: false,
+                base_user_prompt: None,
+                attached_files: Vec::new(),
+                local_context_length: None,
             }])
             .await
             .unwrap();
@@ -2186,5 +2216,241 @@ if __name__ == "__main__":
             "expected routing note explaining Android 8K context skip, got: {:?}",
             res2[0].routing_notes
         );
+    }
+
+    #[tokio::test]
+    async fn per_worker_target_files_budgeting_sizes_mobile_and_desktop_independently_and_on_failover(
+    ) {
+        use std::sync::Mutex;
+
+        struct HeterogeneousFleetMesh {
+            local_id: NodeId,
+            android_id: NodeId,
+            yield_android: Arc<AtomicBool>,
+            android_prompts: Arc<Mutex<Vec<String>>>,
+            macos_prompts: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl InferenceMeshPort for HeterogeneousFleetMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let android_id = self.android_id.clone();
+                Box::pin(async move {
+                    let mut m = make_manifest(
+                        android_id.as_str(),
+                        "Android",
+                        4,
+                        NodeLifecycleState::ModelWarm,
+                        false,
+                    );
+                    m.os = OsFamily::Android;
+                    m.compute.context_length = 8_192;
+                    m.compute.bench_tok_per_sec = 9.5;
+                    Ok(vec![ElectionCandidate::new(m, PlatformTarget::Android)])
+                })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration("unused".into()))
+                })
+            }
+
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                worker_id: NodeId,
+                task_id: Uuid,
+                lease_id: Uuid,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                let yield_flag = Arc::clone(&self.yield_android);
+                let prompts = Arc::clone(&self.android_prompts);
+                Box::pin(async move {
+                    let user_text = messages
+                        .get(1)
+                        .and_then(|m| m.content.clone())
+                        .unwrap_or_default();
+                    prompts.lock().unwrap().push(user_text);
+                    if yield_flag.load(Ordering::SeqCst) {
+                        return Ok(WorkerSubtaskStep::Yielded(YieldEvent {
+                            worker_node_id: worker_id,
+                            task_id,
+                            lease_id,
+                            reason: YieldReason::ThermalSpike,
+                            abort_latency_ms: 42,
+                            generated_tokens: 0,
+                            partial_output: None,
+                            occurred_at: Utc::now(),
+                        }));
+                    }
+                    // Hold Android's 1/1 slot long enough so sibling subtask spills to macOS.
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: "Android scan done.".into(),
+                        tokens_generated: 12,
+                        tok_per_sec: 9.5,
+                        model_id: "gemma-4-e4b".into(),
+                        responder_node_id: worker_id,
+                        responder_display_name: "Android".into(),
+                        tool_calls: Vec::new(),
+                    }))
+                })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration("unused".into()))
+                })
+            }
+
+            fn execute_on_local_conductor_with_tools(
+                &self,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let local_id = self.local_id.clone();
+                let prompts = Arc::clone(&self.macos_prompts);
+                Box::pin(async move {
+                    let user_text = messages
+                        .get(1)
+                        .and_then(|m| m.content.clone())
+                        .unwrap_or_default();
+                    prompts.lock().unwrap().push(user_text);
+                    Ok(WorkerCompletionPayload {
+                        content: "macOS scan done.".into(),
+                        tokens_generated: 20,
+                        tok_per_sec: 48.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: local_id,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("arcade", repo.display().to_string(), "main")
+            .unwrap();
+
+        let local_id = NodeId::new("node_macos_local").unwrap();
+        let android_id = NodeId::new("node_android_8k").unwrap();
+        let yield_android = Arc::new(AtomicBool::new(false));
+        let android_prompts = Arc::new(Mutex::new(Vec::new()));
+        let macos_prompts = Arc::new(Mutex::new(Vec::new()));
+
+        let mesh = Arc::new(HeterogeneousFleetMesh {
+            local_id: local_id.clone(),
+            android_id,
+            yield_android: Arc::clone(&yield_android),
+            android_prompts: Arc::clone(&android_prompts),
+            macos_prompts: Arc::clone(&macos_prompts),
+        });
+        let host_manifest = make_manifest(
+            local_id.as_str(),
+            "macOS",
+            35,
+            NodeLifecycleState::ModelWarm,
+            true,
+        );
+        let exec_port: Arc<dyn WorkspaceExecPort> =
+            Arc::new(LocalTestExecAdapter { host_manifest });
+        let engine = OrchestratorEngine::new(store, mesh, exec_port);
+
+        let html_content = format!("<html>{}HTML_TAIL</html>", "h".repeat(2_200));
+        let js_content = format!("// start\n{}JS_TAIL_MARKER", "const x = 1;\n".repeat(1_400));
+        let make_spec = |title: &str| SubagentTaskSpec {
+            title: title.into(),
+            role: AgentRole::Researcher,
+            system_prompt: "You are a researcher.".into(),
+            user_prompt: "fallback".into(),
+            workspace: Some(ws.clone()),
+            worktree_path: Some(repo.display().to_string()),
+            allow_writes: false,
+            owned_target_files: Vec::new(),
+            prefer_remote_workers: false,
+            base_user_prompt: Some("Scan for bugs.".into()),
+            attached_files: vec![
+                SubagentAttachedFile {
+                    path: "index.html".into(),
+                    content: Some(html_content.clone()),
+                    truncated_by_tool: false,
+                    status_note: None,
+                },
+                SubagentAttachedFile {
+                    path: "script.js".into(),
+                    content: Some(js_content.clone()),
+                    truncated_by_tool: false,
+                    status_note: None,
+                },
+            ],
+            local_context_length: Some(65_536),
+        };
+
+        // 1. Concurrent 2-subtask batch: one runs on 8K Android (chunked), sibling spills to 65K macOS (full).
+        let results = engine
+            .delegate_subtasks(vec![make_spec("Game A"), make_spec("Game B")])
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 2);
+
+        let a_prompts = android_prompts.lock().unwrap().clone();
+        let m_prompts = macos_prompts.lock().unwrap().clone();
+        assert_eq!(a_prompts.len(), 1, "expected one subtask to run on Android");
+        assert_eq!(
+            m_prompts.len(),
+            1,
+            "expected sibling subtask to spill to macOS"
+        );
+
+        // Android (8K) gets full small index.html via water-filling, clipped script.js with read_file note.
+        assert!(a_prompts[0].contains("HTML_TAIL"));
+        assert!(!a_prompts[0].contains("JS_TAIL_MARKER"));
+        assert!(a_prompts[0].contains("partially truncated to fit the initial attachment budget"));
+        assert!(a_prompts[0].len() < 12_000);
+
+        // macOS (65K) gets BOTH full index.html AND full 18K script.js with zero truncation.
+        assert!(m_prompts[0].contains("HTML_TAIL"));
+        assert!(m_prompts[0].contains("JS_TAIL_MARKER"));
+        assert!(!m_prompts[0].contains("partially truncated to fit the initial attachment budget"));
+
+        // 2. Failover from 8K Android yield -> 65K macOS must re-render at 65K full budget!
+        yield_android.store(true, Ordering::SeqCst);
+        let failover_res = engine
+            .delegate_subtasks(vec![make_spec("Failover Game")])
+            .await
+            .unwrap();
+        assert_eq!(failover_res[0].responder_display_name, "macOS");
+        let m_prompts_after = macos_prompts.lock().unwrap().clone();
+        assert_eq!(m_prompts_after.len(), 2);
+        assert!(
+            m_prompts_after[1].contains("JS_TAIL_MARKER"),
+            "failover to 65K macOS must receive the full desktop-budgeted file, not Android's 8K chunk"
+        );
+        assert!(!m_prompts_after[1]
+            .contains("partially truncated to fit the initial attachment budget"));
     }
 }

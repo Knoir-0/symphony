@@ -15,7 +15,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::jni_backend::InProcessLlamaEngine;
-use crate::tool_parser::{parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest};
+use crate::tool_parser::{
+    parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest,
+    MALFORMED_TOOL_ARGS_ERROR_KEY,
+};
 
 /// Operational state of the local `llama-server` child process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -932,6 +935,7 @@ impl LlamaServerSupervisor {
         F: FnMut(&str) + Send,
     {
         let temperature = opts.temperature;
+        let max_tokens = opts.max_tokens;
         let thinking_level = opts.thinking_level;
         let external_cancel = opts.cancel_token;
         let throttle_tps = self.current_thermal_throttle_tps();
@@ -1000,6 +1004,14 @@ impl LlamaServerSupervisor {
             "stream": true,
         });
         apply_sampling_preset(&mut body, &model_id, temperature, thinking_level, true);
+        let effective_max_tokens =
+            max_tokens.unwrap_or_else(|| default_tool_turn_max_tokens(current.context_length));
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert(
+                "max_tokens".to_string(),
+                serde_json::json!(effective_max_tokens),
+            );
+        }
         if let Some(tool_defs) = tools {
             if !tool_defs.is_empty() {
                 body["tools"] = serde_json::Value::Array(tool_defs.to_vec());
@@ -1057,10 +1069,14 @@ impl LlamaServerSupervisor {
         let mut sse_buffer = String::new();
         let mut reasoning_bridge = ReasoningStreamBridge::default();
         let mut byte_stream = resp.bytes_stream();
-        // Accumulate chunked OpenAI `delta.tool_calls` by index: (id, name, raw_args_json)
-        let mut partial_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+        // Accumulate chunked OpenAI `delta.tool_calls` by index:
+        // (id, name, raw_args_json, aborted_reason, last_repeat_check_len)
+        let mut partial_calls: BTreeMap<usize, (String, String, String, Option<String>, usize)> =
+            BTreeMap::new();
+        let mut last_content_repeat_check_len: usize = 0;
+        let mut runaway_stream_aborted = false;
 
-        loop {
+        'sse: loop {
             tokio::select! {
                 _ = cancel_token.cancelled() => break,
                 _ = ext_token.cancelled() => break,
@@ -1102,6 +1118,20 @@ impl LlamaServerSupervisor {
                                                 on_delta(&emitted);
                                             }
                                         }
+                                        if full_content.len() >= 4_096
+                                            && full_content.len() >= last_content_repeat_check_len + 1_024
+                                        {
+                                            last_content_repeat_check_len = full_content.len();
+                                            if has_degenerate_repetition(&full_content, 1_024) {
+                                                warn!(
+                                                    model_id = %model_id,
+                                                    content_bytes = full_content.len(),
+                                                    "aborting runaway repetition loop in streamed assistant content"
+                                                );
+                                                runaway_stream_aborted = true;
+                                                break 'sse;
+                                            }
+                                        }
                                         if let Some(tc_arr) = json_val
                                             .pointer("/choices/0/delta/tool_calls")
                                             .and_then(|v| v.as_array())
@@ -1113,7 +1143,13 @@ impl LlamaServerSupervisor {
                                             for tc in tc_arr {
                                                 let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                                                 let entry = partial_calls.entry(idx).or_insert_with(|| {
-                                                    (format!("call_{}", idx + 1), String::new(), String::new())
+                                                    (
+                                                        format!("call_{}", idx + 1),
+                                                        String::new(),
+                                                        String::new(),
+                                                        None,
+                                                        0,
+                                                    )
                                                 });
                                                 if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                                                     if !id.is_empty() {
@@ -1126,6 +1162,44 @@ impl LlamaServerSupervisor {
                                                 if let Some(fargs) = tc.pointer("/function/arguments").and_then(|v| v.as_str()) {
                                                     entry.2.push_str(fargs);
                                                     token_pieces += 1;
+
+                                                    let arg_limit = tool_call_args_byte_limit(&entry.1);
+                                                    if entry.2.len() > arg_limit {
+                                                        let reason = format!(
+                                                            "tool call arguments for '{}' exceeded {arg_limit}-byte safety limit (aborted runaway generation); re-issue with concise valid JSON",
+                                                            entry.1.trim()
+                                                        );
+                                                        warn!(
+                                                            model_id = %model_id,
+                                                            tool = %entry.1.trim(),
+                                                            args_bytes = entry.2.len(),
+                                                            arg_limit,
+                                                            "aborting oversized streamed tool call arguments"
+                                                        );
+                                                        entry.3 = Some(reason);
+                                                        runaway_stream_aborted = true;
+                                                        break 'sse;
+                                                    }
+                                                    if entry.2.len() >= 1_024
+                                                        && entry.2.len() >= entry.4 + 256
+                                                    {
+                                                        entry.4 = entry.2.len();
+                                                        if has_degenerate_repetition(&entry.2, 768) {
+                                                            let reason = format!(
+                                                                "detected runaway repetition loop in tool call arguments for '{}'; re-issue with valid JSON",
+                                                                entry.1.trim()
+                                                            );
+                                                            warn!(
+                                                                model_id = %model_id,
+                                                                tool = %entry.1.trim(),
+                                                                args_bytes = entry.2.len(),
+                                                                "aborting repetitive streamed tool call arguments"
+                                                            );
+                                                            entry.3 = Some(reason);
+                                                            runaway_stream_aborted = true;
+                                                            break 'sse;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1175,21 +1249,15 @@ impl LlamaServerSupervisor {
         } else {
             partial_calls
                 .into_values()
-                .filter(|(_, name, _)| !name.trim().is_empty())
-                .map(|(id, name, raw_args)| {
-                    let arguments = serde_json::from_str::<serde_json::Value>(&raw_args)
-                        .unwrap_or_else(|_| serde_json::json!({}));
-                    ToolCallRequest {
-                        id,
-                        name: name.trim().to_string(),
-                        arguments,
-                    }
+                .filter(|(_, name, _, _, _)| !name.trim().is_empty())
+                .map(|(id, name, raw_args, aborted_reason, _)| {
+                    finalize_streamed_tool_call(id, name, &raw_args, aborted_reason)
                 })
                 .collect()
         };
 
-        // Fallback to XML `<tool_call>` parsing if the model emitted XML tool calls instead of JSON.
-        if !was_cancelled && tool_calls.is_empty() {
+        // Fallback to XML / Gemma 4 tool-call parsing if the model emitted text tool calls instead of JSON.
+        if !was_cancelled && !runaway_stream_aborted && tool_calls.is_empty() {
             tool_calls = parse_xml_tool_calls(&full_content);
         }
 
@@ -1494,7 +1562,10 @@ pub(crate) fn flatten_messages_for_jni_with_xml_tools(
             } else if m.role == "assistant" {
                 if let Some(ref calls) = m.tool_calls {
                     let mut text = m.to_message_content().as_text_lossy();
-                    if !calls.is_empty() && !text.contains("<tool_call") {
+                    if !calls.is_empty()
+                        && !text.contains("<tool_call")
+                        && !text.contains("<|tool_call>")
+                    {
                         for c in calls {
                             let Some(func) = c.get("function") else {
                                 continue;
@@ -1546,6 +1617,106 @@ pub(crate) fn flatten_messages_for_jni_with_xml_tools(
     }
 
     flat_msgs
+}
+
+/// Default per-turn generation cap for tool-calling completions when the caller did not specify
+/// `ChatCompletionOptions::max_tokens`, preventing a single turn from looping across an entire
+/// 64K+ context window.
+pub(crate) fn default_tool_turn_max_tokens(context_length: Option<u32>) -> u32 {
+    context_length
+        .filter(|&c| c > 0)
+        .map(|c| (c / 2).clamp(4_096, 16_384))
+        .unwrap_or(8_192)
+}
+
+/// Byte ceiling for a single streamed OpenAI tool call's raw JSON `arguments` payload.
+/// Bulk write/delegation tools get 128 KiB; compact query/navigation tools get 16 KiB.
+pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
+    let name = tool_name.trim();
+    if matches!(
+        name,
+        "write_file"
+            | "edit_file"
+            | "delegate_subtasks"
+            | "compact_context"
+            | "save_memory"
+            | "escalate_to_coding_goal"
+            | "revise_coding_goal"
+    ) || name.starts_with("mcp__")
+    {
+        131_072
+    } else {
+        16_384
+    }
+}
+
+/// Detects degenerate periodic repetition over the trailing `min_repeat_bytes` bytes of a
+/// streamed generation (periods 1..=128 bytes repeated consecutively across the entire window).
+pub(crate) fn has_degenerate_repetition(text: &str, min_repeat_bytes: usize) -> bool {
+    let bytes = text.as_bytes();
+    if min_repeat_bytes < 16 || bytes.len() < min_repeat_bytes {
+        return false;
+    }
+    let tail = &bytes[bytes.len() - min_repeat_bytes..];
+    let max_period = 128usize.min(min_repeat_bytes / 4);
+    for period in 1..=max_period {
+        if tail[period..].iter().zip(tail.iter()).all(|(a, b)| a == b) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Finalizes a streamed OpenAI tool call, surfacing runaway-guard aborts or JSON syntax errors
+/// via [`MALFORMED_TOOL_ARGS_ERROR_KEY`] instead of silently collapsing broken JSON into `{}`.
+pub(crate) fn finalize_streamed_tool_call(
+    id: String,
+    name: String,
+    raw_args: &str,
+    aborted_reason: Option<String>,
+) -> ToolCallRequest {
+    let clean_name = name.trim().to_string();
+    if let Some(reason) = aborted_reason {
+        return ToolCallRequest {
+            id,
+            name: clean_name,
+            arguments: serde_json::json!({ MALFORMED_TOOL_ARGS_ERROR_KEY: reason }),
+        };
+    }
+    let trimmed = raw_args.trim();
+    if trimmed.is_empty() {
+        return ToolCallRequest {
+            id,
+            name: clean_name,
+            arguments: serde_json::json!({}),
+        };
+    }
+    let arguments = match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(val) if val.is_object() => val,
+        Ok(_) => serde_json::json!({
+            MALFORMED_TOOL_ARGS_ERROR_KEY: format!(
+                "tool call arguments for '{clean_name}' must be a JSON object; re-issue the tool call with valid JSON"
+            )
+        }),
+        Err(err) => {
+            warn!(
+                tool = %clean_name,
+                args_bytes = trimmed.len(),
+                error = %err,
+                "malformed JSON in streamed tool call arguments"
+            );
+            serde_json::json!({
+                MALFORMED_TOOL_ARGS_ERROR_KEY: format!(
+                    "malformed JSON in tool call arguments for '{clean_name}': {err}. Re-issue the tool call with valid JSON."
+                )
+            })
+        }
+    };
+    ToolCallRequest {
+        id,
+        name: clean_name,
+        arguments,
+    }
 }
 
 #[cfg(test)]
@@ -1601,6 +1772,58 @@ mod jni_tool_prompt_tests {
                 .matches("<tool_call")
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn tool_stream_guards_cap_tokens_detect_repetition_and_surface_malformed_json() {
+        assert_eq!(default_tool_turn_max_tokens(Some(65_536)), 16_384);
+        assert_eq!(default_tool_turn_max_tokens(Some(8_192)), 4_096);
+        assert_eq!(default_tool_turn_max_tokens(None), 8_192);
+
+        assert_eq!(tool_call_args_byte_limit("grep_search"), 16_384);
+        assert_eq!(tool_call_args_byte_limit("write_file"), 131_072);
+        assert_eq!(tool_call_args_byte_limit("delegate_subtasks"), 131_072);
+
+        let looping = r#","query":"ENEMY""#.repeat(60);
+        assert!(has_degenerate_repetition(&looping, 768));
+        let normal = (0..60)
+            .map(|i| format!("line_{i}: const value_{i} = compute({i});\n"))
+            .collect::<String>();
+        assert!(!has_degenerate_repetition(&normal, 768));
+
+        let empty_ok = finalize_streamed_tool_call("c1".into(), "get_mesh_status".into(), "", None);
+        assert!(empty_ok.malformed_args_error().is_none());
+        assert_eq!(empty_ok.arguments, json!({}));
+
+        let valid_ok = finalize_streamed_tool_call(
+            "c2".into(),
+            "grep_search".into(),
+            r#"{"query":"vx:"}"#,
+            None,
+        );
+        assert!(valid_ok.malformed_args_error().is_none());
+        assert_eq!(valid_ok.arguments["query"], "vx:");
+
+        let malformed = finalize_streamed_tool_call(
+            "c3".into(),
+            "grep_search".into(),
+            r#"{"query":"ENEMY", broken"#,
+            None,
+        );
+        assert!(malformed
+            .malformed_args_error()
+            .is_some_and(|e| e.contains("malformed JSON")));
+
+        let aborted = finalize_streamed_tool_call(
+            "c4".into(),
+            "grep_search".into(),
+            &looping,
+            Some("detected runaway repetition loop".into()),
+        );
+        assert_eq!(
+            aborted.malformed_args_error(),
+            Some("detected runaway repetition loop")
         );
     }
 }

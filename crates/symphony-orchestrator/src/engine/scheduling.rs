@@ -9,7 +9,9 @@ use symphony_skills::ToolRegistry;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::agent_loop::{estimate_messages_tokens, normalize_rel_path};
+use crate::agent_loop::{
+    estimate_messages_tokens, normalize_rel_path, render_subagent_user_prompt, SubagentAttachedFile,
+};
 use crate::{rank_workers_for_role_with_load, ElectionCandidate};
 
 use super::{
@@ -44,6 +46,44 @@ fn remote_candidate_fits_prompt(
         return true;
     }
     estimated_prompt_tokens <= worker_prompt_token_ceiling(ctx)
+}
+
+/// Builds a Turn-0 message list tailored to `worker_ctx` when raw `target_files` attachments are
+/// available, returning the tailored messages and (when re-rendered) the rendered user prompt so
+/// the winning worker's exact Turn-0 prompt can be locked into `messages[1]` for KV-cache reuse.
+fn build_turn_messages_for_worker_ctx(
+    messages: &[AgentChatMessage],
+    turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
+    worker_ctx: Option<u32>,
+) -> (Vec<AgentChatMessage>, Option<String>) {
+    if let Some((base_prompt, files)) = turn0_attachments {
+        if !files.is_empty() && messages.len() == 2 && messages[1].role == "user" {
+            let rendered = render_subagent_user_prompt(base_prompt, files, worker_ctx);
+            let mut tailored = messages.to_vec();
+            tailored[1] = AgentChatMessage::user(rendered.clone());
+            return (tailored, Some(rendered));
+        }
+    }
+    (messages.to_vec(), None)
+}
+
+/// Estimates prompt tokens for dispatching `messages` to a specific remote candidate, accounting
+/// for per-worker Turn-0 `target_files` attachment sizing when available.
+fn estimated_prompt_tokens_for_candidate(
+    messages: &[AgentChatMessage],
+    openai_tools: &[serde_json::Value],
+    turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
+    default_estimated_tokens: usize,
+    candidate_ctx: u32,
+) -> usize {
+    if turn0_attachments.is_some() && messages.len() == 2 {
+        let ctx_opt = (candidate_ctx > 0).then_some(candidate_ctx);
+        let (tailored, _) =
+            build_turn_messages_for_worker_ctx(messages, turn0_attachments, ctx_opt);
+        estimate_messages_tokens(&tailored, openai_tools)
+    } else {
+        default_estimated_tokens
+    }
 }
 
 /// Keeps a subagent's multi-turn message history within a worker's safe prompt budget by
@@ -383,8 +423,10 @@ impl OrchestratorEngine {
         task_id: Uuid,
         role: AgentRole,
         title: &str,
-        messages: Vec<AgentChatMessage>,
+        messages: &mut [AgentChatMessage],
         openai_tools: Vec<serde_json::Value>,
+        turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
+        local_context_length: Option<u32>,
         allow_failover: bool,
         prefer_remote_workers: bool,
         progress: Option<&SubagentProgressCtx>,
@@ -393,8 +435,7 @@ impl OrchestratorEngine {
         let (local_conductor_id, local_conductor_name) = self.mesh_port.local_node_identity()?;
         let mut excluded: Vec<NodeId> = Vec::new();
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
-        let (flat_sys, flat_user) = flatten_agent_messages(&messages);
-        let estimated_prompt_tokens = estimate_messages_tokens(&messages, &openai_tools);
+        let estimated_prompt_tokens = estimate_messages_tokens(messages, &openai_tools);
         let max_wait_rounds = if !allow_failover {
             0
         } else if prefer_remote_workers {
@@ -434,13 +475,20 @@ impl OrchestratorEngine {
                         .collect();
                     let mut remote_candidates: Vec<ElectionCandidate> = Vec::new();
                     for c in all_remote_candidates {
-                        if remote_candidate_fits_prompt(&c, estimated_prompt_tokens) {
+                        let cand_est_tokens = estimated_prompt_tokens_for_candidate(
+                            messages,
+                            &openai_tools,
+                            turn0_attachments,
+                            estimated_prompt_tokens,
+                            c.manifest.compute.context_length,
+                        );
+                        if remote_candidate_fits_prompt(&c, cand_est_tokens) {
                             remote_candidates.push(c);
                         } else if !excluded.contains(&c.manifest.node_id) {
                             let note = format!(
                                 "{} skipped (prompt ~{} tok exceeds {} ctx)",
                                 c.manifest.display_name,
-                                estimated_prompt_tokens,
+                                cand_est_tokens,
                                 c.manifest.compute.context_length
                             );
                             if !routing_notes.contains(&note) {
@@ -489,18 +537,23 @@ impl OrchestratorEngine {
                         break;
                     };
 
-                    let worker_name = remote_candidates
+                    let selected_cand = remote_candidates
                         .iter()
-                        .find(|c| c.manifest.node_id == worker_id)
+                        .find(|c| c.manifest.node_id == worker_id);
+                    let worker_name = selected_cand
                         .map(|c| c.manifest.display_name.clone())
                         .unwrap_or_else(|| worker_id.to_string());
-                    let worker_model = remote_candidates
-                        .iter()
-                        .find(|c| c.manifest.node_id == worker_id)
-                        .and_then(|c| c.manifest.compute.loaded_model.clone());
+                    let worker_model =
+                        selected_cand.and_then(|c| c.manifest.compute.loaded_model.clone());
+                    let worker_ctx = selected_cand
+                        .map(|c| c.manifest.compute.context_length)
+                        .filter(|&ctx| ctx > 0);
                     if let Some(p) = progress {
                         p.emit_running(&worker_name, worker_model);
                     }
+
+                    let (dispatch_msgs, rendered_user_prompt) =
+                        build_turn_messages_for_worker_ctx(messages, turn0_attachments, worker_ctx);
 
                     let lease_id = Uuid::new_v4();
                     let step_res = if use_structured {
@@ -509,18 +562,19 @@ impl OrchestratorEngine {
                                 worker_id.clone(),
                                 task_id,
                                 lease_id,
-                                messages.clone(),
+                                dispatch_msgs,
                                 openai_tools.clone(),
                             )
                             .await
                     } else {
+                        let (flat_sys, flat_user) = flatten_agent_messages(&dispatch_msgs);
                         self.mesh_port
                             .execute_on_remote_worker(
                                 worker_id.clone(),
                                 task_id,
                                 lease_id,
-                                flat_sys.clone(),
-                                flat_user.clone(),
+                                flat_sys,
+                                flat_user,
                             )
                             .await
                     };
@@ -554,6 +608,11 @@ impl OrchestratorEngine {
                             excluded.push(worker_id);
                         }
                         Ok(WorkerSubtaskStep::Completed(done)) => {
+                            if let Some(rendered) = rendered_user_prompt {
+                                if let Some(user_msg) = messages.get_mut(1) {
+                                    user_msg.content = Some(rendered);
+                                }
+                            }
                             if let Ok(mut aff) = self.task_worker_affinity.write() {
                                 aff.insert(task_id, worker_id);
                             }
@@ -612,18 +671,32 @@ impl OrchestratorEngine {
             if let Some(p) = progress {
                 p.emit_running(&local_conductor_name, None);
             }
+            let (local_dispatch_msgs, rendered_local_prompt) = build_turn_messages_for_worker_ctx(
+                messages,
+                turn0_attachments,
+                local_context_length,
+            );
             let local_res = if use_structured {
                 self.mesh_port
-                    .execute_on_local_conductor_with_tools(messages.clone(), openai_tools.clone())
+                    .execute_on_local_conductor_with_tools(
+                        local_dispatch_msgs,
+                        openai_tools.clone(),
+                    )
                     .await
             } else {
+                let (flat_sys, flat_user) = flatten_agent_messages(&local_dispatch_msgs);
                 self.mesh_port
-                    .execute_on_local_conductor(flat_sys.clone(), flat_user.clone())
+                    .execute_on_local_conductor(flat_sys, flat_user)
                     .await
             };
 
             match local_res {
                 Ok(done) => {
+                    if let Some(rendered) = rendered_local_prompt {
+                        if let Some(user_msg) = messages.get_mut(1) {
+                            user_msg.content = Some(rendered);
+                        }
+                    }
                     if let Ok(mut aff) = self.task_worker_affinity.write() {
                         aff.insert(task_id, local_conductor_id.clone());
                     }
@@ -646,8 +719,17 @@ impl OrchestratorEngine {
                     let remote_candidates: Vec<ElectionCandidate> = candidates
                         .into_iter()
                         .filter(|c| {
-                            c.manifest.node_id != local_conductor_id
-                                && remote_candidate_fits_prompt(c, estimated_prompt_tokens)
+                            if c.manifest.node_id == local_conductor_id {
+                                return false;
+                            }
+                            let cand_est_tokens = estimated_prompt_tokens_for_candidate(
+                                messages,
+                                &openai_tools,
+                                turn0_attachments,
+                                estimated_prompt_tokens,
+                                c.manifest.compute.context_length,
+                            );
+                            remote_candidate_fits_prompt(c, cand_est_tokens)
                         })
                         .collect();
                     if role != AgentRole::Conductor
@@ -670,15 +752,26 @@ impl OrchestratorEngine {
             }
         }
 
-        if use_structured {
+        let (final_dispatch_msgs, rendered_final_prompt) =
+            build_turn_messages_for_worker_ctx(messages, turn0_attachments, local_context_length);
+        let final_res = if use_structured {
             self.mesh_port
-                .execute_on_local_conductor_with_tools(messages, openai_tools)
+                .execute_on_local_conductor_with_tools(final_dispatch_msgs, openai_tools)
                 .await
         } else {
+            let (flat_sys, flat_user) = flatten_agent_messages(&final_dispatch_msgs);
             self.mesh_port
                 .execute_on_local_conductor(flat_sys, flat_user)
                 .await
+        };
+        if final_res.is_ok() {
+            if let Some(rendered) = rendered_final_prompt {
+                if let Some(user_msg) = messages.get_mut(1) {
+                    user_msg.content = Some(rendered);
+                }
+            }
         }
+        final_res
     }
 
     /// Executes an ad-hoc delegated subagent with a bounded workspace tool loop:
@@ -694,6 +787,9 @@ impl OrchestratorEngine {
         title: &str,
         system_prompt: String,
         user_prompt: String,
+        base_user_prompt: Option<String>,
+        attached_files: Vec<SubagentAttachedFile>,
+        local_context_length: Option<u32>,
         workspace: RegisteredWorkspace,
         worktree_path: String,
         exec_port: Arc<dyn WorkspaceExecPort>,
@@ -748,6 +844,13 @@ impl OrchestratorEngine {
             } else {
                 openai_tools.clone()
             };
+            let turn0_attachments = if turn == 0 && !attached_files.is_empty() {
+                base_user_prompt
+                    .as_deref()
+                    .map(|base| (base, attached_files.as_slice()))
+            } else {
+                None
+            };
 
             let allow_failover = mutated_files.is_empty();
             let completion = self
@@ -755,8 +858,10 @@ impl OrchestratorEngine {
                     task_id,
                     role,
                     title,
-                    messages.clone(),
+                    &mut messages,
                     turn_tools,
+                    turn0_attachments,
+                    local_context_length,
                     allow_failover,
                     prefer_remote_workers,
                     progress,
@@ -875,7 +980,9 @@ impl OrchestratorEngine {
                 let is_scoped_write =
                     writes_enabled && SUBAGENT_SCOPED_WRITE_TOOLS.contains(&call.name.as_str());
 
-                let tool_output = if is_read_only {
+                let tool_output = if let Some(err_msg) = call.malformed_args_error() {
+                    format!("ERROR: {err_msg}")
+                } else if is_read_only {
                     match exec_port
                         .execute_tool(
                             workspace.clone(),

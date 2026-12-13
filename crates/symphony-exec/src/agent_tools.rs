@@ -16,7 +16,7 @@ use crate::tools::{
 };
 use crate::worktree::run_git_sync;
 
-const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
+pub const MAX_TOOL_OUTPUT_CHARS: usize = 32_000;
 const MAX_WEB_FETCH_BYTES: usize = 256 * 1024;
 
 /// Unified output returned by executing any built-in agent tool on a `code_exec` host.

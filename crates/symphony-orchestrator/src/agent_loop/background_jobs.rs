@@ -121,6 +121,7 @@ pub(super) struct CompletedBackgroundJob {
 
 pub(super) struct DetachedJob {
     job_id: String,
+    call_id: String,
     tool_name: String,
     args_json: String,
     started_at: Instant,
@@ -139,6 +140,7 @@ pub(super) enum BatchCallOutcome {
 
 pub(super) struct PendingJobHandle {
     job_id: String,
+    call_id: String,
     tool_name: String,
     args_json: String,
     started_at: Instant,
@@ -160,6 +162,7 @@ impl PendingJobHandle {
             let handle = self.handle.take().expect("pending handle present");
             return PendingResolution::Detached(DetachedJob {
                 job_id: self.job_id.clone(),
+                call_id: self.call_id.clone(),
                 tool_name: self.tool_name.clone(),
                 args_json: self.args_json.clone(),
                 started_at: self.started_at,
@@ -184,6 +187,7 @@ impl PendingJobHandle {
                 let handle = self.handle.take().expect("pending handle present");
                 PendingResolution::Detached(DetachedJob {
                     job_id: self.job_id.clone(),
+                    call_id: self.call_id.clone(),
                     tool_name: self.tool_name.clone(),
                     args_json: self.args_json.clone(),
                     started_at: self.started_at,
@@ -204,6 +208,7 @@ impl Drop for PendingJobHandle {
 
 pub(super) enum ManagedJob {
     Running {
+        call_id: String,
         tool_name: String,
         args_json: String,
         started_at: Instant,
@@ -229,6 +234,8 @@ pub(super) struct BackgroundJobManager {
     /// Completed job notices drained during `manage_job` that haven't been delivered to the
     /// model yet (keyed by `job_id` so returning a job's output inline won't duplicate it).
     pending_notices: Vec<(String, String)>,
+    /// Latest per-subagent lifecycle snapshots keyed by parent tool `call_id` -> `subagent_index`.
+    subagent_progress: BTreeMap<String, BTreeMap<usize, SubagentProgressUpdate>>,
 }
 
 impl BackgroundJobManager {
@@ -240,7 +247,130 @@ impl BackgroundJobManager {
             completed_tx,
             completed_rx,
             pending_notices: Vec::new(),
+            subagent_progress: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn observe_subagent_progress(&mut self, update: &SubagentProgressUpdate) {
+        if update.call_id.is_empty() {
+            return;
+        }
+        self.subagent_progress
+            .entry(update.call_id.clone())
+            .or_default()
+            .insert(update.subagent_index, update.clone());
+    }
+
+    fn format_subagent_progress_summary(&self, call_id: &str) -> Option<String> {
+        let by_idx = self.subagent_progress.get(call_id)?;
+        if by_idx.is_empty() {
+            return None;
+        }
+        let total = by_idx
+            .values()
+            .map(|u| u.total_subagents)
+            .max()
+            .unwrap_or(by_idx.len())
+            .max(by_idx.len());
+        let mut completed: Vec<&SubagentProgressUpdate> = Vec::new();
+        let mut failed: Vec<&SubagentProgressUpdate> = Vec::new();
+        let mut active: Vec<&SubagentProgressUpdate> = Vec::new();
+        let mut queued = 0usize;
+
+        for u in by_idx.values() {
+            match u.status.as_str() {
+                "completed" => completed.push(u),
+                "failed" => failed.push(u),
+                "queued" => queued += 1,
+                _ => active.push(u),
+            }
+        }
+
+        let mut lines = Vec::new();
+        let failed_part = if failed.is_empty() {
+            String::new()
+        } else {
+            format!(", {} failed", failed.len())
+        };
+        lines.push(format!(
+            "Subagents: {}/{total} completed, {} active, {queued} queued{failed_part}",
+            completed.len(),
+            active.len(),
+        ));
+
+        for u in active.iter().take(6) {
+            let worker = u
+                .worker_display_name
+                .as_deref()
+                .unwrap_or("assigning worker");
+            let detail = if let Some(ref note) = u.handoff_note {
+                format!(" [{note}]")
+            } else if let Some(ref tool) = u.tool_name {
+                match u.tool_detail.as_deref().filter(|s| !s.is_empty()) {
+                    Some(d) => format!(" ({tool}: {d})"),
+                    None => format!(" ({tool})"),
+                }
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "  - Active #{}: `{}` on {worker}{detail}",
+                u.subagent_index + 1,
+                u.title
+            ));
+        }
+
+        if !completed.is_empty() {
+            let mut items: Vec<String> = completed
+                .iter()
+                .take(8)
+                .map(|u| {
+                    let worker = u.worker_display_name.as_deref().unwrap_or("worker");
+                    match u.tok_per_sec.filter(|&t| t > 0.0) {
+                        Some(tps) => format!("{} ({worker}, {tps:.1} tok/s)", u.title),
+                        None => format!("{} ({worker})", u.title),
+                    }
+                })
+                .collect();
+            if completed.len() > 8 {
+                items.push(format!("+{} more", completed.len() - 8));
+            }
+            lines.push(format!("  - Completed: {}", items.join(", ")));
+        }
+
+        if !failed.is_empty() {
+            let items: Vec<String> = failed
+                .iter()
+                .take(4)
+                .map(|u| format!("`{}`", u.title))
+                .collect();
+            lines.push(format!("  - Failed: {}", items.join(", ")));
+        }
+
+        Some(lines.join("\n"))
+    }
+
+    fn running_job_progress_block(&self, target_job_id: Option<&str>) -> String {
+        if let Some(id) = target_job_id {
+            if let Some(ManagedJob::Running { call_id, .. }) = self.jobs.get(id) {
+                if let Some(summary) = self.format_subagent_progress_summary(call_id) {
+                    return format!("\n{summary}");
+                }
+            }
+            return String::new();
+        }
+        let mut blocks = Vec::new();
+        for (id, job) in &self.jobs {
+            if let ManagedJob::Running {
+                call_id, tool_name, ..
+            } = job
+            {
+                if let Some(summary) = self.format_subagent_progress_summary(call_id) {
+                    blocks.push(format!("\n{id} (`{tool_name}`):\n{summary}"));
+                }
+            }
+        }
+        blocks.join("")
     }
 
     pub(super) fn has_running_jobs(&self) -> bool {
@@ -268,6 +398,7 @@ impl BackgroundJobManager {
 
     pub(super) fn start_task(
         &mut self,
+        call_id: String,
         tool_name: String,
         args_json: String,
         fut: Pin<Box<dyn Future<Output = ToolExecutionOutput> + Send + 'static>>,
@@ -295,6 +426,7 @@ impl BackgroundJobManager {
 
         PendingJobHandle {
             job_id,
+            call_id,
             tool_name,
             args_json,
             started_at: Instant::now(),
@@ -308,6 +440,7 @@ impl BackgroundJobManager {
         self.jobs.insert(
             job_id.clone(),
             ManagedJob::Running {
+                call_id: detached.call_id,
                 tool_name: detached.tool_name,
                 args_json: detached.args_json,
                 started_at: detached.started_at,
@@ -336,6 +469,7 @@ impl BackgroundJobManager {
 
         for job_id in running_ids {
             if let Some(ManagedJob::Running {
+                call_id: _,
                 tool_name,
                 args_json,
                 started_at,
@@ -491,14 +625,17 @@ impl BackgroundJobManager {
         }
     }
 
-    /// Drains any buffered [`SubagentProgressUpdate`] events into `on_event`.
+    /// Drains any buffered [`SubagentProgressUpdate`] events into `on_event` and updates the
+    /// manager's live subagent status map.
     pub(super) fn drain_subagent_progress<F>(
+        &mut self,
         progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
         on_event: &mut F,
     ) where
         F: FnMut(AgentLoopEvent),
     {
         while let Ok(update) = progress_rx.try_recv() {
+            self.observe_subagent_progress(&update);
             on_event(AgentLoopEvent::SubagentProgress(update));
         }
     }
@@ -519,7 +656,7 @@ impl BackgroundJobManager {
     where
         F: FnMut(AgentLoopEvent) + Send,
     {
-        Self::drain_subagent_progress(progress_rx, on_event);
+        self.drain_subagent_progress(progress_rx, on_event);
         let mut notices: Vec<String> = self
             .pending_notices
             .drain(..)
@@ -537,7 +674,7 @@ impl BackgroundJobManager {
                 notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
             }
         }
-        Self::drain_subagent_progress(progress_rx, on_event);
+        self.drain_subagent_progress(progress_rx, on_event);
         if !notices.is_empty() || !self.has_running_jobs() {
             return notices;
         }
@@ -550,12 +687,13 @@ impl BackgroundJobManager {
             tokio::select! {
                 biased;
                 Some(update) = progress_rx.recv() => {
+                    self.observe_subagent_progress(&update);
                     on_event(AgentLoopEvent::SubagentProgress(update));
                 }
                 res = tokio::time::timeout(remaining, self.completed_rx.recv()) => {
                     match res {
                         Ok(Some(completed)) => {
-                            Self::drain_subagent_progress(progress_rx, on_event);
+                            self.drain_subagent_progress(progress_rx, on_event);
                             if let Some((job_id, tool_name, output)) = self.apply_completed(
                                 completed,
                                 config,
@@ -578,7 +716,7 @@ impl BackgroundJobManager {
                                         notices.push(Self::format_completed_notice(&id2, &name2, &out2));
                                     }
                                 }
-                                Self::drain_subagent_progress(progress_rx, on_event);
+                                self.drain_subagent_progress(progress_rx, on_event);
                                 break;
                             }
                         }
@@ -587,7 +725,7 @@ impl BackgroundJobManager {
                 }
             }
         }
-        Self::drain_subagent_progress(progress_rx, on_event);
+        self.drain_subagent_progress(progress_rx, on_event);
         notices
     }
 
@@ -606,7 +744,7 @@ impl BackgroundJobManager {
         F: FnMut(AgentLoopEvent) + Send,
     {
         let started = Instant::now();
-        Self::drain_subagent_progress(progress_rx, on_event);
+        self.drain_subagent_progress(progress_rx, on_event);
 
         // Drain any already-finished jobs first so list/status/wait reflect fresh state,
         // buffering their notices so unrelated completed jobs are never silently dropped.
@@ -650,13 +788,26 @@ impl BackgroundJobManager {
                     .iter()
                     .map(|(id, job)| match job {
                         ManagedJob::Running {
+                            call_id,
                             tool_name,
                             started_at,
                             ..
-                        } => format!(
-                            "- {id}: `{tool_name}` [running, {}ms elapsed]",
-                            started_at.elapsed().as_millis()
-                        ),
+                        } => {
+                            let base = format!(
+                                "- {id}: `{tool_name}` [running, {}ms elapsed]",
+                                started_at.elapsed().as_millis()
+                            );
+                            if let Some(summary) = self.format_subagent_progress_summary(call_id) {
+                                let indented = summary
+                                    .lines()
+                                    .map(|l| format!("  {l}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                format!("{base}\n{indented}")
+                            } else {
+                                base
+                            }
+                        }
                         ManagedJob::Completed { tool_name, output } => format!(
                             "- {id}: `{tool_name}` [completed, {}, {}ms]",
                             if output.success { "ok" } else { "error" },
@@ -684,17 +835,24 @@ impl BackgroundJobManager {
                 };
                 match self.jobs.get(id) {
                     Some(ManagedJob::Running {
+                        call_id,
                         tool_name,
                         started_at,
                         ..
-                    }) => ToolExecutionOutput::ok(
-                        "manage_job",
-                        format!(
-                            "Job `{id}` (`{tool_name}`) is still running ({}ms elapsed).",
-                            started_at.elapsed().as_millis()
-                        ),
-                        started.elapsed().as_millis() as u64,
-                    ),
+                    }) => {
+                        let progress_suffix = self
+                            .format_subagent_progress_summary(call_id)
+                            .map(|s| format!("\n{s}"))
+                            .unwrap_or_default();
+                        ToolExecutionOutput::ok(
+                            "manage_job",
+                            format!(
+                                "Job `{id}` (`{tool_name}`) is still running ({}ms elapsed).{progress_suffix}",
+                                started_at.elapsed().as_millis()
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        )
+                    }
                     Some(ManagedJob::Completed { tool_name, output }) => {
                         let status = if output.success { "ok" } else { "error" };
                         let formatted = format!(
@@ -733,6 +891,7 @@ impl BackgroundJobManager {
                 };
                 match self.jobs.remove(id) {
                     Some(ManagedJob::Running {
+                        call_id: _,
                         tool_name,
                         args_json: _,
                         started_at,
@@ -823,13 +982,14 @@ impl BackgroundJobManager {
                 loop {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
-                        Self::drain_subagent_progress(progress_rx, on_event);
+                        self.drain_subagent_progress(progress_rx, on_event);
+                        let progress_suffix = self.running_job_progress_block(job_id);
                         let msg = match job_id {
                             Some(id) => format!(
-                                "Job `{id}` is still running after waiting {timeout_secs}s."
+                                "Job `{id}` is still running after waiting {timeout_secs}s.{progress_suffix}"
                             ),
                             None => format!(
-                                "No background job finished within {timeout_secs}s; jobs still running."
+                                "No background job finished within {timeout_secs}s; jobs still running.{progress_suffix}"
                             ),
                         };
                         return ToolExecutionOutput::ok(
@@ -842,12 +1002,13 @@ impl BackgroundJobManager {
                     tokio::select! {
                         biased;
                         Some(update) = progress_rx.recv() => {
+                            self.observe_subagent_progress(&update);
                             on_event(AgentLoopEvent::SubagentProgress(update));
                         }
                         res = tokio::time::timeout(remaining, self.completed_rx.recv()) => {
                             match res {
                                 Ok(Some(completed)) => {
-                                    Self::drain_subagent_progress(progress_rx, on_event);
+                                    self.drain_subagent_progress(progress_rx, on_event);
                                     if let Some((done_id, tool_name, output)) = self.apply_completed(
                                         completed,
                                         config,
@@ -875,13 +1036,14 @@ impl BackgroundJobManager {
                                     }
                                 }
                                 Ok(None) | Err(_) => {
-                                    Self::drain_subagent_progress(progress_rx, on_event);
+                                    self.drain_subagent_progress(progress_rx, on_event);
+                                    let progress_suffix = self.running_job_progress_block(job_id);
                                     let msg = match job_id {
                                         Some(id) => format!(
-                                            "Job `{id}` is still running after waiting {timeout_secs}s."
+                                            "Job `{id}` is still running after waiting {timeout_secs}s.{progress_suffix}"
                                         ),
                                         None => format!(
-                                            "No background job finished within {timeout_secs}s; jobs still running."
+                                            "No background job finished within {timeout_secs}s; jobs still running.{progress_suffix}"
                                         ),
                                     };
                                     return ToolExecutionOutput::ok(

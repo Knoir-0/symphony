@@ -35,7 +35,9 @@ use background_jobs::{
     BackgroundJobManager, BatchCallOutcome, PendingResolution,
 };
 use context::{compact_conversation_messages, push_user_notice, trim_messages_for_wrap_up};
-pub(crate) use context::{estimate_messages_tokens, normalize_rel_path, strip_think_blocks};
+pub(crate) use context::{
+    estimate_messages_tokens, normalize_rel_path, render_subagent_user_prompt, strip_think_blocks,
+};
 use tool_dispatch::{
     await_with_subagent_progress, build_orchestration_guidance, dispatch_single_tool,
     execute_delegate_subtasks, execute_get_goal_status, execute_get_mesh_status,
@@ -187,6 +189,20 @@ pub trait AgentLlmPort: Send + Sync {
     ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>>;
 }
 
+/// Raw `target_files` read snapshot carried on a [`SubagentTaskSpec`] so each selected worker
+/// receives file attachments budgeted to *its own* context window (e.g. 65K desktop gets full
+/// files while an 8K mobile peer gets right-sized chunks).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentAttachedFile {
+    pub path: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub truncated_by_tool: bool,
+    #[serde(default)]
+    pub status_note: Option<String>,
+}
+
 /// Specification for a single subagent task fanned out by the `delegate_subtasks` tool.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentTaskSpec {
@@ -210,6 +226,15 @@ pub struct SubagentTaskSpec {
     /// back onto the local Conductor and thrashing its KV cache while remote workers are busy.
     #[serde(default)]
     pub prefer_remote_workers: bool,
+    /// Original un-attached user prompt, paired with `attached_files` for per-worker Turn-0 sizing.
+    #[serde(default)]
+    pub base_user_prompt: Option<String>,
+    /// Pre-read target file snapshots rendered at dispatch time against the selected worker's context.
+    #[serde(default)]
+    pub attached_files: Vec<SubagentAttachedFile>,
+    /// Local Conductor's active context window (if known), used when a subtask runs locally.
+    #[serde(default)]
+    pub local_context_length: Option<u32>,
 }
 
 /// Completed result returned by a subagent worker for `delegate_subtasks`.
@@ -508,7 +533,7 @@ where
         }
 
         // Deliver any buffered subagent progress and background jobs that finished before the next LLM turn.
-        BackgroundJobManager::drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
+        job_manager.drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
         job_manager.drain_completed_into_messages(
             config,
             store,
@@ -529,6 +554,7 @@ where
             res = await_with_subagent_progress(
                 llm_port.complete_turn(messages.clone(), openai_tools.clone()),
                 &mut subagent_progress_rx,
+                Some(&mut job_manager),
                 &mut on_event,
             ) => res,
         } {
@@ -665,6 +691,12 @@ where
                     let args_json =
                         serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".into());
 
+                    if let Some(err_msg) = call.malformed_args_error() {
+                        let out = ToolExecutionOutput::err(&call.name, err_msg, 0);
+                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                        continue;
+                    }
+
                     if !allowed_tool_names.contains(&call.name) {
                         let out = ToolExecutionOutput::err(
                             &call.name,
@@ -687,8 +719,12 @@ where
                             delegation_port.as_ref(),
                             Some(subagent_progress_tx.clone()),
                         ) {
-                            let pending =
-                                job_manager.start_task(call.name.clone(), args_json, bg_fut);
+                            let pending = job_manager.start_task(
+                                call.id.clone(),
+                                call.name.clone(),
+                                args_json,
+                                bg_fut,
+                            );
                             batch_futs.push(Box::pin(async move {
                                 match pending.await_with_grace(explicit_bg, grace_ms).await {
                                     PendingResolution::Finished(out) => {
@@ -830,6 +866,7 @@ where
                     res = await_with_subagent_progress(
                         join_all(batch_futs),
                         &mut subagent_progress_rx,
+                        Some(&mut job_manager),
                         &mut on_event,
                     ) => res,
                 };
@@ -878,7 +915,9 @@ where
                         arguments: call.arguments.clone(),
                     });
 
-                    let outcome = if call.name == "compact_context" {
+                    let outcome = if let Some(err_msg) = call.malformed_args_error() {
+                        BatchCallOutcome::Finished(ToolExecutionOutput::err(&call.name, err_msg, 0))
+                    } else if call.name == "compact_context" {
                         let started = Instant::now();
                         let out = if !allowed_tool_names.contains("compact_context") {
                             ToolExecutionOutput::err(
@@ -965,8 +1004,12 @@ where
                             ) {
                                 let args_json = serde_json::to_string(&call.arguments)
                                     .unwrap_or_else(|_| "{}".into());
-                                let pending =
-                                    job_manager.start_task(call.name.clone(), args_json, bg_fut);
+                                let pending = job_manager.start_task(
+                                    call.id.clone(),
+                                    call.name.clone(),
+                                    args_json,
+                                    bg_fut,
+                                );
                                 let resolution = tokio::select! {
                                     biased;
                                     _ = cancel_token.cancelled() => {
@@ -985,6 +1028,7 @@ where
                                     res = await_with_subagent_progress(
                                         pending.await_with_grace(explicit_bg, grace_ms),
                                         &mut subagent_progress_rx,
+                                        Some(&mut job_manager),
                                         &mut on_event,
                                     ) => res,
                                 };
@@ -1197,6 +1241,7 @@ where
                 res = await_with_subagent_progress(
                     llm_port.complete_turn(messages.clone(), vec![]),
                     &mut subagent_progress_rx,
+                    Some(&mut job_manager),
                     &mut on_event,
                 ) => res,
             } {
@@ -1247,7 +1292,7 @@ where
         }
     }
 
-    BackgroundJobManager::drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
+    job_manager.drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
     if job_manager.has_running_jobs() {
         let abort_reason = if cancel_token.is_cancelled() {
             "Cancelled by user."

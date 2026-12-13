@@ -123,6 +123,9 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     &spec.title,
                                     spec.system_prompt,
                                     spec.user_prompt,
+                                    spec.base_user_prompt,
+                                    spec.attached_files,
+                                    spec.local_context_length,
                                     ws,
                                     wt,
                                     exec_port,
@@ -146,7 +149,9 @@ impl SubagentDelegationPort for OrchestratorEngine {
                     } {
                         Ok((payload, modified_files, routing_notes)) => {
                             if let Some(ref p) = progress {
-                                let brief = strip_think_blocks(&payload.content);
+                                let no_tools =
+                                    symphony_inference::strip_xml_tool_calls(&payload.content);
+                                let brief = strip_think_blocks(&no_tools);
                                 let preview: String = brief.chars().take(1_200).collect();
                                 p.emit_completed(
                                     &payload.responder_display_name,

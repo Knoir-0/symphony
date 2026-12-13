@@ -2763,6 +2763,19 @@ fn strip_think_blocks_removes_reasoning_and_handles_unclosed_fallback() {
     let fallback = strip_think_blocks("<think>only unclosed reasoning");
     assert!(fallback.contains("[Incomplete reasoning — no final answer emitted]"));
     assert!(fallback.contains("only unclosed reasoning"));
+
+    // Gemma 4 / prefilled-think outputs with a closing tag but no opening tag:
+    assert_eq!(
+        strip_think_blocks("Need to check script.js.<channel|>Bug #1: off-by-one."),
+        "Bug #1: off-by-one."
+    );
+    assert_eq!(
+        strip_think_blocks("Prefilled thought</think>\nFinal summary."),
+        "Final summary."
+    );
+    let lone_channel = strip_think_blocks("Thinking only without final answer.<channel|>");
+    assert!(lone_channel.contains("[Incomplete reasoning — no final answer emitted]"));
+    assert!(lone_channel.contains("Thinking only without final answer."));
 }
 
 #[test]
@@ -3651,4 +3664,495 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
         )),
         "expected post-detach SubagentProgress completed event to stream during manage_job wait"
     );
+}
+
+#[tokio::test]
+async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail() {
+    struct VerboseBatchPort;
+    impl SubagentDelegationPort for VerboseBatchPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                Ok(subtasks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: format!(
+                            "FINDING_{}_START {} FINDING_{}_END",
+                            i + 1,
+                            "x".repeat(5_000),
+                            i + 1
+                        ),
+                        responder_display_name: "macOS".into(),
+                        model_id: "qwen4-35b".into(),
+                        tok_per_sec: 48.0,
+                        modified_files: Vec::new(),
+                        routing_notes: vec!["Android skipped (busy 1/1)".into()],
+                    })
+                    .collect())
+            })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Orchestration("unused".into())) })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let port: Arc<dyn SubagentDelegationPort> = Arc::new(VerboseBatchPort);
+
+    let items: Vec<Value> = (1..=10)
+        .map(|i| json!({ "title": format!("Game {i}"), "prompt": format!("Scan game {i}") }))
+        .collect();
+    let out = execute_delegate_subtasks(
+        port,
+        exec_port,
+        ws,
+        repo.display().to_string(),
+        json!({ "subtasks": items }),
+        Some(65_536),
+        false,
+        false,
+        "call-10-verbose".into(),
+        None,
+    )
+    .await;
+    assert!(out.success);
+    assert!(out.output.contains("### Subagent 10: Game 10"));
+    assert!(out.output.contains("FINDING_10_START"));
+
+    // Passing through `cap_tool_output_for_context` must NOT amputate the tail subagent.
+    let capped = super::context::cap_tool_output_for_context(&out.output, Some(65_536));
+    assert!(
+        capped.contains("### Subagent 10: Game 10") && capped.contains("FINDING_10_START"),
+        "expected Subagent 10 to survive parent context cap; got len={}",
+        capped.len()
+    );
+    assert!(
+        !capped.contains("to fit 65536-token context window"),
+        "delegate_subtasks output should already fit within cap_tool_output_for_context"
+    );
+}
+
+#[tokio::test]
+async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
+    struct SlowProgressDelegationPort;
+    impl SubagentDelegationPort for SlowProgressDelegationPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn delegate_subtasks_with_progress(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+            call_id: String,
+            progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                if let Some(ref tx) = progress_tx {
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 0,
+                        total_subagents: 3,
+                        title: "Bug scan: breakout".into(),
+                        role: AgentRole::Researcher,
+                        status: "completed".into(),
+                        worker_display_name: Some("macOS".into()),
+                        model_id: Some("qwen4-35b".into()),
+                        tok_per_sec: Some(48.2),
+                        duration_ms: Some(1_200),
+                        tool_name: None,
+                        tool_detail: None,
+                        handoff_note: None,
+                        output_preview: None,
+                    });
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 1,
+                        total_subagents: 3,
+                        title: "Bug scan: 2048".into(),
+                        role: AgentRole::Researcher,
+                        status: "tool_call".into(),
+                        worker_display_name: Some("Android".into()),
+                        model_id: Some("gemma-4-e4b".into()),
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: Some("read_file".into()),
+                        tool_detail: Some("games/2048/script.js (132–289)".into()),
+                        handoff_note: None,
+                        output_preview: None,
+                    });
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 2,
+                        total_subagents: 3,
+                        title: "Bug scan: snake".into(),
+                        role: AgentRole::Researcher,
+                        status: "queued".into(),
+                        worker_display_name: None,
+                        model_id: None,
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: None,
+                        tool_detail: None,
+                        handoff_note: None,
+                        output_preview: None,
+                    });
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: "done".into(),
+                        responder_display_name: "Android".into(),
+                        model_id: "gemma-4-e4b".into(),
+                        tok_per_sec: 10.0,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                    })
+                    .collect())
+            })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Orchestration("unused".into())) })
+        }
+    }
+
+    struct InspectProgressLlm {
+        turn: std::sync::atomic::AtomicUsize,
+        saw_status_progress: std::sync::atomic::AtomicBool,
+        saw_wait_timeout_progress: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for InspectProgressLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                match t {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "del-prog".into(),
+                            name: "delegate_subtasks".into(),
+                            arguments: json!({
+                                "background": true,
+                                "subtasks": [
+                                    { "title": "Bug scan: breakout", "prompt": "Scan breakout" },
+                                    { "title": "Bug scan: 2048", "prompt": "Scan 2048" },
+                                    { "title": "Bug scan: snake", "prompt": "Scan snake" }
+                                ]
+                            }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![
+                                ToolCallRequest {
+                                    id: "st-1".into(),
+                                    name: "manage_job".into(),
+                                    arguments: json!({ "action": "status", "job_id": "job-1" }),
+                                },
+                                ToolCallRequest {
+                                    id: "wt-1".into(),
+                                    name: "manage_job".into(),
+                                    arguments: json!({
+                                        "action": "wait",
+                                        "job_id": "job-1",
+                                        "timeout_secs": 1
+                                    }),
+                                },
+                            ],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                    2 => {
+                        for m in &messages {
+                            if m.role == "tool" {
+                                let text = m.content.as_deref().unwrap_or("");
+                                if m.tool_call_id.as_deref() == Some("st-1")
+                                    && text.contains("Subagents: 1/3 completed, 1 active, 1 queued")
+                                    && text.contains("Bug scan: 2048")
+                                    && text.contains("read_file: games/2048/script.js")
+                                {
+                                    self.saw_status_progress.store(true, Ordering::SeqCst);
+                                }
+                                if m.tool_call_id.as_deref() == Some("wt-1")
+                                    && text.contains("still running after waiting 1s")
+                                    && text.contains("Subagents: 1/3 completed, 1 active, 1 queued")
+                                    && text.contains("Bug scan: breakout (macOS, 48.2 tok/s)")
+                                {
+                                    self.saw_wait_timeout_progress.store(true, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                        Ok(ToolChatCompletionOutput {
+                            content: String::new(),
+                            tool_calls: vec![ToolCallRequest {
+                                id: "cn-1".into(),
+                                name: "manage_job".into(),
+                                arguments: json!({ "action": "cancel", "job_id": "job-1" }),
+                            }],
+                            tokens_generated: 10,
+                            tok_per_sec: 50.0,
+                            model_id: "test-model".into(),
+                        })
+                    }
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Cancelled straggler.".into(),
+                        tool_calls: Vec::new(),
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    }),
+                }
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Progress test", "Delegate and inspect", None)
+        .unwrap();
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(6),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(50),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(SlowProgressDelegationPort);
+    let llm = InspectProgressLlm {
+        turn: std::sync::atomic::AtomicUsize::new(0),
+        saw_status_progress: std::sync::atomic::AtomicBool::new(false),
+        saw_wait_timeout_progress: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a test agent.",
+        "Delegate audit",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "Cancelled straggler.");
+    assert!(
+        llm.saw_status_progress.load(Ordering::SeqCst),
+        "expected manage_job(status) to report live per-subagent progress"
+    );
+    assert!(
+        llm.saw_wait_timeout_progress.load(Ordering::SeqCst),
+        "expected manage_job(wait) timeout to include live per-subagent progress"
+    );
+}
+
+#[tokio::test]
+async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
+    struct MalformedArgsLlm {
+        turn: std::sync::atomic::AtomicUsize,
+        saw_error: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for MalformedArgsLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                if t == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "bad-1".into(),
+                            name: "grep_search".into(),
+                            arguments: json!({
+                                symphony_inference::MALFORMED_TOOL_ARGS_ERROR_KEY:
+                                    "detected runaway repetition loop in tool call arguments for 'grep_search'"
+                            }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    })
+                } else {
+                    if messages.iter().any(|m| {
+                        m.role == "tool"
+                            && m.content
+                                .as_deref()
+                                .is_some_and(|c| c.contains("runaway repetition loop"))
+                    }) {
+                        self.saw_error.store(true, Ordering::SeqCst);
+                    }
+                    Ok(ToolChatCompletionOutput {
+                        content: "Recovered cleanly.".into(),
+                        tool_calls: Vec::new(),
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Malformed args", "Test recovery", None)
+        .unwrap();
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(0),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = MalformedArgsLlm {
+        turn: std::sync::atomic::AtomicUsize::new(0),
+        saw_error: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a test agent.",
+        "Find vx",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "Recovered cleanly.");
+    assert!(llm.saw_error.load(Ordering::SeqCst));
+}
+
+#[test]
+fn render_subagent_user_prompt_waterfills_small_files_and_scales_by_worker_ctx() {
+    let files = vec![
+        SubagentAttachedFile {
+            path: "games/2048/index.html".into(),
+            content: Some(format!("<html>{}END_HTML</html>", "a".repeat(2_000))),
+            truncated_by_tool: false,
+            status_note: None,
+        },
+        SubagentAttachedFile {
+            path: "games/2048/script.js".into(),
+            content: Some(format!("// head\n{}END_JS", "b".repeat(8_600))),
+            truncated_by_tool: false,
+            status_note: None,
+        },
+    ];
+
+    // 8K worker (9,830-char budget): index.html takes ~2,021 chars, leaving ~7,809 chars for
+    // script.js via water-filling (far better than equal split's 4,915 chars!).
+    let mobile_prompt =
+        super::context::render_subagent_user_prompt("Scan 2048", &files, Some(8_192));
+    assert!(mobile_prompt.contains("END_HTML"));
+    assert!(!mobile_prompt.contains("END_JS"));
+    assert!(mobile_prompt.contains("partially truncated to fit the initial attachment budget"));
+    assert!(
+        mobile_prompt.len() > 9_500 && mobile_prompt.len() < 11_000,
+        "expected water-filled 8K prompt to utilize nearly full ~9.8K budget, got {}",
+        mobile_prompt.len()
+    );
+
+    // 65K worker (48,000-char budget): both files fit 100% with no truncation note.
+    let desktop_prompt =
+        super::context::render_subagent_user_prompt("Scan 2048", &files, Some(65_536));
+    assert!(desktop_prompt.contains("END_HTML"));
+    assert!(desktop_prompt.contains("END_JS"));
+    assert!(!desktop_prompt.contains("partially truncated to fit the initial attachment budget"));
 }

@@ -15,14 +15,14 @@ use crate::engine::{
     ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest, WorkspaceExecPort,
 };
 
-use super::background_jobs::strip_background_arg;
+use super::background_jobs::{strip_background_arg, BackgroundJobManager};
 use super::context::{
-    normalize_rel_path, strip_think_blocks, SUBAGENT_MAX_TARGET_FILES,
-    SUBAGENT_TARGET_FILES_TOTAL_BUDGET, SUBAGENT_TARGET_FILE_MAX_LINES,
+    normalize_rel_path, render_subagent_user_prompt, strip_think_blocks,
+    tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
 };
 use super::{
-    AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus, SubagentDelegationPort,
-    SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
+    AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus, SubagentAttachedFile,
+    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -42,6 +42,9 @@ where
     F: FnMut(AgentLoopEvent) + Send,
 {
     let started = Instant::now();
+    if let Some(err_msg) = call.malformed_args_error() {
+        return ToolExecutionOutput::err(&call.name, err_msg, 0);
+    }
     if !allowed_tool_names.contains(&call.name) {
         return ToolExecutionOutput::err(
             &call.name,
@@ -1018,10 +1021,12 @@ pub(super) fn file_header_indicates_more_lines(read_file_output: &str, max_lines
         .unwrap_or(false)
 }
 
-/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`.
+/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`
+/// (and recording them in `job_manager` so `manage_job(status/wait)` can report live subagent progress).
 pub(super) async fn await_with_subagent_progress<Fut, T, F>(
     fut: Fut,
     progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
+    mut job_manager: Option<&mut BackgroundJobManager>,
     on_event: &mut F,
 ) -> T
 where
@@ -1033,10 +1038,16 @@ where
         tokio::select! {
             biased;
             Some(update) = progress_rx.recv() => {
+                if let Some(ref mut jm) = job_manager {
+                    jm.observe_subagent_progress(&update);
+                }
                 on_event(AgentLoopEvent::SubagentProgress(update));
             }
             res = &mut fut => {
                 while let Ok(update) = progress_rx.try_recv() {
+                    if let Some(ref mut jm) = job_manager {
+                        jm.observe_subagent_progress(&update);
+                    }
                     on_event(AgentLoopEvent::SubagentProgress(update));
                 }
                 return res;
@@ -1075,28 +1086,6 @@ pub(super) async fn execute_delegate_subtasks(
             started.elapsed().as_millis() as u64,
         );
     }
-
-    // Scale initial `target_files` attachment budget down when an online available remote worker
-    // has a smaller context window (e.g. Android 8K) so prompts don't overflow the peer's context.
-    let min_remote_ctx = port.mesh_status().await.ok().and_then(|report| {
-        report
-            .devices
-            .into_iter()
-            .filter(|d| {
-                d.node_id != report.local_node_id
-                    && d.online
-                    && d.available_for_work
-                    && d.context_length > 0
-            })
-            .map(|d| d.context_length)
-            .min()
-    });
-    let target_files_total_budget = match min_remote_ctx {
-        Some(ctx) if ctx < 24_000 => {
-            ((ctx as usize) * 40 / 100 * 3).clamp(3_500, SUBAGENT_TARGET_FILES_TOTAL_BUDGET)
-        }
-        _ => SUBAGENT_TARGET_FILES_TOTAL_BUDGET,
-    };
 
     let batch_allow_writes = clean_args.get("allow_writes").and_then(Value::as_bool);
     let mut claimed_write_files: std::collections::HashMap<String, String> =
@@ -1148,7 +1137,7 @@ pub(super) async fn execute_delegate_subtasks(
             );
         }
 
-        let mut full_prompt = raw_prompt.to_string();
+        let mut attached_files: Vec<SubagentAttachedFile> = Vec::new();
         let mut owned_target_files: Vec<String> = Vec::new();
         let mut allow_writes = false;
         if let Some(files) = item.get("target_files").and_then(Value::as_array) {
@@ -1207,9 +1196,6 @@ pub(super) async fn execute_delegate_subtasks(
                 }
             }
             if !paths.is_empty() {
-                let per_file_budget = (target_files_total_budget / paths.len().max(1))
-                    .clamp(2_000, target_files_total_budget.min(24_000));
-                let mut attached = String::new();
                 for p in &paths {
                     match exec_port
                         .execute_tool(
@@ -1221,46 +1207,50 @@ pub(super) async fn execute_delegate_subtasks(
                         .await
                     {
                         Ok(out) if out.success => {
-                            let char_count = out.output.chars().count();
-                            let clipped_by_budget = char_count > per_file_budget;
-                            let snippet: String = if clipped_by_budget {
-                                out.output.chars().take(per_file_budget).collect()
-                            } else {
-                                out.output.clone()
-                            };
                             let truncated_by_tool = out.output.contains("...[truncated]...")
-                                || file_header_indicates_more_lines(&out.output, SUBAGENT_TARGET_FILE_MAX_LINES);
-                            attached.push_str(&format!("\n\n--- File: `{p}` ---\n{snippet}\n"));
-                            if clipped_by_budget || truncated_by_tool {
-                                attached.push_str(&format!(
-                                    "[Note: `{p}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n"
-                                ));
-                            }
+                                || file_header_indicates_more_lines(
+                                    &out.output,
+                                    SUBAGENT_TARGET_FILE_MAX_LINES,
+                                );
+                            attached_files.push(SubagentAttachedFile {
+                                path: p.clone(),
+                                content: Some(out.output),
+                                truncated_by_tool,
+                                status_note: None,
+                            });
                         }
                         Ok(out) => {
                             let reason = out.output.lines().next().unwrap_or("unreadable").trim();
-                            if allow_writes {
-                                attached.push_str(&format!(
-                                    "\n\n--- File: `{p}` (new file — does not exist yet; create it with `write_file`) ---\n"
-                                ));
+                            let note = if allow_writes {
+                                "new file — does not exist yet; create it with `write_file`"
+                                    .to_string()
                             } else {
-                                attached.push_str(&format!(
-                                    "\n\n--- File: `{p}` (unavailable: {reason}) ---\n"
-                                ));
-                            }
+                                format!("unavailable: {reason}")
+                            };
+                            attached_files.push(SubagentAttachedFile {
+                                path: p.clone(),
+                                content: None,
+                                truncated_by_tool: false,
+                                status_note: Some(note),
+                            });
                         }
                         Err(err) => {
-                            attached.push_str(&format!(
-                                "\n\n--- File: `{p}` (unavailable: {err}) ---\n"
-                            ));
+                            attached_files.push(SubagentAttachedFile {
+                                path: p.clone(),
+                                content: None,
+                                truncated_by_tool: false,
+                                status_note: Some(format!("unavailable: {err}")),
+                            });
                         }
                     }
                 }
-                if !attached.is_empty() {
-                    full_prompt.push_str(&attached);
-                }
             }
         }
+        let full_prompt = render_subagent_user_prompt(
+            raw_prompt,
+            &attached_files,
+            parent_context_length.filter(|&c| c >= 24_000),
+        );
         if (allow_writes || (role == AgentRole::Coder && explicit_writes == Some(true)))
             && owned_target_files.is_empty()
         {
@@ -1300,6 +1290,9 @@ pub(super) async fn execute_delegate_subtasks(
             allow_writes,
             owned_target_files,
             prefer_remote_workers,
+            base_user_prompt: (!attached_files.is_empty()).then(|| raw_prompt.to_string()),
+            attached_files,
+            local_context_length: parent_context_length,
         });
     }
 
@@ -1316,15 +1309,16 @@ pub(super) async fn execute_delegate_subtasks(
         .await
     {
         Ok(results) => {
-            let total_char_budget = match parent_context_length.filter(|&c| c > 0) {
-                Some(ctx) => ((ctx as usize).saturating_mul(35) / 100)
-                    .saturating_mul(7)
-                    .saturating_div(2)
-                    .clamp(4_000, 48_000),
-                None => 24_000,
-            };
+            // Align combined subagent output budget with `cap_tool_output_for_context` and
+            // `MAX_TOOL_OUTPUT_CHARS` (minus per-subagent header/routing/truncation-footer and
+            // `manage_job` wrapper overhead) so trailing subagents are never amputated.
+            let parent_ceiling = tool_output_context_char_limit(parent_context_length)
+                .unwrap_or(24_000)
+                .min(symphony_exec::MAX_TOOL_OUTPUT_CHARS);
+            let header_reserve = results.len().saturating_mul(200).saturating_add(240);
+            let total_char_budget = parent_ceiling.saturating_sub(header_reserve).max(1_200);
             let per_subagent_char_budget =
-                (total_char_budget / results.len().max(1)).clamp(600, 24_000);
+                (total_char_budget / results.len().max(1)).clamp(150, 24_000);
 
             let mut rendered = String::new();
             if skipped_count > 0 {
@@ -1345,7 +1339,8 @@ pub(super) async fn execute_delegate_subtasks(
                         all_modified_files.push(f.clone());
                     }
                 }
-                let cleaned = strip_think_blocks(&r.content);
+                let no_tools = symphony_inference::strip_xml_tool_calls(&r.content);
+                let cleaned = strip_think_blocks(&no_tools);
                 let trimmed = cleaned.trim();
                 let body = if trimmed.chars().count() > per_subagent_char_budget {
                     let clipped: String = trimmed.chars().take(per_subagent_char_budget).collect();

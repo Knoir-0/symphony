@@ -38,14 +38,21 @@ pub(crate) fn estimate_messages_tokens(
     total
 }
 
+/// Returns the maximum character budget for a single tool result pushed into LLM `messages`
+/// (~35% of `context_length`, clamped to `[2_000, MAX_TOOL_OUTPUT_CHARS]` chars).
+pub(super) fn tool_output_context_char_limit(context_length: Option<u32>) -> Option<usize> {
+    let ctx_len = context_length.filter(|&c| c > 0)?;
+    Some(((ctx_len as usize) * 35 / 100 * 3).clamp(2_000, symphony_exec::MAX_TOOL_OUTPUT_CHARS))
+}
+
 /// Caps a single tool result pushed into LLM `messages` proportionally to the active model's
-/// `context_length` (~35% of window, clamped to `[2_000, 24_000]` chars) so one huge `read_file`
+/// `context_length` (~35% of window, clamped to `[2_000, 32_000]` chars) so one huge `read_file`
 /// or `run_tests` output cannot instantly overflow an 8K context model in a single turn.
 pub(super) fn cap_tool_output_for_context(text: &str, context_length: Option<u32>) -> String {
     let Some(ctx_len) = context_length.filter(|&c| c > 0) else {
         return text.to_string();
     };
-    let max_chars = ((ctx_len as usize) * 35 / 100 * 3).clamp(2_000, 24_000);
+    let max_chars = tool_output_context_char_limit(Some(ctx_len)).unwrap_or(32_000);
     if text.chars().count() <= max_chars {
         return text.to_string();
     }
@@ -238,6 +245,116 @@ pub(super) const SUBAGENT_MAX_TARGET_FILES: usize = 8;
 pub(super) const SUBAGENT_TARGET_FILES_TOTAL_BUDGET: usize = 28_000;
 pub(super) const SUBAGENT_TARGET_FILE_MAX_LINES: usize = 1_500;
 
+/// Computes the initial `target_files` character budget appropriate for a worker's context window:
+/// - Small mobile/edge windows (`<= 12K`, e.g. 8K Android) get ~40% of context (~9.8K chars for 8K)
+/// - Mid windows (`12K..24K`, e.g. 16K) get ~45% of context (up to 24K chars)
+/// - Large desktop windows (`>= 48K`, e.g. 64K macOS) get up to 48K chars so large files fit whole
+/// - Standard 24K–48K or unknown windows use [`SUBAGENT_TARGET_FILES_TOTAL_BUDGET`] (28K chars)
+pub(crate) fn subagent_target_files_budget_for_ctx(worker_ctx: Option<u32>) -> usize {
+    match worker_ctx.filter(|&c| c > 0) {
+        Some(ctx) if ctx <= 12_288 => ((ctx as usize) * 40 / 100 * 3).clamp(3_500, 12_000),
+        Some(ctx) if ctx < 24_000 => ((ctx as usize) * 45 / 100 * 3).clamp(10_000, 24_000),
+        Some(ctx) if ctx >= 48_000 => {
+            ((ctx as usize) * 35 / 100 * 3).clamp(SUBAGENT_TARGET_FILES_TOTAL_BUDGET, 48_000)
+        }
+        _ => SUBAGENT_TARGET_FILES_TOTAL_BUDGET,
+    }
+}
+
+/// Allocates `total_budget` characters across file sizes via max-min fair water-filling so small
+/// files (e.g. `index.html`) take only what they need and larger files (e.g. `script.js`) receive
+/// all remaining budget instead of wasting unused equal-split headroom.
+fn allocate_file_char_budgets(needs: &[usize], total_budget: usize) -> Vec<usize> {
+    let mut alloc = vec![0usize; needs.len()];
+    let mut unfilled: Vec<usize> = needs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &n)| (n > 0).then_some(i))
+        .collect();
+    let mut remaining = total_budget;
+
+    while !unfilled.is_empty() && remaining > 0 {
+        let share = remaining / unfilled.len();
+        if share == 0 {
+            for &idx in unfilled.iter().take(remaining) {
+                alloc[idx] = 1;
+            }
+            break;
+        }
+        let mut progressed = false;
+        let mut next_unfilled = Vec::with_capacity(unfilled.len());
+        for idx in unfilled {
+            if needs[idx] <= share {
+                alloc[idx] = needs[idx];
+                remaining = remaining.saturating_sub(needs[idx]);
+                progressed = true;
+            } else {
+                next_unfilled.push(idx);
+            }
+        }
+        if !progressed {
+            let final_share = remaining / next_unfilled.len();
+            let mut extra = remaining % next_unfilled.len();
+            for idx in next_unfilled {
+                let bonus = if extra > 0 {
+                    extra -= 1;
+                    1
+                } else {
+                    0
+                };
+                alloc[idx] = final_share + bonus;
+            }
+            break;
+        }
+        unfilled = next_unfilled;
+    }
+
+    alloc
+}
+
+/// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`.
+pub(crate) fn render_subagent_user_prompt(
+    base_prompt: &str,
+    attached_files: &[super::SubagentAttachedFile],
+    worker_ctx: Option<u32>,
+) -> String {
+    if attached_files.is_empty() {
+        return base_prompt.to_string();
+    }
+
+    let total_budget = subagent_target_files_budget_for_ctx(worker_ctx);
+    let needs: Vec<usize> = attached_files
+        .iter()
+        .map(|f| f.content.as_deref().map(|s| s.chars().count()).unwrap_or(0))
+        .collect();
+    let budgets = allocate_file_char_budgets(&needs, total_budget);
+
+    let mut out = base_prompt.to_string();
+    for (file, (need, budget)) in attached_files
+        .iter()
+        .zip(needs.into_iter().zip(budgets.into_iter()))
+    {
+        if let Some(ref content) = file.content {
+            let clipped_by_budget = need > budget;
+            let snippet: String = if clipped_by_budget {
+                content.chars().take(budget).collect()
+            } else {
+                content.clone()
+            };
+            out.push_str(&format!("\n\n--- File: `{}` ---\n{snippet}\n", file.path));
+            if clipped_by_budget || file.truncated_by_tool {
+                out.push_str(&format!(
+                    "[Note: `{}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n",
+                    file.path
+                ));
+            }
+        } else if let Some(ref note) = file.status_note {
+            out.push_str(&format!("\n\n--- File: `{}` ({note}) ---\n", file.path));
+        }
+    }
+    out
+}
+
 /// Strips `<think>...</think>` and Gemma 4 `<|channel>thought...<channel|>` reasoning blocks
 /// (including unclosed trailing blocks) from subagent outputs so chain-of-thought does not
 /// consume parent context or UI preview budgets.
@@ -250,6 +367,27 @@ pub(crate) fn strip_think_blocks(raw: &str) -> String {
     let mut visible = String::with_capacity(raw.len());
     let mut reasoning_fallback = String::new();
     let mut cursor = 0usize;
+
+    // If a closing reasoning tag (`</think>` or `<channel|>`) appears before any opening tag
+    // (e.g. when the prompt prefilled `<think>` / `<|channel>thought` or the tokenizer omitted
+    // the opening special token), treat the leading prefix as reasoning.
+    let earliest_open = tag_pairs
+        .iter()
+        .filter_map(|&(open_tag, _)| lower.find(open_tag))
+        .min();
+    let earliest_close = tag_pairs
+        .iter()
+        .filter_map(|&(_, close_tag)| lower.find(close_tag).map(|pos| (pos, close_tag)))
+        .min_by_key(|&(pos, _)| pos);
+    if let Some((close_pos, close_tag)) = earliest_close {
+        if earliest_open.map_or(true, |open_pos| close_pos < open_pos) {
+            let inner = raw[..close_pos].trim();
+            if !inner.is_empty() {
+                reasoning_fallback.push_str(inner);
+            }
+            cursor = close_pos + close_tag.len();
+        }
+    }
 
     while cursor < raw.len() {
         let next_match = tag_pairs

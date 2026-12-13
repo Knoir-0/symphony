@@ -50,6 +50,7 @@ pub use supervisor::{
 pub use tool_parser::{
     parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ContentPart, ImageUrlPart,
     InputAudioPart, MessageContent, ToolCallRequest, XmlToolCallStreamFilter,
+    MALFORMED_TOOL_ARGS_ERROR_KEY,
 };
 
 /// Resolved `llama-server` executable location and provenance.
