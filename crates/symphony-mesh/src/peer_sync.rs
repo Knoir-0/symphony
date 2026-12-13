@@ -767,12 +767,18 @@ impl MeshInner {
         }
 
         if let Ok(mut guard) = self.live_peers.write() {
-            let prev_latency = guard.get(peer_id).and_then(|p| p.latency_ms);
-            let prev_inbound = guard.get(peer_id).and_then(|p| p.last_inbound_at);
-            let prev_models = guard
-                .get(peer_id)
-                .map(|p| p.cached_models.clone())
-                .unwrap_or_default();
+            let prev = guard.get(peer_id);
+            let prev_latency = prev.and_then(|p| p.latency_ms);
+            let prev_inbound = prev.and_then(|p| p.last_inbound_at);
+            let prev_models = prev.map(|p| p.cached_models.clone()).unwrap_or_default();
+            let prev_completed_at = prev.and_then(|p| p.last_subtask_completed_at);
+            let prev_state = prev.map(|p| p.manifest.state);
+
+            let (effective_state, next_completed_at) =
+                reconcile_incoming_peer_state(prev_state, prev_completed_at, manifest.state, now);
+            let mut merged_manifest = manifest;
+            merged_manifest.state = effective_state;
+
             guard.insert(
                 peer_id.clone(),
                 LivePeerEntry {
@@ -781,7 +787,7 @@ impl MeshInner {
                     endpoint,
                     platform,
                     is_ca_issuer,
-                    manifest,
+                    manifest: merged_manifest,
                     cached_models: if cached_models.is_empty() {
                         prev_models
                     } else {
@@ -791,6 +797,7 @@ impl MeshInner {
                     latency_ms: latency_ms.or(prev_latency),
                     last_seen_at: now,
                     last_inbound_at: prev_inbound,
+                    last_subtask_completed_at: next_completed_at,
                 },
             );
         }
@@ -804,6 +811,59 @@ impl MeshInner {
                 entry.online = true;
                 entry.last_seen_at = now;
                 entry.last_inbound_at = Some(now);
+            }
+        }
+    }
+
+    /// Clears the post-completion stale-`Computing` guard as soon as a new remote subtask stream
+    /// opens on `peer_id` so the new turn's real `Computing` announcements are accepted normally.
+    pub(crate) fn mark_peer_subtask_started(&self, peer_id: &NodeId) {
+        if let Ok(mut guard) = self.live_peers.write() {
+            if let Some(entry) = guard.get_mut(peer_id) {
+                entry.last_subtask_completed_at = None;
+            }
+        }
+    }
+
+    /// Immediately reconciles a worker peer's cached lifecycle state out of `Computing` when its
+    /// SSE stream delivers `Completed`, avoiding the race where the next tool turn or queued
+    /// subtask runs `<1ms` later and spuriously bounces off the worker before peer-sync refreshes.
+    pub(crate) fn mark_peer_subtask_completed(
+        &self,
+        peer_id: &NodeId,
+        model_id: &str,
+        tok_per_sec: f32,
+    ) {
+        if let Ok(mut guard) = self.live_peers.write() {
+            if let Some(entry) = guard.get_mut(peer_id) {
+                let now = Utc::now();
+                if !model_id.is_empty() && entry.manifest.compute.loaded_model.is_none() {
+                    entry.manifest.compute.loaded_model = Some(model_id.to_string());
+                }
+                if tok_per_sec.is_finite() && tok_per_sec > 0.0 {
+                    entry.manifest.compute.bench_tok_per_sec = tok_per_sec;
+                }
+                if entry.manifest.state == NodeLifecycleState::Computing {
+                    entry.manifest.state = if entry.manifest.compute.loaded_model.is_some() {
+                        NodeLifecycleState::ModelWarm
+                    } else {
+                        NodeLifecycleState::IdleEligible
+                    };
+                }
+                entry.last_seen_at = now;
+                entry.last_subtask_completed_at = Some(now);
+            }
+        }
+    }
+
+    /// Immediately marks a worker peer as `ActiveUser` when its SSE stream delivers `Yielded` so
+    /// subsequent dispatches fail over cleanly without re-selecting a just-preempted worker.
+    pub(crate) fn mark_peer_subtask_yielded(&self, peer_id: &NodeId) {
+        if let Ok(mut guard) = self.live_peers.write() {
+            if let Some(entry) = guard.get_mut(peer_id) {
+                entry.manifest.state = NodeLifecycleState::ActiveUser;
+                entry.last_seen_at = Utc::now();
+                entry.last_subtask_completed_at = None;
             }
         }
     }
@@ -834,14 +894,47 @@ impl MeshInner {
 
         if let Ok(mut guard) = self.live_peers.write() {
             if let Some(entry) = guard.get_mut(peer_id) {
-                entry.manifest = manifest;
+                let (effective_state, next_completed_at) = reconcile_incoming_peer_state(
+                    Some(entry.manifest.state),
+                    entry.last_subtask_completed_at,
+                    manifest.state,
+                    now,
+                );
+                let mut merged_manifest = manifest;
+                merged_manifest.state = effective_state;
+                entry.manifest = merged_manifest;
                 entry.online = true;
                 entry.last_seen_at = now;
                 entry.last_inbound_at = Some(now);
+                entry.last_subtask_completed_at = next_completed_at;
             }
         }
         Ok(())
     }
+}
+
+/// Grace window during which an in-flight peer-sync poll reporting `Computing` will not regress a
+/// peer that just completed a subtask on our own SSE stream back to `Computing`.
+const STALE_COMPUTING_REGRESSION_GRACE_MS: i64 = 2_500;
+
+fn reconcile_incoming_peer_state(
+    prev_state: Option<NodeLifecycleState>,
+    prev_completed_at: Option<DateTime<Utc>>,
+    incoming_state: NodeLifecycleState,
+    now: DateTime<Utc>,
+) -> (NodeLifecycleState, Option<DateTime<Utc>>) {
+    if incoming_state == NodeLifecycleState::Computing {
+        if let (Some(prev), Some(completed_at)) = (prev_state, prev_completed_at) {
+            let age_ms = now.signed_duration_since(completed_at).num_milliseconds();
+            if prev.is_available_for_work()
+                && (0..=STALE_COMPUTING_REGRESSION_GRACE_MS).contains(&age_ms)
+            {
+                return (prev, Some(completed_at));
+            }
+        }
+        return (incoming_state, None);
+    }
+    (incoming_state, None)
 }
 
 impl MeshManager {

@@ -55,6 +55,7 @@ async fn consume_remote_subtask_sse_stream(
     endpoint: SocketAddr,
     resp: reqwest::Response,
 ) -> Result<WorkerSubtaskStep> {
+    inner.mark_peer_subtask_started(worker_id);
     let first_event_timeout = remote_subtask_first_event_timeout();
     let idle_timeout = remote_subtask_idle_timeout();
     let mut saw_any_event = false;
@@ -124,6 +125,11 @@ async fn consume_remote_subtask_sse_stream(
                     match evt {
                         RemoteSubtaskSseEvent::Delta { .. } => {}
                         RemoteSubtaskSseEvent::Completed { payload } => {
+                            inner.mark_peer_subtask_completed(
+                                worker_id,
+                                &payload.model_id,
+                                payload.tok_per_sec,
+                            );
                             let responder_id = NodeId::new(&payload.responder_node_id)
                                 .unwrap_or_else(|_| worker_id.clone());
                             return Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
@@ -137,6 +143,7 @@ async fn consume_remote_subtask_sse_stream(
                             }));
                         }
                         RemoteSubtaskSseEvent::Yielded { event } => {
+                            inner.mark_peer_subtask_yielded(worker_id);
                             inner.record_yield_event(event.clone());
                             return Ok(WorkerSubtaskStep::Yielded(event));
                         }

@@ -206,6 +206,7 @@ pub(crate) struct LivePeerEntry {
     pub(crate) latency_ms: Option<u32>,
     pub(crate) last_seen_at: DateTime<Utc>,
     pub(crate) last_inbound_at: Option<DateTime<Utc>>,
+    pub(crate) last_subtask_completed_at: Option<DateTime<Utc>>,
 }
 
 /// RAII lifecycle guard that guarantees `MeshLiveChatEvent::TurnFinished` is published (and
@@ -551,6 +552,7 @@ impl MeshManager {
                                 latency_ms: None,
                                 last_seen_at: p.last_seen_at,
                                 last_inbound_at: None,
+                                last_subtask_completed_at: None,
                             },
                         );
                     }

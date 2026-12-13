@@ -1265,6 +1265,7 @@ async fn remote_tool_subtask_rpc_surfaces_endpoint_and_root_cause_chain() {
                 latency_ms: None,
                 last_seen_at: Utc::now(),
                 last_inbound_at: Some(Utc::now()),
+                last_subtask_completed_at: None,
             },
         );
     }
@@ -1499,4 +1500,94 @@ async fn aborting_remote_stream_suppresses_teardown_echo_and_accepts_subsequent_
     );
 
     observer.shutdown();
+}
+
+#[tokio::test]
+async fn subtask_completion_reconciles_stale_computing_state_and_blocks_late_poll_regression() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = spawn_test_mesh_node(dir.path(), "macOS", PlatformTarget::Macos, None).await;
+    let android_id = NodeId::new("node_android_worker").unwrap();
+    let android_addr: SocketAddr = "127.0.0.1:51740".parse().unwrap();
+
+    let mut manifest = host.inner.build_local_capability_manifest().await.unwrap();
+    manifest.node_id = android_id.clone();
+    manifest.display_name = "Android".into();
+    manifest.state = NodeLifecycleState::Computing;
+    manifest.compute.loaded_model = Some("gemma-4-e4b".into());
+    manifest.compute.bench_tok_per_sec = 9.0;
+
+    if let Ok(mut guard) = host.inner.live_peers.write() {
+        guard.insert(
+            android_id.clone(),
+            LivePeerEntry {
+                node_id: android_id.clone(),
+                cert_sha256: "abc123".into(),
+                endpoint: android_addr,
+                platform: PlatformTarget::Android,
+                is_ca_issuer: false,
+                manifest: manifest.clone(),
+                cached_models: Vec::new(),
+                online: true,
+                latency_ms: Some(8),
+                last_seen_at: Utc::now(),
+                last_inbound_at: Some(Utc::now()),
+                last_subtask_completed_at: None,
+            },
+        );
+    }
+
+    // 1. Subtask completes on SSE stream -> immediately flips stale Computing -> ModelWarm.
+    host.inner
+        .mark_peer_subtask_completed(&android_id, "gemma-4-e4b", 12.5);
+    {
+        let guard = host.inner.live_peers.read().unwrap();
+        let entry = guard.get(&android_id).unwrap();
+        assert_eq!(entry.manifest.state, NodeLifecycleState::ModelWarm);
+        assert!((entry.manifest.compute.bench_tok_per_sec - 12.5).abs() < 0.01);
+    }
+
+    // 2. An in-flight peer-sync manifest carrying stale Computing arrives milliseconds later ->
+    //    must NOT regress Android back to Computing during the post-completion grace window.
+    let stale_signed = symphony_core::protocol::SignedCapabilityManifest {
+        manifest: manifest.clone(),
+        issued_at: Utc::now(),
+        public_key_hex: String::new(),
+        signature_hex: String::new(),
+    };
+    host.inner
+        .update_peer_manifest_only(&android_id, "abc123", stale_signed.clone())
+        .unwrap();
+    {
+        let guard = host.inner.live_peers.read().unwrap();
+        assert_eq!(
+            guard.get(&android_id).unwrap().manifest.state,
+            NodeLifecycleState::ModelWarm,
+            "late in-flight Computing poll must not regress just-completed worker"
+        );
+    }
+
+    // 3. Once the next subtask turn starts, real Computing manifests are accepted again.
+    host.inner.mark_peer_subtask_started(&android_id);
+    host.inner
+        .update_peer_manifest_only(&android_id, "abc123", stale_signed)
+        .unwrap();
+    {
+        let guard = host.inner.live_peers.read().unwrap();
+        assert_eq!(
+            guard.get(&android_id).unwrap().manifest.state,
+            NodeLifecycleState::Computing
+        );
+    }
+
+    // 4. Yield immediately transitions cached peer state to ActiveUser so failover doesn't re-pick it.
+    host.inner.mark_peer_subtask_yielded(&android_id);
+    {
+        let guard = host.inner.live_peers.read().unwrap();
+        assert_eq!(
+            guard.get(&android_id).unwrap().manifest.state,
+            NodeLifecycleState::ActiveUser
+        );
+    }
+
+    host.shutdown();
 }

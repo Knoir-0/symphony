@@ -706,6 +706,7 @@ impl MeshManager {
             )));
         }
 
+        self.inner.mark_peer_subtask_started(peer_id);
         let mut sse_buf = String::new();
         let mut partial_content = String::new();
         let mut final_done: Option<RemoteChatDonePayload> = None;
@@ -1205,6 +1206,7 @@ impl MeshManager {
             )));
         }
 
+        self.inner.mark_peer_subtask_started(peer_id);
         let mut sse_buf = String::new();
         let mut stream = resp.bytes_stream();
 
@@ -1229,9 +1231,15 @@ impl MeshManager {
                         match evt {
                             RemoteSubtaskSseEvent::Delta { delta } => on_delta(&delta),
                             RemoteSubtaskSseEvent::Completed { payload } => {
+                                self.inner.mark_peer_subtask_completed(
+                                    peer_id,
+                                    &payload.model_id,
+                                    payload.tok_per_sec,
+                                );
                                 return Ok(PreemptibleSubtaskStep::Completed(payload));
                             }
                             RemoteSubtaskSseEvent::Yielded { event } => {
+                                self.inner.mark_peer_subtask_yielded(peer_id);
                                 return Ok(PreemptibleSubtaskStep::Yielded(event));
                             }
                             RemoteSubtaskSseEvent::Error { error } => {
