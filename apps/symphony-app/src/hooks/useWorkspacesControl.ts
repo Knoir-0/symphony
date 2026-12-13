@@ -4,6 +4,7 @@ import {
   isTauriRuntime,
   listWorkspaces,
   pickProjectFolder,
+  recordErrorLog,
   registerWorkspace,
   removeWorkspace,
 } from "../api";
@@ -69,6 +70,12 @@ export function useWorkspacesControl({
       }
     } catch (err) {
       console.error("Failed loading projects:", err);
+      void recordErrorLog({
+        level: "warn",
+        source: "ui::workspaces",
+        message: "Failed loading projects",
+        details: String(err),
+      });
     }
   }, []);
 

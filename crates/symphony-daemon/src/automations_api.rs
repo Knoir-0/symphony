@@ -20,10 +20,13 @@ fn map_err(err: SymphonyError) -> (StatusCode, Json<Value>) {
         SymphonyError::Validation(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (
-        status,
-        Json(serde_json::json!({ "error": err.to_string() })),
-    )
+    let msg = err.to_string();
+    if status.is_server_error() {
+        tracing::error!(status = status.as_u16(), "{msg}");
+    } else {
+        tracing::warn!(status = status.as_u16(), "{msg}");
+    }
+    (status, Json(serde_json::json!({ "error": msg })))
 }
 
 #[derive(Debug, Serialize, Deserialize)]

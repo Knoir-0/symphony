@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { ErrorLogEntry, ErrorLogLevel } from "../types";
-import { isTauriRuntime } from "./core";
+import {
+  ERROR_LOG_UPDATED_EVENT,
+  isTauriRuntime,
+  setApiErrorReporter,
+} from "./core";
 
 const FALLBACK_STORAGE_KEY = "symphony.errorLog.fallback.v1";
 const MAX_FALLBACK_ENTRIES = 250;
@@ -9,8 +14,11 @@ type ErrorLogListener = () => void;
 const listeners = new Set<ErrorLogListener>();
 
 let globalHandlersInstalled = false;
+let backendEventSubscribed = false;
+let notifyTimer: number | null = null;
 
-function notifyListeners(): void {
+function flushListeners(): void {
+  notifyTimer = null;
   for (const listener of listeners) {
     try {
       listener();
@@ -20,9 +28,29 @@ function notifyListeners(): void {
   }
 }
 
+function notifyListeners(): void {
+  if (typeof window === "undefined") {
+    flushListeners();
+    return;
+  }
+  if (notifyTimer !== null) return;
+  notifyTimer = window.setTimeout(flushListeners, 50);
+}
+
+function ensureBackendEventSubscription(): void {
+  if (backendEventSubscribed || !isTauriRuntime()) return;
+  backendEventSubscribed = true;
+  void listen(ERROR_LOG_UPDATED_EVENT, () => {
+    notifyListeners();
+  }).catch(() => {
+    backendEventSubscribed = false;
+  });
+}
+
 export function subscribeErrorLogUpdates(
   listener: ErrorLogListener,
 ): () => void {
+  ensureBackendEventSubscription();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -88,7 +116,7 @@ export async function recordErrorLog(
   if (!message) return null;
   const details = input.details?.trim() || null;
 
-  if (!isTauriRuntime()) {
+  const appendFallback = (): ErrorLogEntry => {
     const entry: ErrorLogEntry = {
       id:
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -107,6 +135,10 @@ export async function recordErrorLog(
     writeFallbackEntries(next);
     notifyListeners();
     return entry;
+  };
+
+  if (!isTauriRuntime()) {
+    return appendFallback();
   }
 
   try {
@@ -119,7 +151,7 @@ export async function recordErrorLog(
     notifyListeners();
     return entry;
   } catch {
-    return null;
+    return appendFallback();
   }
 }
 
@@ -172,6 +204,16 @@ export function installGlobalErrorLogHandlers(): void {
     return;
   }
   globalHandlersInstalled = true;
+  ensureBackendEventSubscription();
+
+  setApiErrorReporter((source, message, details) => {
+    void recordErrorLog({
+      level: "error",
+      source,
+      message,
+      details: details ?? null,
+    });
+  });
 
   window.addEventListener("error", (event) => {
     const message =

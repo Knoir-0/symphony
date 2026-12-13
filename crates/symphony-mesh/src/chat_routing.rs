@@ -534,7 +534,11 @@ impl MeshManager {
                 Ok(res)
             }
             Err(err) => {
-                live_turn_guard.finish(Some(err.to_string()));
+                let err_msg = err.to_string();
+                if !err_msg.eq_ignore_ascii_case("generation cancelled") {
+                    tracing::error!(goal_id = %goal_id, "{err_msg}");
+                }
+                live_turn_guard.finish(Some(err_msg));
                 Err(err)
             }
         }

@@ -51,10 +51,13 @@ impl SkillsRouterState {
 type ApiResult<T> = std::result::Result<Json<T>, (StatusCode, Json<Value>)>;
 
 fn api_err(status: StatusCode, err: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
-    (
-        status,
-        Json(serde_json::json!({ "error": err.to_string() })),
-    )
+    let msg = err.to_string();
+    if status.is_server_error() {
+        tracing::error!(status = status.as_u16(), "{msg}");
+    } else if status.is_client_error() {
+        tracing::warn!(status = status.as_u16(), "{msg}");
+    }
+    (status, Json(serde_json::json!({ "error": msg })))
 }
 
 #[derive(Debug, Deserialize)]

@@ -131,5 +131,24 @@ mod tests {
         let entry = found.unwrap();
         assert_eq!(entry.level, ErrorLogLevel::Warn);
         assert!(entry.source.starts_with("symphony_daemon"));
+
+        let err_tag = format!("test-error-{}", uuid::Uuid::new_v4());
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::error!(model_id = "gemma4", "llama-server exited: {err_tag}");
+        });
+        let entries = symphony_core::error_log::list_error_logs();
+        let err_entry = entries
+            .iter()
+            .find(|e| e.message == format!("llama-server exited: {err_tag}"));
+        assert!(
+            err_entry.is_some(),
+            "expected formatted error event in global error log"
+        );
+        let err_entry = err_entry.unwrap();
+        assert_eq!(err_entry.level, ErrorLogLevel::Error);
+        assert!(err_entry
+            .details
+            .as_deref()
+            .is_some_and(|d| d.contains("model_id=gemma4")));
     }
 }

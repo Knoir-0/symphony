@@ -6,6 +6,7 @@ use symphony_inference::{
 };
 use tauri::State;
 
+use crate::commands::log_cmd_err;
 use crate::AppCoreState;
 
 #[tauri::command]
@@ -17,7 +18,7 @@ pub async fn get_models_inventory(
         .embedded_runtime
         .models_inventory()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
 
 #[tauri::command]
@@ -29,7 +30,7 @@ pub async fn start_catalog_model_download(
     state
         .embedded_runtime
         .start_catalog_download(&model_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
 
 #[tauri::command]
@@ -42,7 +43,7 @@ pub async fn start_custom_model_download(
         .embedded_runtime
         .start_custom_download(req)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
 
 #[tauri::command]
@@ -63,7 +64,7 @@ pub async fn import_local_gguf(
         .embedded_runtime
         .import_local_gguf(PathBuf::from(path), display_name)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
 
 #[tauri::command]
@@ -75,7 +76,7 @@ pub async fn delete_installed_model(
         .embedded_runtime
         .delete_installed_model(&model_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
 
 #[tauri::command]
@@ -88,7 +89,7 @@ pub async fn load_local_model(
         .embedded_runtime
         .load_model(&model_id, context_length)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
 
 #[tauri::command]
@@ -99,5 +100,5 @@ pub async fn unload_local_model(
         .embedded_runtime
         .unload_model()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
 }

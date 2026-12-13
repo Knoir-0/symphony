@@ -534,6 +534,11 @@ where
         } {
             Ok(out) => out,
             Err(err) => {
+                tracing::error!(
+                    goal_id = %config.goal_id,
+                    turn,
+                    "Agent turn failed: {err}"
+                );
                 job_manager.abort_all_and_record(
                     &format!("Aborted because parent agent turn failed: {err}"),
                     config,
@@ -1197,6 +1202,11 @@ where
             } {
                 Ok(out) => out,
                 Err(err) => {
+                    tracing::error!(
+                        goal_id = %config.goal_id,
+                        turn,
+                        "Agent wrap-up turn failed: {err}"
+                    );
                     job_manager.abort_all_and_record(
                         &format!("Aborted because wrap-up turn failed: {err}"),
                         config,

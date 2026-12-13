@@ -42,6 +42,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { recordErrorLog } from "../api";
 import type {
   AgentMessage,
   ChatSession,
@@ -407,7 +408,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             });
           }
         } catch (err) {
-          setAttachmentError(`Failed to read '${file.name}': ${String(err)}`);
+          const msg = `Failed to read '${file.name}': ${String(err)}`;
+          setAttachmentError(msg);
+          void recordErrorLog({
+            level: "error",
+            source: "ui::attachments",
+            message: msg,
+          });
         }
       }
 

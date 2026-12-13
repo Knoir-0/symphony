@@ -10,6 +10,7 @@ use symphony_skills::{
 use tauri::State;
 use uuid::Uuid;
 
+use crate::commands::log_cmd_err;
 use crate::AppCoreState;
 
 fn discover_embedded_catalog(
@@ -25,7 +26,7 @@ fn discover_embedded_catalog(
                 .embedded_runtime
                 .store()
                 .get_workspace(wid)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| log_cmd_err("symphony_app::skills", e))?
                 .map(|w| PathBuf::from(w.root_path))
         }
         _ => None,
@@ -62,7 +63,8 @@ pub async fn save_custom_skill(
     state: State<'_, AppCoreState>,
 ) -> Result<SkillDocument, String> {
     let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
-    save_custom_skill_on_disk(&dir, &name, &content).map_err(|e| e.to_string())
+    save_custom_skill_on_disk(&dir, &name, &content)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]
@@ -71,7 +73,7 @@ pub async fn delete_custom_skill(
     state: State<'_, AppCoreState>,
 ) -> Result<bool, String> {
     let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
-    delete_custom_skill_on_disk(&dir, &name).map_err(|e| e.to_string())
+    delete_custom_skill_on_disk(&dir, &name).map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]
@@ -124,12 +126,13 @@ pub async fn upsert_mcp_server(
     if trimmed.is_empty() {
         return Err("MCP server name cannot be empty".into());
     }
-    let transport_json = serde_json::to_string(&transport).map_err(|e| e.to_string())?;
+    let transport_json =
+        serde_json::to_string(&transport).map_err(|e| log_cmd_err("symphony_app::skills", e))?;
     state
         .embedded_runtime
         .store()
         .upsert_mcp_server(&trimmed, &transport_json, enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))?;
     let cfg = McpServerConfig {
         name: trimmed.clone(),
         transport,
@@ -140,7 +143,7 @@ pub async fn upsert_mcp_server(
         .embedded_mcp
         .refresh_server(&trimmed)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))?;
     if let Some(ref mesh) = *state.embedded_mesh.lock().await {
         mesh.mcp_manager().upsert_config(cfg.clone());
         let _ = mesh.mcp_manager().refresh_server(&trimmed).await;
@@ -164,7 +167,7 @@ pub async fn delete_mcp_server(
         .embedded_runtime
         .store()
         .delete_mcp_server(&name)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]
@@ -176,7 +179,7 @@ pub async fn refresh_mcp_server(
         .embedded_mcp
         .refresh_server(&name)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))?;
     if let Some(ref mesh) = *state.embedded_mesh.lock().await {
         let _ = mesh.mcp_manager().refresh_server(&name).await;
     }
@@ -193,7 +196,7 @@ pub async fn list_goal_tool_invocations(
         .embedded_runtime
         .store()
         .list_tool_invocations_for_goal(parsed)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]
@@ -207,7 +210,7 @@ pub async fn list_workspace_memories(
         .embedded_runtime
         .store()
         .list_workspace_memories(parsed, None)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]
@@ -223,5 +226,5 @@ pub async fn delete_workspace_memory(
         .embedded_runtime
         .store()
         .delete_workspace_memory(mid)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }

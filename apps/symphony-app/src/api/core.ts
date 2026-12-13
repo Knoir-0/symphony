@@ -3,6 +3,19 @@ export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
 export const CHAT_TOOL_EVENT = "symphony://chat-tool";
 export const CHAT_STATE_EVENT = "symphony://chat-state";
 export const AUTOMATION_UPDATED_EVENT = "symphony://automation-updated";
+export const ERROR_LOG_UPDATED_EVENT = "symphony://error-log-updated";
+
+type ApiErrorReporter = (
+  source: string,
+  message: string,
+  details?: string | null,
+) => void;
+
+let apiErrorReporter: ApiErrorReporter | null = null;
+
+export function setApiErrorReporter(reporter: ApiErrorReporter): void {
+  apiErrorReporter = reporter;
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -24,13 +37,28 @@ export async function daemonFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const resp = await fetch(`http://127.0.0.1:${daemonPort}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isErrorLogPath = path.startsWith("/v1/logs/errors");
+  let resp: Response;
+  try {
+    resp = await fetch(`http://127.0.0.1:${daemonPort}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!isErrorLogPath) {
+      apiErrorReporter?.(
+        "daemon::http",
+        msg || `Network request failed (${method} ${path})`,
+        `${method} http://127.0.0.1:${daemonPort}${path}`,
+      );
+    }
+    throw err;
+  }
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     try {
@@ -38,6 +66,13 @@ export async function daemonFetch<T>(
       if (body.error) msg = body.error;
     } catch {
       // ignore parse errors
+    }
+    if (!isErrorLogPath) {
+      apiErrorReporter?.(
+        "daemon::http",
+        msg,
+        `${method} ${path} (HTTP ${resp.status})`,
+      );
     }
     throw new Error(msg);
   }

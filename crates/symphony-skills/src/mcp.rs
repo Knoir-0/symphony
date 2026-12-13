@@ -349,6 +349,7 @@ impl McpClientManager {
             }
             Err(e) => {
                 let msg = e.to_string();
+                tracing::warn!(server = %cfg.name, "MCP server '{}' failed: {msg}", cfg.name);
                 if let Ok(mut st) = self.states.write() {
                     st.insert(
                         cfg.name.clone(),

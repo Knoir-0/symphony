@@ -20,7 +20,7 @@ use symphony_core::{Result, SymphonyError};
 use symphony_inference::LocalInferenceRuntime;
 use symphony_mesh::{MeshManager, SendChatTurnRequest};
 use tokio::sync::{broadcast, Notify};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 const SCHEDULER_TICK_SECS: u64 = 15;
@@ -487,11 +487,19 @@ impl AutomationScheduler {
                         let preview = truncate_preview(&resp.assistant_message.content);
                         (AutomationRunStatus::Succeeded, Some(preview), None)
                     }
-                    Err(e) => (
-                        AutomationRunStatus::Failed,
-                        None,
-                        Some(truncate_preview(&e.to_string())),
-                    ),
+                    Err(e) => {
+                        error!(
+                            automation_id = %automation_id,
+                            run_id = %run_id,
+                            goal_id = %goal_id,
+                            "Automation run failed: {e}"
+                        );
+                        (
+                            AutomationRunStatus::Failed,
+                            None,
+                            Some(truncate_preview(&e.to_string())),
+                        )
+                    }
                 }
             };
 

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use symphony_core::domain::{InferenceBackend, InstalledModel, PlatformTarget, ThinkingLevel};
 use symphony_core::{Result, SymphonyError};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::profiler::HardwareProfile;
 use crate::supervisor::{
@@ -748,6 +748,7 @@ impl InProcessLlamaEngine {
                     "model '{}' ({}B, {} MB resident) exceeds Android safe memory ceiling ({} MB usable; 1.5B–4B Small tier recommended)",
                     model.display_name, model.param_billions, model_mb, self.usable_mem_mb
                 );
+                warn!(model_id = %model.model_id, "{msg}");
                 self.mutate_status(|s| {
                     s.state = SupervisorState::Error;
                     s.last_error = Some(msg.clone());
@@ -806,6 +807,7 @@ impl InProcessLlamaEngine {
         .map_err(|e| SymphonyError::Inference(format!("JNI load_model join error: {e}")))?;
 
         if let Err(err) = load_res {
+            error!(model_id = %model.model_id, "JNI model load failed: {err}");
             self.mutate_status(|s| {
                 s.state = SupervisorState::Error;
                 s.endpoint = None;

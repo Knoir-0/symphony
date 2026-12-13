@@ -1131,7 +1131,11 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let res = match loop_res {
         Ok(r) => r,
         Err(err) => {
-            live_turn_guard.finish(Some(err.to_string()));
+            let err_msg = err.to_string();
+            if !err_msg.eq_ignore_ascii_case("generation cancelled") {
+                tracing::error!(goal_id = %goal_id, "{err_msg}");
+            }
+            live_turn_guard.finish(Some(err_msg));
             return Err(err);
         }
     };
@@ -1470,6 +1474,9 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                         RemoteAgentChatSseEvent::Error { error } => {
                             if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {
                                 active.remove(&goal_id);
+                            }
+                            if !error.eq_ignore_ascii_case("generation cancelled") {
+                                tracing::error!(goal_id = %goal_id, peer_id = %owner_id, "{error}");
                             }
                             live_turn_guard.finish(Some(error.clone()));
                             return Err(SymphonyError::Inference(error));

@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use symphony_core::config::{set_platform_data_root, NodeConfig, SymphonyPaths};
-use symphony_core::error_log::{attach_global_error_log_file, record_error_log, ErrorLogLevel};
+use symphony_core::error_log::{
+    attach_global_error_log_file, record_error_log, subscribe_global_error_log, ErrorLogLevel,
+};
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
 use symphony_daemon::error_log_layer::init_tracing_with_error_log;
@@ -34,7 +36,7 @@ use crate::events::emit_mesh_live_chat_event;
 pub use crate::events::{
     ChatDeltaEventPayload, ChatStateEventPayload, ChatTitleUpdatedEventPayload,
     ChatToolEventPayload, RuntimeConnectionMode, AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT,
-    CHAT_STATE_EVENT, CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT,
+    CHAT_STATE_EVENT, CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT,
 };
 
 pub(crate) struct AppCoreState {
@@ -364,6 +366,11 @@ pub fn run() {
             let core_state = bootstrap_core_state()
                 .map_err(|e| std::io::Error::other(format!("Symphony init error: {e}")))?;
             app.manage(core_state);
+
+            let error_log_handle = app.handle().clone();
+            subscribe_global_error_log(move || {
+                let _ = error_log_handle.emit(ERROR_LOG_UPDATED_EVENT, ());
+            });
 
             #[cfg(desktop)]
             match setup_desktop_tray(app) {

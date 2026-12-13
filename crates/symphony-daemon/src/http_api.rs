@@ -515,10 +515,18 @@ fn api_err(
     status: StatusCode,
     err: impl std::fmt::Display,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = err.to_string();
+    if !msg.eq_ignore_ascii_case("generation cancelled") {
+        if status.is_server_error() {
+            tracing::error!(status = status.as_u16(), "{msg}");
+        } else if status.is_client_error() {
+            tracing::warn!(status = status.as_u16(), "{msg}");
+        }
+    }
     (
         status,
         Json(serde_json::json!({
-            "error": err.to_string()
+            "error": msg
         })),
     )
 }

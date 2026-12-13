@@ -17,6 +17,7 @@ use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use crate::android_bridge::{
     launch_android_battery_exemption_prompt, sync_kotlin_foreground_service,
 };
+use crate::commands::log_cmd_err;
 use crate::events::RuntimeConnectionMode;
 use crate::AppCoreState;
 
@@ -83,11 +84,22 @@ async fn build_foundation_status(
 ) -> Result<FoundationStatusDto, String> {
     let (mesh, bound_http_port) = state.ensure_integrated_daemon().await?;
     state.attach_live_chat_bridge(app, &mesh);
-    let fleet = mesh.fleet_overview().await.map_err(|e| e.to_string())?;
+    let fleet = mesh
+        .fleet_overview()
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     let rt = &state.embedded_runtime;
-    let cfg = rt.node_config().map_err(|e| e.to_string())?;
-    let journal_mode = rt.store().journal_mode().map_err(|e| e.to_string())?;
-    let goals = rt.store().list_goals().map_err(|e| e.to_string())?;
+    let cfg = rt
+        .node_config()
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
+    let journal_mode = rt
+        .store()
+        .journal_mode()
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
+    let goals = rt
+        .store()
+        .list_goals()
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     let supervisor = rt.supervisor().status().await;
     let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
     let workspaces_count = mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
@@ -151,9 +163,13 @@ pub async fn set_autostart_enabled(enabled: bool, app: AppHandle) -> Result<bool
     {
         let manager = app.autolaunch();
         if enabled {
-            manager.enable().map_err(|e| e.to_string())?;
+            manager
+                .enable()
+                .map_err(|e| log_cmd_err("symphony_app::system", e))?;
         } else {
-            manager.disable().map_err(|e| e.to_string())?;
+            manager
+                .disable()
+                .map_err(|e| log_cmd_err("symphony_app::system", e))?;
         }
         Ok(manager.is_enabled().unwrap_or(enabled))
     }
@@ -172,7 +188,7 @@ pub async fn set_share_idle_compute(
     let res = state
         .embedded_runtime
         .set_share_enabled(enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     if cfg!(target_os = "android") {
         let mut policy = state
             .embedded_runtime
@@ -208,7 +224,7 @@ pub async fn set_android_foreground_service_enabled(
     let cfg = state
         .embedded_runtime
         .node_config()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     let is_computing = state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
     Ok(sync_kotlin_foreground_service(
         enabled,

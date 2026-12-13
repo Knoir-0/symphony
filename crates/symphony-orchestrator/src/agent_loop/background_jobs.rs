@@ -411,15 +411,26 @@ impl BackgroundJobManager {
             completed.output.duration_ms,
         );
 
+        let preview =
+            build_tool_output_preview(&completed.output.output, TOOL_OUTPUT_PREVIEW_MAX_CHARS);
+        if !completed.output.success {
+            tracing::warn!(
+                goal_id = %config.goal_id,
+                job_id = %completed.job_id,
+                tool = %completed.tool_name,
+                duration_ms = completed.output.duration_ms,
+                "Background tool `{}` failed: {}",
+                completed.tool_name,
+                preview
+            );
+        }
+
         on_event(AgentLoopEvent::BackgroundJobCompleted {
             job_id: completed.job_id.clone(),
             tool_name: completed.tool_name.clone(),
             success: completed.output.success,
             duration_ms: completed.output.duration_ms,
-            output_preview: build_tool_output_preview(
-                &completed.output.output,
-                TOOL_OUTPUT_PREVIEW_MAX_CHARS,
-            ),
+            output_preview: preview,
             modified_files: completed.output.modified_files.clone(),
         });
 
@@ -1025,16 +1036,27 @@ pub(super) fn record_call_outcome<F>(
                 exec_out.duration_ms,
             );
 
+            let preview =
+                build_tool_output_preview(&exec_out.output, TOOL_OUTPUT_PREVIEW_MAX_CHARS);
+            if !exec_out.success {
+                tracing::warn!(
+                    goal_id = %config.goal_id,
+                    turn,
+                    tool = %call.name,
+                    duration_ms = exec_out.duration_ms,
+                    "Agent tool `{}` failed: {}",
+                    call.name,
+                    preview
+                );
+            }
+
             on_event(AgentLoopEvent::ToolEnd {
                 turn,
                 call_id: call.id.clone(),
                 tool_name: call.name.clone(),
                 success: exec_out.success,
                 duration_ms: exec_out.duration_ms,
-                output_preview: build_tool_output_preview(
-                    &exec_out.output,
-                    TOOL_OUTPUT_PREVIEW_MAX_CHARS,
-                ),
+                output_preview: preview,
                 modified_files: exec_out.modified_files.clone(),
             });
 

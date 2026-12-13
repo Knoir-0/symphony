@@ -30,6 +30,7 @@ import {
   deleteAutomation,
   listAutomationRuns,
   listAutomations,
+  recordErrorLog,
   runAutomationNow,
   subscribeAutomationEvents,
   toggleAutomation,
@@ -314,6 +315,17 @@ export function AutomateView({
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const reportError = useCallback((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    setError(message);
+    if (message.trim()) {
+      void recordErrorLog({
+        level: "error",
+        source: "ui::automate",
+        message,
+      });
+    }
+  }, []);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Filters & responsive drill-down
@@ -355,11 +367,11 @@ export function AutomateView({
         return list[0]?.id ?? null;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      reportError(err);
     } finally {
       setLoading(false);
     }
-  }, [daemonPort, onSummaryChange]);
+  }, [daemonPort, onSummaryChange, reportError]);
 
   const refreshRuns = useCallback(
     async (automationId: string | null) => {
@@ -372,12 +384,12 @@ export function AutomateView({
         const list = await listAutomationRuns(daemonPort, automationId, 40);
         setRuns(list);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        reportError(err);
       } finally {
         setLoadingRuns(false);
       }
     },
-    [daemonPort],
+    [daemonPort, reportError],
   );
 
   useEffect(() => {
@@ -552,7 +564,7 @@ export function AutomateView({
       await refreshAutomations();
       await refreshRuns(saved.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      reportError(err);
     } finally {
       setBusyKey(null);
     }
@@ -568,7 +580,7 @@ export function AutomateView({
       );
       await refreshAutomations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      reportError(err);
     } finally {
       setBusyKey(null);
     }
@@ -586,7 +598,7 @@ export function AutomateView({
         await refreshRuns(auto.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      reportError(err);
     } finally {
       setBusyKey(null);
     }
@@ -603,7 +615,7 @@ export function AutomateView({
         await refreshRuns(auto.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      reportError(err);
     } finally {
       setBusyKey(null);
     }
@@ -619,7 +631,7 @@ export function AutomateView({
       setNotice(`Deleted "${auto.name}". Existing Orchestrate threads were kept.`);
       await refreshAutomations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      reportError(err);
     } finally {
       setBusyKey(null);
     }

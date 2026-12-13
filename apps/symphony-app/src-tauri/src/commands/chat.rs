@@ -4,6 +4,7 @@ use symphony_mesh::{ActiveChatStreamSnapshot, SendChatTurnRequest};
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
+use crate::commands::log_cmd_err;
 use crate::AppCoreState;
 
 #[tauri::command]
@@ -11,7 +12,7 @@ pub async fn list_chat_sessions(state: State<'_, AppCoreState>) -> Result<Vec<Go
     state
         .embedded_runtime
         .list_chat_sessions()
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::chat", e))
 }
 
 #[tauri::command]
@@ -31,7 +32,7 @@ pub async fn create_chat_session(
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.create_chat_session(parsed_ws, title)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::chat", e))
 }
 
 #[tauri::command]
@@ -44,11 +45,11 @@ pub async fn delete_chat_session(
         Ok(mesh) => mesh
             .delete_chat_session(parsed)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
         Err(_) => state
             .embedded_runtime
             .delete_chat_session(parsed)
-            .map_err(|e| e.to_string()),
+            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
     }
 }
 
@@ -61,7 +62,7 @@ pub async fn list_chat_messages(
     state
         .embedded_runtime
         .list_chat_messages(parsed)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::chat", e))
 }
 
 #[tauri::command]
@@ -109,7 +110,7 @@ pub async fn send_chat_message(
         None,
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| log_cmd_err("symphony_app::chat", e))
 }
 
 #[tauri::command]
@@ -122,7 +123,7 @@ pub async fn get_attachment_blob(
     let bytes = mesh
         .get_attachment_blob(&sha256)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::chat", e))?;
     Ok(bytes.map(|b| base64::engine::general_purpose::STANDARD.encode(b)))
 }
 

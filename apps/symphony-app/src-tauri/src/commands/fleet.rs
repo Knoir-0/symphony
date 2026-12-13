@@ -8,6 +8,7 @@ use symphony_mesh::{
 use tauri::State;
 
 use crate::android_bridge::sync_kotlin_foreground_service;
+use crate::commands::log_cmd_err;
 use crate::AppCoreState;
 
 #[tauri::command]
@@ -15,7 +16,9 @@ pub async fn get_fleet_overview(
     state: State<'_, AppCoreState>,
 ) -> Result<FleetOverviewSnapshot, String> {
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.fleet_overview().await.map_err(|e| e.to_string())
+    mesh.fleet_overview()
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
 
 #[tauri::command]
@@ -24,7 +27,9 @@ pub async fn sync_mesh_peers(
 ) -> Result<FleetOverviewSnapshot, String> {
     let mesh = state.ensure_embedded_mesh().await?;
     let _ = mesh.sync_peers_now().await;
-    mesh.fleet_overview().await.map_err(|e| e.to_string())
+    mesh.fleet_overview()
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
 
 #[tauri::command]
@@ -34,7 +39,7 @@ pub async fn generate_pairing_preview(
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.generate_pairing_ticket()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
 
 #[tauri::command]
@@ -43,7 +48,9 @@ pub async fn join_mesh_peer(
     state: State<'_, AppCoreState>,
 ) -> Result<PairedPeerStatusView, String> {
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.join_mesh(req).await.map_err(|e| e.to_string())
+    mesh.join_mesh(req)
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
 
 #[tauri::command]
@@ -52,7 +59,8 @@ pub async fn remove_paired_peer(
     state: State<'_, AppCoreState>,
 ) -> Result<bool, String> {
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.remove_paired_peer(&node_id).map_err(|e| e.to_string())
+    mesh.remove_paired_peer(&node_id)
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
 
 #[tauri::command]
@@ -61,7 +69,9 @@ pub async fn set_idle_share_preset(
     state: State<'_, AppCoreState>,
 ) -> Result<IdlePolicyConfig, String> {
     let mesh = state.ensure_embedded_mesh().await?;
-    let policy = mesh.set_share_preset(preset).map_err(|e| e.to_string())?;
+    let policy = mesh
+        .set_share_preset(preset)
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))?;
     if cfg!(target_os = "android") {
         let is_computing =
             state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
@@ -98,7 +108,7 @@ pub async fn update_idle_policy(
     let updated_policy = state
         .embedded_runtime
         .update_idle_policy(policy)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))?;
     if cfg!(target_os = "android") {
         let fgs = get_android_bridge_state();
         if fgs.service_running {
@@ -143,7 +153,7 @@ pub async fn add_static_mesh_peer(
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.add_static_peer(&endpoint)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
 
 #[tauri::command]
@@ -153,5 +163,5 @@ pub async fn remove_static_mesh_peer(
 ) -> Result<Vec<String>, String> {
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.remove_static_peer(&endpoint)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }

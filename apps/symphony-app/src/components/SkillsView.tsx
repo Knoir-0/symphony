@@ -23,6 +23,7 @@ import {
   listAgentTools,
   listMcpServers,
   listSkills,
+  recordErrorLog,
   refreshMcpServer,
   saveCustomSkill,
   upsertMcpServer,
@@ -111,6 +112,22 @@ export function SkillsView({
   // Status / feedback
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reportError = useCallback((err: unknown, fallback: string) => {
+    const message =
+      err instanceof Error
+        ? err.message
+        : typeof err === "string" && err.trim()
+          ? err
+          : fallback;
+    setError(message);
+    if (message.trim()) {
+      void recordErrorLog({
+        level: "error",
+        source: "ui::skills",
+        message,
+      });
+    }
+  }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<string | null>(
@@ -147,17 +164,11 @@ export function SkillsView({
       setTools(tl);
       setMcpServers(mc);
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : typeof e === "string"
-            ? e
-            : "Failed to load skills & tools from symphony-daemon",
-      );
+      reportError(e, "Failed to load skills & tools from symphony-daemon");
     } finally {
       setLoading(false);
     }
-  }, [daemonPort, activeWorkspaceId, onSkillsCountChange]);
+  }, [daemonPort, activeWorkspaceId, onSkillsCountChange, reportError]);
 
   useEffect(() => {
     void loadAll();
@@ -241,7 +252,7 @@ export function SkillsView({
         const doc = await getSkill(daemonPort, name, activeWorkspaceId);
         setSelectedSkill(doc);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to read skill");
+        reportError(e, "Failed to read skill");
         if (openMobileSheet) {
           setMobileDetailOpen(false);
         }
@@ -249,7 +260,7 @@ export function SkillsView({
         setLoadingSkillName(null);
       }
     },
-    [daemonPort, activeWorkspaceId],
+    [daemonPort, activeWorkspaceId, reportError],
   );
 
   // Pre-populate the first playbook for desktop split view without hijacking mobile list view
@@ -275,7 +286,7 @@ export function SkillsView({
       setMobileDetailOpen(true);
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to save skill");
+      reportError(e, "Failed to save skill");
     } finally {
       setBusyKey(null);
     }
@@ -294,7 +305,7 @@ export function SkillsView({
       setNotice(`Deleted custom skill "${name}".`);
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to delete skill");
+      reportError(e, "Failed to delete skill");
     } finally {
       setBusyKey(null);
     }
@@ -335,7 +346,7 @@ export function SkillsView({
       );
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to add MCP server");
+      reportError(e, "Failed to add MCP server");
     } finally {
       setBusyKey(null);
     }
@@ -353,9 +364,7 @@ export function SkillsView({
       );
       await loadAll();
     } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Failed to refresh MCP server",
-      );
+      reportError(e, "Failed to refresh MCP server");
     } finally {
       setBusyKey(null);
     }
@@ -370,7 +379,7 @@ export function SkillsView({
       setNotice(`Removed MCP server "${name}".`);
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to delete MCP server");
+      reportError(e, "Failed to delete MCP server");
     } finally {
       setBusyKey(null);
     }

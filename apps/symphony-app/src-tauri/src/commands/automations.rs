@@ -3,6 +3,7 @@ use symphony_daemon::scheduler::AutomationView;
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
+use crate::commands::log_cmd_err;
 use crate::AppCoreState;
 
 #[tauri::command]
@@ -12,7 +13,9 @@ pub async fn list_automations(
 ) -> Result<Vec<AutomationView>, String> {
     let sched = state.ensure_embedded_scheduler().await?;
     state.attach_automation_bridge(&app, &sched);
-    sched.list_automations().map_err(|e| e.to_string())
+    sched
+        .list_automations()
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -23,7 +26,9 @@ pub async fn create_automation(
 ) -> Result<AutomationView, String> {
     let sched = state.ensure_embedded_scheduler().await?;
     state.attach_automation_bridge(&app, &sched);
-    sched.create_automation(req).map_err(|e| e.to_string())
+    sched
+        .create_automation(req)
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -38,7 +43,7 @@ pub async fn update_automation(
     state.attach_automation_bridge(&app, &sched);
     sched
         .update_automation(parsed, req)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -53,7 +58,7 @@ pub async fn toggle_automation(
     state.attach_automation_bridge(&app, &sched);
     sched
         .toggle_automation(parsed, enabled)
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -63,7 +68,7 @@ pub async fn delete_automation(id: String, state: State<'_, AppCoreState>) -> Re
     sched
         .delete_automation(parsed)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -80,7 +85,7 @@ pub async fn run_automation_now(
     sched
         .trigger_automation(parsed, AutomationTriggerSource::Manual)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -93,7 +98,7 @@ pub async fn cancel_automation_run(
     sched
         .cancel_automation_run(parsed)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }
 
 #[tauri::command]
@@ -115,5 +120,5 @@ pub async fn list_automation_runs(
     let sched = state.ensure_embedded_scheduler().await?;
     sched
         .list_runs(parsed, limit.unwrap_or(50))
-        .map_err(|e| e.to_string())
+        .map_err(|e| log_cmd_err("symphony_app::automations", e))
 }

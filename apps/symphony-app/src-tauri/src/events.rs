@@ -7,6 +7,7 @@ pub const CHAT_TITLE_UPDATED_EVENT: &str = "symphony://chat-title-updated";
 pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
 pub const CHAT_STATE_EVENT: &str = "symphony://chat-state";
 pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
+pub const ERROR_LOG_UPDATED_EVENT: &str = "symphony://error-log-updated";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

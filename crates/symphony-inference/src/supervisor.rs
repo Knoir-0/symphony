@@ -12,7 +12,7 @@ use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::jni_backend::InProcessLlamaEngine;
 use crate::tool_parser::{parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest};
@@ -296,6 +296,7 @@ impl LlamaServerSupervisor {
                 } else {
                     format!("llama-server exited ({exit_status}): {tail}")
                 };
+                error!(model_id = %proc_state.model_id, "{msg}");
                 *guard = None;
                 self.mutate_status(|s| {
                     s.state = SupervisorState::Error;
@@ -486,6 +487,7 @@ impl LlamaServerSupervisor {
 
         let mut child = cmd.spawn().map_err(|e| {
             let err_msg = format!("failed spawning llama-server: {e}");
+            error!(model_id = %model.model_id, "{err_msg}");
             self.mutate_status(|s| {
                 s.state = SupervisorState::Error;
                 s.last_error = Some(err_msg.clone());
@@ -540,6 +542,7 @@ impl LlamaServerSupervisor {
                         let tail = join_stderr_tail(&proc_state.stderr_tail);
                         let err_msg =
                             format!("llama-server exited during model startup ({exit}): {tail}");
+                        error!(model_id = %model.model_id, "{err_msg}");
                         *guard = None;
                         self.mutate_status(|s| {
                             s.state = SupervisorState::Error;
@@ -584,6 +587,7 @@ impl LlamaServerSupervisor {
                 let _ = self.unload_model().await;
                 let err_msg =
                     format!("timed out waiting for llama-server /health readiness ({tail})");
+                error!(model_id = %model.model_id, "{err_msg}");
                 self.mutate_status(|s| {
                     s.state = SupervisorState::Error;
                     s.last_error = Some(err_msg.clone());
@@ -770,15 +774,18 @@ impl LlamaServerSupervisor {
             }
             r = send_fut => r,
         };
-        let resp = resp_res
-            .map_err(|e| SymphonyError::Network(format!("llama-server request failed: {e}")))?;
+        let resp = resp_res.map_err(|e| {
+            let msg = format!("llama-server request failed: {e}");
+            error!(model_id = %model_id, "{msg}");
+            SymphonyError::Network(msg)
+        })?;
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
             let err_body = resp.text().await.unwrap_or_default();
-            return Err(SymphonyError::Inference(format!(
-                "llama-server HTTP {status_code}: {err_body}"
-            )));
+            let msg = format!("llama-server HTTP {status_code}: {err_body}");
+            error!(model_id = %model_id, status = status_code, "{msg}");
+            return Err(SymphonyError::Inference(msg));
         }
 
         let mut full_content = String::new();
@@ -871,9 +878,9 @@ impl LlamaServerSupervisor {
                             }
                         }
                         Some(Err(err)) => {
-                            return Err(SymphonyError::Network(format!(
-                                "SSE stream interrupted: {err}"
-                            )));
+                            let msg = format!("SSE stream interrupted: {err}");
+                            error!(model_id = %model_id, "{msg}");
+                            return Err(SymphonyError::Network(msg));
                         }
                         None => break,
                     }
@@ -1030,15 +1037,18 @@ impl LlamaServerSupervisor {
             }
             r = send_fut => r,
         };
-        let resp = resp_res
-            .map_err(|e| SymphonyError::Network(format!("llama-server request failed: {e}")))?;
+        let resp = resp_res.map_err(|e| {
+            let msg = format!("llama-server request failed: {e}");
+            error!(model_id = %model_id, "{msg}");
+            SymphonyError::Network(msg)
+        })?;
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
             let err_body = resp.text().await.unwrap_or_default();
-            return Err(SymphonyError::Inference(format!(
-                "llama-server HTTP {status_code}: {err_body}"
-            )));
+            let msg = format!("llama-server HTTP {status_code}: {err_body}");
+            error!(model_id = %model_id, status = status_code, "{msg}");
+            return Err(SymphonyError::Inference(msg));
         }
 
         let mut full_content = String::new();
@@ -1140,9 +1150,9 @@ impl LlamaServerSupervisor {
                             }
                         }
                         Some(Err(err)) => {
-                            return Err(SymphonyError::Network(format!(
-                                "SSE stream interrupted: {err}"
-                            )));
+                            let msg = format!("SSE stream interrupted: {err}");
+                            error!(model_id = %model_id, "{msg}");
+                            return Err(SymphonyError::Network(msg));
                         }
                         None => break,
                     }

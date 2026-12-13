@@ -438,6 +438,12 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed refreshing Symphony state:", err);
+      void recordErrorLog({
+        level: "warn",
+        source: "ui::sync",
+        message: "Failed refreshing Symphony state",
+        details: String(err),
+      });
     }
   }, []);
 
@@ -513,6 +519,12 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed loading chat sessions:", err);
+      void recordErrorLog({
+        level: "warn",
+        source: "ui::sync",
+        message: "Failed loading chat sessions",
+        details: String(err),
+      });
     }
   }, [setActiveProjectId, setExpandedProjectIds]);
   refreshSessionsRef.current = refreshSessions;
@@ -630,6 +642,12 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed loading goal history:", err);
+      void recordErrorLog({
+        level: "warn",
+        source: "ui::sync",
+        message: "Failed loading goal history",
+        details: String(err),
+      });
     }
   }, []);
 
@@ -726,6 +744,12 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed hydrating active chat streams:", err);
+      void recordErrorLog({
+        level: "warn",
+        source: "ui::sync",
+        message: "Failed hydrating active chat streams",
+        details: String(err),
+      });
     }
   }, [refreshGoalHistory]);
 
@@ -766,7 +790,15 @@ export default function App() {
           setMessagesByGoal((prev) => ({ ...prev, [targetGoal]: fetched }));
         }
       })
-      .catch((err) => console.error("Failed loading messages:", err));
+      .catch((err) => {
+        console.error("Failed loading messages:", err);
+        void recordErrorLog({
+          level: "warn",
+          source: "ui::sync",
+          message: "Failed loading messages",
+          details: String(err),
+        });
+      });
     if (isTauriRuntime()) {
       listGoalToolInvocations(status.daemon_port, targetGoal)
         .then((fetched) => {
@@ -777,7 +809,15 @@ export default function App() {
             }));
           }
         })
-        .catch((err) => console.error("Failed loading tool invocations:", err));
+        .catch((err) => {
+          console.error("Failed loading tool invocations:", err);
+          void recordErrorLog({
+            level: "warn",
+            source: "ui::sync",
+            message: "Failed loading tool invocations",
+            details: String(err),
+          });
+        });
     } else {
       setToolInvocationsByGoal((prev) =>
         targetGoal in prev ? prev : { ...prev, [targetGoal]: [] },
@@ -908,7 +948,11 @@ export default function App() {
         }
       } else if (payload.kind === "turn_finished") {
         recentlyFinishedGoalAtRef.current.set(gid, Date.now());
-        if (payload.error && payload.error.trim()) {
+        if (
+          payload.error &&
+          payload.error.trim() &&
+          payload.error.trim().toLowerCase() !== "generation cancelled"
+        ) {
           void recordErrorLog({
             level: "error",
             source: "chat",
