@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,137 @@ use crate::transport::{
     build_mtls_http_client, format_reqwest_error, RemoteSubtaskRequest, RemoteSubtaskSseEvent,
 };
 use crate::MeshInner;
+
+/// Maximum time to wait for the first `RemoteSubtaskSseEvent` (delta, completed, yielded, or error)
+/// from a remote worker before treating the turn as stalled and failing over.
+const DEFAULT_REMOTE_SUBTASK_FIRST_EVENT_TIMEOUT_SECS: u64 = 180;
+
+/// Maximum time to wait between consecutive `RemoteSubtaskSseEvent` frames once tokens have started
+/// streaming (SSE keep-alive comments do NOT reset this timer).
+const DEFAULT_REMOTE_SUBTASK_IDLE_TIMEOUT_SECS: u64 = 90;
+
+fn remote_subtask_first_event_timeout() -> Duration {
+    std::env::var("SYMPHONY_REMOTE_SUBTASK_FIRST_TOKEN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_REMOTE_SUBTASK_FIRST_EVENT_TIMEOUT_SECS))
+}
+
+fn remote_subtask_idle_timeout() -> Duration {
+    std::env::var("SYMPHONY_REMOTE_SUBTASK_IDLE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_REMOTE_SUBTASK_IDLE_TIMEOUT_SECS))
+}
+
+async fn consume_remote_subtask_sse_stream(
+    inner: &MeshInner,
+    worker_id: &NodeId,
+    endpoint: SocketAddr,
+    resp: reqwest::Response,
+) -> Result<WorkerSubtaskStep> {
+    let first_event_timeout = remote_subtask_first_event_timeout();
+    let idle_timeout = remote_subtask_idle_timeout();
+    let mut saw_any_event = false;
+    let mut last_event_at = Instant::now();
+    let mut sse_buf = String::new();
+    let mut stream = resp.bytes_stream();
+
+    loop {
+        let active_limit = if saw_any_event {
+            idle_timeout
+        } else {
+            first_event_timeout
+        };
+        let elapsed = last_event_at.elapsed();
+        if elapsed >= active_limit {
+            let phase = if saw_any_event {
+                "mid-stream"
+            } else {
+                "before first token"
+            };
+            return Err(SymphonyError::Network(format!(
+                "remote worker {} stalled {} ({}s without inference events)",
+                endpoint,
+                phase,
+                active_limit.as_secs()
+            )));
+        }
+        let remaining = active_limit - elapsed;
+
+        let next_chunk = match tokio::time::timeout(remaining, stream.next()).await {
+            Ok(Some(chunk_res)) => chunk_res,
+            Ok(None) => break,
+            Err(_) => {
+                let phase = if saw_any_event {
+                    "mid-stream"
+                } else {
+                    "before first token"
+                };
+                return Err(SymphonyError::Network(format!(
+                    "remote worker {} stalled {} ({}s without inference events)",
+                    endpoint,
+                    phase,
+                    active_limit.as_secs()
+                )));
+            }
+        };
+
+        let chunk = next_chunk.map_err(|e| {
+            SymphonyError::Network(format!(
+                "subtask SSE error from {}: {}",
+                endpoint,
+                format_reqwest_error(&e)
+            ))
+        })?;
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(idx) = sse_buf.find('\n') {
+            let line = sse_buf[..idx].trim().to_string();
+            sse_buf.drain(..=idx);
+            if let Some(raw_data) = line.strip_prefix("data:") {
+                let payload = raw_data.trim();
+                if payload.is_empty() {
+                    continue;
+                }
+                if let Ok(evt) = serde_json::from_str::<RemoteSubtaskSseEvent>(payload) {
+                    saw_any_event = true;
+                    last_event_at = Instant::now();
+                    match evt {
+                        RemoteSubtaskSseEvent::Delta { .. } => {}
+                        RemoteSubtaskSseEvent::Completed { payload } => {
+                            let responder_id = NodeId::new(&payload.responder_node_id)
+                                .unwrap_or_else(|_| worker_id.clone());
+                            return Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                                content: payload.content,
+                                tokens_generated: payload.tokens_generated,
+                                tok_per_sec: payload.tok_per_sec,
+                                model_id: payload.model_id,
+                                responder_node_id: responder_id,
+                                responder_display_name: payload.responder_display_name,
+                                tool_calls: payload.tool_calls,
+                            }));
+                        }
+                        RemoteSubtaskSseEvent::Yielded { event } => {
+                            inner.record_yield_event(event.clone());
+                            return Ok(WorkerSubtaskStep::Yielded(event));
+                        }
+                        RemoteSubtaskSseEvent::Error { error } => {
+                            return Err(SymphonyError::Inference(error));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err(SymphonyError::Network(
+        "worker subtask stream closed without terminal event".into(),
+    ))
+}
 
 /// Authenticated mTLS 1.3 RPC sent from the elected Conductor to a paired `code_exec` dev host
 /// (`POST /mesh/v1/exec/rpc`) when the target git workspace lives on another machine (`PLAN.md` §6.2).
@@ -300,59 +431,8 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 )));
             }
 
-            let mut sse_buf = String::new();
-            let mut stream = resp.bytes_stream();
-            while let Some(chunk_res) = stream.next().await {
-                let chunk = chunk_res.map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "subtask SSE error from {}: {}",
-                        peer_entry.endpoint,
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-                sse_buf.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(idx) = sse_buf.find('\n') {
-                    let line = sse_buf[..idx].trim().to_string();
-                    sse_buf.drain(..=idx);
-                    if let Some(raw_data) = line.strip_prefix("data:") {
-                        let payload = raw_data.trim();
-                        if payload.is_empty() {
-                            continue;
-                        }
-                        if let Ok(evt) = serde_json::from_str::<RemoteSubtaskSseEvent>(payload) {
-                            match evt {
-                                RemoteSubtaskSseEvent::Delta { .. } => {}
-                                RemoteSubtaskSseEvent::Completed { payload } => {
-                                    let responder_id = NodeId::new(&payload.responder_node_id)
-                                        .unwrap_or_else(|_| worker_id.clone());
-                                    return Ok(WorkerSubtaskStep::Completed(
-                                        WorkerCompletionPayload {
-                                            content: payload.content,
-                                            tokens_generated: payload.tokens_generated,
-                                            tok_per_sec: payload.tok_per_sec,
-                                            model_id: payload.model_id,
-                                            responder_node_id: responder_id,
-                                            responder_display_name: payload.responder_display_name,
-                                            tool_calls: payload.tool_calls,
-                                        },
-                                    ));
-                                }
-                                RemoteSubtaskSseEvent::Yielded { event } => {
-                                    self.inner.record_yield_event(event.clone());
-                                    return Ok(WorkerSubtaskStep::Yielded(event));
-                                }
-                                RemoteSubtaskSseEvent::Error { error } => {
-                                    return Err(SymphonyError::Inference(error));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Err(SymphonyError::Network(
-                "worker subtask stream closed without terminal event".into(),
-            ))
+            consume_remote_subtask_sse_stream(&self.inner, &worker_id, peer_entry.endpoint, resp)
+                .await
         })
     }
 
@@ -541,59 +621,8 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 )));
             }
 
-            let mut sse_buf = String::new();
-            let mut stream = resp.bytes_stream();
-            while let Some(chunk_res) = stream.next().await {
-                let chunk = chunk_res.map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "subtask SSE error from {}: {}",
-                        peer_entry.endpoint,
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-                sse_buf.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(idx) = sse_buf.find('\n') {
-                    let line = sse_buf[..idx].trim().to_string();
-                    sse_buf.drain(..=idx);
-                    if let Some(raw_data) = line.strip_prefix("data:") {
-                        let payload = raw_data.trim();
-                        if payload.is_empty() {
-                            continue;
-                        }
-                        if let Ok(evt) = serde_json::from_str::<RemoteSubtaskSseEvent>(payload) {
-                            match evt {
-                                RemoteSubtaskSseEvent::Delta { .. } => {}
-                                RemoteSubtaskSseEvent::Completed { payload } => {
-                                    let responder_id = NodeId::new(&payload.responder_node_id)
-                                        .unwrap_or_else(|_| worker_id.clone());
-                                    return Ok(WorkerSubtaskStep::Completed(
-                                        WorkerCompletionPayload {
-                                            content: payload.content,
-                                            tokens_generated: payload.tokens_generated,
-                                            tok_per_sec: payload.tok_per_sec,
-                                            model_id: payload.model_id,
-                                            responder_node_id: responder_id,
-                                            responder_display_name: payload.responder_display_name,
-                                            tool_calls: payload.tool_calls,
-                                        },
-                                    ));
-                                }
-                                RemoteSubtaskSseEvent::Yielded { event } => {
-                                    self.inner.record_yield_event(event.clone());
-                                    return Ok(WorkerSubtaskStep::Yielded(event));
-                                }
-                                RemoteSubtaskSseEvent::Error { error } => {
-                                    return Err(SymphonyError::Inference(error));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Err(SymphonyError::Network(
-                "worker subtask stream closed without terminal event".into(),
-            ))
+            consume_remote_subtask_sse_stream(&self.inner, &worker_id, peer_entry.endpoint, resp)
+                .await
         })
     }
 

@@ -1973,4 +1973,218 @@ if __name__ == "__main__":
             "background delegation must queue onto remote worker without stealing local Conductor"
         );
     }
+
+    #[tokio::test]
+    async fn local_multiturn_subagent_stays_sticky_and_oversized_prompt_skips_small_remote_worker()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("big.js"), "const x = 1;\n".repeat(400)).unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("arcade", repo.to_str().unwrap(), "main")
+            .unwrap();
+        let local_id = NodeId::new("node_conductor").unwrap();
+        let android_id = NodeId::new("node_android_8k").unwrap();
+
+        struct StickyLocalAndSmallRemoteMesh {
+            local_id: NodeId,
+            android_id: NodeId,
+            android_available: std::sync::atomic::AtomicBool,
+            remote_calls: std::sync::atomic::AtomicUsize,
+            local_turn: std::sync::atomic::AtomicUsize,
+        }
+
+        impl InferenceMeshPort for StickyLocalAndSmallRemoteMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let avail = self
+                    .android_available
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                let mut m = make_manifest(
+                    self.android_id.as_str(),
+                    "Android",
+                    8,
+                    if avail {
+                        NodeLifecycleState::ModelWarm
+                    } else {
+                        NodeLifecycleState::Computing
+                    },
+                    true,
+                );
+                m.compute.context_length = 8_192;
+                let c = ElectionCandidate::new(m, PlatformTarget::Android).with_cached_models(true);
+                Box::pin(async move { Ok(vec![c]) })
+            }
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Network(
+                        "unexpected remote call".into(),
+                    ))
+                })
+            }
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Network(
+                        "unexpected remote tool call".into(),
+                    ))
+                })
+            }
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let lid = self.local_id.clone();
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "local".into(),
+                        tokens_generated: 5,
+                        tok_per_sec: 60.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: lid,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+            fn execute_on_local_conductor_with_tools(
+                &self,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let t = self
+                    .local_turn
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let lid = self.local_id.clone();
+                // After Turn 0 completes on macOS, Android frees up and advertises ModelWarm!
+                if t == 0 {
+                    self.android_available
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Box::pin(async move {
+                        Ok(WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: 10,
+                            tok_per_sec: 60.0,
+                            model_id: "qwen4-35b".into(),
+                            responder_node_id: lid,
+                            responder_display_name: "macOS".into(),
+                            tool_calls: vec![symphony_inference::ToolCallRequest {
+                                id: "rf1".into(),
+                                name: "read_file".into(),
+                                arguments: serde_json::json!({ "path": "big.js" }),
+                            }],
+                        })
+                    });
+                }
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "Local synthesis complete.".into(),
+                        tokens_generated: 12,
+                        tok_per_sec: 60.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: lid,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let mesh = Arc::new(StickyLocalAndSmallRemoteMesh {
+            local_id: local_id.clone(),
+            android_id,
+            android_available: std::sync::atomic::AtomicBool::new(false),
+            remote_calls: std::sync::atomic::AtomicUsize::new(0),
+            local_turn: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let exec = Arc::new(LocalWorkspaceExecPort::new(make_manifest(
+            local_id.as_str(),
+            "macOS",
+            64,
+            NodeLifecycleState::IdleEligible,
+            true,
+        )));
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        // 1. Subagent starts on macOS (Android busy on Turn 0), calls read_file, then Android
+        //    becomes ModelWarm before Turn 1: Turn 1 MUST stay sticky on macOS.
+        let res1 = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Audit big.js".into(),
+                role: AgentRole::Researcher,
+                system_prompt: "You are a researcher.".into(),
+                user_prompt: "Inspect big.js".into(),
+                workspace: Some(ws.clone()),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: false,
+                owned_target_files: Vec::new(),
+                prefer_remote_workers: false,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res1[0].responder_display_name, "macOS");
+        assert_eq!(
+            mesh.remote_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "multi-turn local subagent must stay sticky on macOS instead of migrating mid-task to Android"
+        );
+
+        // 2. Fresh Turn 0 with a huge prompt (~10,000+ tokens) while Android (8K ctx) is ModelWarm:
+        //    must skip Android with a context routing note and run on macOS instead of overflowing Android.
+        let huge_prompt = "const line = 'overflow_test_payload_1234567890';\n".repeat(750);
+        let res2 = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Oversized audit".into(),
+                role: AgentRole::Researcher,
+                system_prompt: "You are a researcher.".into(),
+                user_prompt: huge_prompt,
+                workspace: Some(ws),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: false,
+                owned_target_files: Vec::new(),
+                prefer_remote_workers: false,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res2[0].responder_display_name, "macOS");
+        assert_eq!(
+            mesh.remote_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "oversized prompt must never be dispatched to an 8K remote worker"
+        );
+        assert!(
+            res2[0]
+                .routing_notes
+                .iter()
+                .any(|n| n.contains("exceeds 8192 ctx")),
+            "expected routing note explaining Android 8K context skip, got: {:?}",
+            res2[0].routing_notes
+        );
+    }
 }

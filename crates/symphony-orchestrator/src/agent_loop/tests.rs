@@ -3405,3 +3405,250 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         "expected persisted failed tool_invocation row for aborted background job"
     );
 }
+
+#[tokio::test]
+async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Stream progress",
+            "Delegate",
+            Some(NodeId::new("node_conductor").unwrap()),
+        )
+        .unwrap();
+
+    struct DelayedProgressDelegationPort;
+    impl SubagentDelegationPort for DelayedProgressDelegationPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn delegate_subtasks_with_progress(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+            call_id: String,
+            progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                let title = subtasks
+                    .first()
+                    .map(|s| s.title.clone())
+                    .unwrap_or_else(|| "Audit".into());
+                if let Some(ref tx) = progress_tx {
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 0,
+                        total_subagents: 1,
+                        title: title.clone(),
+                        role: AgentRole::Researcher,
+                        status: "running".into(),
+                        worker_display_name: Some("Android".into()),
+                        model_id: Some("gemma-4-e4b".into()),
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: None,
+                        tool_detail: None,
+                        handoff_note: None,
+                        output_preview: None,
+                    });
+                }
+                // Wait past the 40ms background grace window so the tool detaches into `job-1`.
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                if let Some(ref tx) = progress_tx {
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 0,
+                        total_subagents: 1,
+                        title: title.clone(),
+                        role: AgentRole::Researcher,
+                        status: "tool_call".into(),
+                        worker_display_name: Some("Android".into()),
+                        model_id: Some("gemma-4-e4b".into()),
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: Some("read_file".into()),
+                        tool_detail: Some("games/2048/script.js".into()),
+                        handoff_note: None,
+                        output_preview: None,
+                    });
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id,
+                        subagent_index: 0,
+                        total_subagents: 1,
+                        title: title.clone(),
+                        role: AgentRole::Researcher,
+                        status: "completed".into(),
+                        worker_display_name: Some("Android".into()),
+                        model_id: Some("gemma-4-e4b".into()),
+                        tok_per_sec: Some(14.0),
+                        duration_ms: Some(120),
+                        tool_name: None,
+                        tool_detail: None,
+                        handoff_note: None,
+                        output_preview: Some("Found 1 bug.".into()),
+                    });
+                }
+                Ok(vec![SubagentTaskResult {
+                    title,
+                    role: AgentRole::Researcher,
+                    content: "Found 1 bug.".into(),
+                    responder_display_name: "Android".into(),
+                    model_id: "gemma-4-e4b".into(),
+                    tok_per_sec: 14.0,
+                    modified_files: Vec::new(),
+                    routing_notes: Vec::new(),
+                }])
+            })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+
+        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+            Box::pin(async {
+                Ok(MeshStatusReport {
+                    local_node_id: "node_conductor".into(),
+                    local_display_name: "macOS".into(),
+                    devices: Vec::new(),
+                    active_delegations: Vec::new(),
+                })
+            })
+        }
+
+        fn active_delegations(&self) -> Vec<ActiveDelegationView> {
+            Vec::new()
+        }
+    }
+
+    struct WaitForDelegationLlm {
+        turn: std::sync::atomic::AtomicUsize,
+    }
+    impl AgentLlmPort for WaitForDelegationLlm {
+        fn complete_turn(
+            &self,
+            _messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'_, Result<ToolChatCompletionOutput>> {
+            let t = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                match t {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call_del".into(),
+                            name: "delegate_subtasks".into(),
+                            arguments: json!({
+                                "subtasks": [{ "title": "Audit 2048", "prompt": "Check 2048" }]
+                            }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call_wait".into(),
+                            name: "manage_job".into(),
+                            arguments: json!({
+                                "action": "wait",
+                                "job_id": "job-1",
+                                "timeout_secs": 5
+                            }),
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "All done.".into(),
+                        tool_calls: Vec::new(),
+                        tokens_generated: 5,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    }),
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Conductor,
+        max_turns: Some(5),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(40),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(DelayedProgressDelegationPort);
+    let llm = WaitForDelegationLlm {
+        turn: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+    let mut events = Vec::new();
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a test agent.",
+        "Delegate audit",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            cancel_token: None,
+        },
+        |ev| events.push(ev),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "All done.");
+    assert!(
+        events.iter().any(
+            |ev| matches!(ev, AgentLoopEvent::ToolBackgrounded { job_id, .. } if job_id == "job-1")
+        ),
+        "expected delegate_subtasks to detach into job-1"
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AgentLoopEvent::SubagentProgress(u)
+                if u.status == "tool_call" && u.tool_name.as_deref() == Some("read_file")
+        )),
+        "expected post-detach SubagentProgress tool_call event to stream during manage_job wait"
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AgentLoopEvent::SubagentProgress(u) if u.status == "completed"
+        )),
+        "expected post-detach SubagentProgress completed event to stream during manage_job wait"
+    );
+}

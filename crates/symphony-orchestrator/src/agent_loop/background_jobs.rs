@@ -480,8 +480,21 @@ impl BackgroundJobManager {
         }
     }
 
+    /// Drains any buffered [`SubagentProgressUpdate`] events into `on_event`.
+    pub(super) fn drain_subagent_progress<F>(
+        progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
+        on_event: &mut F,
+    ) where
+        F: FnMut(AgentLoopEvent),
+    {
+        while let Ok(update) = progress_rx.try_recv() {
+            on_event(AgentLoopEvent::SubagentProgress(update));
+        }
+    }
+
     /// Waits up to `timeout` for at least one running background job to complete, returning any
-    /// newly completed job notices.
+    /// newly completed job notices while continuously forwarding live subagent progress updates.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn wait_for_any_completion<F>(
         &mut self,
         timeout: Duration,
@@ -489,11 +502,13 @@ impl BackgroundJobManager {
         store: &SymphonyStore,
         modified_files: &mut Vec<String>,
         tool_calls_executed: &mut usize,
+        progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
         on_event: &mut F,
     ) -> Vec<String>
     where
         F: FnMut(AgentLoopEvent) + Send,
     {
+        Self::drain_subagent_progress(progress_rx, on_event);
         let mut notices: Vec<String> = self
             .pending_notices
             .drain(..)
@@ -511,6 +526,7 @@ impl BackgroundJobManager {
                 notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
             }
         }
+        Self::drain_subagent_progress(progress_rx, on_event);
         if !notices.is_empty() || !self.has_running_jobs() {
             return notices;
         }
@@ -520,39 +536,51 @@ impl BackgroundJobManager {
             if remaining.is_zero() || !self.has_running_jobs() {
                 break;
             }
-            match tokio::time::timeout(remaining, self.completed_rx.recv()).await {
-                Ok(Some(completed)) => {
-                    if let Some((job_id, tool_name, output)) = self.apply_completed(
-                        completed,
-                        config,
-                        store,
-                        modified_files,
-                        tool_calls_executed,
-                        on_event,
-                    ) {
-                        notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
-                        // Drain any other jobs that completed around the same instant.
-                        while let Ok(more) = self.completed_rx.try_recv() {
-                            if let Some((id2, name2, out2)) = self.apply_completed(
-                                more,
+            tokio::select! {
+                biased;
+                Some(update) = progress_rx.recv() => {
+                    on_event(AgentLoopEvent::SubagentProgress(update));
+                }
+                res = tokio::time::timeout(remaining, self.completed_rx.recv()) => {
+                    match res {
+                        Ok(Some(completed)) => {
+                            Self::drain_subagent_progress(progress_rx, on_event);
+                            if let Some((job_id, tool_name, output)) = self.apply_completed(
+                                completed,
                                 config,
                                 store,
                                 modified_files,
                                 tool_calls_executed,
                                 on_event,
                             ) {
-                                notices.push(Self::format_completed_notice(&id2, &name2, &out2));
+                                notices.push(Self::format_completed_notice(&job_id, &tool_name, &output));
+                                // Drain any other jobs that completed around the same instant.
+                                while let Ok(more) = self.completed_rx.try_recv() {
+                                    if let Some((id2, name2, out2)) = self.apply_completed(
+                                        more,
+                                        config,
+                                        store,
+                                        modified_files,
+                                        tool_calls_executed,
+                                        on_event,
+                                    ) {
+                                        notices.push(Self::format_completed_notice(&id2, &name2, &out2));
+                                    }
+                                }
+                                Self::drain_subagent_progress(progress_rx, on_event);
+                                break;
                             }
                         }
-                        break;
+                        Ok(None) | Err(_) => break,
                     }
                 }
-                Ok(None) | Err(_) => break,
             }
         }
+        Self::drain_subagent_progress(progress_rx, on_event);
         notices
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_manage_job<F>(
         &mut self,
         arguments: &Value,
@@ -560,12 +588,14 @@ impl BackgroundJobManager {
         store: &SymphonyStore,
         modified_files: &mut Vec<String>,
         tool_calls_executed: &mut usize,
+        progress_rx: &mut mpsc::UnboundedReceiver<SubagentProgressUpdate>,
         on_event: &mut F,
     ) -> ToolExecutionOutput
     where
         F: FnMut(AgentLoopEvent) + Send,
     {
         let started = Instant::now();
+        Self::drain_subagent_progress(progress_rx, on_event);
 
         // Drain any already-finished jobs first so list/status/wait reflect fresh state,
         // buffering their notices so unrelated completed jobs are never silently dropped.
@@ -782,6 +812,7 @@ impl BackgroundJobManager {
                 loop {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
+                        Self::drain_subagent_progress(progress_rx, on_event);
                         let msg = match job_id {
                             Some(id) => format!(
                                 "Job `{id}` is still running after waiting {timeout_secs}s."
@@ -797,48 +828,58 @@ impl BackgroundJobManager {
                         );
                     }
 
-                    match tokio::time::timeout(remaining, self.completed_rx.recv()).await {
-                        Ok(Some(completed)) => {
-                            if let Some((done_id, tool_name, output)) = self.apply_completed(
-                                completed,
-                                config,
-                                store,
-                                modified_files,
-                                tool_calls_executed,
-                                on_event,
-                            ) {
-                                if job_id.is_none() || job_id == Some(done_id.as_str()) {
-                                    let status = if output.success { "ok" } else { "error" };
+                    tokio::select! {
+                        biased;
+                        Some(update) = progress_rx.recv() => {
+                            on_event(AgentLoopEvent::SubagentProgress(update));
+                        }
+                        res = tokio::time::timeout(remaining, self.completed_rx.recv()) => {
+                            match res {
+                                Ok(Some(completed)) => {
+                                    Self::drain_subagent_progress(progress_rx, on_event);
+                                    if let Some((done_id, tool_name, output)) = self.apply_completed(
+                                        completed,
+                                        config,
+                                        store,
+                                        modified_files,
+                                        tool_calls_executed,
+                                        on_event,
+                                    ) {
+                                        if job_id.is_none() || job_id == Some(done_id.as_str()) {
+                                            let status = if output.success { "ok" } else { "error" };
+                                            return ToolExecutionOutput::ok(
+                                                "manage_job",
+                                                format!(
+                                                    "Job `{done_id}` (`{tool_name}`) completed ({status}, {}ms):\n{}",
+                                                    output.duration_ms, output.output
+                                                ),
+                                                started.elapsed().as_millis() as u64,
+                                            );
+                                        } else {
+                                            let notice = Self::format_completed_notice(
+                                                &done_id, &tool_name, &output,
+                                            );
+                                            self.pending_notices.push((done_id, notice));
+                                        }
+                                    }
+                                }
+                                Ok(None) | Err(_) => {
+                                    Self::drain_subagent_progress(progress_rx, on_event);
+                                    let msg = match job_id {
+                                        Some(id) => format!(
+                                            "Job `{id}` is still running after waiting {timeout_secs}s."
+                                        ),
+                                        None => format!(
+                                            "No background job finished within {timeout_secs}s; jobs still running."
+                                        ),
+                                    };
                                     return ToolExecutionOutput::ok(
                                         "manage_job",
-                                        format!(
-                                            "Job `{done_id}` (`{tool_name}`) completed ({status}, {}ms):\n{}",
-                                            output.duration_ms, output.output
-                                        ),
+                                        msg,
                                         started.elapsed().as_millis() as u64,
                                     );
-                                } else {
-                                    let notice = Self::format_completed_notice(
-                                        &done_id, &tool_name, &output,
-                                    );
-                                    self.pending_notices.push((done_id, notice));
                                 }
                             }
-                        }
-                        Ok(None) | Err(_) => {
-                            let msg = match job_id {
-                                Some(id) => format!(
-                                    "Job `{id}` is still running after waiting {timeout_secs}s."
-                                ),
-                                None => format!(
-                                    "No background job finished within {timeout_secs}s; jobs still running."
-                                ),
-                            };
-                            return ToolExecutionOutput::ok(
-                                "manage_job",
-                                msg,
-                                started.elapsed().as_millis() as u64,
-                            );
                         }
                     }
                 }

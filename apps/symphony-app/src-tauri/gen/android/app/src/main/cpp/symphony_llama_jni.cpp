@@ -100,6 +100,7 @@ struct EngineRuntimeState {
 #ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
+    std::vector<llama_token> kv_tokens;
 #endif
 };
 
@@ -274,6 +275,7 @@ bool llama_abort_callback(void* user_data) {
 }
 
 void free_llama_handles_locked(EngineRuntimeState& st) {
+    st.kv_tokens.clear();
     if (st.ctx != nullptr) {
         llama_free(st.ctx);
         st.ctx = nullptr;
@@ -610,7 +612,6 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
 
     st.abort_requested.store(false, std::memory_order_release);
     llama_set_abort_callback(st.ctx, llama_abort_callback, &st);
-    llama_memory_clear(llama_get_memory(st.ctx), true);
 
     const llama_vocab* vocab = llama_model_get_vocab(st.model);
     const int32_t prompt_bytes = static_cast<int32_t>(std::strlen(prompt_utf8));
@@ -635,19 +636,18 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         return -4;
     }
 
-    // Truncate oldest prompt tokens if prompt exceeds context window, preserving leading BOS and
-    // generous room to decode instead of starving generation down to a few dozen tokens.
+    // Truncate from the middle if prompt exceeds context window, preserving both the leading
+    // BOS + system/tool instructions AND the most recent turns + generation prompt.
     const size_t decode_reserve = st.context_length > 1024 ? 512 : 64;
     const size_t max_prompt_tokens =
         st.context_length > decode_reserve ? (st.context_length - decode_reserve) : 1;
     if (prompt_tokens.size() > max_prompt_tokens) {
-        const llama_token bos_tok = llama_vocab_bos(vocab);
-        const bool has_bos = !prompt_tokens.empty() && bos_tok != LLAMA_TOKEN_NULL && prompt_tokens[0] == bos_tok;
-        if (has_bos && max_prompt_tokens > 1) {
-            const size_t tail_len = max_prompt_tokens - 1;
+        if (max_prompt_tokens > 8) {
+            const size_t head_keep = max_prompt_tokens / 4;
+            const size_t tail_keep = max_prompt_tokens - head_keep;
             prompt_tokens.erase(
-                prompt_tokens.begin() + 1,
-                prompt_tokens.end() - static_cast<std::ptrdiff_t>(tail_len)
+                prompt_tokens.begin() + static_cast<std::ptrdiff_t>(head_keep),
+                prompt_tokens.end() - static_cast<std::ptrdiff_t>(tail_keep)
             );
         } else {
             prompt_tokens.erase(
@@ -655,6 +655,33 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
                 prompt_tokens.end() - static_cast<std::ptrdiff_t>(max_prompt_tokens)
             );
         }
+    }
+
+    // Reuse any matching KV-cache prefix across consecutive tool-loop turns so Android doesn't
+    // re-prefill the entire conversation from token 0 on every turn.
+    size_t common_prefix = 0;
+    const size_t max_prefix =
+        st.kv_tokens.size() < prompt_tokens.size() ? st.kv_tokens.size() : prompt_tokens.size();
+    while (common_prefix < max_prefix && st.kv_tokens[common_prefix] == prompt_tokens[common_prefix]) {
+        common_prefix += 1;
+    }
+    // Always decode at least the final prompt token so logits are freshly computed at `-1`.
+    if (common_prefix >= prompt_tokens.size() && !prompt_tokens.empty()) {
+        common_prefix = prompt_tokens.size() - 1;
+    }
+
+    llama_memory_t mem = llama_get_memory(st.ctx);
+    if (common_prefix > 0) {
+        if (llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common_prefix), -1)) {
+            st.kv_tokens.resize(common_prefix);
+        } else {
+            llama_memory_clear(mem, true);
+            st.kv_tokens.clear();
+            common_prefix = 0;
+        }
+    } else {
+        llama_memory_clear(mem, true);
+        st.kv_tokens.clear();
     }
 
     struct BatchGuard {
@@ -699,13 +726,14 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         }
     }
 
-    // 1. Prompt prefill in `st.batch_size` chunks so abort callback preempts quickly.
+    // 1. Prompt prefill in `st.batch_size` chunks (skipping the reused KV prefix) so abort preempts quickly.
     const size_t total_prompt = prompt_tokens.size();
     const size_t chunk_cap = st.batch_size > 0 ? st.batch_size : 512;
-    llama_pos n_pos = 0;
+    llama_pos n_pos = static_cast<llama_pos>(common_prefix);
 
-    for (size_t offset = 0; offset < total_prompt; offset += chunk_cap) {
+    for (size_t offset = common_prefix; offset < total_prompt; offset += chunk_cap) {
         if (st.abort_requested.load(std::memory_order_acquire)) {
+            st.kv_tokens.clear();
             if (out_tokens) *out_tokens = 0;
             if (out_tps) *out_tps = 0.0f;
             return 1;
@@ -722,6 +750,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         );
         const int32_t rc = llama_process(st.ctx, LLAMA_PROCESS_TYPE_DECODE, batch_guard.ptr);
         if (rc != 0) {
+            st.kv_tokens.clear();
             if (st.abort_requested.load(std::memory_order_acquire)) {
                 if (out_tokens) *out_tokens = 0;
                 if (out_tps) *out_tps = 0.0f;
@@ -730,6 +759,11 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
             write_c_buf(err_buf, err_len, "llama.cpp prompt prefill failed (code " + std::to_string(rc) + ")");
             return -5;
         }
+        st.kv_tokens.insert(
+            st.kv_tokens.end(),
+            prompt_tokens.begin() + static_cast<std::ptrdiff_t>(offset),
+            prompt_tokens.begin() + static_cast<std::ptrdiff_t>(offset + chunk_len)
+        );
         n_pos += static_cast<llama_pos>(chunk_len);
     }
 
@@ -776,12 +810,14 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         batch_set_tokens(batch_guard.ptr, &next_tok, 1, n_pos, true);
         const int32_t rc = llama_process(st.ctx, LLAMA_PROCESS_TYPE_DECODE, batch_guard.ptr);
         if (rc != 0) {
+            st.kv_tokens.clear();
             if (st.abort_requested.load(std::memory_order_acquire)) {
                 break;
             }
             write_c_buf(err_buf, err_len, "llama.cpp token decode failed (code " + std::to_string(rc) + ")");
             return -6;
         }
+        st.kv_tokens.push_back(next_tok);
         n_pos += 1;
 
         // Thermal token-rate pacing in 5ms abort-checked slices.
@@ -817,7 +853,11 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         *out_tps = generated > 0 ? (static_cast<float>(generated) / elapsed_s) : 0.0f;
     }
 
-    return st.abort_requested.load(std::memory_order_acquire) ? 1 : 0;
+    const bool aborted = st.abort_requested.load(std::memory_order_acquire);
+    if (aborted) {
+        st.kv_tokens.clear();
+    }
+    return aborted ? 1 : 0;
 #else
     (void)temperature;
     if (!st.model_loaded.load(std::memory_order_acquire)) {

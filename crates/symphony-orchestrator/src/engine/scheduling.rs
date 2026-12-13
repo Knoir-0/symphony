@@ -9,7 +9,7 @@ use symphony_skills::ToolRegistry;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::agent_loop::normalize_rel_path;
+use crate::agent_loop::{estimate_messages_tokens, normalize_rel_path};
 use crate::{rank_workers_for_role_with_load, ElectionCandidate};
 
 use super::{
@@ -22,6 +22,80 @@ use super::{
 
 fn is_empty_worker_completion(done: &WorkerCompletionPayload) -> bool {
     done.content.trim().is_empty() && done.tool_calls.is_empty()
+}
+
+/// Safe prompt token ceiling for dispatching a turn to a worker with `context_length` tokens,
+/// leaving headroom for model decode and chat-template / XML tool-guide overhead.
+fn worker_prompt_token_ceiling(context_length: u32) -> usize {
+    let ctx = context_length as usize;
+    ((ctx * 75) / 100)
+        .min(ctx.saturating_sub(1_024))
+        .max(ctx / 2)
+}
+
+/// Returns `true` when `candidate`'s advertised context window can safely fit `estimated_prompt_tokens`
+/// without overflowing and forcing destructive truncation or multi-minute mobile CPU prefill.
+fn remote_candidate_fits_prompt(
+    candidate: &ElectionCandidate,
+    estimated_prompt_tokens: usize,
+) -> bool {
+    let ctx = candidate.manifest.compute.context_length;
+    if ctx == 0 {
+        return true;
+    }
+    estimated_prompt_tokens <= worker_prompt_token_ceiling(ctx)
+}
+
+/// Keeps a subagent's multi-turn message history within a worker's safe prompt budget by
+/// compacting older tool outputs (from prior turns) while always preserving the system prompt,
+/// initial user prompt, and the latest turn's assistant + tool messages.
+fn trim_subagent_messages_to_budget(
+    messages: &mut [AgentChatMessage],
+    openai_tools: &[serde_json::Value],
+    worker_ctx: u32,
+) {
+    if worker_ctx == 0 || messages.len() <= 3 {
+        return;
+    }
+    let target_tokens = ((worker_ctx as usize) * 65 / 100)
+        .min((worker_ctx as usize).saturating_sub(1_024))
+        .max((worker_ctx as usize) / 2);
+    if estimate_messages_tokens(messages, openai_tools) <= target_tokens {
+        return;
+    }
+
+    // Find the start of the most recent assistant turn so we never trim the latest tool results.
+    let latest_turn_start = messages
+        .iter()
+        .rposition(|m| m.role == "assistant")
+        .unwrap_or(messages.len());
+
+    for idx in 2..latest_turn_start {
+        if messages[idx].role != "tool" {
+            continue;
+        }
+        let current_len = messages[idx]
+            .content
+            .as_deref()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if current_len <= 320 {
+            continue;
+        }
+        let head: String = messages[idx]
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(240)
+            .collect();
+        messages[idx].content = Some(format!(
+            "{head}\n...[earlier tool output compacted to fit {worker_ctx}-token worker context]"
+        ));
+        if estimate_messages_tokens(messages, openai_tools) <= target_tokens {
+            break;
+        }
+    }
 }
 
 impl OrchestratorEngine {
@@ -320,6 +394,7 @@ impl OrchestratorEngine {
         let mut excluded: Vec<NodeId> = Vec::new();
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let (flat_sys, flat_user) = flatten_agent_messages(&messages);
+        let estimated_prompt_tokens = estimate_messages_tokens(&messages, &openai_tools);
         let max_wait_rounds = if !allow_failover {
             0
         } else if prefer_remote_workers {
@@ -330,7 +405,18 @@ impl OrchestratorEngine {
 
         for _wait_round in 0..=max_wait_rounds {
             let mut waited_for_busy_remote = false;
-            if role != AgentRole::Conductor {
+            let preferred_worker = self
+                .task_worker_affinity
+                .read()
+                .ok()
+                .and_then(|m| m.get(&task_id).cloned());
+            // Keep multi-turn subagents that already started on the local Conductor sticky on the
+            // local Conductor so we reuse its KV cache and never migrate large-context tool
+            // histories onto a smaller remote worker (e.g. an 8K Android phone).
+            let pinned_to_local =
+                preferred_worker.as_ref() == Some(&local_conductor_id) && messages.len() > 2;
+
+            if role != AgentRole::Conductor && !pinned_to_local {
                 let max_attempts = if allow_failover {
                     MAX_WORKER_HANDOFFS_PER_TASK
                 } else {
@@ -342,10 +428,26 @@ impl OrchestratorEngine {
                         .list_worker_candidates()
                         .await
                         .unwrap_or_default();
-                    let remote_candidates: Vec<ElectionCandidate> = candidates
+                    let all_remote_candidates: Vec<ElectionCandidate> = candidates
                         .into_iter()
                         .filter(|c| c.manifest.node_id != local_conductor_id)
                         .collect();
+                    let mut remote_candidates: Vec<ElectionCandidate> = Vec::new();
+                    for c in all_remote_candidates {
+                        if remote_candidate_fits_prompt(&c, estimated_prompt_tokens) {
+                            remote_candidates.push(c);
+                        } else if !excluded.contains(&c.manifest.node_id) {
+                            let note = format!(
+                                "{} skipped (prompt ~{} tok exceeds {} ctx)",
+                                c.manifest.display_name,
+                                estimated_prompt_tokens,
+                                c.manifest.compute.context_length
+                            );
+                            if !routing_notes.contains(&note) {
+                                routing_notes.push(note);
+                            }
+                        }
+                    }
 
                     let preferred_worker = self
                         .task_worker_affinity
@@ -521,10 +623,20 @@ impl OrchestratorEngine {
             };
 
             match local_res {
-                Ok(done) => return Ok(done),
+                Ok(done) => {
+                    if let Ok(mut aff) = self.task_worker_affinity.write() {
+                        aff.insert(task_id, local_conductor_id.clone());
+                    }
+                    return Ok(done);
+                }
                 Err(local_err) => {
                     if !allow_failover {
                         return Err(local_err);
+                    }
+                    if pinned_to_local {
+                        if let Ok(mut aff) = self.task_worker_affinity.write() {
+                            aff.remove(&task_id);
+                        }
                     }
                     let candidates = self
                         .mesh_port
@@ -533,7 +645,10 @@ impl OrchestratorEngine {
                         .unwrap_or_default();
                     let remote_candidates: Vec<ElectionCandidate> = candidates
                         .into_iter()
-                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .filter(|c| {
+                            c.manifest.node_id != local_conductor_id
+                                && remote_candidate_fits_prompt(c, estimated_prompt_tokens)
+                        })
                         .collect();
                     if role != AgentRole::Conductor
                         && self.has_busy_eligible_remote_worker(role, &remote_candidates, &excluded)
@@ -726,10 +841,23 @@ impl OrchestratorEngine {
                         .map(|c| c.manifest.compute.context_length)
                 })
                 .filter(|&c| c > 0);
-            let tool_result_max_chars = match worker_ctx {
-                Some(ctx) if ctx <= 8_192 => 6_000,
-                Some(ctx) if ctx <= 16_384 => 10_000,
+            let base_per_call_cap = match worker_ctx {
+                Some(ctx) if ctx <= 8_192 => 4_000,
+                Some(ctx) if ctx <= 16_384 => 8_000,
                 _ => SUBAGENT_TOOL_RESULT_MAX_CHARS,
+            };
+            let tool_result_max_chars = if let Some(ctx) = worker_ctx {
+                let target_prompt_tokens = ((ctx as usize) * 65 / 100)
+                    .min((ctx as usize).saturating_sub(1_024))
+                    .max((ctx as usize) / 2);
+                let used_tokens = estimate_messages_tokens(&messages, &openai_tools);
+                let remaining_tokens = target_prompt_tokens.saturating_sub(used_tokens);
+                let per_call_budget_chars = (remaining_tokens.saturating_mul(3))
+                    .checked_div(capped_calls.len().max(1))
+                    .unwrap_or(base_per_call_cap);
+                per_call_budget_chars.clamp(800, base_per_call_cap)
+            } else {
+                base_per_call_cap
             };
 
             for call in &capped_calls {
@@ -822,6 +950,10 @@ impl OrchestratorEngine {
                 messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_output));
             }
 
+            if let Some(ctx) = worker_ctx {
+                trim_subagent_messages_to_budget(&mut messages, &openai_tools, ctx);
+            }
+
             if turn + 2 >= MAX_SUBAGENT_TOOL_TURNS {
                 messages.push(AgentChatMessage::user(
                     "Tool budget reached. Provide your concise final answer now summarizing everything you inspected and modified.",
@@ -875,10 +1007,19 @@ impl OrchestratorEngine {
         let mut yield_handoffs = 0u32;
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let (flat_sys, flat_user) = flatten_agent_messages(&messages);
+        let estimated_prompt_tokens = estimate_messages_tokens(&messages, &openai_tools);
 
         for _wait_round in 0..=MAX_WORKER_HANDOFFS_PER_TASK {
+            let preferred_worker = self
+                .task_worker_affinity
+                .read()
+                .ok()
+                .and_then(|m| m.get(&task.id).cloned());
+            let pinned_to_local =
+                preferred_worker.as_ref() == Some(&local_conductor_id) && messages.len() > 2;
+
             // Conductor planning tasks prefer running directly on the Conductor; Coder & Researcher tasks offload to idle workers first!
-            if task.role != AgentRole::Conductor {
+            if task.role != AgentRole::Conductor && !pinned_to_local {
                 for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
                     let candidates = self
                         .mesh_port
@@ -887,7 +1028,10 @@ impl OrchestratorEngine {
                         .unwrap_or_default();
                     let remote_candidates: Vec<ElectionCandidate> = candidates
                         .into_iter()
-                        .filter(|c| c.manifest.node_id != local_conductor_id)
+                        .filter(|c| {
+                            c.manifest.node_id != local_conductor_id
+                                && remote_candidate_fits_prompt(c, estimated_prompt_tokens)
+                        })
                         .collect();
 
                     let preferred_worker = self
@@ -1127,6 +1271,9 @@ impl OrchestratorEngine {
 
             match local_res {
                 Ok(done) => {
+                    if let Ok(mut aff) = self.task_worker_affinity.write() {
+                        aff.insert(task.id, local_conductor_id.clone());
+                    }
                     let has_more_turns = !openai_tools.is_empty()
                         && (!done.tool_calls.is_empty()
                             || !parse_xml_tool_calls(&done.content).is_empty());

@@ -507,7 +507,8 @@ where
             break;
         }
 
-        // Deliver any background jobs that finished before the next LLM turn.
+        // Deliver any buffered subagent progress and background jobs that finished before the next LLM turn.
+        BackgroundJobManager::drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
         job_manager.drain_completed_into_messages(
             config,
             store,
@@ -525,7 +526,11 @@ where
                 final_content = String::new();
                 break;
             }
-            res = llm_port.complete_turn(messages.clone(), openai_tools.clone()) => res,
+            res = await_with_subagent_progress(
+                llm_port.complete_turn(messages.clone(), openai_tools.clone()),
+                &mut subagent_progress_rx,
+                &mut on_event,
+            ) => res,
         } {
             Ok(out) => out,
             Err(err) => {
@@ -580,6 +585,7 @@ where
                         store,
                         &mut modified_files,
                         &mut tool_calls_executed,
+                        &mut subagent_progress_rx,
                         &mut on_event,
                     ) => notices,
                 };
@@ -933,6 +939,7 @@ where
                                     store,
                                     &mut modified_files,
                                     &mut tool_calls_executed,
+                                    &mut subagent_progress_rx,
                                     &mut on_event,
                                 ) => res,
                             }
@@ -1182,7 +1189,11 @@ where
                     final_content = String::new();
                     break;
                 }
-                res = llm_port.complete_turn(messages.clone(), vec![]) => res,
+                res = await_with_subagent_progress(
+                    llm_port.complete_turn(messages.clone(), vec![]),
+                    &mut subagent_progress_rx,
+                    &mut on_event,
+                ) => res,
             } {
                 Ok(out) => out,
                 Err(err) => {
@@ -1226,6 +1237,7 @@ where
         }
     }
 
+    BackgroundJobManager::drain_subagent_progress(&mut subagent_progress_rx, &mut on_event);
     if job_manager.has_running_jobs() {
         let abort_reason = if cancel_token.is_cancelled() {
             "Cancelled by user."
