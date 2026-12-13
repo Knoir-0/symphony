@@ -224,6 +224,60 @@ pub(super) enum ManagedJob {
     },
 }
 
+struct SubagentProgressRecord {
+    latest: SubagentProgressUpdate,
+    turn: Option<usize>,
+    max_turns: Option<usize>,
+    tokens_generated: u32,
+    tool_calls_count: usize,
+    last_tool_label: Option<String>,
+    last_handoff_note: Option<String>,
+}
+
+impl SubagentProgressRecord {
+    fn from_update(update: SubagentProgressUpdate) -> Self {
+        let mut rec = Self {
+            turn: update.turn,
+            max_turns: update.max_turns,
+            tokens_generated: update.tokens_generated.unwrap_or(0),
+            tool_calls_count: 0,
+            last_tool_label: None,
+            last_handoff_note: None,
+            latest: update,
+        };
+        rec.record_derived_fields();
+        rec
+    }
+
+    fn apply_update(&mut self, update: SubagentProgressUpdate) {
+        if let Some(t) = update.turn {
+            self.turn = Some(t);
+        }
+        if let Some(mt) = update.max_turns {
+            self.max_turns = Some(mt);
+        }
+        if let Some(toks) = update.tokens_generated {
+            self.tokens_generated = self.tokens_generated.max(toks);
+        }
+        self.latest = update;
+        self.record_derived_fields();
+    }
+
+    fn record_derived_fields(&mut self) {
+        if let Some(ref tool) = self.latest.tool_name {
+            self.tool_calls_count = self.tool_calls_count.saturating_add(1);
+            let label = match self.latest.tool_detail.as_deref().filter(|s| !s.is_empty()) {
+                Some(d) => format!("{tool}: {d}"),
+                None => tool.clone(),
+            };
+            self.last_tool_label = Some(label);
+        }
+        if let Some(ref note) = self.latest.handoff_note {
+            self.last_handoff_note = Some(note.clone());
+        }
+    }
+}
+
 /// Manages detached background tool jobs for a single ReAct agent loop session.
 /// Aborts any still-running jobs automatically on `Drop` so child processes never leak.
 pub(super) struct BackgroundJobManager {
@@ -234,8 +288,8 @@ pub(super) struct BackgroundJobManager {
     /// Completed job notices drained during `manage_job` that haven't been delivered to the
     /// model yet (keyed by `job_id` so returning a job's output inline won't duplicate it).
     pending_notices: Vec<(String, String)>,
-    /// Latest per-subagent lifecycle snapshots keyed by parent tool `call_id` -> `subagent_index`.
-    subagent_progress: BTreeMap<String, BTreeMap<usize, SubagentProgressUpdate>>,
+    /// Accumulated per-subagent lifecycle & progress records keyed by parent tool `call_id` -> `subagent_index`.
+    subagent_progress: BTreeMap<String, BTreeMap<usize, SubagentProgressRecord>>,
 }
 
 impl BackgroundJobManager {
@@ -255,10 +309,18 @@ impl BackgroundJobManager {
         if update.call_id.is_empty() {
             return;
         }
-        self.subagent_progress
+        let by_idx = self
+            .subagent_progress
             .entry(update.call_id.clone())
-            .or_default()
-            .insert(update.subagent_index, update.clone());
+            .or_default();
+        if let Some(existing) = by_idx.get_mut(&update.subagent_index) {
+            existing.apply_update(update.clone());
+        } else {
+            by_idx.insert(
+                update.subagent_index,
+                SubagentProgressRecord::from_update(update.clone()),
+            );
+        }
     }
 
     fn format_subagent_progress_summary(&self, call_id: &str) -> Option<String> {
@@ -268,21 +330,21 @@ impl BackgroundJobManager {
         }
         let total = by_idx
             .values()
-            .map(|u| u.total_subagents)
+            .map(|r| r.latest.total_subagents)
             .max()
             .unwrap_or(by_idx.len())
             .max(by_idx.len());
-        let mut completed: Vec<&SubagentProgressUpdate> = Vec::new();
-        let mut failed: Vec<&SubagentProgressUpdate> = Vec::new();
-        let mut active: Vec<&SubagentProgressUpdate> = Vec::new();
+        let mut completed: Vec<&SubagentProgressRecord> = Vec::new();
+        let mut failed: Vec<&SubagentProgressRecord> = Vec::new();
+        let mut active: Vec<&SubagentProgressRecord> = Vec::new();
         let mut queued = 0usize;
 
-        for u in by_idx.values() {
-            match u.status.as_str() {
-                "completed" => completed.push(u),
-                "failed" => failed.push(u),
+        for r in by_idx.values() {
+            match r.latest.status.as_str() {
+                "completed" => completed.push(r),
+                "failed" => failed.push(r),
                 "queued" => queued += 1,
-                _ => active.push(u),
+                _ => active.push(r),
             }
         }
 
@@ -298,23 +360,40 @@ impl BackgroundJobManager {
             active.len(),
         ));
 
-        for u in active.iter().take(6) {
+        for r in active.iter().take(6) {
+            let u = &r.latest;
             let worker = u
                 .worker_display_name
                 .as_deref()
                 .unwrap_or("assigning worker");
-            let detail = if let Some(ref note) = u.handoff_note {
-                format!(" [{note}]")
-            } else if let Some(ref tool) = u.tool_name {
-                match u.tool_detail.as_deref().filter(|s| !s.is_empty()) {
-                    Some(d) => format!(" ({tool}: {d})"),
-                    None => format!(" ({tool})"),
+            let mut meta_parts: Vec<String> = Vec::new();
+            if let (Some(t), Some(mt)) = (r.turn, r.max_turns) {
+                meta_parts.push(format!("turn {t}/{mt}"));
+            } else if let Some(t) = r.turn {
+                meta_parts.push(format!("turn {t}"));
+            }
+            if r.tokens_generated > 0 {
+                meta_parts.push(format!("{} tok", r.tokens_generated));
+            }
+            if let Some(ref tool_label) = r.last_tool_label {
+                if r.tool_calls_count > 1 {
+                    meta_parts.push(format!("{} tools, last: {tool_label}", r.tool_calls_count));
+                } else {
+                    meta_parts.push(tool_label.clone());
                 }
-            } else {
+            }
+            let handoff_part = r
+                .last_handoff_note
+                .as_deref()
+                .map(|note| format!(" [{note}]"))
+                .unwrap_or_default();
+            let detail_part = if meta_parts.is_empty() {
                 String::new()
+            } else {
+                format!(" ({})", meta_parts.join(" · "))
             };
             lines.push(format!(
-                "  - Active #{}: `{}` on {worker}{detail}",
+                "  - Active #{}: `{}` on {worker}{handoff_part}{detail_part}",
                 u.subagent_index + 1,
                 u.title
             ));
@@ -324,7 +403,8 @@ impl BackgroundJobManager {
             let mut items: Vec<String> = completed
                 .iter()
                 .take(8)
-                .map(|u| {
+                .map(|r| {
+                    let u = &r.latest;
                     let worker = u.worker_display_name.as_deref().unwrap_or("worker");
                     match u.tok_per_sec.filter(|&t| t > 0.0) {
                         Some(tps) => format!("{} ({worker}, {tps:.1} tok/s)", u.title),
@@ -342,7 +422,7 @@ impl BackgroundJobManager {
             let items: Vec<String> = failed
                 .iter()
                 .take(4)
-                .map(|u| format!("`{}`", u.title))
+                .map(|r| format!("`{}`", r.latest.title))
                 .collect();
             lines.push(format!("  - Failed: {}", items.join(", ")));
         }

@@ -506,6 +506,9 @@ export interface SubagentProgressUpdate {
   tool_detail?: string | null;
   handoff_note?: string | null;
   output_preview?: string | null;
+  turn?: number | null;
+  max_turns?: number | null;
+  tokens_generated?: number | null;
 }
 
 export interface LiveSubagentToolEntry {

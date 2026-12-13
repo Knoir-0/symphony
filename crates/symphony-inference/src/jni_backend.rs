@@ -9,7 +9,7 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_float, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ type FnIsRealInference = unsafe extern "C" fn() -> i32;
 type FnLoadModel = unsafe extern "C" fn(*const c_char, u32, u32, u32, *mut c_char, usize) -> i32;
 type FnUnloadModel = unsafe extern "C" fn() -> i32;
 type FnAbort = unsafe extern "C" fn();
+type FnSetMinTokenInterval = unsafe extern "C" fn(u32);
 type FnIsLoaded = unsafe extern "C" fn() -> i32;
 type FnGenerateStream = unsafe extern "C" fn(
     *const c_char,
@@ -67,6 +68,9 @@ pub trait EmbeddedLlamaDriver: Send + Sync {
     ) -> Result<()>;
     fn unload_model(&self) -> Result<()>;
     fn abort_active_decode(&self);
+    /// Dynamically updates the active per-token pacing interval mid-generation (0 / `None`
+    /// removes pacing) so thermal throttling can engage or relax before hitting a hard yield.
+    fn set_live_min_token_interval(&self, _interval: Option<Duration>) {}
     fn is_loaded(&self) -> bool;
     fn generate_streaming(
         &self,
@@ -86,6 +90,7 @@ pub struct DynamicNdkLlamaDriver {
     fn_load: FnLoadModel,
     fn_unload: FnUnloadModel,
     fn_abort: FnAbort,
+    fn_set_min_token_interval: Option<FnSetMinTokenInterval>,
     fn_is_loaded: FnIsLoaded,
     fn_generate: FnGenerateStream,
     detected_backend: InferenceBackend,
@@ -142,6 +147,11 @@ impl DynamicNdkLlamaDriver {
             let fn_unload: FnUnloadModel =
                 resolve_sym(lookup_handle, b"symphony_ndk_llama_unload_model\0")?;
             let fn_abort: FnAbort = resolve_sym(lookup_handle, b"symphony_ndk_llama_abort\0")?;
+            let fn_set_min_token_interval: Option<FnSetMinTokenInterval> = resolve_sym(
+                lookup_handle,
+                b"symphony_ndk_llama_set_min_token_interval_us\0",
+            )
+            .ok();
             let fn_is_loaded: FnIsLoaded =
                 resolve_sym(lookup_handle, b"symphony_ndk_llama_is_loaded\0")?;
             let fn_generate: FnGenerateStream =
@@ -167,6 +177,7 @@ impl DynamicNdkLlamaDriver {
                 fn_load,
                 fn_unload,
                 fn_abort,
+                fn_set_min_token_interval,
                 fn_is_loaded,
                 fn_generate,
                 detected_backend,
@@ -278,6 +289,17 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
         }
     }
 
+    fn set_live_min_token_interval(&self, interval: Option<Duration>) {
+        if let Some(f) = self.fn_set_min_token_interval {
+            let us = interval
+                .map(|d| d.as_micros().min(u32::MAX as u128) as u32)
+                .unwrap_or(0);
+            unsafe {
+                f(us);
+            }
+        }
+    }
+
     fn is_loaded(&self) -> bool {
         unsafe { (self.fn_is_loaded)() != 0 }
     }
@@ -379,6 +401,7 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
 pub struct FallbackEmbeddedLlamaDriver {
     loaded_path: Mutex<Option<PathBuf>>,
     abort_flag: AtomicBool,
+    live_min_interval_us: AtomicU32,
     backend: InferenceBackend,
     token_delay: Duration,
 }
@@ -388,6 +411,7 @@ impl FallbackEmbeddedLlamaDriver {
         Self {
             loaded_path: Mutex::new(None),
             abort_flag: AtomicBool::new(false),
+            live_min_interval_us: AtomicU32::new(0),
             backend,
             token_delay,
         }
@@ -443,6 +467,13 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
         self.abort_flag.store(true, Ordering::Release);
     }
 
+    fn set_live_min_token_interval(&self, interval: Option<Duration>) {
+        let us = interval
+            .map(|d| d.as_micros().min(u32::MAX as u128) as u32)
+            .unwrap_or(0);
+        self.live_min_interval_us.store(us, Ordering::Release);
+    }
+
     fn is_loaded(&self) -> bool {
         self.loaded_path
             .lock()
@@ -466,15 +497,16 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
             ));
         }
         self.abort_flag.store(false, Ordering::Release);
+        let init_us = min_token_interval
+            .map(|d| d.as_micros().min(u32::MAX as u128) as u32)
+            .unwrap_or(0);
+        self.live_min_interval_us.store(init_us, Ordering::Release);
 
         let reply = synthesize_small_worker_reply(prompt);
         let pieces: Vec<&str> = reply.split_inclusive(' ').collect();
         let started = Instant::now();
         let mut full = String::new();
         let mut emitted: u32 = 0;
-        let step_sleep = min_token_interval
-            .map(|d| d.max(self.token_delay))
-            .unwrap_or(self.token_delay);
 
         for piece in pieces {
             if cancel.is_cancelled() || self.abort_flag.load(Ordering::Acquire) {
@@ -483,6 +515,12 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
             full.push_str(piece);
             emitted += 1;
             on_delta(piece);
+            let live_us = self.live_min_interval_us.load(Ordering::Acquire);
+            let step_sleep = if live_us > 0 {
+                Duration::from_micros(live_us as u64).max(self.token_delay)
+            } else {
+                self.token_delay
+            };
             if !step_sleep.is_zero() {
                 std::thread::sleep(step_sleep);
             }
@@ -728,6 +766,15 @@ impl InProcessLlamaEngine {
             }
         }
         false
+    }
+
+    /// Dynamically updates the active thermal token-rate cap inside the embedded NDK/JNI
+    /// decode loop so pacing can engage or relax mid-turn without aborting generation.
+    pub fn set_thermal_throttle_tps(&self, target_tps: Option<f32>) {
+        let interval = target_tps
+            .filter(|&tps| tps.is_finite() && tps > 0.5)
+            .map(|tps| Duration::from_secs_f32(1.0 / tps));
+        self.driver.set_live_min_token_interval(interval);
     }
 
     pub async fn load_model(

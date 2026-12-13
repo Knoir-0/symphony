@@ -90,6 +90,7 @@ struct EngineRuntimeState {
     std::mutex mutex;
     std::atomic<bool> model_loaded{false};
     std::atomic<bool> abort_requested{false};
+    std::atomic<uint32_t> live_min_token_interval_us{0};
     std::string loaded_model_path;
     uint32_t context_length = 4096;
     uint32_t batch_size = 512;
@@ -581,6 +582,10 @@ SYMPHONY_EXPORT void symphony_ndk_llama_abort(void) {
     state().abort_requested.store(true, std::memory_order_release);
 }
 
+SYMPHONY_EXPORT void symphony_ndk_llama_set_min_token_interval_us(uint32_t interval_us) {
+    state().live_min_token_interval_us.store(interval_us, std::memory_order_release);
+}
+
 SYMPHONY_EXPORT int32_t symphony_ndk_llama_is_loaded(void) {
     return state().model_loaded.load(std::memory_order_acquire) ? 1 : 0;
 }
@@ -611,6 +616,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     }
 
     st.abort_requested.store(false, std::memory_order_release);
+    st.live_min_token_interval_us.store(min_token_interval_us, std::memory_order_release);
     llama_set_abort_callback(st.ctx, llama_abort_callback, &st);
 
     const llama_vocab* vocab = llama_model_get_vocab(st.model);
@@ -820,17 +826,25 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         st.kv_tokens.push_back(next_tok);
         n_pos += 1;
 
-        // Thermal token-rate pacing in 5ms abort-checked slices.
-        if (min_token_interval_us > 0) {
+        // Thermal token-rate pacing in 5ms abort-checked slices, polling the live atomic
+        // interval so thermal throttling can engage or relax mid-turn before hitting 40C.
+        const uint32_t active_interval_us =
+            st.live_min_token_interval_us.load(std::memory_order_acquire);
+        if (active_interval_us > 0) {
             const auto tok_elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - tok_start
             )
                                             .count();
-            if (tok_elapsed_us < static_cast<int64_t>(min_token_interval_us)) {
+            if (tok_elapsed_us < static_cast<int64_t>(active_interval_us)) {
                 uint32_t remaining_us =
-                    min_token_interval_us - static_cast<uint32_t>(tok_elapsed_us);
+                    active_interval_us - static_cast<uint32_t>(tok_elapsed_us);
                 while (remaining_us > 0) {
                     if (st.abort_requested.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    const uint32_t current_target_us =
+                        st.live_min_token_interval_us.load(std::memory_order_acquire);
+                    if (current_target_us == 0) {
                         break;
                     }
                     const uint32_t chunk = remaining_us > 5000 ? 5000 : remaining_us;
@@ -866,6 +880,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     }
 
     st.abort_requested.store(false, std::memory_order_release);
+    st.live_min_token_interval_us.store(min_token_interval_us, std::memory_order_release);
     const std::string prompt(prompt_utf8);
     const std::vector<std::string> pieces = build_streaming_pieces(prompt);
 
@@ -876,8 +891,6 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
             base_delay_us = static_cast<uint32_t>(ms * 1000);
         }
     }
-    const uint32_t step_us =
-        min_token_interval_us > base_delay_us ? min_token_interval_us : base_delay_us;
 
     const char* wake_flag_path = std::getenv("SYMPHONY_JNI_STARTED_FLAG_PATH");
     const auto t0 = std::chrono::steady_clock::now();
@@ -903,7 +916,12 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
             flag_out << "started";
         }
 
-        // Sleep in small 5ms slices so `symphony_ndk_llama_abort()` preempts in <10ms even when throttled!
+        // Sleep in small 5ms slices so `symphony_ndk_llama_abort()` preempts in <10ms and
+        // mid-turn `symphony_ndk_llama_set_min_token_interval_us()` updates apply immediately.
+        const uint32_t live_interval_us =
+            st.live_min_token_interval_us.load(std::memory_order_acquire);
+        const uint32_t step_us =
+            live_interval_us > base_delay_us ? live_interval_us : base_delay_us;
         uint32_t remaining_us = step_us;
         while (remaining_us > 0) {
             if (st.abort_requested.load(std::memory_order_acquire) ||

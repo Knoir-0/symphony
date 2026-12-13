@@ -55,6 +55,9 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         tool_detail: None,
                         handoff_note: None,
                         output_preview: None,
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                 }
             }
@@ -145,9 +148,22 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 spec.prefer_remote_workers,
                             )
                             .await
-                            .map(|p| (p, Vec::new(), Vec::new())),
+                            .map(|payload| super::scheduling::AdHocSubtaskOutcome {
+                                payload,
+                                modified_files: Vec::new(),
+                                routing_notes: Vec::new(),
+                                turn_history: Vec::new(),
+                                yielded_partial_output: None,
+                            }),
                     } {
-                        Ok((payload, modified_files, routing_notes)) => {
+                        Ok(outcome) => {
+                            let super::scheduling::AdHocSubtaskOutcome {
+                                payload,
+                                modified_files,
+                                routing_notes,
+                                turn_history,
+                                yielded_partial_output,
+                            } = outcome;
                             if let Some(ref p) = progress {
                                 let no_tools =
                                     symphony_inference::strip_xml_tool_calls(&payload.content);
@@ -157,6 +173,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     &payload.responder_display_name,
                                     &payload.model_id,
                                     payload.tok_per_sec,
+                                    payload.tokens_generated,
                                     started.elapsed().as_millis() as u64,
                                     preview,
                                 );
@@ -170,6 +187,8 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 tok_per_sec: payload.tok_per_sec,
                                 modified_files,
                                 routing_notes,
+                                turn_history,
+                                yielded_partial_output,
                             })
                         }
                         Err(err) => {
@@ -219,6 +238,8 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         tok_per_sec: 0.0,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     });
                 }
             }
@@ -284,6 +305,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         battery_pct: Some(cand.manifest.power.battery_pct),
                         thermal: Some(cand.manifest.power.thermal),
                         peak_silicon_temp_c: cand.manifest.power.peak_silicon_temp_c(),
+                        battery_temp_c: cand.manifest.power.battery_temp_c,
                         in_flight_slots: in_flight,
                         max_slots,
                     },
@@ -317,6 +339,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                             battery_pct: None,
                             thermal: None,
                             peak_silicon_temp_c: None,
+                            battery_temp_c: None,
                             in_flight_slots: 0,
                             max_slots,
                         },
@@ -356,6 +379,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct SubagentProgressCtx {
     pub(super) tx: tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>,
     pub(super) call_id: String,
@@ -382,42 +406,97 @@ impl SubagentProgressCtx {
             tool_detail: None,
             handoff_note: None,
             output_preview: None,
+            turn: None,
+            max_turns: None,
+            tokens_generated: None,
         }
     }
 
-    pub(super) fn emit_running(&self, worker: &str, model_id: Option<String>) {
+    pub(super) fn emit_running(
+        &self,
+        worker: &str,
+        model_id: Option<String>,
+        turn: usize,
+        max_turns: usize,
+        tokens_generated: Option<u32>,
+    ) {
         let mut ev = self.base("running");
         ev.worker_display_name = Some(worker.to_string());
         ev.model_id = model_id;
+        ev.turn = Some(turn);
+        ev.max_turns = Some(max_turns);
+        ev.tokens_generated = tokens_generated;
         let _ = self.tx.send(ev);
     }
 
-    pub(super) fn emit_yielded(&self, from_worker: &str, reason: String) {
+    pub(super) fn emit_token_progress(
+        &self,
+        worker: &str,
+        model_id: Option<String>,
+        turn: usize,
+        max_turns: usize,
+        tokens_generated: u32,
+    ) {
+        let mut ev = self.base("running");
+        ev.worker_display_name = Some(worker.to_string());
+        ev.model_id = model_id;
+        ev.turn = Some(turn);
+        ev.max_turns = Some(max_turns);
+        ev.tokens_generated = Some(tokens_generated);
+        let _ = self.tx.send(ev);
+    }
+
+    pub(super) fn emit_yielded(
+        &self,
+        from_worker: &str,
+        reason: String,
+        turn: usize,
+        max_turns: usize,
+        tokens_generated: Option<u32>,
+    ) {
         let mut ev = self.base("yielded");
         ev.worker_display_name = Some(from_worker.to_string());
         ev.handoff_note = Some(format!("{from_worker} yielded ({reason}) → failing over"));
+        ev.turn = Some(turn);
+        ev.max_turns = Some(max_turns);
+        ev.tokens_generated = tokens_generated;
         let _ = self.tx.send(ev);
     }
 
-    pub(super) fn emit_failover(&self, from_worker: &str, reason: String) {
+    pub(super) fn emit_failover(
+        &self,
+        from_worker: &str,
+        reason: String,
+        turn: usize,
+        max_turns: usize,
+    ) {
         let mut ev = self.base("yielded");
         ev.worker_display_name = Some(from_worker.to_string());
         ev.handoff_note = Some(format!("{from_worker} failed ({reason}) → failing over"));
+        ev.turn = Some(turn);
+        ev.max_turns = Some(max_turns);
         let _ = self.tx.send(ev);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_tool_call(
         &self,
         worker: &str,
         model_id: Option<String>,
         tool_name: &str,
         tool_detail: String,
+        turn: usize,
+        max_turns: usize,
+        tokens_generated: Option<u32>,
     ) {
         let mut ev = self.base("tool_call");
         ev.worker_display_name = Some(worker.to_string());
         ev.model_id = model_id;
         ev.tool_name = Some(tool_name.to_string());
         ev.tool_detail = Some(tool_detail);
+        ev.turn = Some(turn);
+        ev.max_turns = Some(max_turns);
+        ev.tokens_generated = tokens_generated;
         let _ = self.tx.send(ev);
     }
 
@@ -426,6 +505,7 @@ impl SubagentProgressCtx {
         worker: &str,
         model_id: &str,
         tok_per_sec: f32,
+        tokens_generated: u32,
         duration_ms: u64,
         output_preview: String,
     ) {
@@ -433,6 +513,7 @@ impl SubagentProgressCtx {
         ev.worker_display_name = Some(worker.to_string());
         ev.model_id = Some(model_id.to_string());
         ev.tok_per_sec = Some(tok_per_sec);
+        ev.tokens_generated = Some(tokens_generated);
         ev.duration_ms = Some(duration_ms);
         ev.output_preview = Some(output_preview);
         let _ = self.tx.send(ev);

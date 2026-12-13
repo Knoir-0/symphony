@@ -1590,4 +1590,110 @@ mod tests {
 
         engine.shutdown();
     }
+
+    #[tokio::test]
+    async fn idle_engine_notifies_mid_turn_thermal_throttle_while_computing() {
+        use std::sync::Mutex;
+
+        struct ThrottleTrackingController {
+            warm: AtomicBool,
+            throttle_updates: Mutex<Vec<Option<f32>>>,
+        }
+
+        impl ModelLifecycleController for ThrottleTrackingController {
+            fn has_warm_model(&self) -> bool {
+                self.warm.load(Ordering::SeqCst)
+            }
+            fn can_warm_model(&self) -> bool {
+                true
+            }
+            fn warm_default_model(&self) -> BoxFuture<'_, symphony_core::Result<Option<String>>> {
+                self.warm.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(Some("gemma-4-e4b".into())) })
+            }
+            fn abort_and_evict(&self, unload: bool) -> BoxFuture<'_, symphony_core::Result<u32>> {
+                if unload {
+                    self.warm.store(false, Ordering::SeqCst);
+                }
+                Box::pin(async { Ok(12) })
+            }
+            fn on_throttle_target_changed(&self, target_tps: Option<f32>) {
+                self.throttle_updates.lock().unwrap().push(target_tps);
+            }
+        }
+
+        let make_android_snap = |temp_c: f32, thermal: ThermalStatus| HostActivitySnapshot {
+            user_idle_secs: 600,
+            screen_interactive: false,
+            active_game_detected: false,
+            active_game_label: None,
+            memory_pressure: false,
+            free_mem_mb: Some(4_096),
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 90,
+                thermal,
+                battery_temp_c: Some(temp_c),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+        };
+
+        let policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Android);
+        let base = Arc::new(StaticMonitor(make_android_snap(
+            33.7,
+            ThermalStatus::Nominal,
+        )));
+        let monitor = Arc::new(OverridableIdleMonitor::new(base));
+        let controller = Arc::new(ThrottleTrackingController {
+            warm: AtomicBool::new(true),
+            throttle_updates: Mutex::new(Vec::new()),
+        });
+
+        let engine = IdlePreemptionEngine::start(
+            NodeId::new("node_android_throttle_live").unwrap(),
+            PlatformTarget::Android,
+            policy,
+            monitor.clone(),
+            controller.clone(),
+            Duration::from_millis(25),
+        );
+
+        let st0 = engine.refresh_now().await;
+        assert_eq!(st0.state, NodeLifecycleState::ModelWarm);
+        assert_eq!(st0.throttle_target_tok_per_sec, None);
+
+        // Start computing while cool (Nominal 33.7C).
+        let handle = engine
+            .begin_computing(uuid::Uuid::new_v4(), uuid::Uuid::new_v4())
+            .expect("begin computing");
+        assert!(!handle.is_preempted());
+
+        // Phone warms into the 37.5C..40.0C approach band mid-turn -> must notify 8.0 tok/s without preempting!
+        monitor.set_memory_override(Some(make_android_snap(38.4, ThermalStatus::Fair)));
+        let st_warm = engine.refresh_now().await;
+        assert_eq!(st_warm.state, NodeLifecycleState::Computing);
+        assert!(!handle.is_preempted());
+        assert_eq!(st_warm.throttle_target_tok_per_sec, Some(8.0));
+
+        // Phone cools back down to 34.5C mid-turn -> must notify None (unthrottled).
+        monitor.set_memory_override(Some(make_android_snap(34.5, ThermalStatus::Nominal)));
+        let st_cool = engine.refresh_now().await;
+        assert_eq!(st_cool.state, NodeLifecycleState::Computing);
+        assert_eq!(st_cool.throttle_target_tok_per_sec, None);
+
+        let updates = controller.throttle_updates.lock().unwrap().clone();
+        assert!(
+            updates.contains(&Some(8.0)),
+            "expected mid-turn throttle callback Some(8.0), got: {updates:?}"
+        );
+        assert_eq!(
+            updates.last(),
+            Some(&None),
+            "expected throttle callback to clear back to None when cooled, got: {updates:?}"
+        );
+
+        engine.finish_computing(handle.lease_id).await;
+        engine.shutdown();
+    }
 }

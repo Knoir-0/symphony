@@ -874,6 +874,37 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             "JNI atomic decode abort + thread join must complete well under 500ms"
         );
 
+        // 6. Verify mid-turn dynamic thermal throttling engages live inside C++ decode loop.
+        let engine_throttle = engine.clone();
+        let throttle_t0 = Instant::now();
+        let mut throttled_pieces = 0usize;
+        let throttled_out = engine
+            .stream_chat_completion_cancellable(
+                &[ChatMessageInput {
+                    role: "user".into(),
+                    content: "Role: Researcher\nSummarize auth module".into(),
+                }],
+                Some(0.2),
+                None, // starts unthrottled (8ms/tok stub)
+                None,
+                |_| {
+                    throttled_pieces += 1;
+                    if throttled_pieces == 2 {
+                        // Engage 16 tok/s (~62.5ms/tok) mid-turn while decode is running.
+                        engine_throttle.set_thermal_throttle_tps(Some(16.0));
+                    }
+                },
+            )
+            .await
+            .expect("mid-turn throttled JNI stream succeeds");
+        engine.set_thermal_throttle_tps(None);
+        assert!(throttled_out.tokens_generated >= 6);
+        assert!(
+            throttle_t0.elapsed() >= Duration::from_millis(200),
+            "expected mid-turn dynamic JNI throttle to slow remaining tokens (elapsed {:?})",
+            throttle_t0.elapsed()
+        );
+
         let unloaded = engine.unload_model().await.expect("unload weights");
         assert_eq!(unloaded.state, SupervisorState::Stopped);
     }

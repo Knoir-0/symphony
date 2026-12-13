@@ -65,6 +65,10 @@ pub trait ModelLifecycleController: Send + Sync {
     }
     fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>>;
     fn abort_and_evict(&self, unload_weights: bool) -> BoxFuture<'_, Result<u32>>;
+    /// Called whenever the live proactive thermal/speed token-rate cap changes (including
+    /// mid-turn while `Computing`) so inference backends can smoothly pace down before
+    /// crossing a hard thermal yield ceiling.
+    fn on_throttle_target_changed(&self, _target_tps: Option<f32>) {}
 }
 
 /// Lifecycle transition or preemption event broadcast to `MeshManager` and UI listeners.
@@ -174,6 +178,7 @@ struct EngineState {
     thermal_cooldown_duration: Duration,
     thermal_spike_since: Option<Instant>,
     thermal_spike_debounce_duration: Duration,
+    last_notified_throttle_tps: Option<Option<f32>>,
 }
 
 impl EngineState {
@@ -271,6 +276,7 @@ impl IdlePreemptionEngine {
                 thermal_cooldown_duration: cooldown_dur,
                 thermal_spike_since: initial_spike_since,
                 thermal_spike_debounce_duration: debounce_dur,
+                last_notified_throttle_tps: None,
             }),
             events_tx,
             wakeup: Notify::new(),
@@ -670,7 +676,7 @@ impl IdlePreemptionEngine {
         let has_warm = self.inner.controller.has_warm_model();
         let can_warm = self.inner.controller.can_warm_model();
 
-        let action = {
+        let (action, throttle_update) = {
             let Ok(mut guard) = self.inner.state.write() else {
                 return;
             };
@@ -724,8 +730,21 @@ impl IdlePreemptionEngine {
             }
             let thermal_hold =
                 guard.thermal_cooldown_until.is_some() || guard.thermal_recovery_pending;
+            let effective_throttle_tps = evaluate_effective_tok_per_sec_cap_with_debounce(
+                self.inner.platform,
+                &guard.policy,
+                &snap,
+                silicon_debounced && !thermal_hold,
+            );
+            let throttle_update =
+                if guard.last_notified_throttle_tps != Some(effective_throttle_tps) {
+                    guard.last_notified_throttle_tps = Some(effective_throttle_tps);
+                    Some(effective_throttle_tps)
+                } else {
+                    None
+                };
 
-            match guard.lifecycle {
+            let action = match guard.lifecycle {
                 NodeLifecycleState::ActiveUser => {
                     if !thermal_hold
                         && evaluate_idle_guardrails_with_debounce(
@@ -853,8 +872,13 @@ impl IdlePreemptionEngine {
                     }
                 }
                 NodeLifecycleState::Yielding => TickAction::None,
-            }
+            };
+            (action, throttle_update)
         };
+
+        if let Some(target_tps) = throttle_update {
+            self.inner.controller.on_throttle_target_changed(target_tps);
+        }
 
         match action {
             TickAction::None => {}

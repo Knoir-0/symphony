@@ -74,6 +74,12 @@ pub struct SubagentProgressUpdate {
     pub handoff_note: Option<String>,
     #[serde(default)]
     pub output_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_generated: Option<u32>,
 }
 
 /// Live event emitted by the multi-turn ReAct agent loop for SSE streaming & UI traces.
@@ -250,6 +256,10 @@ pub struct SubagentTaskResult {
     pub modified_files: Vec<String>,
     #[serde(default)]
     pub routing_notes: Vec<String>,
+    #[serde(default)]
+    pub turn_history: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yielded_partial_output: Option<String>,
 }
 
 /// Snapshot of a single paired or online device in the Symphony LAN mesh.
@@ -273,6 +283,8 @@ pub struct MeshDeviceStatus {
     pub battery_pct: Option<u8>,
     pub thermal: Option<ThermalStatus>,
     pub peak_silicon_temp_c: Option<f32>,
+    #[serde(default)]
+    pub battery_temp_c: Option<f32>,
     pub in_flight_slots: usize,
     pub max_slots: usize,
 }

@@ -288,6 +288,10 @@ impl ModelLifecycleController for RuntimeLifecycleBridge {
             Ok(started.elapsed().as_millis() as u32)
         })
     }
+
+    fn on_throttle_target_changed(&self, target_tps: Option<f32>) {
+        self.runtime.supervisor.set_thermal_throttle_tps(target_tps);
+    }
 }
 
 impl LocalInferenceRuntime {

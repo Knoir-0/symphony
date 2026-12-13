@@ -2453,4 +2453,260 @@ if __name__ == "__main__":
         assert!(!m_prompts_after[1]
             .contains("partially truncated to fit the initial attachment budget"));
     }
+
+    #[tokio::test]
+    async fn ad_hoc_subagent_yield_preserves_partial_output_turn_provenance_and_handoff_context() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+
+        struct YieldWithPartialMesh {
+            local_id: NodeId,
+            android_id: NodeId,
+            android_calls: Arc<AtomicUsize>,
+            local_seen_messages: Arc<Mutex<Vec<Vec<symphony_inference::AgentChatMessage>>>>,
+        }
+
+        impl InferenceMeshPort for YieldWithPartialMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let android_id = self.android_id.clone();
+                Box::pin(async move {
+                    let mut m = make_manifest(
+                        android_id.as_str(),
+                        "Android",
+                        4,
+                        NodeLifecycleState::ModelWarm,
+                        true,
+                    );
+                    m.compute.loaded_model = Some("gemma-4-e4b".into());
+                    m.compute.context_length = 8_192;
+                    m.compute.bench_tok_per_sec = 7.8;
+                    Ok(vec![ElectionCandidate::new(m, PlatformTarget::Android)])
+                })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration("unused".into()))
+                })
+            }
+
+            fn execute_on_remote_worker_with_tools_streaming(
+                &self,
+                worker_id: NodeId,
+                task_id: Uuid,
+                lease_id: Uuid,
+                _messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+                on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                let calls = Arc::clone(&self.android_calls);
+                Box::pin(async move {
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    if let Some(ref cb) = on_token_progress {
+                        cb(16);
+                        cb(64);
+                    }
+                    if n == 0 {
+                        // Turn 1 succeeds on Android with a read_file tool call.
+                        Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: 34,
+                            tok_per_sec: 7.8,
+                            model_id: "gemma-4-e4b".into(),
+                            responder_node_id: worker_id,
+                            responder_display_name: "Android".into(),
+                            tool_calls: vec![symphony_inference::ToolCallRequest {
+                                id: "call_read_pong".into(),
+                                name: "read_file".into(),
+                                arguments: serde_json::json!({
+                                    "path": "script.js",
+                                    "start_line": 1,
+                                    "end_line": 20
+                                }),
+                            }],
+                        }))
+                    } else {
+                        // Turn 2 yields mid-draft due to ThermalSpike with partial findings.
+                        Ok(WorkerSubtaskStep::Yielded(YieldEvent {
+                            worker_node_id: worker_id,
+                            task_id,
+                            lease_id,
+                            reason: YieldReason::ThermalSpike,
+                            abort_latency_ms: 28,
+                            generated_tokens: 185,
+                            partial_output: Some(
+                                "<think>Checking keydown/keyup</think>\nMajor 1: Stuck-key case mismatch in script.js:161."
+                                    .into(),
+                            ),
+                            occurred_at: Utc::now(),
+                        }))
+                    }
+                })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async {
+                    Err(symphony_core::SymphonyError::Orchestration("unused".into()))
+                })
+            }
+
+            fn execute_on_local_conductor_with_tools(
+                &self,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                let local_id = self.local_id.clone();
+                let seen = Arc::clone(&self.local_seen_messages);
+                Box::pin(async move {
+                    seen.lock().unwrap().push(messages);
+                    Ok(WorkerCompletionPayload {
+                        content: "Completed Pong review after failover.".into(),
+                        tokens_generated: 90,
+                        tok_per_sec: 56.6,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: local_id,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("script.js"), "console.log('pong');\n").unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("arcade", repo.display().to_string(), "main")
+            .unwrap();
+        let local_id = NodeId::new("node_macos_local").unwrap();
+        let android_id = NodeId::new("node_android_peer").unwrap();
+        let local_seen = Arc::new(Mutex::new(Vec::new()));
+        let mesh = Arc::new(YieldWithPartialMesh {
+            local_id: local_id.clone(),
+            android_id,
+            android_calls: Arc::new(AtomicUsize::new(0)),
+            local_seen_messages: Arc::clone(&local_seen),
+        });
+        let host_manifest = make_manifest(
+            local_id.as_str(),
+            "macOS",
+            35,
+            NodeLifecycleState::ModelWarm,
+            true,
+        );
+        let exec_port: Arc<dyn WorkspaceExecPort> =
+            Arc::new(LocalTestExecAdapter { host_manifest });
+        let engine = OrchestratorEngine::new(store, mesh, exec_port);
+
+        let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel();
+        let results = engine
+            .delegate_subtasks_with_progress(
+                vec![SubagentTaskSpec {
+                    title: "Bug-scan Pong".into(),
+                    role: AgentRole::Researcher,
+                    system_prompt: "You are a researcher.".into(),
+                    user_prompt: "Scan script.js for bugs.".into(),
+                    workspace: Some(ws),
+                    worktree_path: Some(repo.display().to_string()),
+                    allow_writes: false,
+                    owned_target_files: Vec::new(),
+                    prefer_remote_workers: false,
+                    base_user_prompt: None,
+                    attached_files: Vec::new(),
+                    local_context_length: Some(65_536),
+                }],
+                "call-yield-1".into(),
+                Some(prog_tx),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        let res = &results[0];
+        assert_eq!(res.responder_display_name, "macOS");
+        assert!(
+            res.routing_notes
+                .iter()
+                .any(|n| n.contains("Android yielded (ThermalSpike, 185 tok on turn 2/6)")),
+            "expected routing note with token count & turn, got: {:?}",
+            res.routing_notes
+        );
+        assert!(
+            res.turn_history
+                .iter()
+                .any(|t| t.contains("Turn 1: Android") && t.contains("read_file(script.js")),
+            "expected Android Turn 1 tool call in turn_history, got: {:?}",
+            res.turn_history
+        );
+        assert!(
+            res.turn_history
+                .iter()
+                .any(|t| t.contains("Turn 2: Android yielded (ThermalSpike, 185 tok)")),
+            "expected Android Turn 2 yield in turn_history, got: {:?}",
+            res.turn_history
+        );
+        assert!(
+            res.turn_history
+                .iter()
+                .any(|t| t.contains("Turn 2: macOS") && t.contains("final response")),
+            "expected macOS Turn 2 completion in turn_history, got: {:?}",
+            res.turn_history
+        );
+        let partial = res
+            .yielded_partial_output
+            .as_deref()
+            .expect("expected yielded_partial_output to be preserved");
+        assert!(partial.contains("Stuck-key case mismatch"));
+        assert!(!partial.contains("<think>"));
+
+        // Failover worker must receive the transient handoff checkpoint containing Android's partial draft.
+        let captured = local_seen.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert!(
+            captured[0].iter().any(|m| m
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("[Handoff Context:")
+                && m.content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Stuck-key case mismatch")),
+            "expected failover turn to include Android partial draft handoff context"
+        );
+
+        // Live progress stream must have observed streamed token updates & turn numbers.
+        let mut saw_streamed_tokens = false;
+        while let Ok(ev) = prog_rx.try_recv() {
+            if ev.tokens_generated.is_some_and(|t| t >= 64) && ev.turn.is_some() {
+                saw_streamed_tokens = true;
+            }
+        }
+        assert!(
+            saw_streamed_tokens,
+            "expected live SubagentProgressUpdate with streamed tokens and turn number"
+        );
+    }
 }

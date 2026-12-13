@@ -10,7 +10,8 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::agent_loop::{
-    estimate_messages_tokens, normalize_rel_path, render_subagent_user_prompt, SubagentAttachedFile,
+    estimate_messages_tokens, normalize_rel_path, render_subagent_user_prompt, strip_think_blocks,
+    SubagentAttachedFile,
 };
 use crate::{rank_workers_for_role_with_load, ElectionCandidate};
 
@@ -21,6 +22,44 @@ use super::{
     MAX_SUBAGENT_TOOL_TURNS, MAX_WORKER_HANDOFFS_PER_TASK, SUBAGENT_READ_ONLY_TOOLS,
     SUBAGENT_SCOPED_WRITE_TOOLS, SUBAGENT_TOOL_RESULT_MAX_CHARS,
 };
+
+pub(super) struct AdHocSubtaskOutcome {
+    pub(super) payload: WorkerCompletionPayload,
+    pub(super) modified_files: Vec<String>,
+    pub(super) routing_notes: Vec<String>,
+    pub(super) turn_history: Vec<String>,
+    pub(super) yielded_partial_output: Option<String>,
+}
+
+fn clean_yield_partial_excerpt(raw: &str, max_chars: usize) -> Option<String> {
+    let no_tools = symphony_inference::strip_xml_tool_calls(raw);
+    let cleaned = strip_think_blocks(&no_tools);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() > max_chars {
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        Some(format!("{}…", clipped.trim_end()))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn append_handoff_checkpoint(msgs: &mut Vec<AgentChatMessage>, checkpoint: &str) {
+    if let Some(last) = msgs.last_mut() {
+        if last.role == "user" && last.tool_calls.is_none() {
+            let mut merged = last.content.take().unwrap_or_default();
+            if !merged.is_empty() {
+                merged.push_str("\n\n");
+            }
+            merged.push_str(checkpoint);
+            last.content = Some(merged);
+            return;
+        }
+    }
+    msgs.push(AgentChatMessage::user(checkpoint.to_string()));
+}
 
 fn is_empty_worker_completion(done: &WorkerCompletionPayload) -> bool {
     done.content.trim().is_empty() && done.tool_calls.is_empty()
@@ -423,6 +462,9 @@ impl OrchestratorEngine {
         task_id: Uuid,
         role: AgentRole,
         title: &str,
+        turn_index: usize,
+        max_turns: usize,
+        prior_tokens: u32,
         messages: &mut [AgentChatMessage],
         openai_tools: Vec<serde_json::Value>,
         turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
@@ -431,9 +473,13 @@ impl OrchestratorEngine {
         prefer_remote_workers: bool,
         progress: Option<&SubagentProgressCtx>,
         routing_notes: &mut Vec<String>,
+        turn_history: &mut Vec<String>,
+        yielded_partial_output: &mut Option<String>,
     ) -> Result<WorkerCompletionPayload> {
+        let turn_num = turn_index + 1;
         let (local_conductor_id, local_conductor_name) = self.mesh_port.local_node_identity()?;
         let mut excluded: Vec<NodeId> = Vec::new();
+        let mut yield_handoff_checkpoint: Option<String> = None;
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let estimated_prompt_tokens = estimate_messages_tokens(messages, &openai_tools);
         let max_wait_rounds = if !allow_failover {
@@ -549,21 +595,47 @@ impl OrchestratorEngine {
                         .map(|c| c.manifest.compute.context_length)
                         .filter(|&ctx| ctx > 0);
                     if let Some(p) = progress {
-                        p.emit_running(&worker_name, worker_model);
+                        p.emit_running(
+                            &worker_name,
+                            worker_model.clone(),
+                            turn_num,
+                            max_turns,
+                            (prior_tokens > 0).then_some(prior_tokens),
+                        );
                     }
 
-                    let (dispatch_msgs, rendered_user_prompt) =
+                    let (mut dispatch_msgs, rendered_user_prompt) =
                         build_turn_messages_for_worker_ctx(messages, turn0_attachments, worker_ctx);
+                    if let Some(ref checkpoint) = yield_handoff_checkpoint {
+                        append_handoff_checkpoint(&mut dispatch_msgs, checkpoint);
+                    }
+
+                    let token_progress_cb: Option<Arc<dyn Fn(u32) + Send + Sync>> =
+                        progress.map(|p| {
+                            let ctx = p.clone();
+                            let w_name = worker_name.clone();
+                            let w_model = worker_model.clone();
+                            Arc::new(move |turn_toks: u32| {
+                                ctx.emit_token_progress(
+                                    &w_name,
+                                    w_model.clone(),
+                                    turn_num,
+                                    max_turns,
+                                    prior_tokens.saturating_add(turn_toks),
+                                );
+                            }) as Arc<dyn Fn(u32) + Send + Sync>
+                        });
 
                     let lease_id = Uuid::new_v4();
                     let step_res = if use_structured {
                         self.mesh_port
-                            .execute_on_remote_worker_with_tools(
+                            .execute_on_remote_worker_with_tools_streaming(
                                 worker_id.clone(),
                                 task_id,
                                 lease_id,
                                 dispatch_msgs,
                                 openai_tools.clone(),
+                                token_progress_cb,
                             )
                             .await
                     } else {
@@ -593,8 +665,16 @@ impl OrchestratorEngine {
                             if !routing_notes.contains(&note) {
                                 routing_notes.push(note);
                             }
+                            turn_history.push(format!(
+                                "Turn {turn_num}: {worker_name} returned empty output"
+                            ));
                             if let Some(p) = progress {
-                                p.emit_failover(&worker_name, "returned empty output".into());
+                                p.emit_failover(
+                                    &worker_name,
+                                    "returned empty output".into(),
+                                    turn_num,
+                                    max_turns,
+                                );
                             }
                             if let Ok(mut aff) = self.task_worker_affinity.write() {
                                 aff.remove(&task_id);
@@ -623,15 +703,50 @@ impl OrchestratorEngine {
                                 task = %title,
                                 worker = %worker_id,
                                 reason = ?ev.reason,
+                                generated_tokens = ev.generated_tokens,
+                                has_partial_output = ev.partial_output.as_ref().is_some_and(|s| !s.trim().is_empty()),
+                                turn = turn_num,
                                 allow_failover,
                                 "ad-hoc tool subagent yielded"
                             );
-                            let note = format!("{worker_name} yielded ({:?})", ev.reason);
+                            let reason_detail = if ev.generated_tokens > 0 {
+                                format!(
+                                    "{:?}, {} tok on turn {turn_num}/{max_turns}",
+                                    ev.reason, ev.generated_tokens
+                                )
+                            } else {
+                                format!("{:?} on turn {turn_num}/{max_turns}", ev.reason)
+                            };
+                            let note = format!("{worker_name} yielded ({reason_detail})");
                             if !routing_notes.contains(&note) {
                                 routing_notes.push(note);
                             }
+                            turn_history.push(format!(
+                                "Turn {turn_num}: {worker_name} yielded ({:?}, {} tok)",
+                                ev.reason, ev.generated_tokens
+                            ));
+                            if let Some(excerpt) = ev
+                                .partial_output
+                                .as_deref()
+                                .and_then(|s| clean_yield_partial_excerpt(s, 1_200))
+                            {
+                                *yielded_partial_output = Some(format!(
+                                    "{worker_name} (turn {turn_num}/{max_turns}, {:?}, {} tok): {excerpt}",
+                                    ev.reason, ev.generated_tokens
+                                ));
+                                yield_handoff_checkpoint = Some(format!(
+                                    "[Handoff Context: Prior worker '{worker_name}' yielded ({:?}) after {} tok on turn {turn_num}/{max_turns}. Partial draft before yield (verify and complete rather than restarting blind):\n{excerpt}]",
+                                    ev.reason, ev.generated_tokens
+                                ));
+                            }
                             if let Some(p) = progress {
-                                p.emit_yielded(&worker_name, format!("{:?}", ev.reason));
+                                p.emit_yielded(
+                                    &worker_name,
+                                    reason_detail,
+                                    turn_num,
+                                    max_turns,
+                                    Some(prior_tokens.saturating_add(ev.generated_tokens)),
+                                );
                             }
                             if !allow_failover {
                                 return Err(SymphonyError::Orchestration(format!(
@@ -653,8 +768,10 @@ impl OrchestratorEngine {
                             if !routing_notes.contains(&note) {
                                 routing_notes.push(note);
                             }
+                            turn_history
+                                .push(format!("Turn {turn_num}: {worker_name} failed ({err})"));
                             if let Some(p) = progress {
-                                p.emit_failover(&worker_name, err.to_string());
+                                p.emit_failover(&worker_name, err.to_string(), turn_num, max_turns);
                             }
                             if !allow_failover {
                                 return Err(err);
@@ -669,13 +786,23 @@ impl OrchestratorEngine {
             }
 
             if let Some(p) = progress {
-                p.emit_running(&local_conductor_name, None);
+                p.emit_running(
+                    &local_conductor_name,
+                    None,
+                    turn_num,
+                    max_turns,
+                    (prior_tokens > 0).then_some(prior_tokens),
+                );
             }
-            let (local_dispatch_msgs, rendered_local_prompt) = build_turn_messages_for_worker_ctx(
-                messages,
-                turn0_attachments,
-                local_context_length,
-            );
+            let (mut local_dispatch_msgs, rendered_local_prompt) =
+                build_turn_messages_for_worker_ctx(
+                    messages,
+                    turn0_attachments,
+                    local_context_length,
+                );
+            if let Some(ref checkpoint) = yield_handoff_checkpoint {
+                append_handoff_checkpoint(&mut local_dispatch_msgs, checkpoint);
+            }
             let local_res = if use_structured {
                 self.mesh_port
                     .execute_on_local_conductor_with_tools(
@@ -752,8 +879,11 @@ impl OrchestratorEngine {
             }
         }
 
-        let (final_dispatch_msgs, rendered_final_prompt) =
+        let (mut final_dispatch_msgs, rendered_final_prompt) =
             build_turn_messages_for_worker_ctx(messages, turn0_attachments, local_context_length);
+        if let Some(ref checkpoint) = yield_handoff_checkpoint {
+            append_handoff_checkpoint(&mut final_dispatch_msgs, checkpoint);
+        }
         let final_res = if use_structured {
             self.mesh_port
                 .execute_on_local_conductor_with_tools(final_dispatch_msgs, openai_tools)
@@ -797,7 +927,7 @@ impl OrchestratorEngine {
         owned_target_files: Vec<String>,
         prefer_remote_workers: bool,
         progress: Option<&SubagentProgressCtx>,
-    ) -> Result<(WorkerCompletionPayload, Vec<String>, Vec<String>)> {
+    ) -> Result<AdHocSubtaskOutcome> {
         let task_id = Uuid::new_v4();
         let owned_set: HashSet<String> = owned_target_files
             .iter()
@@ -836,9 +966,12 @@ impl OrchestratorEngine {
         let mut last_payload: Option<WorkerCompletionPayload> = None;
         let mut mutated_files: Vec<String> = Vec::new();
         let mut routing_notes: Vec<String> = Vec::new();
+        let mut turn_history: Vec<String> = Vec::new();
+        let mut yielded_partial_output: Option<String> = None;
 
         for turn in 0..MAX_SUBAGENT_TOOL_TURNS {
-            let is_final_turn = turn + 1 >= MAX_SUBAGENT_TOOL_TURNS;
+            let turn_num = turn + 1;
+            let is_final_turn = turn_num >= MAX_SUBAGENT_TOOL_TURNS;
             let turn_tools = if is_final_turn {
                 Vec::new()
             } else {
@@ -858,6 +991,9 @@ impl OrchestratorEngine {
                     task_id,
                     role,
                     title,
+                    turn,
+                    MAX_SUBAGENT_TOOL_TURNS,
+                    total_tokens,
                     &mut messages,
                     turn_tools,
                     turn0_attachments,
@@ -866,6 +1002,8 @@ impl OrchestratorEngine {
                     prefer_remote_workers,
                     progress,
                     &mut routing_notes,
+                    &mut turn_history,
+                    &mut yielded_partial_output,
                 )
                 .await;
 
@@ -886,8 +1024,8 @@ impl OrchestratorEngine {
                             responder_display_name: "interrupted".into(),
                             tool_calls: Vec::new(),
                         });
-                        return Ok((
-                            WorkerCompletionPayload {
+                        return Ok(AdHocSubtaskOutcome {
+                            payload: WorkerCompletionPayload {
                                 content: format!(
                                     "[Subagent interrupted after modifying: {}. Failover was halted to avoid duplicate writes: {err}]",
                                     mutated_files.join(", ")
@@ -895,9 +1033,11 @@ impl OrchestratorEngine {
                                 tokens_generated: total_tokens,
                                 ..base
                             },
-                            mutated_files,
+                            modified_files: mutated_files,
                             routing_notes,
-                        ));
+                            turn_history,
+                            yielded_partial_output,
+                        });
                     }
                     return Err(err);
                 }
@@ -910,23 +1050,51 @@ impl OrchestratorEngine {
             }
 
             if tool_calls.is_empty() || is_final_turn {
+                turn_history.push(format!(
+                    "Turn {turn_num}: {} ({}, {} tok, {:.1} tok/s) -> final response",
+                    completion.responder_display_name,
+                    completion.model_id,
+                    completion.tokens_generated,
+                    completion.tok_per_sec,
+                ));
                 if let Ok(mut aff) = self.task_worker_affinity.write() {
                     aff.remove(&task_id);
                 }
-                return Ok((
-                    WorkerCompletionPayload {
+                return Ok(AdHocSubtaskOutcome {
+                    payload: WorkerCompletionPayload {
                         tokens_generated: total_tokens,
                         ..completion
                     },
-                    mutated_files,
+                    modified_files: mutated_files,
                     routing_notes,
-                ));
+                    turn_history,
+                    yielded_partial_output,
+                });
             }
 
             let capped_calls: Vec<ToolCallRequest> = tool_calls
                 .into_iter()
                 .take(MAX_SUBAGENT_TOOL_CALLS_PER_TURN)
                 .collect();
+            let tool_summaries: Vec<String> = capped_calls
+                .iter()
+                .map(|c| {
+                    let d = summarize_subagent_tool_args(&c.name, &c.arguments);
+                    if d.is_empty() {
+                        c.name.clone()
+                    } else {
+                        format!("{}({d})", c.name)
+                    }
+                })
+                .collect();
+            turn_history.push(format!(
+                "Turn {turn_num}: {} ({}, {} tok, {:.1} tok/s) -> {}",
+                completion.responder_display_name,
+                completion.model_id,
+                completion.tokens_generated,
+                completion.tok_per_sec,
+                tool_summaries.join(", "),
+            ));
             let assistant_text =
                 (!completion.content.trim().is_empty()).then_some(completion.content.clone());
             messages.push(AgentChatMessage::assistant_with_tool_calls(
@@ -973,6 +1141,9 @@ impl OrchestratorEngine {
                         Some(completion.model_id.clone()),
                         &call.name,
                         detail,
+                        turn_num,
+                        MAX_SUBAGENT_TOOL_TURNS,
+                        Some(total_tokens),
                     );
                 }
 
@@ -1075,7 +1246,13 @@ impl OrchestratorEngine {
         }
 
         last_payload
-            .map(|p| (p, mutated_files, routing_notes))
+            .map(|payload| AdHocSubtaskOutcome {
+                payload,
+                modified_files: mutated_files,
+                routing_notes,
+                turn_history,
+                yielded_partial_output,
+            })
             .ok_or_else(|| {
                 SymphonyError::Orchestration(format!(
                     "delegated subagent '{title}' completed without producing a response"

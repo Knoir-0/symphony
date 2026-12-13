@@ -485,9 +485,22 @@ pub(super) async fn build_orchestration_guidance(
             let summary: Vec<String> = remote_ready
                 .iter()
                 .take(4)
-                .map(|d| match d.loaded_model.as_deref() {
-                    Some(m) if !m.is_empty() => format!("{} ({m})", d.display_name),
-                    _ => d.display_name.clone(),
+                .map(|d| {
+                    let mut specs: Vec<String> = Vec::new();
+                    if let Some(m) = d.loaded_model.as_deref().filter(|s| !s.is_empty()) {
+                        specs.push(m.to_string());
+                    }
+                    if d.context_length > 0 {
+                        specs.push(format!("{} ctx", d.context_length));
+                    }
+                    if d.bench_tok_per_sec > 0.0 {
+                        specs.push(format!("{:.1} tok/s", d.bench_tok_per_sec));
+                    }
+                    if specs.is_empty() {
+                        d.display_name.clone()
+                    } else {
+                        format!("{} ({})", d.display_name, specs.join(", "))
+                    }
                 })
                 .collect();
             let more = if remote_ready.len() > 4 {
@@ -501,6 +514,15 @@ pub(super) async fn build_orchestration_guidance(
                 summary.join(", "),
                 more
             ));
+            let has_edge_peer = remote_ready.iter().any(|d| {
+                (d.context_length > 0 && d.context_length <= 12_288)
+                    || (d.bench_tok_per_sec > 0.0 && d.bench_tok_per_sec < 15.0)
+            });
+            if has_edge_peer {
+                lines.push(
+                    "- Edge/Mobile Peer Sizing: Small-context (`<= 12K` ctx) or slower (`< 15 tok/s`) peers run best on focused, chunked subtasks (1–2 small files or a narrow question) so they finish cleanly before thermal limits.".to_string(),
+                );
+            }
         } else if !remote_online.is_empty() {
             lines.push(format!(
                 "Live Mesh Fleet: {} remote peer(s) online, currently busy or not sharing compute (call `get_mesh_status` to re-check).",
@@ -658,11 +680,16 @@ pub(super) async fn execute_get_mesh_status(
                             (Some(false), None) => "Battery".to_string(),
                             _ => "unknown".to_string(),
                         };
-                        let thermal_str = match (dev.thermal, dev.peak_silicon_temp_c) {
-                            (Some(t), Some(c)) => format!("{t:?} ({c:.1}°C)"),
-                            (Some(t), None) => format!("{t:?}"),
-                            _ => "unknown".to_string(),
-                        };
+                        let thermal_str =
+                            match (dev.thermal, dev.peak_silicon_temp_c, dev.battery_temp_c) {
+                                (Some(t), Some(si), Some(bat)) => {
+                                    format!("{t:?} ({si:.1}°C, battery {bat:.1}°C)")
+                                }
+                                (Some(t), Some(si), None) => format!("{t:?} ({si:.1}°C)"),
+                                (Some(t), None, Some(bat)) => format!("{t:?} (battery {bat:.1}°C)"),
+                                (Some(t), None, None) => format!("{t:?}"),
+                                _ => "unknown".to_string(),
+                            };
                         out.push_str(&format!(
                             "\n  share_enabled={} | caps=[{}] | free_mem={} MB | power={} | thermal={} | slots={}/{}",
                             dev.share_enabled,
@@ -1353,8 +1380,30 @@ pub(super) async fn execute_delegate_subtasks(
                 } else {
                     format!("[Routing: {}]\n", r.routing_notes.join("; "))
                 };
+                let trace_line = if !r.turn_history.is_empty()
+                    && (!r.routing_notes.is_empty()
+                        || r.turn_history.len() > 1
+                        || r.yielded_partial_output.is_some())
+                {
+                    format!("[Execution Trace: {}]\n", r.turn_history.join(" | "))
+                } else {
+                    String::new()
+                };
+                let partial_line = if let Some(ref partial) = r.yielded_partial_output {
+                    let cap = 800usize;
+                    let trimmed_partial = partial.trim();
+                    let shown = if trimmed_partial.chars().count() > cap {
+                        let clipped: String = trimmed_partial.chars().take(cap).collect();
+                        format!("{}…", clipped.trim_end())
+                    } else {
+                        trimmed_partial.to_string()
+                    };
+                    format!("[Yielded Worker Partial Output]\n{shown}\n[/Yielded Worker Partial Output]\n")
+                } else {
+                    String::new()
+                };
                 rendered.push_str(&format!(
-                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}",
+                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}{}{}",
                     i + 1,
                     r.title,
                     r.role,
@@ -1362,6 +1411,8 @@ pub(super) async fn execute_delegate_subtasks(
                     r.model_id,
                     r.tok_per_sec,
                     routing_line,
+                    trace_line,
+                    partial_line,
                     body
                 ));
             }

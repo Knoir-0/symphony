@@ -1361,6 +1361,8 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                         tok_per_sec: 55.0,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     })
                     .collect())
             })
@@ -1523,6 +1525,8 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                         tok_per_sec: 40.0,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     })
                     .collect())
             })
@@ -2196,6 +2200,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             battery_pct: Some(100),
                             thermal: Some(ThermalStatus::Nominal),
                             peak_silicon_temp_c: Some(61.5),
+                            battery_temp_c: None,
                             in_flight_slots: 0,
                             max_slots: 1,
                         },
@@ -2218,6 +2223,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             battery_pct: None,
                             thermal: None,
                             peak_silicon_temp_c: None,
+                            battery_temp_c: Some(34.2),
                             in_flight_slots: 0,
                             max_slots: 1,
                         },
@@ -2517,6 +2523,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             battery_pct: Some(100),
             thermal: Some(ThermalStatus::Nominal),
             peak_silicon_temp_c: Some(58.0),
+            battery_temp_c: None,
             in_flight_slots: 0,
             max_slots: 1,
         }],
@@ -2557,8 +2564,10 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     .unwrap();
     let sys_agent = captured_agent.lock().unwrap().clone();
     assert!(sys_agent.contains("Mesh Orchestration:"));
-    assert!(sys_agent
-        .contains("1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b))"));
+    assert!(sys_agent.contains(
+        "1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b, 32768 ctx, 55.0 tok/s))"
+    ));
+    assert!(!sys_agent.contains("Edge/Mobile Peer Sizing"));
     assert!(sys_agent.contains("Be proactive about parallelizing work"));
     assert!(sys_agent.contains("escalate_to_coding_goal"));
 
@@ -2658,6 +2667,8 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
                         tok_per_sec: 42.0,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     })
                     .collect())
             })
@@ -2838,6 +2849,8 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
                         tok_per_sec: 60.0,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     });
                 }
                 Ok(results)
@@ -3041,6 +3054,8 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
                         tok_per_sec: 60.0,
                         modified_files: Vec::new(),
                         routing_notes: vec!["Android failed (HTTP 500)".into()],
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     })
                     .collect())
             })
@@ -3471,6 +3486,9 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         tool_detail: None,
                         handoff_note: None,
                         output_preview: None,
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                 }
                 // Wait past the 40ms background grace window so the tool detaches into `job-1`.
@@ -3491,6 +3509,9 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         tool_detail: Some("games/2048/script.js".into()),
                         handoff_note: None,
                         output_preview: None,
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                     let _ = tx.send(SubagentProgressUpdate {
                         call_id,
@@ -3507,6 +3528,9 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         tool_detail: None,
                         handoff_note: None,
                         output_preview: Some("Found 1 bug.".into()),
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                 }
                 Ok(vec![SubagentTaskResult {
@@ -3518,6 +3542,8 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                     tok_per_sec: 14.0,
                     modified_files: Vec::new(),
                     routing_notes: Vec::new(),
+                    turn_history: Vec::new(),
+                    yielded_partial_output: None,
                 }])
             })
         }
@@ -3692,6 +3718,8 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
                         tok_per_sec: 48.0,
                         modified_files: Vec::new(),
                         routing_notes: vec!["Android skipped (busy 1/1)".into()],
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     })
                     .collect())
             })
@@ -3782,6 +3810,9 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         tool_detail: None,
                         handoff_note: None,
                         output_preview: None,
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                     let _ = tx.send(SubagentProgressUpdate {
                         call_id: call_id.clone(),
@@ -3798,6 +3829,9 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         tool_detail: Some("games/2048/script.js (132–289)".into()),
                         handoff_note: None,
                         output_preview: None,
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                     let _ = tx.send(SubagentProgressUpdate {
                         call_id: call_id.clone(),
@@ -3814,6 +3848,9 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         tool_detail: None,
                         handoff_note: None,
                         output_preview: None,
+                        turn: None,
+                        max_turns: None,
+                        tokens_generated: None,
                     });
                 }
                 tokio::time::sleep(Duration::from_secs(10)).await;
@@ -3828,6 +3865,8 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         tok_per_sec: 10.0,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
                     })
                     .collect())
             })
@@ -4117,6 +4156,300 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
 
     assert_eq!(res.final_content, "Recovered cleanly.");
     assert!(llm.saw_error.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_battery_temp() {
+    struct RichProgressAndMeshPort;
+    impl SubagentDelegationPort for RichProgressAndMeshPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn delegate_subtasks_with_progress(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+            call_id: String,
+            progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async move {
+                if let Some(ref tx) = progress_tx {
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 0,
+                        total_subagents: 1,
+                        title: "Bug-scan Pong".into(),
+                        role: AgentRole::Researcher,
+                        status: "tool_call".into(),
+                        worker_display_name: Some("Android".into()),
+                        model_id: Some("gemma-4-e4b".into()),
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: Some("read_file".into()),
+                        tool_detail: Some("games/pong/script.js (113–373)".into()),
+                        handoff_note: None,
+                        output_preview: None,
+                        turn: Some(1),
+                        max_turns: Some(6),
+                        tokens_generated: Some(42),
+                    });
+                    // Subsequent running update on turn 2 must NOT erase previous tool history!
+                    let _ = tx.send(SubagentProgressUpdate {
+                        call_id: call_id.clone(),
+                        subagent_index: 0,
+                        total_subagents: 1,
+                        title: "Bug-scan Pong".into(),
+                        role: AgentRole::Researcher,
+                        status: "running".into(),
+                        worker_display_name: Some("Android".into()),
+                        model_id: Some("gemma-4-e4b".into()),
+                        tok_per_sec: None,
+                        duration_ms: None,
+                        tool_name: None,
+                        tool_detail: None,
+                        handoff_note: None,
+                        output_preview: None,
+                        turn: Some(2),
+                        max_turns: Some(6),
+                        tokens_generated: Some(218),
+                    });
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(subtasks
+                    .into_iter()
+                    .map(|s| SubagentTaskResult {
+                        title: s.title,
+                        role: s.role,
+                        content: "done".into(),
+                        responder_display_name: "Android".into(),
+                        model_id: "gemma-4-e4b".into(),
+                        tok_per_sec: 7.8,
+                        modified_files: Vec::new(),
+                        routing_notes: Vec::new(),
+                        turn_history: Vec::new(),
+                        yielded_partial_output: None,
+                    })
+                    .collect())
+            })
+        }
+
+        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+            Box::pin(async {
+                Ok(MeshStatusReport {
+                    local_node_id: "node_macos".into(),
+                    local_display_name: "macOS".into(),
+                    devices: vec![MeshDeviceStatus {
+                        node_id: "node_android_phone".into(),
+                        display_name: "Android".into(),
+                        online: true,
+                        platform: Some(PlatformTarget::Android),
+                        state: Some(NodeLifecycleState::ModelWarm),
+                        share_enabled: true,
+                        available_for_work: true,
+                        capabilities: vec![NodeCapability::Inference],
+                        loaded_model: Some("gemma-4-e4b-it-qat-ud-q4_k_xl".into()),
+                        has_cached_models: true,
+                        param_billions: 4,
+                        context_length: 8_192,
+                        bench_tok_per_sec: 7.8,
+                        free_mem_mb: 5_047,
+                        on_ac: Some(true),
+                        battery_pct: Some(91),
+                        thermal: Some(ThermalStatus::Fair),
+                        peak_silicon_temp_c: None,
+                        battery_temp_c: Some(38.4),
+                        in_flight_slots: 0,
+                        max_slots: 1,
+                    }],
+                    active_delegations: Vec::new(),
+                })
+            })
+        }
+
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Orchestration("unused".into())) })
+        }
+    }
+
+    struct InspectTelemetryLlm {
+        turn: std::sync::atomic::AtomicUsize,
+        saw_guidance_specs: std::sync::atomic::AtomicBool,
+        saw_battery_temp: std::sync::atomic::AtomicBool,
+        saw_rich_progress: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for InspectTelemetryLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                if t == 0 {
+                    let sys = messages
+                        .first()
+                        .and_then(|m| m.content.as_deref())
+                        .unwrap_or("");
+                    if sys.contains("8192 ctx")
+                        && sys.contains("7.8 tok/s")
+                        && sys.contains("Edge/Mobile Peer Sizing")
+                    {
+                        self.saw_guidance_specs.store(true, Ordering::SeqCst);
+                    }
+                    return Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "mesh-1".into(),
+                                name: "get_mesh_status".into(),
+                                arguments: json!({}),
+                            },
+                            ToolCallRequest {
+                                id: "del-1".into(),
+                                name: "delegate_subtasks".into(),
+                                arguments: json!({
+                                    "background": true,
+                                    "subtasks": [{ "title": "Bug-scan Pong", "prompt": "Scan pong" }]
+                                }),
+                            },
+                        ],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    });
+                }
+                if t == 1 {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    return Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "st-rich".into(),
+                            name: "manage_job".into(),
+                            arguments: json!({ "action": "status", "job_id": "job-1" }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    });
+                }
+                if t == 2 {
+                    for m in &messages {
+                        if m.role == "tool" {
+                            let text = m.content.as_deref().unwrap_or("");
+                            if m.tool_call_id.as_deref() == Some("mesh-1")
+                                && text.contains("Fair (battery 38.4°C)")
+                            {
+                                self.saw_battery_temp.store(true, Ordering::SeqCst);
+                            }
+                            if m.tool_call_id.as_deref() == Some("st-rich")
+                                && text.contains("turn 2/6")
+                                && text.contains("218 tok")
+                                && text.contains("read_file: games/pong/script.js (113–373)")
+                            {
+                                self.saw_rich_progress.store(true, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                    return Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "cn-rich".into(),
+                            name: "manage_job".into(),
+                            arguments: json!({ "action": "cancel", "job_id": "job-1" }),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "test-model".into(),
+                    });
+                }
+                Ok(ToolChatCompletionOutput {
+                    content: "Telemetry verified.".into(),
+                    tool_calls: Vec::new(),
+                    tokens_generated: 10,
+                    tok_per_sec: 50.0,
+                    model_id: "test-model".into(),
+                })
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Rich telemetry", "Check Android", None)
+        .unwrap();
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(6),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(50),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(RichProgressAndMeshPort);
+    let llm = InspectTelemetryLlm {
+        turn: std::sync::atomic::AtomicUsize::new(0),
+        saw_guidance_specs: std::sync::atomic::AtomicBool::new(false),
+        saw_battery_temp: std::sync::atomic::AtomicBool::new(false),
+        saw_rich_progress: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a test agent.",
+        "Scan pong on Android",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: Some(delegation_port),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "Telemetry verified.");
+    assert!(
+        llm.saw_guidance_specs.load(Ordering::SeqCst),
+        "expected orchestration guidance to include remote peer ctx, tok/s, and edge sizing hint"
+    );
+    assert!(
+        llm.saw_battery_temp.load(Ordering::SeqCst),
+        "expected get_mesh_status to show Android battery_temp_c"
+    );
+    assert!(
+        llm.saw_rich_progress.load(Ordering::SeqCst),
+        "expected manage_job(status) to retain turn, tokens, and prior tool call across running updates"
+    );
 }
 
 #[test]

@@ -123,6 +123,26 @@ pub trait InferenceMeshPort: Send + Sync {
         self.execute_on_remote_worker(worker_id, task_id, lease_id, sys, transcript)
     }
 
+    /// Variant of [`Self::execute_on_remote_worker_with_tools`] that reports throttled live
+    /// token counts while a remote worker is streaming its reply.
+    fn execute_on_remote_worker_with_tools_streaming(
+        &self,
+        worker_id: NodeId,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: Vec<AgentChatMessage>,
+        openai_tools: Vec<serde_json::Value>,
+        _on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+        self.execute_on_remote_worker_with_tools(
+            worker_id,
+            task_id,
+            lease_id,
+            messages,
+            openai_tools,
+        )
+    }
+
     /// Structured multi-turn + OpenAI tool-schema execution on the local Conductor.
     /// Defaults to flattening `messages` into `execute_on_local_conductor` for mock/legacy adapters.
     fn execute_on_local_conductor_with_tools(

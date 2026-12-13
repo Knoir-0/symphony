@@ -271,8 +271,12 @@ impl LlamaServerSupervisor {
     }
 
     pub fn set_thermal_throttle_tps(&self, target_tps: Option<f32>) {
+        let clamped = target_tps.filter(|&v| v.is_finite() && v > 0.5);
         if let Ok(mut guard) = self.throttle_rate_tps.lock() {
-            *guard = target_tps.filter(|&v| v > 0.5);
+            *guard = clamped;
+        }
+        if let Some(ref jni) = self.embedded_jni {
+            jni.set_thermal_throttle_tps(clamped);
         }
     }
 
@@ -831,7 +835,7 @@ impl LlamaServerSupervisor {
                                                 full_content.push_str(&emitted);
                                                 token_pieces += 1;
                                                 on_delta(&emitted);
-                                                if let Some(cap_tps) = throttle_tps {
+                                                if let Some(cap_tps) = self.current_thermal_throttle_tps() {
                                                     let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
                                                     tokio::select! {
                                                         _ = cancel_token.cancelled() => break,
@@ -850,7 +854,7 @@ impl LlamaServerSupervisor {
                                                 full_content.push_str(&emitted);
                                                 token_pieces += 1;
                                                 on_delta(&emitted);
-                                                if let Some(cap_tps) = throttle_tps {
+                                                if let Some(cap_tps) = self.current_thermal_throttle_tps() {
                                                     let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
                                                     tokio::select! {
                                                         _ = cancel_token.cancelled() => break,
@@ -903,7 +907,8 @@ impl LlamaServerSupervisor {
         let elapsed_secs = started.elapsed().as_secs_f32().max(0.02);
         let estimated_tokens = token_pieces.max((full_content.len() as u32) / 4).max(1);
         let wall_tps = estimated_tokens as f32 / elapsed_secs;
-        let tok_per_sec = if let Some(cap) = throttle_tps {
+        let active_cap = self.current_thermal_throttle_tps().or(throttle_tps);
+        let tok_per_sec = if let Some(cap) = active_cap {
             wall_tps.min(cap)
         } else {
             server_reported_tps.unwrap_or(wall_tps)
@@ -1105,6 +1110,14 @@ impl LlamaServerSupervisor {
                                                 full_content.push_str(&emitted);
                                                 token_pieces += 1;
                                                 on_delta(&emitted);
+                                                if let Some(cap_tps) = self.current_thermal_throttle_tps() {
+                                                    let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
+                                                    tokio::select! {
+                                                        _ = cancel_token.cancelled() => break 'sse,
+                                                        _ = ext_token.cancelled() => break 'sse,
+                                                        _ = tokio::time::sleep(pace_dur) => {}
+                                                    }
+                                                }
                                             }
                                         }
                                         if let Some(delta) = json_val
@@ -1116,6 +1129,14 @@ impl LlamaServerSupervisor {
                                                 full_content.push_str(&emitted);
                                                 token_pieces += 1;
                                                 on_delta(&emitted);
+                                                if let Some(cap_tps) = self.current_thermal_throttle_tps() {
+                                                    let pace_dur = Duration::from_secs_f32((1.0 / cap_tps).clamp(0.005, 0.5));
+                                                    tokio::select! {
+                                                        _ = cancel_token.cancelled() => break 'sse,
+                                                        _ = ext_token.cancelled() => break 'sse,
+                                                        _ = tokio::time::sleep(pace_dur) => {}
+                                                    }
+                                                }
                                             }
                                         }
                                         if full_content.len() >= 4_096
@@ -1264,7 +1285,8 @@ impl LlamaServerSupervisor {
         let elapsed_secs = started.elapsed().as_secs_f32().max(0.02);
         let estimated_tokens = token_pieces.max((full_content.len() as u32) / 4).max(1);
         let wall_tps = estimated_tokens as f32 / elapsed_secs;
-        let tok_per_sec = if let Some(cap) = throttle_tps {
+        let active_cap = self.current_thermal_throttle_tps().or(throttle_tps);
+        let tok_per_sec = if let Some(cap) = active_cap {
             wall_tps.min(cap)
         } else {
             server_reported_tps.unwrap_or(wall_tps)

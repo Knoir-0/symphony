@@ -54,12 +54,16 @@ async fn consume_remote_subtask_sse_stream(
     worker_id: &NodeId,
     endpoint: SocketAddr,
     resp: reqwest::Response,
+    on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 ) -> Result<WorkerSubtaskStep> {
     inner.mark_peer_subtask_started(worker_id);
     let first_event_timeout = remote_subtask_first_event_timeout();
     let idle_timeout = remote_subtask_idle_timeout();
     let mut saw_any_event = false;
     let mut last_event_at = Instant::now();
+    let mut streamed_tokens: u32 = 0;
+    let mut last_progress_tokens: u32 = 0;
+    let mut last_progress_at = Instant::now();
     let mut sse_buf = String::new();
     let mut stream = resp.bytes_stream();
 
@@ -123,7 +127,22 @@ async fn consume_remote_subtask_sse_stream(
                     saw_any_event = true;
                     last_event_at = Instant::now();
                     match evt {
-                        RemoteSubtaskSseEvent::Delta { .. } => {}
+                        RemoteSubtaskSseEvent::Delta { delta } => {
+                            if !delta.is_empty() {
+                                streamed_tokens = streamed_tokens.saturating_add(1);
+                                if let Some(ref cb) = on_token_progress {
+                                    let should_emit = streamed_tokens == 1
+                                        || streamed_tokens.saturating_sub(last_progress_tokens)
+                                            >= 16
+                                        || last_progress_at.elapsed() >= Duration::from_secs(2);
+                                    if should_emit {
+                                        last_progress_tokens = streamed_tokens;
+                                        last_progress_at = Instant::now();
+                                        cb(streamed_tokens);
+                                    }
+                                }
+                            }
+                        }
                         RemoteSubtaskSseEvent::Completed { payload } => {
                             inner.mark_peer_subtask_completed(
                                 worker_id,
@@ -438,8 +457,14 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 )));
             }
 
-            consume_remote_subtask_sse_stream(&self.inner, &worker_id, peer_entry.endpoint, resp)
-                .await
+            consume_remote_subtask_sse_stream(
+                &self.inner,
+                &worker_id,
+                peer_entry.endpoint,
+                resp,
+                None,
+            )
+            .await
         })
     }
 
@@ -577,6 +602,25 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<serde_json::Value>,
     ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+        self.execute_on_remote_worker_with_tools_streaming(
+            worker_id,
+            task_id,
+            lease_id,
+            messages,
+            openai_tools,
+            None,
+        )
+    }
+
+    fn execute_on_remote_worker_with_tools_streaming(
+        &self,
+        worker_id: NodeId,
+        task_id: Uuid,
+        lease_id: Uuid,
+        messages: Vec<AgentChatMessage>,
+        openai_tools: Vec<serde_json::Value>,
+        on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+    ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
         Box::pin(async move {
             let peer_entry = self
                 .inner
@@ -628,8 +672,14 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 )));
             }
 
-            consume_remote_subtask_sse_stream(&self.inner, &worker_id, peer_entry.endpoint, resp)
-                .await
+            consume_remote_subtask_sse_stream(
+                &self.inner,
+                &worker_id,
+                peer_entry.endpoint,
+                resp,
+                on_token_progress,
+            )
+            .await
         })
     }
 
