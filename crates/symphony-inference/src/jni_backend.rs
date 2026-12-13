@@ -593,7 +593,18 @@ pub fn format_prompt_for_model(
                 injected_think = true;
             }
             let text = msg.content.as_text_lossy();
-            out.push_str(text.trim());
+            let trimmed = text.trim();
+            // Mirror the empty thought-channel prefill on prior assistant turns when thinking is
+            // disabled so Turn 2+ reuses Turn 1's entire KV-cache prefix (including assistant
+            // tokens) instead of re-prefilling from `<|turn>model\n`.
+            if role == "model"
+                && !want_think
+                && !trimmed.starts_with("<|channel>thought")
+                && !trimmed.contains("<channel|>")
+            {
+                out.push_str("<|channel>thought\n<channel|>");
+            }
+            out.push_str(trimmed);
             out.push_str("<turn|>\n");
         }
 
@@ -610,7 +621,25 @@ pub fn format_prompt_for_model(
         return out;
     }
 
-    let mut out = format_chatml_prompt(messages);
+    let mut out = String::new();
+    for msg in messages {
+        let role = msg.role.trim();
+        out.push_str("<|im_start|>");
+        out.push_str(role);
+        out.push('\n');
+        let text = msg.content.as_text_lossy();
+        let trimmed = text.trim();
+        if role == "assistant"
+            && enable_thinking == Some(false)
+            && !trimmed.starts_with("<think>")
+            && !trimmed.contains("</think>")
+        {
+            out.push_str("<think>\n\n</think>\n\n");
+        }
+        out.push_str(trimmed);
+        out.push_str("<|im_end|>\n");
+    }
+    out.push_str("<|im_start|>assistant\n");
     match enable_thinking {
         Some(false) => out.push_str("<think>\n\n</think>\n\n"),
         Some(true) => out.push_str("<think>\n"),

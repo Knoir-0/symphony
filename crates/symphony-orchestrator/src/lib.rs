@@ -2709,4 +2709,301 @@ if __name__ == "__main__":
             "expected live SubagentProgressUpdate with streamed tokens and turn number"
         );
     }
+
+    #[tokio::test]
+    async fn small_ctx_subagent_pages_large_file_with_line_boundary_clipping_and_turn0_compaction()
+    {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().to_path_buf();
+        let html = "<!DOCTYPE html>\n<html><body><canvas id=\"b\"></canvas></body></html>\n";
+        let mut css = String::new();
+        for i in 1..=60 {
+            css.push_str(&format!(
+                ".rule-{i:03} {{ color: #22d3ee; padding: 4px; }}\n"
+            ));
+        }
+        let mut js = String::new();
+        for i in 1..=320 {
+            js.push_str(&format!(
+                "function step_{i:03}() {{ return {i} + 42; /* pad_padding_line */ }}\n"
+            ));
+        }
+        std::fs::write(repo.join("index.html"), html).unwrap();
+        std::fs::write(repo.join("styles.css"), &css).unwrap();
+        std::fs::write(repo.join("script.js"), &js).unwrap();
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("pong-paging", repo.display().to_string(), "main")
+            .unwrap();
+        let local_id = NodeId::new("node_local_paging").unwrap();
+        let android_id = NodeId::new("node_android_8k_paging").unwrap();
+        let host_manifest = make_manifest(
+            local_id.as_str(),
+            "macOS",
+            35,
+            NodeLifecycleState::ModelWarm,
+            true,
+        );
+
+        let observed_turns: Arc<Mutex<Vec<Vec<symphony_inference::AgentChatMessage>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let observed_turns_clone = observed_turns.clone();
+
+        struct PagingAndroidMesh {
+            local_id: NodeId,
+            android_id: NodeId,
+            turn: AtomicUsize,
+            observed_turns: Arc<Mutex<Vec<Vec<symphony_inference::AgentChatMessage>>>>,
+        }
+
+        impl InferenceMeshPort for PagingAndroidMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let mut m = make_manifest(
+                    self.android_id.as_str(),
+                    "Android",
+                    4,
+                    NodeLifecycleState::ModelWarm,
+                    true,
+                );
+                m.os = OsFamily::Android;
+                m.compute.loaded_model = Some("gemma-4-e4b".into());
+                m.compute.context_length = 8_192;
+                m.compute.bench_tok_per_sec = 8.0;
+                Box::pin(async move {
+                    Ok(vec![ElectionCandidate {
+                        manifest: m,
+                        platform: PlatformTarget::Android,
+                        has_cached_models: true,
+                    }])
+                })
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async { Err(symphony_core::SymphonyError::Inference("unused".into())) })
+            }
+
+            fn execute_on_remote_worker_with_tools(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                _openai_tools: Vec<serde_json::Value>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.observed_turns.lock().unwrap().push(messages.clone());
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                let user_t0 = messages
+                    .get(1)
+                    .and_then(|m| m.content.as_deref())
+                    .unwrap_or("");
+                let last_tool = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "tool")
+                    .and_then(|m| m.content.as_deref())
+                    .unwrap_or("");
+
+                // Extract `start_line=N` from the continuation note so we simulate a real model paging forward.
+                let extract_next_start = |text: &str| -> usize {
+                    text.rsplit_once("start_line=")
+                        .and_then(|(_, rest)| {
+                            let digits: String =
+                                rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                            digits.parse::<usize>().ok()
+                        })
+                        .unwrap_or(100)
+                };
+
+                let payload = match t {
+                    0 => {
+                        let next_start = extract_next_start(user_t0);
+                        WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: 40,
+                            tok_per_sec: 9.0,
+                            model_id: "gemma-4-e4b".into(),
+                            responder_node_id: worker_id,
+                            responder_display_name: "Android".into(),
+                            tool_calls: vec![symphony_inference::ToolCallRequest {
+                                id: "call_page_1".into(),
+                                name: "read_file".into(),
+                                arguments: serde_json::json!({
+                                    "path": "script.js",
+                                    "start_line": next_start
+                                }),
+                            }],
+                        }
+                    }
+                    1 => {
+                        let next_start = extract_next_start(last_tool);
+                        WorkerCompletionPayload {
+                            content: String::new(),
+                            tokens_generated: 40,
+                            tok_per_sec: 8.2,
+                            model_id: "gemma-4-e4b".into(),
+                            responder_node_id: worker_id,
+                            responder_display_name: "Android".into(),
+                            tool_calls: vec![symphony_inference::ToolCallRequest {
+                                id: "call_page_2".into(),
+                                name: "read_file".into(),
+                                arguments: serde_json::json!({
+                                    "path": "script.js",
+                                    "start_line": next_start,
+                                    "end_line": 320
+                                }),
+                            }],
+                        }
+                    }
+                    _ => WorkerCompletionPayload {
+                        content: "Inspected all pages cleanly.".into(),
+                        tokens_generated: 60,
+                        tok_per_sec: 7.5,
+                        model_id: "gemma-4-e4b".into(),
+                        responder_node_id: worker_id,
+                        responder_display_name: "Android".into(),
+                        tool_calls: Vec::new(),
+                    },
+                };
+                Box::pin(async move { Ok(WorkerSubtaskStep::Completed(payload)) })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async { Err(symphony_core::SymphonyError::Inference("unused".into())) })
+            }
+
+            fn on_goal_bundle_updated(
+                &self,
+                _bundle: symphony_core::domain::GoalDetailBundle,
+            ) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let exec_port: Arc<dyn WorkspaceExecPort> =
+            Arc::new(LocalTestExecAdapter { host_manifest });
+        let read_attached = |path: &str| {
+            let ep = exec_port.clone();
+            let ws_c = ws.clone();
+            let wt = repo.display().to_string();
+            let p = path.to_string();
+            async move {
+                let out = ep
+                    .execute_tool(
+                        ws_c,
+                        wt,
+                        "read_file".into(),
+                        serde_json::json!({ "path": p.clone(), "start_line": 1, "end_line": 1500 }),
+                    )
+                    .await
+                    .unwrap();
+                SubagentAttachedFile {
+                    path: p,
+                    content: Some(out.output),
+                    truncated_by_tool: false,
+                    status_note: None,
+                }
+            }
+        };
+        let attached_files = vec![
+            read_attached("index.html").await,
+            read_attached("styles.css").await,
+            read_attached("script.js").await,
+        ];
+
+        let mesh = Arc::new(PagingAndroidMesh {
+            local_id,
+            android_id,
+            turn: AtomicUsize::new(0),
+            observed_turns: observed_turns_clone,
+        });
+        let engine = OrchestratorEngine::new(store, mesh, exec_port);
+        let results = engine
+            .delegate_subtasks(vec![SubagentTaskSpec {
+                title: "Audit pong".into(),
+                role: AgentRole::Researcher,
+                system_prompt: "You are a researcher.".into(),
+                user_prompt: "Audit pong files.".into(),
+                workspace: Some(ws),
+                worktree_path: Some(repo.display().to_string()),
+                allow_writes: false,
+                owned_target_files: Vec::new(),
+                prefer_remote_workers: false,
+                base_user_prompt: Some("Audit pong files.".into()),
+                attached_files,
+                local_context_length: Some(65_536),
+            }])
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        let res = &results[0];
+        assert_eq!(res.responder_display_name, "Android");
+        // Attachment summary accurately reflects full html/css + truncated script.js.
+        assert_eq!(res.attachment_summary.len(), 3);
+        assert_eq!(res.attachment_summary[0], "index.html (1-2/2)");
+        assert_eq!(res.attachment_summary[1], "styles.css (1-60/60)");
+        assert!(
+            res.attachment_summary[2].starts_with("script.js (1-")
+                && res.attachment_summary[2].ends_with("/320 truncated)"),
+            "unexpected script.js attachment_summary: {:?}",
+            res.attachment_summary
+        );
+
+        // Turn 1 tool history reports the exact delivered line range + `[truncated]`.
+        assert!(
+            res.turn_history[0].contains("read_file(script.js:")
+                && res.turn_history[0].contains("/320 [truncated])"),
+            "expected delivered line range + [truncated] in Turn 1 trace, got: {:?}",
+            res.turn_history
+        );
+
+        let turns = observed_turns.lock().unwrap();
+        assert_eq!(turns.len(), 3, "expected 3 turns (2 reads + final)");
+
+        // Turn 2 (after 1st read_file) preserves Turn-0 attachments intact for KV-cache reuse,
+        // and the 1st read_file tool result has an explicit line continuation hint.
+        let t1_user0 = turns[1][1].content.as_deref().unwrap_or("");
+        assert!(
+            t1_user0.contains("--- File: `index.html` ---"),
+            "Turn 2 must keep Turn-0 attachments intact for KV-cache reuse"
+        );
+        let t1_tool_out = turns[1][3].content.as_deref().unwrap_or("");
+        assert!(
+            t1_tool_out.contains("to fit subagent context; call `read_file` with `start_line="),
+            "expected explicit continuation hint in capped Turn-1 read_file output: {t1_tool_out}"
+        );
+
+        // Turn 3 (after 2nd read_file): Turn-0 attachments were compacted (or Turn 1 compacted)
+        // so the 2nd read_file received a generous budget (>2,500 chars, NOT starved to 800 chars!).
+        let t2_tool_out = turns[2]
+            .iter()
+            .rev()
+            .find(|m| m.role == "tool")
+            .and_then(|m| m.content.as_deref())
+            .unwrap_or("");
+        assert!(
+            t2_tool_out.len() > 2_500,
+            "expected Turn-2 read_file to get a generous >2.5K window instead of collapsing to 800-char floor, got {} chars",
+            t2_tool_out.len()
+        );
+    }
 }

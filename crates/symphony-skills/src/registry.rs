@@ -824,7 +824,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                                 "target_files": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "Optional workspace-relative file paths to read and attach as context (required and must be disjoint across write-enabled coder subtasks)."
+                                    "description": "Optional workspace-relative file paths to read and attach as context (supports optional line ranges like 'src/app.js:1-200' for chunking large files onto small-context peers; required and must be disjoint across write-enabled coder subtasks)."
                                 }
                             }
                         }

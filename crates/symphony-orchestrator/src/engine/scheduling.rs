@@ -10,8 +10,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::agent_loop::{
-    estimate_messages_tokens, normalize_rel_path, render_subagent_user_prompt, strip_think_blocks,
-    SubagentAttachedFile,
+    clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
+    normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
+    strip_think_blocks, suggested_read_chunk_lines_for_ctx, SubagentAttachedFile,
 };
 use crate::{rank_workers_for_role_with_load, ElectionCandidate};
 
@@ -28,6 +29,7 @@ pub(super) struct AdHocSubtaskOutcome {
     pub(super) modified_files: Vec<String>,
     pub(super) routing_notes: Vec<String>,
     pub(super) turn_history: Vec<String>,
+    pub(super) attachment_summary: Vec<String>,
     pub(super) yielded_partial_output: Option<String>,
 }
 
@@ -88,19 +90,23 @@ fn remote_candidate_fits_prompt(
 }
 
 /// Builds a Turn-0 message list tailored to `worker_ctx` when raw `target_files` attachments are
-/// available, returning the tailored messages and (when re-rendered) the rendered user prompt so
-/// the winning worker's exact Turn-0 prompt can be locked into `messages[1]` for KV-cache reuse.
+/// available, returning the tailored messages and (when re-rendered) the rendered user prompt plus
+/// its per-file attachment coverage summary so the winning worker's exact Turn-0 prompt can be
+/// locked into `messages[1]` for KV-cache reuse.
 fn build_turn_messages_for_worker_ctx(
     messages: &[AgentChatMessage],
     turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
     worker_ctx: Option<u32>,
-) -> (Vec<AgentChatMessage>, Option<String>) {
+) -> (Vec<AgentChatMessage>, Option<(String, Vec<String>)>) {
     if let Some((base_prompt, files)) = turn0_attachments {
         if !files.is_empty() && messages.len() == 2 && messages[1].role == "user" {
-            let rendered = render_subagent_user_prompt(base_prompt, files, worker_ctx);
+            let rendered = render_subagent_user_prompt_with_summary(base_prompt, files, worker_ctx);
             let mut tailored = messages.to_vec();
-            tailored[1] = AgentChatMessage::user(rendered.clone());
-            return (tailored, Some(rendered));
+            tailored[1] = AgentChatMessage::user(rendered.prompt.clone());
+            return (
+                tailored,
+                Some((rendered.prompt, rendered.attachment_summaries)),
+            );
         }
     }
     (messages.to_vec(), None)
@@ -126,12 +132,17 @@ fn estimated_prompt_tokens_for_candidate(
 }
 
 /// Keeps a subagent's multi-turn message history within a worker's safe prompt budget by
-/// compacting older tool outputs (from prior turns) while always preserving the system prompt,
-/// initial user prompt, and the latest turn's assistant + tool messages.
+/// compacting older tool outputs (from prior turns) first, and — on Turn 2+ when Turn-0 inline
+/// `target_files` attachments still leave insufficient headroom — compacting `messages[1]`'s
+/// file bodies down to metadata stubs while preserving the system prompt, task instructions, and
+/// the latest turn's assistant + tool messages.
 fn trim_subagent_messages_to_budget(
     messages: &mut [AgentChatMessage],
     openai_tools: &[serde_json::Value],
     worker_ctx: u32,
+    base_user_prompt: Option<&str>,
+    attachment_summaries: &[String],
+    reserve_tokens: usize,
 ) {
     if worker_ctx == 0 || messages.len() <= 3 {
         return;
@@ -139,7 +150,8 @@ fn trim_subagent_messages_to_budget(
     let target_tokens = ((worker_ctx as usize) * 65 / 100)
         .min((worker_ctx as usize).saturating_sub(1_024))
         .max((worker_ctx as usize) / 2);
-    if estimate_messages_tokens(messages, openai_tools) <= target_tokens {
+    let desired_ceiling = target_tokens.saturating_sub(reserve_tokens);
+    if estimate_messages_tokens(messages, openai_tools) <= desired_ceiling {
         return;
     }
 
@@ -171,9 +183,23 @@ fn trim_subagent_messages_to_budget(
         messages[idx].content = Some(format!(
             "{head}\n...[earlier tool output compacted to fit {worker_ctx}-token worker context]"
         ));
-        if estimate_messages_tokens(messages, openai_tools) <= target_tokens {
-            break;
+        if estimate_messages_tokens(messages, openai_tools) <= desired_ceiling {
+            return;
         }
+    }
+
+    // On Turn 2+ (`latest_turn_start >= 4`, meaning at least one prior tool round already
+    // completed and reused the Turn-0 KV prefix), compact Turn-0's inline file attachments if
+    // prompt tokens still exceed `desired_ceiling` so later `read_file` pages don't starve.
+    if latest_turn_start >= 4
+        && messages.len() > 1
+        && estimate_messages_tokens(messages, openai_tools) > desired_ceiling
+    {
+        compact_subagent_turn0_attachments(
+            &mut messages[1],
+            base_user_prompt,
+            attachment_summaries,
+        );
     }
 }
 
@@ -474,6 +500,7 @@ impl OrchestratorEngine {
         progress: Option<&SubagentProgressCtx>,
         routing_notes: &mut Vec<String>,
         turn_history: &mut Vec<String>,
+        attachment_summary: &mut Vec<String>,
         yielded_partial_output: &mut Option<String>,
     ) -> Result<WorkerCompletionPayload> {
         let turn_num = turn_index + 1;
@@ -688,10 +715,11 @@ impl OrchestratorEngine {
                             excluded.push(worker_id);
                         }
                         Ok(WorkerSubtaskStep::Completed(done)) => {
-                            if let Some(rendered) = rendered_user_prompt {
+                            if let Some((rendered, summaries)) = rendered_user_prompt {
                                 if let Some(user_msg) = messages.get_mut(1) {
                                     user_msg.content = Some(rendered);
                                 }
+                                *attachment_summary = summaries;
                             }
                             if let Ok(mut aff) = self.task_worker_affinity.write() {
                                 aff.insert(task_id, worker_id);
@@ -819,10 +847,11 @@ impl OrchestratorEngine {
 
             match local_res {
                 Ok(done) => {
-                    if let Some(rendered) = rendered_local_prompt {
+                    if let Some((rendered, summaries)) = rendered_local_prompt {
                         if let Some(user_msg) = messages.get_mut(1) {
                             user_msg.content = Some(rendered);
                         }
+                        *attachment_summary = summaries;
                     }
                     if let Ok(mut aff) = self.task_worker_affinity.write() {
                         aff.insert(task_id, local_conductor_id.clone());
@@ -895,10 +924,11 @@ impl OrchestratorEngine {
                 .await
         };
         if final_res.is_ok() {
-            if let Some(rendered) = rendered_final_prompt {
+            if let Some((rendered, summaries)) = rendered_final_prompt {
                 if let Some(user_msg) = messages.get_mut(1) {
                     user_msg.content = Some(rendered);
                 }
+                *attachment_summary = summaries;
             }
         }
         final_res
@@ -967,6 +997,7 @@ impl OrchestratorEngine {
         let mut mutated_files: Vec<String> = Vec::new();
         let mut routing_notes: Vec<String> = Vec::new();
         let mut turn_history: Vec<String> = Vec::new();
+        let mut attachment_summary: Vec<String> = Vec::new();
         let mut yielded_partial_output: Option<String> = None;
 
         for turn in 0..MAX_SUBAGENT_TOOL_TURNS {
@@ -1003,6 +1034,7 @@ impl OrchestratorEngine {
                     progress,
                     &mut routing_notes,
                     &mut turn_history,
+                    &mut attachment_summary,
                     &mut yielded_partial_output,
                 )
                 .await;
@@ -1036,6 +1068,7 @@ impl OrchestratorEngine {
                             modified_files: mutated_files,
                             routing_notes,
                             turn_history,
+                            attachment_summary,
                             yielded_partial_output,
                         });
                     }
@@ -1068,6 +1101,7 @@ impl OrchestratorEngine {
                     modified_files: mutated_files,
                     routing_notes,
                     turn_history,
+                    attachment_summary,
                     yielded_partial_output,
                 });
             }
@@ -1076,25 +1110,6 @@ impl OrchestratorEngine {
                 .into_iter()
                 .take(MAX_SUBAGENT_TOOL_CALLS_PER_TURN)
                 .collect();
-            let tool_summaries: Vec<String> = capped_calls
-                .iter()
-                .map(|c| {
-                    let d = summarize_subagent_tool_args(&c.name, &c.arguments);
-                    if d.is_empty() {
-                        c.name.clone()
-                    } else {
-                        format!("{}({d})", c.name)
-                    }
-                })
-                .collect();
-            turn_history.push(format!(
-                "Turn {turn_num}: {} ({}, {} tok, {:.1} tok/s) -> {}",
-                completion.responder_display_name,
-                completion.model_id,
-                completion.tokens_generated,
-                completion.tok_per_sec,
-                tool_summaries.join(", "),
-            ));
             let assistant_text =
                 (!completion.content.trim().is_empty()).then_some(completion.content.clone());
             messages.push(AgentChatMessage::assistant_with_tool_calls(
@@ -1119,6 +1134,21 @@ impl OrchestratorEngine {
                 Some(ctx) if ctx <= 16_384 => 8_000,
                 _ => SUBAGENT_TOOL_RESULT_MAX_CHARS,
             };
+            // Compact prior turns' tool outputs (and, on Turn 2+ if still tight, Turn-0 inline
+            // attachments) BEFORE sizing the new turn's tool-result budget so paging through a
+            // file on an 8K worker doesn't collapse to the 800-char floor.
+            if let Some(ctx) = worker_ctx {
+                let reserve =
+                    ((base_per_call_cap / 3).min(1_000)).saturating_mul(capped_calls.len().min(2));
+                trim_subagent_messages_to_budget(
+                    &mut messages,
+                    &openai_tools,
+                    ctx,
+                    base_user_prompt.as_deref(),
+                    &attachment_summary,
+                    reserve,
+                );
+            }
             let tool_result_max_chars = if let Some(ctx) = worker_ctx {
                 let target_prompt_tokens = ((ctx as usize) * 65 / 100)
                     .min((ctx as usize).saturating_sub(1_024))
@@ -1133,6 +1163,7 @@ impl OrchestratorEngine {
                 base_per_call_cap
             };
 
+            let mut turn_tool_summaries: Vec<String> = Vec::with_capacity(capped_calls.len());
             for call in &capped_calls {
                 if let Some(p) = progress {
                     let detail = summarize_subagent_tool_args(&call.name, &call.arguments);
@@ -1151,7 +1182,10 @@ impl OrchestratorEngine {
                 let is_scoped_write =
                     writes_enabled && SUBAGENT_SCOPED_WRITE_TOOLS.contains(&call.name.as_str());
 
+                let mut clipped_by_ctx = false;
+                let mut tool_errored = false;
                 let tool_output = if let Some(err_msg) = call.malformed_args_error() {
+                    tool_errored = true;
                     format!("ERROR: {err_msg}")
                 } else if is_read_only {
                     match exec_port
@@ -1165,15 +1199,46 @@ impl OrchestratorEngine {
                     {
                         Ok(out) if out.success => {
                             if out.output.chars().count() > tool_result_max_chars {
-                                let clipped: String =
-                                    out.output.chars().take(tool_result_max_chars).collect();
-                                format!("{clipped}\n...[truncated to fit subagent context]")
+                                clipped_by_ctx = true;
+                                let (clipped, _) =
+                                    clip_chars_at_line_boundary(&out.output, tool_result_max_chars);
+                                if call.name == "read_file" {
+                                    if let Some((_, delivered_end, total)) =
+                                        parse_read_file_delivered_range(&clipped)
+                                    {
+                                        if delivered_end < total {
+                                            let chunk =
+                                                suggested_read_chunk_lines_for_ctx(worker_ctx);
+                                            let next_start = delivered_end.saturating_add(1);
+                                            let next_end = next_start
+                                                .saturating_add(chunk.saturating_sub(1))
+                                                .min(total);
+                                            format!(
+                                                "{clipped}\n...[truncated at line {delivered_end} of {total} to fit subagent context; call `read_file` with `start_line={next_start}`, `end_line={next_end}` to continue]"
+                                            )
+                                        } else {
+                                            format!(
+                                                "{clipped}\n...[truncated to fit subagent context]"
+                                            )
+                                        }
+                                    } else {
+                                        format!("{clipped}\n...[truncated to fit subagent context]")
+                                    }
+                                } else {
+                                    format!("{clipped}\n...[truncated to fit subagent context]")
+                                }
                             } else {
                                 out.output
                             }
                         }
-                        Ok(out) => format!("ERROR: {}", out.output),
-                        Err(err) => format!("ERROR: {err}"),
+                        Ok(out) => {
+                            tool_errored = true;
+                            format!("ERROR: {}", out.output)
+                        }
+                        Err(err) => {
+                            tool_errored = true;
+                            format!("ERROR: {err}")
+                        }
                     }
                 } else if is_scoped_write {
                     let raw_path = call
@@ -1206,18 +1271,28 @@ impl OrchestratorEngine {
                                     }
                                     out.output
                                 }
-                                Ok(out) => format!("ERROR: {}", out.output),
-                                Err(err) => format!("ERROR: {err}"),
+                                Ok(out) => {
+                                    tool_errored = true;
+                                    format!("ERROR: {}", out.output)
+                                }
+                                Err(err) => {
+                                    tool_errored = true;
+                                    format!("ERROR: {err}")
+                                }
                             }
                         }
-                        _ => format!(
-                            "ERROR: write tool '{}' on '{}' is outside this subagent's owned target_files: [{}].",
-                            call.name,
-                            raw_path,
-                            owned_target_files.join(", ")
-                        ),
+                        _ => {
+                            tool_errored = true;
+                            format!(
+                                "ERROR: write tool '{}' on '{}' is outside this subagent's owned target_files: [{}].",
+                                call.name,
+                                raw_path,
+                                owned_target_files.join(", ")
+                            )
+                        }
                     }
                 } else {
+                    tool_errored = true;
                     format!(
                         "ERROR: tool '{}' is not permitted for delegated {} subagents.",
                         call.name,
@@ -1225,11 +1300,60 @@ impl OrchestratorEngine {
                     )
                 };
 
+                let call_trace = if call.name == "read_file" && !tool_errored {
+                    let path_arg = call
+                        .arguments
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if let Some((start, delivered_end, total)) =
+                        parse_read_file_delivered_range(&tool_output)
+                    {
+                        let suffix = if clipped_by_ctx { " [truncated]" } else { "" };
+                        format!("read_file({path_arg}:{start}-{delivered_end}/{total}{suffix})")
+                    } else {
+                        let d = summarize_subagent_tool_args(&call.name, &call.arguments);
+                        let suffix = if clipped_by_ctx { " [truncated]" } else { "" };
+                        format!("read_file({d}{suffix})")
+                    }
+                } else {
+                    let d = summarize_subagent_tool_args(&call.name, &call.arguments);
+                    let suffix = if tool_errored {
+                        " [error]"
+                    } else if clipped_by_ctx {
+                        " [truncated]"
+                    } else {
+                        ""
+                    };
+                    if d.is_empty() {
+                        format!("{}{suffix}", call.name)
+                    } else {
+                        format!("{}({d}){suffix}", call.name)
+                    }
+                };
+                turn_tool_summaries.push(call_trace);
+
                 messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_output));
             }
 
+            turn_history.push(format!(
+                "Turn {turn_num}: {} ({}, {} tok, {:.1} tok/s) -> {}",
+                completion.responder_display_name,
+                completion.model_id,
+                completion.tokens_generated,
+                completion.tok_per_sec,
+                turn_tool_summaries.join(", "),
+            ));
+
             if let Some(ctx) = worker_ctx {
-                trim_subagent_messages_to_budget(&mut messages, &openai_tools, ctx);
+                trim_subagent_messages_to_budget(
+                    &mut messages,
+                    &openai_tools,
+                    ctx,
+                    base_user_prompt.as_deref(),
+                    &attachment_summary,
+                    0,
+                );
             }
 
             if turn + 2 >= MAX_SUBAGENT_TOOL_TURNS {
@@ -1251,6 +1375,7 @@ impl OrchestratorEngine {
                 modified_files: mutated_files,
                 routing_notes,
                 turn_history,
+                attachment_summary,
                 yielded_partial_output,
             })
             .ok_or_else(|| {

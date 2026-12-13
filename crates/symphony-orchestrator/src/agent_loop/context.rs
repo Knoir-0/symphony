@@ -312,14 +312,125 @@ fn allocate_file_char_budgets(needs: &[usize], total_budget: usize) -> Vec<usize
     alloc
 }
 
-/// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`.
-pub(crate) fn render_subagent_user_prompt(
+/// Clips `text` to at most `max_chars` Unicode scalar values, snapping backward to the last
+/// newline when that preserves at least half the budget so code is never sliced mid-line or
+/// mid-line-number prefix (while still gracefully handling huge single-line minified files).
+pub(crate) fn clip_chars_at_line_boundary(text: &str, max_chars: usize) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_string(), false);
+    }
+    let raw: String = text.chars().take(max_chars).collect();
+    if let Some(nl_byte) = raw.rfind('\n') {
+        let prefix = &raw[..nl_byte];
+        if prefix.chars().count() >= max_chars / 2 {
+            return (prefix.to_string(), true);
+        }
+    }
+    (raw, true)
+}
+
+/// Parses a `read_file` output header (`File: <path> (lines <start>-<end> of <total>)`) and
+/// scans the numbered lines (`NNNNN | ...`) to return the actual `(start, delivered_end, total)`
+/// range present in `text` (accounting for any budget truncation).
+pub(crate) fn parse_read_file_delivered_range(text: &str) -> Option<(usize, usize, usize)> {
+    let mut lines_iter = text.lines();
+    let first_line = lines_iter.next()?;
+    let paren_start = first_line.find("(lines ")?;
+    let after = &first_line[paren_start + "(lines ".len()..];
+    let paren_end = after.find(')')?;
+    let spec = &after[..paren_end];
+    let (range_part, total_part) = spec.split_once(" of ")?;
+    let (start_s, end_s) = range_part.split_once('-')?;
+    let header_start = start_s.trim().parse::<usize>().ok()?;
+    let header_end = end_s.trim().parse::<usize>().ok()?;
+    let total = total_part.trim().parse::<usize>().ok()?;
+
+    let mut last_numbered: Option<usize> = None;
+    for line in lines_iter.rev() {
+        if let Some((num_part, _)) = line.split_once(" | ") {
+            if let Ok(line_no) = num_part.trim().parse::<usize>() {
+                last_numbered = Some(line_no);
+                break;
+            }
+        }
+    }
+
+    let delivered_end = match last_numbered {
+        Some(n) if n >= header_start && n <= total => n,
+        _ => header_end,
+    };
+    Some((header_start, delivered_end, total))
+}
+
+/// Suggested `read_file` line chunk size sized to the worker's context window so follow-up reads
+/// fit cleanly without hitting per-call truncation.
+pub(crate) fn suggested_read_chunk_lines_for_ctx(worker_ctx: Option<u32>) -> usize {
+    match worker_ctx.filter(|&c| c > 0) {
+        Some(ctx) if ctx <= 12_288 => 100,
+        Some(ctx) if ctx <= 24_000 => 180,
+        _ => 250,
+    }
+}
+
+/// Parses an optional line-range suffix from a `target_files` entry:
+/// - `"games/pong/script.js:1-200"` -> `("games/pong/script.js", Some((1, 200)))`
+/// - `"games/pong/script.js:201-"`  -> `("games/pong/script.js", Some((201, 201 + SUBAGENT_TARGET_FILE_MAX_LINES - 1)))`
+/// - `"games/pong/script.js:42"`    -> `("games/pong/script.js", Some((42, 42)))`
+/// - `"games/pong/script.js"`       -> `("games/pong/script.js", None)`
+pub(crate) fn parse_target_file_spec(raw: &str) -> (String, Option<(usize, usize)>) {
+    let trimmed = raw.trim();
+    let Some((path_part, suffix)) = trimmed.rsplit_once(':') else {
+        return (trimmed.to_string(), None);
+    };
+    if path_part.is_empty() || suffix.is_empty() {
+        return (trimmed.to_string(), None);
+    }
+    if let Some((start_s, end_s)) = suffix.split_once('-') {
+        let Ok(start) = start_s.parse::<usize>() else {
+            return (trimmed.to_string(), None);
+        };
+        if start == 0 {
+            return (trimmed.to_string(), None);
+        }
+        let end = if end_s.is_empty() {
+            start.saturating_add(SUBAGENT_TARGET_FILE_MAX_LINES.saturating_sub(1))
+        } else if let Ok(parsed_end) = end_s.parse::<usize>() {
+            if parsed_end < start {
+                return (trimmed.to_string(), None);
+            }
+            parsed_end
+        } else {
+            return (trimmed.to_string(), None);
+        };
+        return (path_part.to_string(), Some((start, end)));
+    }
+    if let Ok(line) = suffix.parse::<usize>() {
+        if line >= 1 {
+            return (path_part.to_string(), Some((line, line)));
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+/// Result of rendering a subagent's Turn-0 prompt with worker-sized `target_files` attachments.
+#[derive(Debug, Clone)]
+pub(crate) struct RenderedSubagentPrompt {
+    pub prompt: String,
+    pub attachment_summaries: Vec<String>,
+}
+
+/// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`,
+/// returning both the prompt text and a compact per-file coverage summary for execution traces.
+pub(crate) fn render_subagent_user_prompt_with_summary(
     base_prompt: &str,
     attached_files: &[super::SubagentAttachedFile],
     worker_ctx: Option<u32>,
-) -> String {
+) -> RenderedSubagentPrompt {
     if attached_files.is_empty() {
-        return base_prompt.to_string();
+        return RenderedSubagentPrompt {
+            prompt: base_prompt.to_string(),
+            attachment_summaries: Vec::new(),
+        };
     }
 
     let total_budget = subagent_target_files_budget_for_ctx(worker_ctx);
@@ -328,31 +439,114 @@ pub(crate) fn render_subagent_user_prompt(
         .map(|f| f.content.as_deref().map(|s| s.chars().count()).unwrap_or(0))
         .collect();
     let budgets = allocate_file_char_budgets(&needs, total_budget);
+    let chunk_lines = suggested_read_chunk_lines_for_ctx(worker_ctx);
 
     let mut out = base_prompt.to_string();
+    let mut attachment_summaries = Vec::with_capacity(attached_files.len());
     for (file, (need, budget)) in attached_files
         .iter()
         .zip(needs.into_iter().zip(budgets.into_iter()))
     {
         if let Some(ref content) = file.content {
-            let clipped_by_budget = need > budget;
-            let snippet: String = if clipped_by_budget {
-                content.chars().take(budget).collect()
+            let (snippet, clipped_by_budget) = if need > budget {
+                clip_chars_at_line_boundary(content, budget)
             } else {
-                content.clone()
+                (content.clone(), false)
             };
+            let delivered_range = parse_read_file_delivered_range(&snippet);
             out.push_str(&format!("\n\n--- File: `{}` ---\n{snippet}\n", file.path));
             if clipped_by_budget || file.truncated_by_tool {
-                out.push_str(&format!(
-                    "[Note: `{}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n",
-                    file.path
-                ));
+                if let Some((start, delivered_end, total)) = delivered_range {
+                    if delivered_end < total {
+                        let next_start = delivered_end.saturating_add(1);
+                        let next_end = next_start
+                            .saturating_add(chunk_lines.saturating_sub(1))
+                            .min(total);
+                        out.push_str(&format!(
+                            "[Note: `{}` was partially truncated to fit the initial attachment budget (delivered lines {start}-{delivered_end} of {total}). Call `read_file` with `start_line={next_start}`, `end_line={next_end}` to read the remaining lines.]\n",
+                            file.path
+                        ));
+                        attachment_summaries.push(format!(
+                            "{} ({start}-{delivered_end}/{total} truncated)",
+                            file.path
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "[Note: `{}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n",
+                            file.path
+                        ));
+                        attachment_summaries.push(format!("{} (truncated)", file.path));
+                    }
+                } else {
+                    out.push_str(&format!(
+                        "[Note: `{}` was partially truncated to fit the initial attachment budget. Call `read_file` with `start_line`/`end_line` to read the remaining lines.]\n",
+                        file.path
+                    ));
+                    attachment_summaries.push(format!("{} (truncated)", file.path));
+                }
+            } else if let Some((start, delivered_end, total)) = delivered_range {
+                attachment_summaries
+                    .push(format!("{} ({start}-{delivered_end}/{total})", file.path));
+            } else {
+                attachment_summaries.push(format!("{} (full)", file.path));
             }
         } else if let Some(ref note) = file.status_note {
             out.push_str(&format!("\n\n--- File: `{}` ({note}) ---\n", file.path));
+            attachment_summaries.push(format!("{} ({note})", file.path));
         }
     }
-    out
+    RenderedSubagentPrompt {
+        prompt: out,
+        attachment_summaries,
+    }
+}
+
+/// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`.
+pub(crate) fn render_subagent_user_prompt(
+    base_prompt: &str,
+    attached_files: &[super::SubagentAttachedFile],
+    worker_ctx: Option<u32>,
+) -> String {
+    render_subagent_user_prompt_with_summary(base_prompt, attached_files, worker_ctx).prompt
+}
+
+/// Compacts Turn-0 inline `--- File: ... ---` attachment bodies inside `messages[1]` down to
+/// compact metadata stubs while preserving the original task instructions (`base_user_prompt`),
+/// freeing context space on small-window workers so later `read_file` pages fit cleanly.
+/// Returns `true` if `user_msg` was compacted.
+pub(crate) fn compact_subagent_turn0_attachments(
+    user_msg: &mut AgentChatMessage,
+    base_user_prompt: Option<&str>,
+    attachment_summaries: &[String],
+) -> bool {
+    let Some(current) = user_msg.content.as_deref() else {
+        return false;
+    };
+    if !current.contains("\n\n--- File: `") {
+        return false;
+    }
+    let preserved_base = base_user_prompt
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            current
+                .split_once("\n\n--- File: `")
+                .map(|(head, _)| head.to_string())
+                .unwrap_or_default()
+        });
+    let summary_list = if attachment_summaries.is_empty() {
+        "attached target files".to_string()
+    } else {
+        attachment_summaries.join(", ")
+    };
+    let compacted = format!(
+        "{preserved_base}\n\n[Turn-0 attached files compacted to free context for subsequent tool reads: {summary_list}. Call `read_file` with `start_line`/`end_line` if you need to re-inspect any earlier section.]"
+    );
+    if compacted.chars().count() >= current.chars().count() {
+        return false;
+    }
+    user_msg.content = Some(compacted);
+    true
 }
 
 /// Strips `<think>...</think>` and Gemma 4 `<|channel>thought...<channel|>` reasoning blocks

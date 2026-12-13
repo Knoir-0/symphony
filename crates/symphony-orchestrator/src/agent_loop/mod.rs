@@ -34,10 +34,12 @@ use background_jobs::{
     is_concurrent_safe_tool, partition_tool_batches, record_call_outcome, strip_background_arg,
     BackgroundJobManager, BatchCallOutcome, PendingResolution,
 };
-use context::{compact_conversation_messages, push_user_notice, trim_messages_for_wrap_up};
 pub(crate) use context::{
-    estimate_messages_tokens, normalize_rel_path, render_subagent_user_prompt, strip_think_blocks,
+    clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
+    normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
+    strip_think_blocks, suggested_read_chunk_lines_for_ctx,
 };
+use context::{compact_conversation_messages, push_user_notice, trim_messages_for_wrap_up};
 use tool_dispatch::{
     await_with_subagent_progress, build_orchestration_guidance, dispatch_single_tool,
     execute_delegate_subtasks, execute_get_goal_status, execute_get_mesh_status,
@@ -258,6 +260,8 @@ pub struct SubagentTaskResult {
     pub routing_notes: Vec<String>,
     #[serde(default)]
     pub turn_history: Vec<String>,
+    #[serde(default)]
+    pub attachment_summary: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yielded_partial_output: Option<String>,
 }

@@ -1265,6 +1265,67 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let qwen_low =
             format_prompt_for_model("qwen3.5-4b-ud-q4_k_xl", &msgs, Some(ThinkingLevel::Low));
         assert!(qwen_low.ends_with("<|im_start|>assistant\n<think>\n"));
+
+        // 3. Multi-turn KV-cache prefix alignment: when thinking is suppressed, Turn 2 must start
+        //    with the exact `Turn 1 prompt + Turn 1 reply` prefix so llama.cpp reuses Turn 1's KV cache.
+        let reply1 =
+            "<tool_call name=\"read_file\">{\"path\":\"script.js\",\"start_line\":113}</tool_call>";
+        let turn2_msgs = vec![
+            msgs[0].clone(),
+            msgs[1].clone(),
+            ChatMessageInput {
+                role: "assistant".into(),
+                content: reply1.into(),
+            },
+            ChatMessageInput {
+                role: "user".into(),
+                content: "[Tool Result]\nFile: script.js (lines 113-210 of 399)".into(),
+            },
+        ];
+
+        let gemma_t1 = format_prompt_for_model("gemma-4-e4b-it-qat-ud-q4_k_xl", &msgs, None);
+        let gemma_t2 = format_prompt_for_model("gemma-4-e4b-it-qat-ud-q4_k_xl", &turn2_msgs, None);
+        let expected_gemma_prefix = format!("{gemma_t1}{reply1}<turn|>\n");
+        assert!(
+            gemma_t2.starts_with(&expected_gemma_prefix),
+            "expected Gemma 4 Turn 2 prompt to preserve Turn 1 + reply KV prefix:\nexpected prefix: {expected_gemma_prefix:?}\ngot: {gemma_t2:?}"
+        );
+
+        // If a prior assistant turn already contains `<channel|>`, do not double-prepend the empty thought block.
+        let turn2_with_channel = vec![
+            msgs[0].clone(),
+            msgs[1].clone(),
+            ChatMessageInput {
+                role: "assistant".into(),
+                content: "<|channel>thought\nChecked.<channel|>Done.".into(),
+            },
+            ChatMessageInput {
+                role: "user".into(),
+                content: "Thanks".into(),
+            },
+        ];
+        let gemma_t2_chan = format_prompt_for_model(
+            "gemma-4-e4b-it-qat-ud-q4_k_xl",
+            &turn2_with_channel,
+            Some(ThinkingLevel::Off),
+        );
+        assert!(
+            !gemma_t2_chan.contains("<|channel>thought\n<channel|><|channel>thought"),
+            "must not duplicate thought channel header: {gemma_t2_chan:?}"
+        );
+
+        let qwen_t1 =
+            format_prompt_for_model("qwen3.5-4b-ud-q4_k_xl", &msgs, Some(ThinkingLevel::Off));
+        let qwen_t2 = format_prompt_for_model(
+            "qwen3.5-4b-ud-q4_k_xl",
+            &turn2_msgs,
+            Some(ThinkingLevel::Off),
+        );
+        let expected_qwen_prefix = format!("{qwen_t1}{reply1}<|im_end|>\n");
+        assert!(
+            qwen_t2.starts_with(&expected_qwen_prefix),
+            "expected ChatML Turn 2 prompt to preserve Turn 1 + reply KV prefix"
+        );
     }
 
     #[tokio::test]

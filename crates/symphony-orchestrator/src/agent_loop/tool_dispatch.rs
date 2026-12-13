@@ -17,7 +17,7 @@ use crate::engine::{
 
 use super::background_jobs::{strip_background_arg, BackgroundJobManager};
 use super::context::{
-    normalize_rel_path, render_subagent_user_prompt, strip_think_blocks,
+    normalize_rel_path, parse_target_file_spec, render_subagent_user_prompt, strip_think_blocks,
     tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
 };
 use super::{
@@ -520,7 +520,7 @@ pub(super) async fn build_orchestration_guidance(
             });
             if has_edge_peer {
                 lines.push(
-                    "- Edge/Mobile Peer Sizing: Small-context (`<= 12K` ctx) or slower (`< 15 tok/s`) peers run best on focused, chunked subtasks (1–2 small files or a narrow question) so they finish cleanly before thermal limits.".to_string(),
+                    "- Edge/Mobile Peer Sizing: Small-context (`<= 12K` ctx) or slower (`< 15 tok/s`) peers run best on focused, chunked subtasks (1–2 small files or a narrow question) so they finish cleanly before thermal limits. For files >200 lines, split into line-ranged `target_files` (e.g. `games/pong/script.js:1-200`, `games/pong/script.js:201-400`) and avoid bundling large unrelated CSS/asset files into the same subtask.".to_string(),
                 );
             }
         } else if !remote_online.is_empty() {
@@ -1168,13 +1168,14 @@ pub(super) async fn execute_delegate_subtasks(
         let mut owned_target_files: Vec<String> = Vec::new();
         let mut allow_writes = false;
         if let Some(files) = item.get("target_files").and_then(Value::as_array) {
-            let paths: Vec<String> = files
+            let file_specs: Vec<(String, Option<(usize, usize)>)> = files
                 .iter()
                 .filter_map(|v| v.as_str().map(str::trim))
                 .filter(|s| !s.is_empty())
                 .take(SUBAGENT_MAX_TARGET_FILES)
-                .map(ToString::to_string)
+                .map(parse_target_file_spec)
                 .collect();
+            let paths: Vec<String> = file_specs.iter().map(|(p, _)| p.clone()).collect();
             if role == AgentRole::Coder && explicit_writes == Some(true) {
                 allow_writes = true;
                 for p in &paths {
@@ -1222,23 +1223,26 @@ pub(super) async fn execute_delegate_subtasks(
                     }
                 }
             }
-            if !paths.is_empty() {
-                for p in &paths {
+            if !file_specs.is_empty() {
+                for (p, line_range) in &file_specs {
+                    let (start_line, end_line) =
+                        line_range.unwrap_or((1, SUBAGENT_TARGET_FILE_MAX_LINES));
                     match exec_port
                         .execute_tool(
                             workspace.clone(),
                             worktree_path.clone(),
                             "read_file".into(),
-                            json!({ "path": p, "start_line": 1, "end_line": SUBAGENT_TARGET_FILE_MAX_LINES }),
+                            json!({ "path": p, "start_line": start_line, "end_line": end_line }),
                         )
                         .await
                     {
                         Ok(out) if out.success => {
                             let truncated_by_tool = out.output.contains("...[truncated]...")
-                                || file_header_indicates_more_lines(
-                                    &out.output,
-                                    SUBAGENT_TARGET_FILE_MAX_LINES,
-                                );
+                                || (line_range.is_none()
+                                    && file_header_indicates_more_lines(
+                                        &out.output,
+                                        SUBAGENT_TARGET_FILE_MAX_LINES,
+                                    ));
                             attached_files.push(SubagentAttachedFile {
                                 path: p.clone(),
                                 content: Some(out.output),
@@ -1298,11 +1302,11 @@ pub(super) async fn execute_delegate_subtasks(
                 owned_target_files.join(", ")
             ),
             (AgentRole::Coder, false) => format!(
-                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
                 title, workspace.name
             ),
             _ => format!(
-                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Analyze the context and return a concise, high-signal technical brief.",
+                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, say so explicitly rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 title, workspace.name
             ),
         };
@@ -1342,7 +1346,7 @@ pub(super) async fn execute_delegate_subtasks(
             let parent_ceiling = tool_output_context_char_limit(parent_context_length)
                 .unwrap_or(24_000)
                 .min(symphony_exec::MAX_TOOL_OUTPUT_CHARS);
-            let header_reserve = results.len().saturating_mul(200).saturating_add(240);
+            let header_reserve = results.len().saturating_mul(260).saturating_add(240);
             let total_char_budget = parent_ceiling.saturating_sub(header_reserve).max(1_200);
             let per_subagent_char_budget =
                 (total_char_budget / results.len().max(1)).clamp(150, 24_000);
@@ -1380,9 +1384,15 @@ pub(super) async fn execute_delegate_subtasks(
                 } else {
                     format!("[Routing: {}]\n", r.routing_notes.join("; "))
                 };
+                let attached_line = if r.attachment_summary.is_empty() {
+                    String::new()
+                } else {
+                    format!("[Attached: {}]\n", r.attachment_summary.join(", "))
+                };
                 let trace_line = if !r.turn_history.is_empty()
                     && (!r.routing_notes.is_empty()
                         || r.turn_history.len() > 1
+                        || !r.attachment_summary.is_empty()
                         || r.yielded_partial_output.is_some())
                 {
                     format!("[Execution Trace: {}]\n", r.turn_history.join(" | "))
@@ -1403,7 +1413,7 @@ pub(super) async fn execute_delegate_subtasks(
                     String::new()
                 };
                 rendered.push_str(&format!(
-                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}{}{}",
+                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}{}{}{}",
                     i + 1,
                     r.title,
                     r.role,
@@ -1411,6 +1421,7 @@ pub(super) async fn execute_delegate_subtasks(
                     r.model_id,
                     r.tok_per_sec,
                     routing_line,
+                    attached_line,
                     trace_line,
                     partial_line,
                     body

@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{GoalDetailBundle, NodeCapability, NodeId, RegisteredWorkspace};
+use symphony_core::domain::{
+    GoalDetailBundle, NodeCapability, NodeId, OsFamily, RegisteredWorkspace, ThinkingLevel,
+};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
     ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult, ToolExecutionOutput,
@@ -30,6 +32,18 @@ const DEFAULT_REMOTE_SUBTASK_FIRST_EVENT_TIMEOUT_SECS: u64 = 180;
 /// Maximum time to wait between consecutive `RemoteSubtaskSseEvent` frames once tokens have started
 /// streaming (SSE keep-alive comments do NOT reset this timer).
 const DEFAULT_REMOTE_SUBTASK_IDLE_TIMEOUT_SECS: u64 = 90;
+
+fn remote_subtask_thinking_level(
+    manifest: &symphony_core::domain::CapabilityManifest,
+) -> Option<ThinkingLevel> {
+    let is_small_edge = manifest.os == OsFamily::Android
+        || (manifest.compute.context_length > 0 && manifest.compute.context_length <= 12_288);
+    if is_small_edge {
+        Some(ThinkingLevel::Off)
+    } else {
+        None
+    }
+}
 
 fn remote_subtask_first_event_timeout() -> Duration {
     std::env::var("SYMPHONY_REMOTE_SUBTASK_FIRST_TOKEN_TIMEOUT_SECS")
@@ -437,7 +451,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     messages: Vec::new(),
                     tools: Vec::new(),
-                    thinking_level: None,
+                    thinking_level: remote_subtask_thinking_level(&peer_entry.manifest),
                 })
                 .send()
                 .await
@@ -652,7 +666,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     temperature: Some(0.2),
                     messages,
                     tools: openai_tools,
-                    thinking_level: None,
+                    thinking_level: remote_subtask_thinking_level(&peer_entry.manifest),
                 })
                 .send()
                 .await

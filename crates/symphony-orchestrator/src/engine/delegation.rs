@@ -153,6 +153,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 modified_files: Vec::new(),
                                 routing_notes: Vec::new(),
                                 turn_history: Vec::new(),
+                                attachment_summary: Vec::new(),
                                 yielded_partial_output: None,
                             }),
                     } {
@@ -162,6 +163,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 modified_files,
                                 routing_notes,
                                 turn_history,
+                                attachment_summary,
                                 yielded_partial_output,
                             } = outcome;
                             if let Some(ref p) = progress {
@@ -188,6 +190,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 modified_files,
                                 routing_notes,
                                 turn_history,
+                                attachment_summary,
                                 yielded_partial_output,
                             })
                         }
@@ -239,6 +242,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     });
                 }

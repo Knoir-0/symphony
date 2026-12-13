@@ -1362,6 +1362,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -1526,6 +1527,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -2668,6 +2670,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -2850,6 +2853,7 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     });
                 }
@@ -3055,6 +3059,7 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
                         modified_files: Vec::new(),
                         routing_notes: vec!["Android failed (HTTP 500)".into()],
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -3543,6 +3548,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                     modified_files: Vec::new(),
                     routing_notes: Vec::new(),
                     turn_history: Vec::new(),
+                    attachment_summary: Vec::new(),
                     yielded_partial_output: None,
                 }])
             })
@@ -3719,6 +3725,7 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
                         modified_files: Vec::new(),
                         routing_notes: vec!["Android skipped (busy 1/1)".into()],
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -3866,6 +3873,7 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -4230,6 +4238,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
+                        attachment_summary: Vec::new(),
                         yielded_partial_output: None,
                     })
                     .collect())
@@ -4488,4 +4497,238 @@ fn render_subagent_user_prompt_waterfills_small_files_and_scales_by_worker_ctx()
     assert!(desktop_prompt.contains("END_HTML"));
     assert!(desktop_prompt.contains("END_JS"));
     assert!(!desktop_prompt.contains("partially truncated to fit the initial attachment budget"));
+}
+
+#[test]
+fn render_subagent_user_prompt_snaps_to_line_boundary_and_emits_continuation_summary() {
+    let mut numbered_js = String::from("File: games/pong/script.js (lines 1-300 of 300)\n");
+    for i in 1..=300 {
+        numbered_js.push_str(&format!(
+            "{i:>5} | const line_{i:03} = \"{}\";\n",
+            "x".repeat(40)
+        ));
+    }
+    let html = "File: games/pong/index.html (lines 1-2 of 2)\n    1 | <html>\n    2 | </html>\n"
+        .to_string();
+
+    let files = vec![
+        SubagentAttachedFile {
+            path: "games/pong/index.html".into(),
+            content: Some(html),
+            truncated_by_tool: false,
+            status_note: None,
+        },
+        SubagentAttachedFile {
+            path: "games/pong/script.js".into(),
+            content: Some(numbered_js),
+            truncated_by_tool: false,
+            status_note: None,
+        },
+    ];
+
+    let rendered =
+        super::context::render_subagent_user_prompt_with_summary("Scan pong", &files, Some(8_192));
+    // Must snap cleanly at a line boundary (no dangling partial line right before `[Note:`).
+    let js_section = rendered
+        .prompt
+        .split("--- File: `games/pong/script.js` ---\n")
+        .nth(1)
+        .expect("script.js section");
+    let before_note = js_section
+        .split("\n[Note:")
+        .next()
+        .expect("truncation note");
+    let last_line = before_note.lines().last().expect("last delivered line");
+    assert!(
+        last_line.ends_with("\";"),
+        "expected clean line-boundary clip ending with complete statement, got: {last_line:?}"
+    );
+    assert!(
+        rendered.prompt.contains("delivered lines 1-")
+            && rendered
+                .prompt
+                .contains(" of 300). Call `read_file` with `start_line=")
+            && rendered.prompt.contains("end_line="),
+        "expected explicit line-range continuation hint in prompt: {}",
+        rendered.prompt
+    );
+    assert_eq!(rendered.attachment_summaries.len(), 2);
+    assert_eq!(
+        rendered.attachment_summaries[0],
+        "games/pong/index.html (1-2/2)"
+    );
+    assert!(
+        rendered.attachment_summaries[1].starts_with("games/pong/script.js (1-")
+            && rendered.attachment_summaries[1].ends_with("/300 truncated)"),
+        "unexpected script.js summary: {:?}",
+        rendered.attachment_summaries
+    );
+}
+
+#[test]
+fn parse_target_file_spec_handles_line_ranges_and_plain_paths() {
+    assert_eq!(
+        super::context::parse_target_file_spec("games/pong/script.js"),
+        ("games/pong/script.js".into(), None)
+    );
+    assert_eq!(
+        super::context::parse_target_file_spec("games/pong/script.js:1-200"),
+        ("games/pong/script.js".into(), Some((1, 200)))
+    );
+    assert_eq!(
+        super::context::parse_target_file_spec("games/pong/script.js:201-399"),
+        ("games/pong/script.js".into(), Some((201, 399)))
+    );
+    assert_eq!(
+        super::context::parse_target_file_spec("games/pong/script.js:42"),
+        ("games/pong/script.js".into(), Some((42, 42)))
+    );
+    assert_eq!(
+        super::context::parse_target_file_spec("games/pong/script.js:200-100"),
+        ("games/pong/script.js:200-100".into(), None)
+    );
+    assert_eq!(
+        super::context::parse_target_file_spec("src/foo:bar.rs"),
+        ("src/foo:bar.rs".into(), None)
+    );
+}
+
+#[tokio::test]
+async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_and_attached_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().to_path_buf();
+    let mut lines = String::new();
+    for i in 1..=300 {
+        lines.push_str(&format!("const line_{i:03} = {i};\n"));
+    }
+    std::fs::write(repo.join("script.js"), &lines).unwrap();
+
+    let ws = RegisteredWorkspace {
+        id: Uuid::new_v4(),
+        name: "pong-ws".into(),
+        root_path: repo.display().to_string(),
+        default_branch: "main".into(),
+        test_command: None,
+        owner_node_id: None,
+        owner_display_name: None,
+        created_at: chrono::Utc::now(),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+
+    struct CaptureSpecsPort {
+        captured: std::sync::Mutex<Vec<SubagentTaskSpec>>,
+    }
+    impl SubagentDelegationPort for CaptureSpecsPort {
+        fn delegate_subtasks(
+            &self,
+            subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            let mut results = Vec::new();
+            let mut guard = self.captured.lock().unwrap();
+            for s in subtasks {
+                let rendered = super::context::render_subagent_user_prompt_with_summary(
+                    s.base_user_prompt.as_deref().unwrap_or(&s.user_prompt),
+                    &s.attached_files,
+                    Some(8_192),
+                );
+                guard.push(s.clone());
+                results.push(SubagentTaskResult {
+                    title: s.title,
+                    role: s.role,
+                    content: "No verified bugs found in lines 151-220.".into(),
+                    responder_display_name: "Android".into(),
+                    model_id: "gemma-4-e4b".into(),
+                    tok_per_sec: 8.5,
+                    modified_files: Vec::new(),
+                    routing_notes: Vec::new(),
+                    turn_history: vec![
+                        "Turn 1: Android (gemma-4-e4b, 80 tok, 8.5 tok/s) -> final response".into(),
+                    ],
+                    attachment_summary: rendered.attachment_summaries,
+                    yielded_partial_output: None,
+                });
+            }
+            Box::pin(async move { Ok(results) })
+        }
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+    }
+
+    let port = Arc::new(CaptureSpecsPort {
+        captured: std::sync::Mutex::new(Vec::new()),
+    });
+
+    // 1. Read-only researcher with line-ranged target_files receives only lines 151-220,
+    //    no false truncation warning, verbatim-line grounding prompt, and `[Attached: ...]` trace.
+    let out = execute_delegate_subtasks(
+        port.clone(),
+        exec_port.clone(),
+        ws.clone(),
+        repo.display().to_string(),
+        json!({
+            "subtasks": [{
+                "title": "Audit back half",
+                "role": "researcher",
+                "prompt": "Check physics",
+                "target_files": ["script.js:151-220"]
+            }]
+        }),
+        Some(65_536),
+        false,
+        false,
+        "call-ranged-1".into(),
+        None,
+    )
+    .await;
+    assert!(out.success, "unexpected error: {}", out.output);
+    assert!(
+        out.output.contains("[Attached: script.js (151-220/300)]"),
+        "expected [Attached: ...] coverage line, got: {}",
+        out.output
+    );
+
+    let specs = port.captured.lock().unwrap();
+    assert_eq!(specs.len(), 1);
+    assert!(specs[0].user_prompt.contains("const line_151 = 151;"));
+    assert!(specs[0].user_prompt.contains("const line_220 = 220;"));
+    assert!(!specs[0].user_prompt.contains("const line_150 = 150;"));
+    assert!(!specs[0].user_prompt.contains("const line_221 = 221;"));
+    assert!(!specs[0].user_prompt.contains("partially truncated"));
+    assert!(
+        specs[0]
+            .system_prompt
+            .contains("quote the exact verbatim source line(s)"),
+        "expected verbatim-line grounding instruction in researcher prompt: {}",
+        specs[0].system_prompt
+    );
+    drop(specs);
+
+    // 2. Write-enabled coders claiming two ranges of the same file must still be rejected as overlapping.
+    let overlap = execute_delegate_subtasks(
+        port,
+        exec_port,
+        ws,
+        repo.display().to_string(),
+        json!({
+            "allow_writes": true,
+            "subtasks": [
+                { "title": "Edit A", "role": "coder", "prompt": "Edit top", "target_files": ["script.js:1-150"] },
+                { "title": "Edit B", "role": "coder", "prompt": "Edit bottom", "target_files": ["script.js:151-300"] }
+            ]
+        }),
+        Some(65_536),
+        false,
+        false,
+        "call-ranged-overlap".into(),
+        None,
+    )
+    .await;
+    assert!(!overlap.success);
+    assert!(overlap
+        .output
+        .contains("overlapping write target_file 'script.js'"));
 }
