@@ -2686,6 +2686,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
         json!({ "subtasks": ten_items }),
         Some(16_384),
         false,
+        false,
         "call-10".into(),
         None,
     )
@@ -2707,6 +2708,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
         repo.display().to_string(),
         json!({ "subtasks": twenty_six_items }),
         Some(8_192),
+        false,
         false,
         "call-26".into(),
         None,
@@ -2733,6 +2735,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
         repo.display().to_string(),
         json!({ "subtasks": [{ "title": "Single deep brief", "prompt": "Return full code" }] }),
         Some(32_768),
+        false,
         false,
         "call-1".into(),
         None,
@@ -2855,6 +2858,7 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
         }),
         Some(8_192),
         false,
+        false,
         "call-audit".into(),
         None,
     )
@@ -2926,6 +2930,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
         }),
         Some(8_192),
         false,
+        false,
         "c-overlap".into(),
         None,
     )
@@ -2947,6 +2952,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
             ]
         }),
         Some(8_192),
+        false,
         false,
         "c-res".into(),
         None,
@@ -2971,6 +2977,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
         }),
         Some(8_192),
         true,
+        false,
         "c-ro".into(),
         None,
     )
@@ -3061,6 +3068,7 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
             ]
         }),
         Some(32_768),
+        false,
         false,
         "c-auto".into(),
         None,
@@ -3261,5 +3269,139 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
             } if call_id == "call_slow_1"
         )),
         "expected cancelled ToolEnd event for in-flight tool"
+    );
+}
+
+#[tokio::test]
+async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events() {
+    struct SlowBgExecPort;
+    impl WorkspaceExecPort for SlowBgExecPort {
+        fn execute_tool(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            tool_name: String,
+            _args: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(ToolExecutionOutput::ok(
+                    &tool_name,
+                    "never finishes",
+                    30_000,
+                ))
+            })
+        }
+    }
+
+    struct FailOnTurn2Llm {
+        turn: std::sync::atomic::AtomicUsize,
+    }
+    impl AgentLlmPort for FailOnTurn2Llm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let n = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if n == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Launching background shell...".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call_bg_1".into(),
+                            name: "run_shell".into(),
+                            arguments: json!({ "command": "sleep 30", "background": true }),
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "test-model".into(),
+                    })
+                } else {
+                    Err(SymphonyError::Inference(
+                        "no local model is currently loaded in llama-server".into(),
+                    ))
+                }
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("bg-abort-ws", dir.path().display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "BG abort test", "launch bg job", None)
+        .unwrap();
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(8192),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: Some(100),
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowBgExecPort);
+    let llm = FailOnTurn2Llm {
+        turn: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+    let mut events = Vec::new();
+
+    let err = run_agent_loop(
+        &cfg,
+        "You are a test agent.",
+        "Run command",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |ev| events.push(ev),
+    )
+    .await
+    .expect_err("turn 2 failure should propagate error");
+    assert!(err.to_string().contains("no local model"));
+
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AgentLoopEvent::BackgroundJobCompleted {
+                tool_name,
+                success: false,
+                output_preview,
+                ..
+            } if tool_name == "run_shell" && output_preview.contains("Aborted because parent agent turn failed")
+        )),
+        "expected failed BackgroundJobCompleted event for aborted background job"
+    );
+
+    let bundle = store.get_goal_bundle(goal.id).unwrap().unwrap();
+    assert!(
+        bundle
+            .tool_invocations
+            .iter()
+            .any(|t| t.tool_name == "run_shell"
+                && !t.success
+                && t.output_preview
+                    .contains("Aborted because parent agent turn failed")),
+        "expected persisted failed tool_invocation row for aborted background job"
     );
 }

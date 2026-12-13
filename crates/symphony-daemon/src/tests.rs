@@ -1649,3 +1649,53 @@ async fn daemon_http_api_automations_crud_toggle_and_validation() {
 
     mesh.shutdown();
 }
+
+#[tokio::test]
+async fn daemon_http_api_records_and_lists_error_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (addr, _rt, mesh) = spawn_test_daemon(
+        tmp.path(),
+        "Error Log Test Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+
+    let client = reqwest::Client::new();
+    let tag = format!("http-err-{}", uuid::Uuid::new_v4());
+
+    let created: symphony_core::ErrorLogEntry = client
+        .post(format!("http://{addr}/v1/logs/errors"))
+        .json(&serde_json::json!({
+            "level": "error",
+            "source": "symphony_test",
+            "message": format!("simulated failure {tag}"),
+            "details": "stack line 1"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created.level, symphony_core::ErrorLogLevel::Error);
+    assert_eq!(created.source, "symphony_test");
+    assert_eq!(created.details.as_deref(), Some("stack line 1"));
+
+    let listed: Vec<symphony_core::ErrorLogEntry> = client
+        .get(format!("http://{addr}/v1/logs/errors"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|e| e.id == created.id && e.message.contains(&tag)),
+        "expected recorded error log entry in GET /v1/logs/errors response"
+    );
+
+    mesh.shutdown();
+}

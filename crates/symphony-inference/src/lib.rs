@@ -1334,4 +1334,118 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert!(rt.abort_generation());
         assert!(tok_c.is_cancelled());
     }
+
+    #[tokio::test]
+    async fn concurrent_in_process_load_model_serializes_instead_of_reloading() {
+        use crate::jni_backend::{EmbeddedLlamaDriver, InProcessLlamaEngine};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
+
+        struct SlowLoadDriver {
+            loaded: AtomicBool,
+            load_count: AtomicUsize,
+            unload_count: AtomicUsize,
+        }
+
+        impl EmbeddedLlamaDriver for SlowLoadDriver {
+            fn backend_kind(&self) -> InferenceBackend {
+                InferenceBackend::Vulkan
+            }
+            fn backend_description(&self) -> String {
+                "SlowMock".into()
+            }
+            fn load_model(
+                &self,
+                _model: &InstalledModel,
+                _context_length: u32,
+                _gpu_layers: u32,
+                _cpu_threads: u32,
+            ) -> symphony_core::Result<()> {
+                std::thread::sleep(Duration::from_millis(60));
+                self.load_count.fetch_add(1, Ordering::SeqCst);
+                self.loaded.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            fn unload_model(&self) -> symphony_core::Result<()> {
+                self.unload_count.fetch_add(1, Ordering::SeqCst);
+                self.loaded.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+            fn abort_active_decode(&self) {}
+            fn is_loaded(&self) -> bool {
+                self.loaded.load(Ordering::SeqCst)
+            }
+            fn generate_streaming(
+                &self,
+                _prompt: &str,
+                model_id: &str,
+                _temperature: f32,
+                _max_tokens: u32,
+                _min_token_interval: Option<Duration>,
+                _cancel: tokio_util::sync::CancellationToken,
+                _on_delta: &mut (dyn FnMut(&str) + Send),
+            ) -> symphony_core::Result<ChatCompletionOutput> {
+                Ok(ChatCompletionOutput {
+                    content: "ok".into(),
+                    tokens_generated: 1,
+                    tok_per_sec: 20.0,
+                    model_id: model_id.to_string(),
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let gguf = tmp.path().join("model.gguf");
+        std::fs::write(&gguf, b"GGUF\x03\x00\x00\x00").unwrap();
+
+        let driver = Arc::new(SlowLoadDriver {
+            loaded: AtomicBool::new(false),
+            load_count: AtomicUsize::new(0),
+            unload_count: AtomicUsize::new(0),
+        });
+        let hw = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "ARM64".into(),
+            cpu_cores: 8,
+            gpu_name: "Adreno".into(),
+            total_ram_mb: 8_192,
+            usable_mem_mb: 4_096,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Vulkan,
+            recommended_tier: ModelTier::Small,
+        };
+        let engine = InProcessLlamaEngine::new(driver.clone(), &hw);
+        let model = InstalledModel {
+            model_id: "gemma-4-e2b".into(),
+            display_name: "Gemma 4 E2B".into(),
+            file_path: gguf.display().to_string(),
+            size_bytes: 1_000_000_000,
+            sha256: "cd".repeat(32),
+            quantization: "Q4_K_XL".into(),
+            param_billions: 2,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            installed_at: chrono::Utc::now(),
+        };
+
+        let (r1, r2) = tokio::join!(
+            engine.load_model(&model, None),
+            engine.load_model(&model, None)
+        );
+        assert_eq!(r1.unwrap().state, SupervisorState::Ready);
+        assert_eq!(r2.unwrap().state, SupervisorState::Ready);
+        assert_eq!(
+            driver.load_count.load(Ordering::SeqCst),
+            1,
+            "second concurrent load_model must reuse the ready model instead of reloading"
+        );
+    }
 }

@@ -6,3 +6,4 @@ export * from "./api/chat";
 export * from "./api/goals";
 export * from "./api/skills";
 export * from "./api/automations";
+export * from "./api/logs";

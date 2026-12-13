@@ -152,11 +152,29 @@ impl OrchestratorEngine {
         system_prompt: String,
         user_prompt: String,
     ) -> Result<WorkerCompletionPayload> {
+        self.execute_ad_hoc_subtask_with_preference(role, title, system_prompt, user_prompt, false)
+            .await
+    }
+
+    pub(super) async fn execute_ad_hoc_subtask_with_preference(
+        &self,
+        role: AgentRole,
+        title: &str,
+        system_prompt: String,
+        user_prompt: String,
+        prefer_remote_workers: bool,
+    ) -> Result<WorkerCompletionPayload> {
         let (local_conductor_id, _local_conductor_name) = self.mesh_port.local_node_identity()?;
         let mut excluded: Vec<NodeId> = Vec::new();
         let task_id = Uuid::new_v4();
+        let max_wait_rounds = if prefer_remote_workers {
+            20
+        } else {
+            MAX_WORKER_HANDOFFS_PER_TASK
+        };
 
-        for _wait_round in 0..=MAX_WORKER_HANDOFFS_PER_TASK {
+        for _wait_round in 0..=max_wait_rounds {
+            let mut waited_for_busy_remote = false;
             if role != AgentRole::Conductor {
                 for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
                     let candidates = self
@@ -172,6 +190,20 @@ impl OrchestratorEngine {
                     let Some((worker_id, _slot_guard)) =
                         self.try_reserve_best_worker(role, &remote_candidates, &excluded, None)
                     else {
+                        if prefer_remote_workers
+                            && self.has_busy_eligible_remote_worker(
+                                role,
+                                &remote_candidates,
+                                &excluded,
+                            )
+                        {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(30),
+                                self.slot_released.notified(),
+                            )
+                            .await;
+                            waited_for_busy_remote = true;
+                        }
                         break;
                     };
 
@@ -219,6 +251,9 @@ impl OrchestratorEngine {
                         }
                     }
                 }
+            }
+            if waited_for_busy_remote {
+                continue;
             }
 
             match self
@@ -277,6 +312,7 @@ impl OrchestratorEngine {
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<serde_json::Value>,
         allow_failover: bool,
+        prefer_remote_workers: bool,
         progress: Option<&SubagentProgressCtx>,
         routing_notes: &mut Vec<String>,
     ) -> Result<WorkerCompletionPayload> {
@@ -284,13 +320,16 @@ impl OrchestratorEngine {
         let mut excluded: Vec<NodeId> = Vec::new();
         let use_structured = !openai_tools.is_empty() || messages.len() > 2;
         let (flat_sys, flat_user) = flatten_agent_messages(&messages);
-        let max_wait_rounds = if allow_failover {
-            MAX_WORKER_HANDOFFS_PER_TASK
-        } else {
+        let max_wait_rounds = if !allow_failover {
             0
+        } else if prefer_remote_workers {
+            20
+        } else {
+            MAX_WORKER_HANDOFFS_PER_TASK
         };
 
         for _wait_round in 0..=max_wait_rounds {
+            let mut waited_for_busy_remote = false;
             if role != AgentRole::Conductor {
                 let max_attempts = if allow_failover {
                     MAX_WORKER_HANDOFFS_PER_TASK
@@ -320,6 +359,22 @@ impl OrchestratorEngine {
                         &excluded,
                         preferred_worker.as_ref(),
                     ) else {
+                        if prefer_remote_workers
+                            && allow_failover
+                            && self.has_busy_eligible_remote_worker(
+                                role,
+                                &remote_candidates,
+                                &excluded,
+                            )
+                        {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(30),
+                                self.slot_released.notified(),
+                            )
+                            .await;
+                            waited_for_busy_remote = true;
+                            break;
+                        }
                         if excluded.is_empty() && !remote_candidates.is_empty() {
                             for note in self
                                 .describe_ineligible_remote_workers(&remote_candidates, &excluded)
@@ -448,6 +503,9 @@ impl OrchestratorEngine {
                     }
                 }
             }
+            if waited_for_busy_remote {
+                continue;
+            }
 
             if let Some(p) = progress {
                 p.emit_running(&local_conductor_name, None);
@@ -526,6 +584,7 @@ impl OrchestratorEngine {
         exec_port: Arc<dyn WorkspaceExecPort>,
         allow_writes: bool,
         owned_target_files: Vec<String>,
+        prefer_remote_workers: bool,
         progress: Option<&SubagentProgressCtx>,
     ) -> Result<(WorkerCompletionPayload, Vec<String>, Vec<String>)> {
         let task_id = Uuid::new_v4();
@@ -584,6 +643,7 @@ impl OrchestratorEngine {
                     messages.clone(),
                     turn_tools,
                     allow_failover,
+                    prefer_remote_workers,
                     progress,
                     &mut routing_notes,
                 )
@@ -654,6 +714,24 @@ impl OrchestratorEngine {
                 &capped_calls,
             ));
 
+            let worker_ctx = self
+                .mesh_port
+                .list_worker_candidates()
+                .await
+                .ok()
+                .and_then(|cands| {
+                    cands
+                        .into_iter()
+                        .find(|c| c.manifest.node_id == completion.responder_node_id)
+                        .map(|c| c.manifest.compute.context_length)
+                })
+                .filter(|&c| c > 0);
+            let tool_result_max_chars = match worker_ctx {
+                Some(ctx) if ctx <= 8_192 => 6_000,
+                Some(ctx) if ctx <= 16_384 => 10_000,
+                _ => SUBAGENT_TOOL_RESULT_MAX_CHARS,
+            };
+
             for call in &capped_calls {
                 if let Some(p) = progress {
                     let detail = summarize_subagent_tool_args(&call.name, &call.arguments);
@@ -680,12 +758,9 @@ impl OrchestratorEngine {
                         .await
                     {
                         Ok(out) if out.success => {
-                            if out.output.chars().count() > SUBAGENT_TOOL_RESULT_MAX_CHARS {
-                                let clipped: String = out
-                                    .output
-                                    .chars()
-                                    .take(SUBAGENT_TOOL_RESULT_MAX_CHARS)
-                                    .collect();
+                            if out.output.chars().count() > tool_result_max_chars {
+                                let clipped: String =
+                                    out.output.chars().take(tool_result_max_chars).collect();
                                 format!("{clipped}\n...[truncated to fit subagent context]")
                             } else {
                                 out.output

@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{ConductorWeights, CpuArch, OsFamily, PlatformTarget};
+use symphony_core::error_log::attach_global_error_log_file;
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
+use symphony_daemon::error_log_layer::init_tracing_with_error_log;
 use symphony_daemon::http_api::{build_daemon_router, DaemonHttpState};
 use symphony_daemon::load_or_bootstrap_node_credentials;
 use symphony_daemon::scheduler::AutomationScheduler;
@@ -126,12 +128,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     if !quiet_json_mode {
-        tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| "info,symphony=debug".into()),
-            )
-            .init();
+        init_tracing_with_error_log("info,symphony=debug");
     }
 
     let paths = match overrides.data_root {
@@ -141,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
     paths
         .ensure_dirs()
         .context("failed to initialize Symphony directories")?;
+    attach_global_error_log_file(paths.logs_dir.join("error-log.jsonl"));
 
     // Handle OS service installer subcommands (`launchd` on macOS, `systemd --user` on Linux).
     if args

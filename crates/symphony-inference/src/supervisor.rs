@@ -155,6 +155,7 @@ struct RunningProcess {
 #[derive(Clone)]
 pub struct LlamaServerSupervisor {
     proc_lock: Arc<tokio::sync::Mutex<Option<RunningProcess>>>,
+    load_lock: Arc<tokio::sync::Mutex<()>>,
     generation_lock: Arc<tokio::sync::Mutex<()>>,
     status_snapshot: Arc<Mutex<SupervisorStatus>>,
     active_generation_cancel: Arc<Mutex<Option<CancellationToken>>>,
@@ -174,6 +175,7 @@ impl LlamaServerSupervisor {
 
         Ok(Self {
             proc_lock: Arc::new(tokio::sync::Mutex::new(None)),
+            load_lock: Arc::new(tokio::sync::Mutex::new(())),
             generation_lock: Arc::new(tokio::sync::Mutex::new(())),
             status_snapshot: Arc::new(Mutex::new(SupervisorStatus::stopped(default_backend))),
             active_generation_cancel: Arc::new(Mutex::new(None)),
@@ -316,6 +318,14 @@ impl LlamaServerSupervisor {
             .unwrap_or_else(|_| SupervisorStatus::stopped(InferenceBackend::Metal))
     }
 
+    /// Returns `true` when a completion request currently holds the local inference lock.
+    pub fn is_generation_in_flight(&self) -> bool {
+        if let Some(ref jni) = self.embedded_jni {
+            return jni.is_generation_in_flight();
+        }
+        self.generation_lock.try_lock().is_err()
+    }
+
     /// Cancels any in-flight `/v1/chat/completions` or NDK/JNI token stream immediately.
     pub fn abort_active_generation(&self) -> bool {
         if let Some(ref jni) = self.embedded_jni {
@@ -354,6 +364,11 @@ impl LlamaServerSupervisor {
                 model.file_path
             )));
         }
+
+        // Serialize concurrent `load_model` / `ensure_model_ready` calls so two callers racing during
+        // cold start never kill each other's `llama-server` mid-boot; the second caller reuses the
+        // ready process as soon as the first finishes.
+        let _load_guard = self.load_lock.lock().await;
 
         // If the exact model is already loaded and healthy, reuse the warm process!
         {

@@ -1372,4 +1372,132 @@ mod tests {
 
         engine.shutdown();
     }
+
+    #[tokio::test]
+    async fn idle_engine_defers_warm_eviction_while_local_inference_is_active() {
+        struct LocalActiveController {
+            warm: AtomicBool,
+            local_active: AtomicBool,
+            unload_calls: AtomicU32,
+        }
+
+        impl ModelLifecycleController for LocalActiveController {
+            fn has_warm_model(&self) -> bool {
+                self.warm.load(Ordering::SeqCst)
+            }
+            fn can_warm_model(&self) -> bool {
+                true
+            }
+            fn has_active_local_inference(&self) -> bool {
+                self.local_active.load(Ordering::SeqCst)
+            }
+            fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
+                Box::pin(async move {
+                    self.warm.store(true, Ordering::SeqCst);
+                    Ok(Some("qwen4-35b".to_string()))
+                })
+            }
+            fn abort_and_evict(&self, unload_weights: bool) -> BoxFuture<'_, Result<u32>> {
+                Box::pin(async move {
+                    if unload_weights {
+                        self.unload_calls.fetch_add(1, Ordering::SeqCst);
+                        self.warm.store(false, Ordering::SeqCst);
+                    }
+                    Ok(5)
+                })
+            }
+        }
+
+        let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Macos);
+        policy.share_enabled = true;
+        policy.keep_model_warm = true;
+        policy.share_while_active = true;
+
+        let base = Arc::new(StaticMonitor(HostActivitySnapshot {
+            user_idle_secs: 0,
+            screen_interactive: true,
+            active_game_detected: false,
+            active_game_label: None,
+            memory_pressure: false,
+            free_mem_mb: Some(12_000),
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: Some(34.0),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+        }));
+        let monitor = Arc::new(OverridableIdleMonitor::new(base));
+        let controller = Arc::new(LocalActiveController {
+            warm: AtomicBool::new(true),
+            local_active: AtomicBool::new(true),
+            unload_calls: AtomicU32::new(0),
+        });
+
+        let engine = IdlePreemptionEngine::start(
+            NodeId::new("node_macos_local_active").unwrap(),
+            PlatformTarget::Macos,
+            policy,
+            monitor.clone(),
+            controller.clone(),
+            Duration::from_millis(25),
+        );
+
+        let st_initial = engine.refresh_now().await;
+        assert_eq!(st_initial.state, NodeLifecycleState::ModelWarm);
+
+        // Transient MemoryPressure while local Orchestrate is active: must transition to ActiveUser
+        // (blocking new remote leases) WITHOUT unloading llama-server!
+        monitor.set_memory_override(Some(HostActivitySnapshot {
+            user_idle_secs: 0,
+            screen_interactive: true,
+            active_game_detected: false,
+            active_game_label: None,
+            memory_pressure: true,
+            free_mem_mb: Some(1_024),
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: Some(34.0),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+        }));
+        let st_pressure = engine.refresh_now().await;
+        assert_eq!(st_pressure.state, NodeLifecycleState::ActiveUser);
+        assert_eq!(controller.unload_calls.load(Ordering::SeqCst), 0);
+        assert!(controller.has_warm_model());
+
+        // Once local inference finishes and node returns to ModelWarm, MemoryPressure DOES evict!
+        monitor.set_memory_override(None);
+        controller.local_active.store(false, Ordering::SeqCst);
+        let st_recovered = engine.refresh_now().await;
+        assert_eq!(st_recovered.state, NodeLifecycleState::ModelWarm);
+
+        monitor.set_memory_override(Some(HostActivitySnapshot {
+            user_idle_secs: 0,
+            screen_interactive: true,
+            active_game_detected: false,
+            active_game_label: None,
+            memory_pressure: true,
+            free_mem_mb: Some(1_024),
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: Some(34.0),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+        }));
+        let st_evicted = engine.refresh_now().await;
+        assert_eq!(st_evicted.state, NodeLifecycleState::ActiveUser);
+        assert_eq!(controller.unload_calls.load(Ordering::SeqCst), 1);
+        assert!(!controller.has_warm_model());
+
+        engine.shutdown();
+    }
 }

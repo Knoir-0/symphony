@@ -77,9 +77,18 @@ impl SubagentDelegationPort for OrchestratorEngine {
                 })
                 .count()
                 .saturating_mul(self.max_slots_per_worker.max(1));
-            let max_concurrency = (remote_worker_slots + 1)
-                .clamp(2, MAX_DELEGATED_SUBTASKS)
-                .min(capped.len());
+            let prefer_remote = capped.iter().any(|s| s.prefer_remote_workers);
+            let max_concurrency = if prefer_remote && remote_worker_slots > 0 {
+                // Background delegations with live remote workers pace strictly to remote worker
+                // capacity so subtasks don't spill onto the local Conductor and thrash its KV cache.
+                remote_worker_slots
+                    .clamp(1, MAX_DELEGATED_SUBTASKS)
+                    .min(capped.len())
+            } else {
+                (remote_worker_slots + 1)
+                    .clamp(2, MAX_DELEGATED_SUBTASKS)
+                    .min(capped.len())
+            };
 
             let has_any_writer = capped.iter().any(|s| s.allow_writes);
             let shared_exec_port: Arc<dyn WorkspaceExecPort> = if has_any_writer {
@@ -119,16 +128,18 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     exec_port,
                                     spec.allow_writes,
                                     spec.owned_target_files,
+                                    spec.prefer_remote_workers,
                                     progress.as_ref(),
                                 )
                                 .await
                         }
                         _ => engine
-                            .execute_ad_hoc_subtask(
+                            .execute_ad_hoc_subtask_with_preference(
                                 spec.role,
                                 &spec.title,
                                 spec.system_prompt,
                                 spec.user_prompt,
+                                spec.prefer_remote_workers,
                             )
                             .await
                             .map(|p| (p, Vec::new(), Vec::new())),

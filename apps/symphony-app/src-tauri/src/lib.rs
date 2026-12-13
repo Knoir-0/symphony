@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use symphony_core::config::{set_platform_data_root, NodeConfig, SymphonyPaths};
+use symphony_core::error_log::{attach_global_error_log_file, record_error_log, ErrorLogLevel};
 use symphony_core::protocol::MDNS_SERVICE_TYPE;
 use symphony_core::SymphonyStore;
+use symphony_daemon::error_log_layer::init_tracing_with_error_log;
 use symphony_daemon::http_api::{DaemonHttpState, EmbeddedDaemonServer};
 use symphony_daemon::load_or_bootstrap_node_credentials;
 use symphony_daemon::scheduler::AutomationScheduler;
@@ -209,6 +211,7 @@ fn show_main_window(app: &AppHandle) {
 fn bootstrap_core_state() -> Result<AppCoreState, String> {
     let paths = SymphonyPaths::discover().map_err(|e| e.to_string())?;
     paths.ensure_dirs().map_err(|e| e.to_string())?;
+    attach_global_error_log_file(paths.logs_dir.join("error-log.jsonl"));
 
     let store = SymphonyStore::open(&paths.db_path).map_err(|e| e.to_string())?;
     let hw = profile_local_hardware();
@@ -319,6 +322,8 @@ fn setup_desktop_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_tracing_with_error_log("warn,symphony=info");
+
     let builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -368,6 +373,12 @@ pub fn run() {
                     }
                 }
                 Err(err) => {
+                    record_error_log(
+                        ErrorLogLevel::Warn,
+                        "symphony_app::tray",
+                        "System tray unavailable; continuing without tray icon",
+                        Some(err.to_string()),
+                    );
                     eprintln!("[symphony-app] system tray unavailable, continuing without tray icon: {err}");
                 }
             }
@@ -376,10 +387,30 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppCoreState>();
-                if let Ok((mesh, _)) = state.ensure_integrated_daemon().await {
-                    state.attach_live_chat_bridge(&handle, &mesh);
-                    if let Ok(sched) = state.ensure_embedded_scheduler().await {
-                        state.attach_automation_bridge(&handle, &sched);
+                match state.ensure_integrated_daemon().await {
+                    Ok((mesh, _)) => {
+                        state.attach_live_chat_bridge(&handle, &mesh);
+                        match state.ensure_embedded_scheduler().await {
+                            Ok(sched) => {
+                                state.attach_automation_bridge(&handle, &sched);
+                            }
+                            Err(err) => {
+                                record_error_log(
+                                    ErrorLogLevel::Error,
+                                    "symphony_app::scheduler",
+                                    "Failed starting embedded automation scheduler",
+                                    Some(err),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        record_error_log(
+                            ErrorLogLevel::Error,
+                            "symphony_app::daemon",
+                            "Failed starting integrated daemon",
+                            Some(err),
+                        );
                     }
                 }
             });
@@ -432,6 +463,9 @@ pub fn run() {
             commands::system::get_android_service_state,
             commands::system::set_android_foreground_service_enabled,
             commands::system::request_android_battery_exemption,
+            commands::system::list_error_logs,
+            commands::system::record_error_log,
+            commands::system::clear_error_logs,
             commands::skills::list_skills,
             commands::skills::get_skill,
             commands::skills::save_custom_skill,

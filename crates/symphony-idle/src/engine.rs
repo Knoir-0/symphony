@@ -57,6 +57,12 @@ fn configured_thermal_spike_debounce_duration() -> Duration {
 pub trait ModelLifecycleController: Send + Sync {
     fn has_warm_model(&self) -> bool;
     fn can_warm_model(&self) -> bool;
+    /// Returns `true` while the local host is actively running a foreground chat or Orchestrate
+    /// turn against the local model. Idle preemption transitions out of `ModelWarm` so no new
+    /// *remote* idle leases are accepted, without killing `llama-server` under the local user.
+    fn has_active_local_inference(&self) -> bool {
+        false
+    }
     fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>>;
     fn abort_and_evict(&self, unload_weights: bool) -> BoxFuture<'_, Result<u32>>;
 }
@@ -801,7 +807,15 @@ impl IdlePreemptionEngine {
                         let from = guard.lifecycle;
                         let to = NodeLifecycleState::ActiveUser;
                         guard.lifecycle = to;
-                        let unload = self.should_unload_weights_on_exit(&guard.policy, reason);
+                        let local_active = self.inner.controller.has_active_local_inference();
+                        let unload = !local_active
+                            && self.should_unload_weights_on_exit(&guard.policy, reason);
+                        if local_active {
+                            debug!(
+                                ?reason,
+                                "deferring warm weight eviction while local chat/Orchestrate inference is active"
+                            );
+                        }
                         TickAction::EvictWarmWeights {
                             from,
                             to,
@@ -906,6 +920,7 @@ impl IdlePreemptionEngine {
                                     guard.last_snapshot.clone(),
                                 ));
                             } else if guard.lifecycle == NodeLifecycleState::ActiveUser
+                                && !engine.inner.controller.has_active_local_inference()
                                 && engine.should_unload_weights_on_exit(
                                     &guard.policy,
                                     YieldReason::UserInput,

@@ -122,6 +122,7 @@ pub(super) struct CompletedBackgroundJob {
 pub(super) struct DetachedJob {
     job_id: String,
     tool_name: String,
+    args_json: String,
     started_at: Instant,
     handle: tokio::task::JoinHandle<()>,
 }
@@ -139,6 +140,7 @@ pub(super) enum BatchCallOutcome {
 pub(super) struct PendingJobHandle {
     job_id: String,
     tool_name: String,
+    args_json: String,
     started_at: Instant,
     handle: Option<tokio::task::JoinHandle<()>>,
     inline_rx: oneshot::Receiver<ToolExecutionOutput>,
@@ -159,6 +161,7 @@ impl PendingJobHandle {
             return PendingResolution::Detached(DetachedJob {
                 job_id: self.job_id.clone(),
                 tool_name: self.tool_name.clone(),
+                args_json: self.args_json.clone(),
                 started_at: self.started_at,
                 handle,
             });
@@ -182,6 +185,7 @@ impl PendingJobHandle {
                 PendingResolution::Detached(DetachedJob {
                     job_id: self.job_id.clone(),
                     tool_name: self.tool_name.clone(),
+                    args_json: self.args_json.clone(),
                     started_at: self.started_at,
                     handle,
                 })
@@ -201,6 +205,7 @@ impl Drop for PendingJobHandle {
 pub(super) enum ManagedJob {
     Running {
         tool_name: String,
+        args_json: String,
         started_at: Instant,
         handle: tokio::task::JoinHandle<()>,
     },
@@ -274,6 +279,7 @@ impl BackgroundJobManager {
         let completed_tx = self.completed_tx.clone();
         let job_id_clone = job_id.clone();
         let tool_name_clone = tool_name.clone();
+        let args_json_for_task = args_json.clone();
 
         let handle = tokio::spawn(async move {
             let output = fut.await;
@@ -281,7 +287,7 @@ impl BackgroundJobManager {
                 let _ = completed_tx.send(CompletedBackgroundJob {
                     job_id: job_id_clone,
                     tool_name: tool_name_clone,
-                    args_json,
+                    args_json: args_json_for_task,
                     output,
                 });
             }
@@ -290,6 +296,7 @@ impl BackgroundJobManager {
         PendingJobHandle {
             job_id,
             tool_name,
+            args_json,
             started_at: Instant::now(),
             handle: Some(handle),
             inline_rx,
@@ -302,11 +309,70 @@ impl BackgroundJobManager {
             job_id.clone(),
             ManagedJob::Running {
                 tool_name: detached.tool_name,
+                args_json: detached.args_json,
                 started_at: detached.started_at,
                 handle: detached.handle,
             },
         );
         job_id
+    }
+
+    /// Aborts any still-running background jobs and records a terminal `tool_invocations` row and
+    /// `BackgroundJobCompleted` event for each so failures/cancellations never vanish silently.
+    pub(super) fn abort_all_and_record<F>(
+        &mut self,
+        reason: &str,
+        config: &AgentLoopConfig,
+        store: &SymphonyStore,
+        on_event: &mut F,
+    ) where
+        F: FnMut(AgentLoopEvent) + Send,
+    {
+        let running_ids: Vec<String> = self
+            .jobs
+            .iter()
+            .filter_map(|(id, job)| matches!(job, ManagedJob::Running { .. }).then(|| id.clone()))
+            .collect();
+
+        for job_id in running_ids {
+            if let Some(ManagedJob::Running {
+                tool_name,
+                args_json,
+                started_at,
+                handle,
+            }) = self.jobs.remove(&job_id)
+            {
+                handle.abort();
+                let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                let _ = store.record_tool_invocation(
+                    config.goal_id,
+                    config.task_id,
+                    &tool_name,
+                    &args_json,
+                    reason,
+                    false,
+                    elapsed_ms,
+                );
+                on_event(AgentLoopEvent::BackgroundJobCompleted {
+                    job_id: job_id.clone(),
+                    tool_name: tool_name.clone(),
+                    success: false,
+                    duration_ms: elapsed_ms,
+                    output_preview: build_tool_output_preview(
+                        reason,
+                        TOOL_OUTPUT_PREVIEW_MAX_CHARS,
+                    ),
+                    modified_files: Vec::new(),
+                });
+                self.jobs.insert(
+                    job_id,
+                    ManagedJob::Cancelled {
+                        tool_name,
+                        elapsed_ms,
+                    },
+                );
+            }
+        }
     }
 
     pub(super) fn apply_completed<F>(
@@ -627,6 +693,7 @@ impl BackgroundJobManager {
                 match self.jobs.remove(id) {
                     Some(ManagedJob::Running {
                         tool_name,
+                        args_json: _,
                         started_at,
                         handle,
                     }) => {
@@ -808,6 +875,7 @@ pub(super) fn build_backgroundable_tool_future(
     let clean_args = strip_background_arg(&call.arguments);
 
     if call.name == "delegate_subtasks" {
+        let explicit_bg = extract_background_flag(&call.arguments);
         let port = Arc::clone(delegation_port?);
         let exec_clone = Arc::clone(exec_port);
         let workspace = config.workspace.clone();
@@ -823,6 +891,7 @@ pub(super) fn build_backgroundable_tool_future(
             clean_args,
             parent_context_length,
             session_read_only,
+            explicit_bg,
             call_id,
             progress_tx,
         )));

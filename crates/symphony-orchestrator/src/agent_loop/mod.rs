@@ -205,6 +205,11 @@ pub struct SubagentTaskSpec {
     /// Normalized workspace-relative file paths this write-enabled Coder subagent exclusively owns.
     #[serde(default)]
     pub owned_target_files: Vec<String>,
+    /// When `true` (e.g. `delegate_subtasks` running in the background while the parent Conductor
+    /// continues local work), queue subtasks onto eligible remote mesh workers instead of falling
+    /// back onto the local Conductor and thrashing its KV cache while remote workers are busy.
+    #[serde(default)]
+    pub prefer_remote_workers: bool,
 }
 
 /// Completed result returned by a subagent worker for `delegate_subtasks`.
@@ -514,13 +519,24 @@ where
 
         turns_used += 1;
         let turn = turns_used;
-        let out = tokio::select! {
+        let out = match tokio::select! {
             biased;
             _ = cancel_token.cancelled() => {
                 final_content = String::new();
                 break;
             }
-            res = llm_port.complete_turn(messages.clone(), openai_tools.clone()) => res?,
+            res = llm_port.complete_turn(messages.clone(), openai_tools.clone()) => res,
+        } {
+            Ok(out) => out,
+            Err(err) => {
+                job_manager.abort_all_and_record(
+                    &format!("Aborted because parent agent turn failed: {err}"),
+                    config,
+                    store,
+                    &mut on_event,
+                );
+                return Err(err);
+            }
         };
 
         total_tokens = total_tokens.saturating_add(out.tokens_generated);
@@ -734,6 +750,7 @@ where
                                     clean_args,
                                     parent_context_length,
                                     session_read_only,
+                                    false,
                                     call_id,
                                     progress_tx,
                                 )
@@ -1159,13 +1176,24 @@ where
                 ),
             );
 
-            let wrap_out = tokio::select! {
+            let wrap_out = match tokio::select! {
                 biased;
                 _ = cancel_token.cancelled() => {
                     final_content = String::new();
                     break;
                 }
-                res = llm_port.complete_turn(messages.clone(), vec![]) => res?,
+                res = llm_port.complete_turn(messages.clone(), vec![]) => res,
+            } {
+                Ok(out) => out,
+                Err(err) => {
+                    job_manager.abort_all_and_record(
+                        &format!("Aborted because wrap-up turn failed: {err}"),
+                        config,
+                        store,
+                        &mut on_event,
+                    );
+                    return Err(err);
+                }
             };
             turns_used += 1;
             total_tokens = total_tokens.saturating_add(wrap_out.tokens_generated);
@@ -1196,6 +1224,15 @@ where
                 "You repeated identical tool calls. Stop repeating and summarize your final answer or changes now.".to_string(),
             );
         }
+    }
+
+    if job_manager.has_running_jobs() {
+        let abort_reason = if cancel_token.is_cancelled() {
+            "Cancelled by user."
+        } else {
+            "Aborted when parent agent turn ended."
+        };
+        job_manager.abort_all_and_record(abort_reason, config, store, &mut on_event);
     }
 
     Ok(AgentLoopResult {

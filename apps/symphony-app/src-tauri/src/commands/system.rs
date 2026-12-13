@@ -2,6 +2,10 @@ use serde::Serialize;
 use symphony_core::domain::{
     CpuArch, GoalStatus, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
 };
+use symphony_core::error_log::{
+    clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
+    record_error_log as record_global_error_log, ErrorLogEntry, ErrorLogLevel,
+};
 use symphony_idle::{get_android_bridge_state, AndroidForegroundServiceState, IdleRuntimeStatus};
 use symphony_inference::{HardwareProfile, ResolvedLlamaBinary, SupervisorStatus};
 use symphony_mesh::{ElectedConductorView, IdleSharePreset};
@@ -217,4 +221,30 @@ pub async fn set_android_foreground_service_enabled(
 #[tauri::command]
 pub async fn request_android_battery_exemption() -> Result<bool, String> {
     Ok(launch_android_battery_exemption_prompt())
+}
+
+#[tauri::command]
+pub async fn list_error_logs() -> Result<Vec<ErrorLogEntry>, String> {
+    Ok(list_global_error_logs())
+}
+
+#[tauri::command]
+pub async fn record_error_log(
+    level: Option<ErrorLogLevel>,
+    source: String,
+    message: String,
+    details: Option<String>,
+) -> Result<ErrorLogEntry, String> {
+    Ok(record_global_error_log(
+        level.unwrap_or(ErrorLogLevel::Error),
+        source,
+        message,
+        details,
+    ))
+}
+
+#[tauri::command]
+pub async fn clear_error_logs() -> Result<bool, String> {
+    clear_global_error_logs();
+    Ok(true)
 }

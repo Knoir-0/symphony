@@ -24,19 +24,23 @@ import {
   fetchFleetOverview,
   fetchFoundationStatus,
   fetchModelsInventory,
+  installGlobalErrorLogHandlers,
   isTauriRuntime,
   listActiveChatStreams,
   listAutomations,
   listChatMessages,
   listChatSessions,
+  listErrorLogs,
   listGoalToolInvocations,
   listSkills,
+  recordErrorLog,
   sendChatMessage,
   subscribeAutomationEvents,
   subscribeChatDeltas,
   subscribeChatStateEvents,
   subscribeChatTitleUpdates,
   subscribeChatToolEvents,
+  subscribeErrorLogUpdates,
 } from "./api";
 import type {
   AgentMessage,
@@ -64,6 +68,7 @@ import { AutomateView } from "./components/AutomateView";
 import { NetworkView } from "./components/NetworkView";
 import { SkillsView } from "./components/SkillsView";
 import { SettingsView } from "./components/SettingsView";
+import { ErrorLogView } from "./components/ErrorLogView";
 import { SharingView, resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
 import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
@@ -123,6 +128,10 @@ function loadSidebarCollapsed(): boolean {
 
 export default function App() {
   const [section, setSection] = useState<NavSection>("orchestrate");
+  const [settingsSubView, setSettingsSubView] = useState<"root" | "error-log">(
+    "root",
+  );
+  const [errorLogCount, setErrorLogCount] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
   );
@@ -170,8 +179,46 @@ export default function App() {
   const [fleet, setFleet] = useState<FleetOverviewSnapshot>(FALLBACK_FLEET);
   const [inventory, setInventory] =
     useState<ModelsInventorySnapshot>(FALLBACK_INVENTORY);
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerError, setBannerErrorState] = useState<string | null>(null);
+  const setBannerError = useCallback((next: string | null) => {
+    setBannerErrorState(next);
+    if (next && next.trim()) {
+      void recordErrorLog({
+        level: "error",
+        source: "ui",
+        message: next,
+      });
+    }
+  }, []);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    installGlobalErrorLogHandlers();
+    let active = true;
+    const refreshErrorCount = () => {
+      void listErrorLogs()
+        .then((list) => {
+          if (active) setErrorLogCount(list.length);
+        })
+        .catch(() => {});
+    };
+    refreshErrorCount();
+    const unsub = subscribeErrorLogUpdates(refreshErrorCount);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (section === "settings") {
+      void listErrorLogs()
+        .then((list) => setErrorLogCount(list.length))
+        .catch(() => {});
+    } else if (settingsSubView !== "root") {
+      setSettingsSubView("root");
+    }
+  }, [section, settingsSubView]);
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
@@ -861,6 +908,14 @@ export default function App() {
         }
       } else if (payload.kind === "turn_finished") {
         recentlyFinishedGoalAtRef.current.set(gid, Date.now());
+        if (payload.error && payload.error.trim()) {
+          void recordErrorLog({
+            level: "error",
+            source: "chat",
+            message: payload.error,
+            details: `goal_id=${gid}`,
+          });
+        }
         if (!locallyInitiatedGoalsRef.current.has(gid)) {
           const nextGen = { ...generatingGoalIdsRef.current };
           delete nextGen[gid];
@@ -1416,7 +1471,14 @@ export default function App() {
       if (wasUserAborted && targetGoalId) {
         void refreshGoalHistory(targetGoalId);
       } else if (targetGoalId) {
-        setChatErrorByGoal((prev) => ({ ...prev, [targetGoalId!]: String(err) }));
+        const errText = String(err);
+        setChatErrorByGoal((prev) => ({ ...prev, [targetGoalId!]: errText }));
+        void recordErrorLog({
+          level: "error",
+          source: "chat",
+          message: errText,
+          details: `goal_id=${targetGoalId}`,
+        });
       } else {
         setBannerError(String(err));
       }
@@ -1663,7 +1725,10 @@ export default function App() {
             />
             <NavButton
               active={section === "settings"}
-              onClick={() => setSection("settings")}
+              onClick={() => {
+                setSection("settings");
+                setSettingsSubView("root");
+              }}
               icon={<Settings className="h-4 w-4 shrink-0" />}
               label="Settings"
               collapsed={effectiveSidebarCollapsed}
@@ -1876,7 +1941,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSection("settings")}
+              onClick={() => {
+                setSection("settings");
+                setSettingsSubView("root");
+              }}
               aria-label="Open settings"
               className={`p-2 rounded-xl border transition shrink-0 ${
                 section === "settings"
@@ -1909,7 +1977,8 @@ export default function App() {
                 {section === "skills" && "Intelligence"}
                 {section === "sharing" && "Sharing"}
                 {section === "network" && "Network"}
-                {section === "settings" && "Settings"}
+                {section === "settings" &&
+                  (settingsSubView === "error-log" ? "Error Log" : "Settings")}
               </h2>
             </div>
 
@@ -2223,14 +2292,22 @@ export default function App() {
         )}
 
         {/* 6. SETTINGS VIEW */}
-        {section === "settings" && (
-          <SettingsView
-            themePreference={themePreference}
-            resolvedTheme={resolvedTheme}
-            onChangeTheme={setThemePreference}
-            status={status}
-          />
-        )}
+        {section === "settings" &&
+          (settingsSubView === "error-log" ? (
+            <ErrorLogView
+              onBack={() => setSettingsSubView("root")}
+              onCountChange={setErrorLogCount}
+            />
+          ) : (
+            <SettingsView
+              themePreference={themePreference}
+              resolvedTheme={resolvedTheme}
+              onChangeTheme={setThemePreference}
+              status={status}
+              errorLogCount={errorLogCount}
+              onOpenErrorLog={() => setSettingsSubView("error-log")}
+            />
+          ))}
           </div>
         )}
       </main>

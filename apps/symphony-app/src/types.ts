@@ -937,3 +937,14 @@ export type AutomationEventPayload =
       goal_id: string | null;
       status: AutomationRunStatus;
     };
+
+export type ErrorLogLevel = "error" | "warn";
+
+export interface ErrorLogEntry {
+  id: string;
+  timestamp: string;
+  level: ErrorLogLevel;
+  source: string;
+  message: string;
+  details?: string | null;
+}

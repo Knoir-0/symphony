@@ -1,4 +1,12 @@
-import { Monitor, Moon, Palette, ShieldCheck, Sun } from "lucide-react";
+import {
+  ChevronRight,
+  Monitor,
+  Moon,
+  Palette,
+  ScrollText,
+  ShieldCheck,
+  Sun,
+} from "lucide-react";
 import type { FoundationStatus } from "../types";
 import type { ResolvedTheme, ThemePreference } from "../theme";
 
@@ -7,6 +15,8 @@ interface SettingsViewProps {
   resolvedTheme: ResolvedTheme;
   onChangeTheme: (preference: ThemePreference) => void;
   status: FoundationStatus;
+  errorLogCount: number;
+  onOpenErrorLog: () => void;
 }
 
 const THEME_OPTIONS: Array<{
@@ -40,6 +50,8 @@ export function SettingsView({
   resolvedTheme,
   onChangeTheme,
   status,
+  errorLogCount,
+  onOpenErrorLog,
 }: SettingsViewProps) {
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
@@ -185,6 +197,46 @@ export function SettingsView({
                   : "0600 Vault"}
             </span>
           </div>
+        </div>
+      </div>
+
+      {/* Diagnostics & Error Log Card */}
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300 shrink-0">
+              <ScrollText className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Error Log
+                </h3>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-medium border ${
+                    errorLogCount > 0
+                      ? "border-rose-500/35 bg-rose-500/15 text-rose-200"
+                      : "border-zinc-800 bg-zinc-950/70 text-zinc-400"
+                  }`}
+                >
+                  {errorLogCount} {errorLogCount === 1 ? "entry" : "entries"}
+                </span>
+              </div>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Inspect, search, and copy recorded runtime, mesh, inference, and
+                interface errors.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenErrorLog}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-700 bg-zinc-950/80 hover:border-violet-500/50 hover:bg-violet-500/15 text-zinc-100 text-xs font-medium transition shrink-0"
+          >
+            Open Error Log
+            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+          </button>
         </div>
       </div>
     </section>

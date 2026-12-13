@@ -5,12 +5,14 @@ pub mod config;
 pub mod crypto;
 pub mod domain;
 pub mod error;
+pub mod error_log;
 pub mod protocol;
 pub mod schedule;
 pub mod store;
 
 pub use config::{NodeConfig, SymphonyPaths};
 pub use error::{Result, SymphonyError};
+pub use error_log::{ErrorLogEntry, ErrorLogLevel};
 pub use store::SymphonyStore;
 
 #[cfg(test)]

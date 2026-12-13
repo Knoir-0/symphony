@@ -585,6 +585,7 @@ pub fn format_prompt_for_model(
 #[derive(Clone)]
 pub struct InProcessLlamaEngine {
     driver: Arc<dyn EmbeddedLlamaDriver>,
+    load_lock: Arc<tokio::sync::Mutex<()>>,
     generation_lock: Arc<tokio::sync::Mutex<()>>,
     status_snapshot: Arc<Mutex<SupervisorStatus>>,
     active_cancel: Arc<Mutex<Option<CancellationToken>>>,
@@ -598,6 +599,7 @@ impl InProcessLlamaEngine {
         let backend = driver.backend_kind();
         Self {
             driver,
+            load_lock: Arc::new(tokio::sync::Mutex::new(())),
             generation_lock: Arc::new(tokio::sync::Mutex::new(())),
             status_snapshot: Arc::new(Mutex::new(SupervisorStatus::stopped(backend))),
             active_cancel: Arc::new(Mutex::new(None)),
@@ -713,6 +715,10 @@ impl InProcessLlamaEngine {
         snap
     }
 
+    pub fn is_generation_in_flight(&self) -> bool {
+        self.generation_lock.try_lock().is_err()
+    }
+
     pub fn abort_active_generation(&self) -> bool {
         self.driver.abort_active_decode();
         if let Ok(mut guard) = self.active_cancel.lock() {
@@ -749,6 +755,8 @@ impl InProcessLlamaEngine {
                 return Err(SymphonyError::Validation(msg));
             }
         }
+
+        let _load_guard = self.load_lock.lock().await;
 
         {
             let curr = self.status();

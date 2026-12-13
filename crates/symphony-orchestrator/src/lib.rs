@@ -925,6 +925,7 @@ if __name__ == "__main__":
                     worktree_path: None,
                     allow_writes: false,
                     owned_target_files: Vec::new(),
+                    prefer_remote_workers: false,
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
@@ -935,6 +936,7 @@ if __name__ == "__main__":
                     worktree_path: None,
                     allow_writes: false,
                     owned_target_files: Vec::new(),
+                    prefer_remote_workers: false,
                 },
             ])
             .await
@@ -1090,6 +1092,7 @@ if __name__ == "__main__":
                     worktree_path: None,
                     allow_writes: false,
                     owned_target_files: Vec::new(),
+                    prefer_remote_workers: false,
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
@@ -1100,6 +1103,7 @@ if __name__ == "__main__":
                     worktree_path: None,
                     allow_writes: false,
                     owned_target_files: Vec::new(),
+                    prefer_remote_workers: false,
                 },
             ])
             .await
@@ -1429,6 +1433,7 @@ if __name__ == "__main__":
                 worktree_path: Some(repo.display().to_string()),
                 allow_writes: false,
                 owned_target_files: Vec::new(),
+                prefer_remote_workers: false,
             }])
             .await
             .unwrap();
@@ -1635,6 +1640,7 @@ if __name__ == "__main__":
                 worktree_path: Some(repo.display().to_string()),
                 allow_writes: true,
                 owned_target_files: vec!["owned.js".into()],
+                prefer_remote_workers: false,
             }])
             .await
             .unwrap();
@@ -1819,6 +1825,7 @@ if __name__ == "__main__":
                 worktree_path: Some(repo.display().to_string()),
                 allow_writes: false,
                 owned_target_files: Vec::new(),
+                prefer_remote_workers: false,
             }])
             .await
             .unwrap();
@@ -1842,6 +1849,128 @@ if __name__ == "__main__":
         assert_eq!(
             crate::agent_loop::strip_think_blocks(&results[0].content),
             "Audit brief: clean."
+        );
+    }
+
+    #[tokio::test]
+    async fn background_delegate_subtasks_queues_on_remote_worker_without_thrashing_local_conductor(
+    ) {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let local_id = NodeId::new("node_conductor").unwrap();
+        let android_id = NodeId::new("node_android_phone").unwrap();
+
+        struct SingleRemoteMesh {
+            local_id: NodeId,
+            android_manifest: CapabilityManifest,
+            remote_runs: std::sync::atomic::AtomicUsize,
+            local_runs: std::sync::atomic::AtomicUsize,
+        }
+
+        impl InferenceMeshPort for SingleRemoteMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let c =
+                    ElectionCandidate::new(self.android_manifest.clone(), PlatformTarget::Android)
+                        .with_cached_models(true);
+                Box::pin(async move { Ok(vec![c]) })
+            }
+            fn execute_on_remote_worker(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                self.remote_runs
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: format!("Android audited {user_prompt}"),
+                        tokens_generated: 12,
+                        tok_per_sec: 18.0,
+                        model_id: "gemma-4-e4b".into(),
+                        responder_node_id: worker_id,
+                        responder_display_name: "Android".into(),
+                        tool_calls: Vec::new(),
+                    }))
+                })
+            }
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                self.local_runs
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let lid = self.local_id.clone();
+                Box::pin(async move {
+                    Ok(WorkerCompletionPayload {
+                        content: "local".into(),
+                        tokens_generated: 5,
+                        tok_per_sec: 60.0,
+                        model_id: "qwen4-35b".into(),
+                        responder_node_id: lid,
+                        responder_display_name: "macOS".into(),
+                        tool_calls: Vec::new(),
+                    })
+                })
+            }
+            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let mesh = Arc::new(SingleRemoteMesh {
+            local_id: local_id.clone(),
+            android_manifest: make_manifest(
+                android_id.as_str(),
+                "Android",
+                8,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+            remote_runs: std::sync::atomic::AtomicUsize::new(0),
+            local_runs: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let exec = Arc::new(LocalTestExecAdapter {
+            host_manifest: make_manifest(
+                local_id.as_str(),
+                "macOS",
+                64,
+                NodeLifecycleState::IdleEligible,
+                true,
+            ),
+        });
+        let engine = OrchestratorEngine::new(store, mesh.clone(), exec);
+
+        let specs: Vec<SubagentTaskSpec> = (1..=3)
+            .map(|i| SubagentTaskSpec {
+                title: format!("Game {i}"),
+                role: AgentRole::Researcher,
+                system_prompt: "sys".into(),
+                user_prompt: format!("game-{i}"),
+                workspace: None,
+                worktree_path: None,
+                allow_writes: false,
+                owned_target_files: Vec::new(),
+                prefer_remote_workers: true,
+            })
+            .collect();
+
+        let results = engine.delegate_subtasks(specs).await.unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            mesh.remote_runs.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
+        assert_eq!(
+            mesh.local_runs.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "background delegation must queue onto remote worker without stealing local Conductor"
         );
     }
 }

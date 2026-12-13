@@ -199,6 +199,7 @@ where
                 strip_background_arg(&call.arguments),
                 config.context_length,
                 config.read_only,
+                false,
                 call.id.clone(),
                 None,
             )
@@ -1055,6 +1056,7 @@ pub(super) async fn execute_delegate_subtasks(
     clean_args: Value,
     parent_context_length: Option<u32>,
     session_read_only: bool,
+    prefer_remote_workers: bool,
     call_id: String,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
 ) -> ToolExecutionOutput {
@@ -1073,6 +1075,28 @@ pub(super) async fn execute_delegate_subtasks(
             started.elapsed().as_millis() as u64,
         );
     }
+
+    // Scale initial `target_files` attachment budget down when an online available remote worker
+    // has a smaller context window (e.g. Android 8K) so prompts don't overflow the peer's context.
+    let min_remote_ctx = port.mesh_status().await.ok().and_then(|report| {
+        report
+            .devices
+            .into_iter()
+            .filter(|d| {
+                d.node_id != report.local_node_id
+                    && d.online
+                    && d.available_for_work
+                    && d.context_length > 0
+            })
+            .map(|d| d.context_length)
+            .min()
+    });
+    let target_files_total_budget = match min_remote_ctx {
+        Some(ctx) if ctx < 24_000 => {
+            ((ctx as usize) * 40 / 100 * 3).clamp(3_500, SUBAGENT_TARGET_FILES_TOTAL_BUDGET)
+        }
+        _ => SUBAGENT_TARGET_FILES_TOTAL_BUDGET,
+    };
 
     let batch_allow_writes = clean_args.get("allow_writes").and_then(Value::as_bool);
     let mut claimed_write_files: std::collections::HashMap<String, String> =
@@ -1183,8 +1207,8 @@ pub(super) async fn execute_delegate_subtasks(
                 }
             }
             if !paths.is_empty() {
-                let per_file_budget =
-                    (SUBAGENT_TARGET_FILES_TOTAL_BUDGET / paths.len().max(1)).clamp(6_000, 24_000);
+                let per_file_budget = (target_files_total_budget / paths.len().max(1))
+                    .clamp(2_000, target_files_total_budget.min(24_000));
                 let mut attached = String::new();
                 for p in &paths {
                     match exec_port
@@ -1275,6 +1299,7 @@ pub(super) async fn execute_delegate_subtasks(
             worktree_path: Some(worktree_path.clone()),
             allow_writes,
             owned_target_files,
+            prefer_remote_workers,
         });
     }
 

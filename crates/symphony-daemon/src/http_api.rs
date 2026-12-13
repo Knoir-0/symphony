@@ -16,6 +16,10 @@ use symphony_core::domain::{
     AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalStatus, IdlePolicyConfig, InstalledModel,
     NodeLifecycleState, OsFamily, PlatformTarget, RegisteredWorkspace, YieldReason,
 };
+use symphony_core::error_log::{
+    clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
+    record_error_log as record_global_error_log, ErrorLogEntry, ErrorLogLevel,
+};
 use symphony_core::protocol::YieldEvent;
 use symphony_idle::IdleRuntimeStatus;
 use symphony_inference::{
@@ -353,6 +357,12 @@ pub enum DaemonChatSseEvent {
 /// Builds the loopback Axum HTTP control router for `symphony-daemon`.
 pub fn build_daemon_router(state: DaemonHttpState) -> Router {
     Router::new()
+        .route(
+            "/v1/logs/errors",
+            get(handle_list_error_logs)
+                .post(handle_record_error_log)
+                .delete(handle_clear_error_logs),
+        )
         .route("/v1/status", get(handle_status))
         .route("/v1/config/share", post(handle_set_share))
         .route("/v1/config/code-exec", post(handle_set_code_exec))
@@ -511,6 +521,36 @@ fn api_err(
             "error": err.to_string()
         })),
     )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecordErrorLogRequest {
+    #[serde(default = "default_error_log_level")]
+    pub level: ErrorLogLevel,
+    pub source: String,
+    pub message: String,
+    #[serde(default)]
+    pub details: Option<String>,
+}
+
+fn default_error_log_level() -> ErrorLogLevel {
+    ErrorLogLevel::Error
+}
+
+async fn handle_list_error_logs() -> ApiResult<Vec<ErrorLogEntry>> {
+    Ok(Json(list_global_error_logs()))
+}
+
+async fn handle_record_error_log(
+    Json(req): Json<RecordErrorLogRequest>,
+) -> ApiResult<ErrorLogEntry> {
+    let entry = record_global_error_log(req.level, req.source, req.message, req.details);
+    Ok(Json(entry))
+}
+
+async fn handle_clear_error_logs() -> ApiResult<serde_json::Value> {
+    clear_global_error_logs();
+    Ok(Json(serde_json::json!({ "cleared": true })))
 }
 
 async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<DaemonStatusResponse> {

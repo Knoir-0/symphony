@@ -261,6 +261,16 @@ impl ModelLifecycleController for RuntimeLifecycleBridge {
                 .unwrap_or(false)
     }
 
+    fn has_active_local_inference(&self) -> bool {
+        let has_active_goal_turn = self
+            .runtime
+            .goal_cancels
+            .lock()
+            .map(|g| !g.is_empty())
+            .unwrap_or(false);
+        has_active_goal_turn || self.runtime.supervisor.is_generation_in_flight()
+    }
+
     fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
             self.runtime.ensure_model_ready(None).await?;
