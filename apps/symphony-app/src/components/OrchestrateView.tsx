@@ -144,6 +144,7 @@ export interface OrchestrateViewProps {
   generatingGoalIds: Record<string, boolean>;
 
   composerControlsRef: RefObject<HTMLDivElement | null>;
+  promptTextareaRef: RefObject<HTMLTextAreaElement | null>;
 
   onSetSection: (
     section:
@@ -246,6 +247,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     isGenerating,
     generatingGoalIds,
     composerControlsRef,
+    promptTextareaRef,
     onSetSection,
     onSetProjectAddMode,
     onSetCloneRepoUrl,
@@ -1771,6 +1773,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
               {/* Prompt Textarea */}
               <textarea
+                ref={promptTextareaRef}
                 rows={2}
                 value={promptInput}
                 onChange={(e) => onSetPromptInput(e.target.value)}

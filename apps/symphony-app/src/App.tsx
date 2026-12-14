@@ -395,6 +395,9 @@ export default function App() {
   >({});
 
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingPromptFocusRef = useRef<boolean>(false);
+  const [promptFocusSeq, setPromptFocusSeq] = useState(0);
   const activeGoalRef = useRef<string | null>(null);
   activeGoalRef.current = activeGoalId;
   const generatingGoalIdsRef = useRef<Record<string, boolean>>({});
@@ -1055,6 +1058,14 @@ export default function App() {
     };
   }, [routePopoverOpen, modelPopoverOpen]);
 
+  useEffect(() => {
+    if (!pendingPromptFocusRef.current || section !== "orchestrate") return;
+    const textarea = promptTextareaRef.current;
+    if (!textarea) return;
+    pendingPromptFocusRef.current = false;
+    textarea.focus();
+  }, [promptFocusSeq, section]);
+
   const nodeDisplayLookup = useMemo(() => {
     const map = new Map<string, string>();
     map.set(status.node_id, `${status.display_name} (Local)`);
@@ -1130,6 +1141,8 @@ export default function App() {
         }));
       }
       setMobileProjectsOpen(false);
+      pendingPromptFocusRef.current = true;
+      setPromptFocusSeq((n) => n + 1);
     } catch (err) {
       setBannerError(String(err));
     }
@@ -2123,6 +2136,7 @@ export default function App() {
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
             composerControlsRef={composerControlsRef}
+            promptTextareaRef={promptTextareaRef}
             onSetSection={setSection}
             onSetProjectAddMode={setProjectAddMode}
             onSetCloneRepoUrl={setCloneRepoUrl}
