@@ -550,11 +550,8 @@ impl RoutedChatLlmAdapter {
                         .await;
                 });
                 return Ok(ToolChatCompletionOutput {
-                    content: String::new(),
-                    tool_calls: Vec::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id: peer_entry.manifest.compute.loaded_model.unwrap_or_else(|| "remote".into()),
+                    ..Default::default()
                 });
             }
             r = client
@@ -632,11 +629,8 @@ impl RoutedChatLlmAdapter {
                         );
                     }
                     return Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: Vec::new(),
-                        tokens_generated: 0,
-                        tok_per_sec: 0.0,
                         model_id: peer_entry.manifest.compute.loaded_model.unwrap_or_else(|| "remote".into()),
+                        ..Default::default()
                     });
                 }
                 c = stream.next() => c,
@@ -754,6 +748,9 @@ impl RoutedChatLlmAdapter {
             tokens_generated: done.tokens_generated,
             tok_per_sec: done.tok_per_sec,
             model_id: done.model_id,
+            prompt_tokens: done.prompt_tokens,
+            prefill_ms: done.prefill_ms,
+            truncated: done.truncated,
         })
     }
 }

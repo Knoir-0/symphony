@@ -289,4 +289,67 @@ mod workspace_sync_tests {
             .is_empty());
         assert!(store.get_goal(goal.id).unwrap().is_some());
     }
+
+    #[test]
+    fn peer_model_profiles_track_ema_decode_prefill_yields_and_truncations() {
+        use crate::domain::{smooth_tok_per_sec, PeerModelTurnSample};
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let node = NodeId::new("node_android_prof1").unwrap();
+        assert!(store
+            .get_peer_model_profile(&node, "gemma-4-e4b")
+            .unwrap()
+            .is_none());
+
+        let p1 = store
+            .record_peer_model_turn(
+                &node,
+                "gemma-4-e4b",
+                PeerModelTurnSample::Completed {
+                    decode_tok_per_sec: Some(6.8),
+                    prefill_ms: Some(90_000),
+                    prompt_tokens: Some(1_800),
+                    truncated: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(p1.completed_turns, 1);
+        assert_eq!(p1.truncation_count, 0);
+        assert!((p1.ema_decode_tok_per_sec.unwrap() - 6.8).abs() < 0.01);
+        assert!((p1.ema_prefill_ms.unwrap() - 90_000.0).abs() < 0.5);
+        assert!((p1.ema_prefill_tok_per_sec.unwrap() - 20.0).abs() < 0.1);
+
+        let p2 = store
+            .record_peer_model_turn(
+                &node,
+                "gemma-4-e4b",
+                PeerModelTurnSample::Completed {
+                    decode_tok_per_sec: Some(3.3),
+                    prefill_ms: Some(96_000),
+                    prompt_tokens: Some(1_920),
+                    truncated: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(p2.completed_turns, 2);
+        assert_eq!(p2.truncation_count, 1);
+        assert!((p2.truncation_rate() - 0.5).abs() < 0.001);
+        let expected_tps = smooth_tok_per_sec(Some(6.8), 3.3);
+        assert!((p2.ema_decode_tok_per_sec.unwrap() - expected_tps).abs() < 0.01);
+
+        let p3 = store
+            .record_peer_model_turn(&node, "gemma-4-e4b", PeerModelTurnSample::Yielded)
+            .unwrap();
+        let p4 = store
+            .record_peer_model_turn(&node, "gemma-4-e4b", PeerModelTurnSample::Errored)
+            .unwrap();
+        assert_eq!(p3.yield_count, 1);
+        assert_eq!(p4.error_count, 1);
+        assert_eq!(p4.total_attempts(), 4);
+        assert!((p4.disruption_rate() - 0.5).abs() < 0.001);
+
+        let all = store.list_peer_model_profiles().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].node_id, node);
+    }
 }

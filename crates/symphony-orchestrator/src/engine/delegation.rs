@@ -135,6 +135,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     spec.allow_writes,
                                     spec.owned_target_files,
                                     spec.prefer_remote_workers,
+                                    spec.single_shot,
                                     progress.as_ref(),
                                 )
                                 .await
@@ -187,6 +188,9 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                 responder_display_name: payload.responder_display_name,
                                 model_id: payload.model_id,
                                 tok_per_sec: payload.tok_per_sec,
+                                prompt_tokens: payload.prompt_tokens,
+                                prefill_ms: payload.prefill_ms,
+                                truncated: payload.truncated,
                                 modified_files,
                                 routing_notes,
                                 turn_history,
@@ -239,6 +243,9 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         responder_display_name: "unavailable".into(),
                         model_id: "none".into(),
                         tok_per_sec: 0.0,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                         modified_files: Vec::new(),
                         routing_notes: Vec::new(),
                         turn_history: Vec::new(),
@@ -312,6 +319,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         battery_temp_c: cand.manifest.power.battery_temp_c,
                         in_flight_slots: in_flight,
                         max_slots,
+                        peer_profile: cand.peer_profile,
                     },
                 );
             }
@@ -346,6 +354,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                             battery_temp_c: None,
                             in_flight_slots: 0,
                             max_slots,
+                            peer_profile: None,
                         },
                     );
                 }

@@ -846,18 +846,83 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_is_loaded(void) {
     return state().model_loaded.load(std::memory_order_acquire) ? 1 : 0;
 }
 
-SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
+SYMPHONY_EXPORT int32_t symphony_ndk_llama_format_chat(
+    const char* const* roles,
+    const char* const* contents,
+    size_t n_msg,
+    int32_t add_assistant_prompt,
+    char* out_buf,
+    size_t out_len
+) {
+#ifdef SYMPHONY_HAS_STATIC_LLAMA_CPP
+    if (!roles || !contents || n_msg == 0 || !out_buf || out_len == 0) {
+        return -1;
+    }
+    auto& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    if (!st.model_loaded.load(std::memory_order_acquire) || st.model == nullptr) {
+        return -1;
+    }
+    const char* tmpl = llama_model_chat_template(st.model, nullptr);
+    if (!tmpl || tmpl[0] == '\0') {
+        return -1;
+    }
+    std::vector<llama_chat_message> chat(n_msg);
+    for (size_t i = 0; i < n_msg; ++i) {
+        chat[i].role = roles[i] ? roles[i] : "user";
+        chat[i].content = contents[i] ? contents[i] : "";
+    }
+    const int32_t cap = static_cast<int32_t>(std::min<size_t>(out_len, 1u << 28));
+    const int32_t needed = llama_chat_apply_template(
+        tmpl,
+        chat.data(),
+        chat.size(),
+        add_assistant_prompt != 0,
+        out_buf,
+        cap
+    );
+    if (needed < 0) {
+        return -1;
+    }
+    if (static_cast<size_t>(needed) < out_len) {
+        out_buf[needed] = '\0';
+    } else if (out_len > 0) {
+        out_buf[out_len - 1] = '\0';
+    }
+    return needed;
+#else
+    (void)roles;
+    (void)contents;
+    (void)n_msg;
+    (void)add_assistant_prompt;
+    (void)out_buf;
+    (void)out_len;
+    return -1;
+#endif
+}
+
+SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
     const char* prompt_utf8,
     float temperature,
     uint32_t max_tokens,
     uint32_t min_token_interval_us,
+    uint32_t thought_budget_tokens,
     void (*on_token_cb)(const char* piece_utf8, void* user_data),
     void* user_data,
+    uint32_t* out_prompt_tokens,
+    uint64_t* out_prefill_ms,
     uint32_t* out_tokens,
     float* out_tps,
+    int32_t* out_truncated,
     char* err_buf,
     size_t err_len
 ) {
+    if (out_prompt_tokens) *out_prompt_tokens = 0;
+    if (out_prefill_ms) *out_prefill_ms = 0;
+    if (out_tokens) *out_tokens = 0;
+    if (out_tps) *out_tps = 0.0f;
+    if (out_truncated) *out_truncated = 0;
+
     auto& st = state();
     if (!prompt_utf8) {
         write_c_buf(err_buf, err_len, "null prompt pointer");
@@ -1026,6 +1091,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     }
 
     // 1. Prompt prefill in `st.batch_size` chunks (skipping the reused KV prefix) so abort preempts quickly.
+    const auto prefill_t0 = std::chrono::steady_clock::now();
     const size_t total_prompt = prompt_tokens.size();
     const size_t chunk_cap = st.batch_size > 0 ? st.batch_size : 512;
     llama_pos n_pos = static_cast<llama_pos>(common_prefix);
@@ -1066,11 +1132,48 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         n_pos += static_cast<llama_pos>(chunk_len);
     }
 
-    // 2. Autoregressive token decode loop.
+    const uint64_t prefill_elapsed_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - prefill_t0
+        ).count()
+    );
+    if (out_prompt_tokens) {
+        *out_prompt_tokens = static_cast<uint32_t>(total_prompt);
+    }
+    if (out_prefill_ms) {
+        *out_prefill_ms = prefill_elapsed_ms;
+    }
+
+    // 2. Autoregressive token decode loop (with optional thought-token budget cutoff).
     const auto t0 = std::chrono::steady_clock::now();
     const uint32_t cap = max_tokens > 0 ? max_tokens : 512;
     uint32_t generated = 0;
+    bool hit_eog = false;
     std::string pending_utf8;
+
+    bool in_thought = false;
+    bool thought_forced_closed = false;
+    uint32_t thought_tokens = 0;
+    std::string active_close_tag;
+    std::string recent_tail;
+    if (thought_budget_tokens > 0) {
+        const std::string prompt_tail = prompt_bytes > 64
+            ? std::string(prompt_utf8 + (prompt_bytes - 64), 64)
+            : std::string(prompt_utf8, static_cast<size_t>(prompt_bytes));
+        const size_t open_think = prompt_tail.rfind("<think>");
+        const size_t close_think = prompt_tail.rfind("</think>");
+        const size_t open_chan = prompt_tail.rfind("<|channel>thought");
+        const size_t close_chan = prompt_tail.rfind("<channel|>");
+        if (open_chan != std::string::npos &&
+            (close_chan == std::string::npos || close_chan < open_chan)) {
+            in_thought = true;
+            active_close_tag = "<channel|>\n";
+        } else if (open_think != std::string::npos &&
+                   (close_think == std::string::npos || close_think < open_think)) {
+            in_thought = true;
+            active_close_tag = "</think>\n";
+        }
+    }
 
     while (generated < cap && static_cast<uint32_t>(n_pos) < st.context_length) {
         if (st.abort_requested.load(std::memory_order_acquire)) {
@@ -1081,6 +1184,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         const llama_token next_tok = llama_sampler_sample(sampler_guard.ptr, st.ctx, -1);
 
         if (llama_vocab_is_eog(vocab, next_tok)) {
+            hit_eog = true;
             break;
         }
 
@@ -1089,9 +1193,31 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
             pending_utf8.append(piece);
             const size_t emit_len = valid_utf8_prefix_len(pending_utf8);
             if (emit_len > 0) {
+                const std::string valid_chunk = pending_utf8.substr(0, emit_len);
                 if (on_token_cb) {
-                    const std::string valid_chunk = pending_utf8.substr(0, emit_len);
                     on_token_cb(valid_chunk.c_str(), user_data);
+                }
+                if (thought_budget_tokens > 0) {
+                    recent_tail.append(valid_chunk);
+                    if (recent_tail.size() > 64) {
+                        recent_tail.erase(0, recent_tail.size() - 64);
+                    }
+                    if (!in_thought && !thought_forced_closed) {
+                        if (recent_tail.find("<|channel>thought") != std::string::npos) {
+                            in_thought = true;
+                            active_close_tag = "<channel|>\n";
+                            thought_tokens = 0;
+                        } else if (recent_tail.find("<think>") != std::string::npos) {
+                            in_thought = true;
+                            active_close_tag = "</think>\n";
+                            thought_tokens = 0;
+                        }
+                    } else if (in_thought) {
+                        if (recent_tail.find("<channel|>") != std::string::npos ||
+                            recent_tail.find("</think>") != std::string::npos) {
+                            in_thought = false;
+                        }
+                    }
                 }
                 pending_utf8.erase(0, emit_len);
             }
@@ -1118,6 +1244,60 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
         }
         st.kv_tokens.push_back(next_tok);
         n_pos += 1;
+
+        // If a reasoning/thought block exceeds `thought_budget_tokens`, cleanly inject its
+        // closing tag into both the KV state and token stream so the model transitions to its
+        // concise visible answer instead of exhausting context or wall-clock time mid-thought.
+        if (thought_budget_tokens > 0 && in_thought && !thought_forced_closed) {
+            thought_tokens += 1;
+            if (thought_tokens >= thought_budget_tokens && !active_close_tag.empty()) {
+                const int32_t n_close_needed = -llama_tokenize(
+                    vocab,
+                    active_close_tag.c_str(),
+                    static_cast<int32_t>(active_close_tag.size()),
+                    nullptr,
+                    0,
+                    false,
+                    true
+                );
+                if (n_close_needed > 0 &&
+                    static_cast<uint32_t>(n_pos + n_close_needed) < st.context_length) {
+                    std::vector<llama_token> close_toks(static_cast<size_t>(n_close_needed));
+                    if (llama_tokenize(
+                            vocab,
+                            active_close_tag.c_str(),
+                            static_cast<int32_t>(active_close_tag.size()),
+                            close_toks.data(),
+                            static_cast<int32_t>(close_toks.size()),
+                            false,
+                            true
+                        ) > 0) {
+                        batch_set_tokens(
+                            batch_guard.ptr,
+                            close_toks.data(),
+                            static_cast<int32_t>(close_toks.size()),
+                            n_pos,
+                            true
+                        );
+                        if (llama_process(st.ctx, LLAMA_PROCESS_TYPE_DECODE, batch_guard.ptr) == 0) {
+                            st.kv_tokens.insert(
+                                st.kv_tokens.end(),
+                                close_toks.begin(),
+                                close_toks.end()
+                            );
+                            n_pos += static_cast<llama_pos>(close_toks.size());
+                            if (on_token_cb) {
+                                on_token_cb(active_close_tag.c_str(), user_data);
+                            }
+                            generated += static_cast<uint32_t>(close_toks.size());
+                            in_thought = false;
+                            thought_forced_closed = true;
+                            recent_tail.clear();
+                        }
+                    }
+                }
+            }
+        }
 
         // Thermal token-rate pacing in 5ms abort-checked slices, polling the live atomic
         // interval so thermal throttling can engage or relax mid-turn before hitting 40C.
@@ -1153,20 +1333,26 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     )
                                 .count();
     const float elapsed_s = elapsed_us > 1000 ? (static_cast<float>(elapsed_us) / 1e6f) : 0.001f;
+    const bool aborted = st.abort_requested.load(std::memory_order_acquire);
+    const bool truncated =
+        !aborted && !hit_eog && (generated >= cap || static_cast<uint32_t>(n_pos) >= st.context_length);
     if (out_tokens) {
         *out_tokens = generated;
     }
     if (out_tps) {
         *out_tps = generated > 0 ? (static_cast<float>(generated) / elapsed_s) : 0.0f;
     }
+    if (out_truncated) {
+        *out_truncated = truncated ? 1 : 0;
+    }
 
-    const bool aborted = st.abort_requested.load(std::memory_order_acquire);
     if (aborted) {
         st.kv_tokens.clear();
     }
     return aborted ? 1 : 0;
 #else
     (void)temperature;
+    (void)thought_budget_tokens;
     if (!st.model_loaded.load(std::memory_order_acquire)) {
         write_c_buf(err_buf, err_len, "no GGUF model loaded in NDK/JNI engine");
         return -2;
@@ -1175,6 +1361,12 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     st.abort_requested.store(false, std::memory_order_release);
     st.live_min_token_interval_us.store(min_token_interval_us, std::memory_order_release);
     const std::string prompt(prompt_utf8);
+    if (out_prompt_tokens) {
+        *out_prompt_tokens = static_cast<uint32_t>(std::max<size_t>(1, prompt.size() / 4));
+    }
+    if (out_prefill_ms) {
+        *out_prefill_ms = 1;
+    }
     const std::vector<std::string> pieces = build_streaming_pieces(prompt);
 
     uint32_t base_delay_us = 8000; // ~125 tok/s default unless overridden or thermally throttled
@@ -1189,9 +1381,11 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     const auto t0 = std::chrono::steady_clock::now();
     uint32_t generated = 0;
     const uint32_t cap = max_tokens > 0 ? max_tokens : 512;
+    bool hit_cap = false;
 
     for (const std::string& piece : pieces) {
         if (generated >= cap) {
+            hit_cap = true;
             break;
         }
         if (st.abort_requested.load(std::memory_order_acquire) ||
@@ -1238,9 +1432,42 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
     if (out_tps) {
         *out_tps = generated > 0 ? (static_cast<float>(generated) / elapsed_s) : 0.0f;
     }
+    if (out_truncated) {
+        *out_truncated = hit_cap ? 1 : 0;
+    }
 
     return st.abort_requested.load(std::memory_order_acquire) ? 1 : 0;
 #endif
+}
+
+SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream(
+    const char* prompt_utf8,
+    float temperature,
+    uint32_t max_tokens,
+    uint32_t min_token_interval_us,
+    void (*on_token_cb)(const char* piece_utf8, void* user_data),
+    void* user_data,
+    uint32_t* out_tokens,
+    float* out_tps,
+    char* err_buf,
+    size_t err_len
+) {
+    return symphony_ndk_llama_generate_stream_ex(
+        prompt_utf8,
+        temperature,
+        max_tokens,
+        min_token_interval_us,
+        0,
+        on_token_cb,
+        user_data,
+        nullptr,
+        nullptr,
+        out_tokens,
+        out_tps,
+        nullptr,
+        err_buf,
+        err_len
+    );
 }
 
 // ============================================================================

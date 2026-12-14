@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use symphony_core::domain::{
     AgentRole, CapabilityManifest, ConductorScore, ConductorWeights, ModelTier, NodeCapability,
-    NodeId, NodeLifecycleState, PlatformTarget, ThermalStatus,
+    NodeId, NodeLifecycleState, PeerModelProfile, PlatformTarget, ThermalStatus,
 };
 
 pub use agent_loop::{
@@ -38,6 +38,8 @@ pub struct ElectionCandidate {
     /// True when the peer advertises at least one locally installed GGUF model blob (`cached_models`)
     /// that can be loaded on demand even if `manifest.compute.loaded_model` is currently `None`.
     pub has_cached_models: bool,
+    /// Optional empirical runtime profile observed for `(node_id, loaded_model)` across prior turns.
+    pub peer_profile: Option<PeerModelProfile>,
 }
 
 impl ElectionCandidate {
@@ -46,11 +48,17 @@ impl ElectionCandidate {
             manifest,
             platform,
             has_cached_models: false,
+            peer_profile: None,
         }
     }
 
     pub fn with_cached_models(mut self, has_cached_models: bool) -> Self {
         self.has_cached_models = has_cached_models;
+        self
+    }
+
+    pub fn with_peer_profile(mut self, peer_profile: Option<PeerModelProfile>) -> Self {
+        self.peer_profile = peer_profile;
         self
     }
 }
@@ -189,10 +197,33 @@ pub fn rank_workers_for_role_with_load(
                 }
             };
             let tps_score = (c.manifest.compute.bench_tok_per_sec as f64).clamp(1.0, 80.0) * 0.5;
+            // Gently steer work away from thermally warm peers (before hard yield limits) and
+            // peers with high empirical yield/error/truncation rates on the loaded model.
+            let mut health_penalty = 0.0;
+            if c.manifest.power.thermal == ThermalStatus::Fair {
+                health_penalty += 8.0;
+            }
+            if let Some(bat_c) = c.manifest.power.battery_temp_c {
+                if bat_c >= 38.0 {
+                    health_penalty += ((bat_c - 37.0) as f64).min(6.0) * 3.0;
+                }
+            }
+            if let Some(si_c) = c.manifest.power.peak_silicon_temp_c() {
+                if si_c >= 80.0 {
+                    health_penalty += ((si_c - 79.0) as f64).min(10.0) * 1.5;
+                }
+            }
+            if let Some(ref prof) = c.peer_profile {
+                if prof.total_attempts() >= 2 {
+                    health_penalty += (prof.disruption_rate() as f64) * 20.0;
+                    health_penalty += (prof.truncation_rate() as f64) * 10.0;
+                }
+            }
             (
                 c,
                 warm_bonus + sticky_bonus + role_tier_score + worker_affinity + tps_score
-                    - load_penalty,
+                    - load_penalty
+                    - health_penalty,
             )
         })
         .collect();
@@ -510,6 +541,9 @@ if __name__ == "__main__":
                     responder_node_id: worker_id,
                     responder_display_name: "Idle Mesh Worker".into(),
                     tool_calls: Vec::new(),
+                    prompt_tokens: None,
+                    prefill_ms: None,
+                    truncated: false,
                 }))
             })
         }
@@ -544,6 +578,9 @@ if __name__ == "__main__":
                     responder_node_id: self.conductor_id.clone(),
                     responder_display_name: "MacBook Conductor".into(),
                     tool_calls: Vec::new(),
+                    prompt_tokens: None,
+                    prefill_ms: None,
+                    truncated: false,
                 })
             })
         }
@@ -867,6 +904,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id.clone(),
                         responder_display_name: worker_id.to_string(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     }))
                 })
             }
@@ -886,6 +926,9 @@ if __name__ == "__main__":
                         responder_node_id: cid,
                         responder_display_name: "Conductor".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -929,6 +972,7 @@ if __name__ == "__main__":
                     base_user_prompt: None,
                     attached_files: Vec::new(),
                     local_context_length: None,
+                    single_shot: None,
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
@@ -943,6 +987,7 @@ if __name__ == "__main__":
                     base_user_prompt: None,
                     attached_files: Vec::new(),
                     local_context_length: None,
+                    single_shot: None,
                 },
             ])
             .await
@@ -1047,6 +1092,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id.clone(),
                         responder_display_name: "Desktop GPU".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     }))
                 })
             }
@@ -1102,6 +1150,7 @@ if __name__ == "__main__":
                     base_user_prompt: None,
                     attached_files: Vec::new(),
                     local_context_length: None,
+                    single_shot: None,
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
@@ -1116,6 +1165,7 @@ if __name__ == "__main__":
                     base_user_prompt: None,
                     attached_files: Vec::new(),
                     local_context_length: None,
+                    single_shot: None,
                 },
             ])
             .await
@@ -1378,6 +1428,9 @@ if __name__ == "__main__":
                                     arguments: serde_json::json!({ "path": "script.js" }),
                                 },
                             ],
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         }))
                     })
                 } else {
@@ -1405,6 +1458,9 @@ if __name__ == "__main__":
                             responder_node_id: worker_id,
                             responder_display_name: "Linux GPU".into(),
                             tool_calls: Vec::new(),
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         }))
                     })
                 }
@@ -1449,6 +1505,7 @@ if __name__ == "__main__":
                 base_user_prompt: None,
                 attached_files: Vec::new(),
                 local_context_length: None,
+                single_shot: None,
             }])
             .await
             .unwrap();
@@ -1589,6 +1646,9 @@ if __name__ == "__main__":
                                     }),
                                 },
                             ],
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         }))
                     })
                 } else {
@@ -1659,6 +1719,7 @@ if __name__ == "__main__":
                 base_user_prompt: None,
                 attached_files: Vec::new(),
                 local_context_length: None,
+                single_shot: None,
             }])
             .await
             .unwrap();
@@ -1739,6 +1800,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id,
                         responder_display_name: "Android".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     }))
                 })
             }
@@ -1759,6 +1823,9 @@ if __name__ == "__main__":
                         responder_node_id: lid,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -1781,6 +1848,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id,
                         responder_display_name: "Android".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     }))
                 })
             }
@@ -1802,6 +1872,9 @@ if __name__ == "__main__":
                         responder_node_id: lid,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -1847,6 +1920,7 @@ if __name__ == "__main__":
                 base_user_prompt: None,
                 attached_files: Vec::new(),
                 local_context_length: None,
+                single_shot: None,
             }])
             .await
             .unwrap();
@@ -1917,6 +1991,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id,
                         responder_display_name: "Android".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     }))
                 })
             }
@@ -1937,6 +2014,9 @@ if __name__ == "__main__":
                         responder_node_id: lid,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -1982,6 +2062,7 @@ if __name__ == "__main__":
                 base_user_prompt: None,
                 attached_files: Vec::new(),
                 local_context_length: None,
+                single_shot: None,
             })
             .collect();
 
@@ -2091,6 +2172,9 @@ if __name__ == "__main__":
                         responder_node_id: lid,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -2120,6 +2204,9 @@ if __name__ == "__main__":
                                 name: "read_file".into(),
                                 arguments: serde_json::json!({ "path": "big.js" }),
                             }],
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         })
                     });
                 }
@@ -2132,6 +2219,9 @@ if __name__ == "__main__":
                         responder_node_id: lid,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -2172,6 +2262,7 @@ if __name__ == "__main__":
                 base_user_prompt: None,
                 attached_files: Vec::new(),
                 local_context_length: None,
+                single_shot: None,
             }])
             .await
             .unwrap();
@@ -2199,6 +2290,7 @@ if __name__ == "__main__":
                 base_user_prompt: None,
                 attached_files: Vec::new(),
                 local_context_length: None,
+                single_shot: None,
             }])
             .await
             .unwrap();
@@ -2304,6 +2396,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id,
                         responder_display_name: "Android".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     }))
                 })
             }
@@ -2339,6 +2434,9 @@ if __name__ == "__main__":
                         responder_node_id: local_id,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -2408,6 +2506,7 @@ if __name__ == "__main__":
                 },
             ],
             local_context_length: Some(65_536),
+            single_shot: None,
         };
 
         // 1. Concurrent 2-subtask batch: one runs on 8K Android (chunked), sibling spills to 65K macOS (full).
@@ -2535,6 +2634,9 @@ if __name__ == "__main__":
                                     "end_line": 20
                                 }),
                             }],
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         }))
                     } else {
                         // Turn 2 yields mid-draft due to ThermalSpike with partial findings.
@@ -2582,6 +2684,9 @@ if __name__ == "__main__":
                         responder_node_id: local_id,
                         responder_display_name: "macOS".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                 })
             }
@@ -2636,6 +2741,7 @@ if __name__ == "__main__":
                     base_user_prompt: None,
                     attached_files: Vec::new(),
                     local_context_length: Some(65_536),
+                    single_shot: None,
                 }],
                 "call-yield-1".into(),
                 Some(prog_tx),
@@ -2782,6 +2888,7 @@ if __name__ == "__main__":
                         manifest: m,
                         platform: PlatformTarget::Android,
                         has_cached_models: true,
+                        peer_profile: None,
                     }])
                 })
             }
@@ -2847,6 +2954,9 @@ if __name__ == "__main__":
                                     "start_line": next_start
                                 }),
                             }],
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         }
                     }
                     1 => {
@@ -2867,6 +2977,9 @@ if __name__ == "__main__":
                                     "end_line": 320
                                 }),
                             }],
+                            prompt_tokens: None,
+                            prefill_ms: None,
+                            truncated: false,
                         }
                     }
                     _ => WorkerCompletionPayload {
@@ -2877,6 +2990,9 @@ if __name__ == "__main__":
                         responder_node_id: worker_id,
                         responder_display_name: "Android".into(),
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     },
                 };
                 Box::pin(async move { Ok(WorkerSubtaskStep::Completed(payload)) })
@@ -2950,6 +3066,7 @@ if __name__ == "__main__":
                 base_user_prompt: Some("Audit pong files.".into()),
                 attached_files,
                 local_context_length: Some(65_536),
+                single_shot: None,
             }])
             .await
             .unwrap();
@@ -3004,6 +3121,233 @@ if __name__ == "__main__":
             t2_tool_out.len() > 2_500,
             "expected Turn-2 read_file to get a generous >2.5K window instead of collapsing to 800-char floor, got {} chars",
             t2_tool_out.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn small_edge_peer_with_complete_attachments_omits_tools_and_uses_invariant_system_prompt(
+    ) {
+        use std::sync::Mutex;
+
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("arcade");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("chunk1.js"), "function a() { return 1; }\n").unwrap();
+        std::fs::write(repo.join("chunk2.js"), "function b() { return 2; }\n").unwrap();
+
+        let ws = store
+            .register_workspace("arcade", repo.to_string_lossy(), "main")
+            .unwrap();
+        let local_id = NodeId::new("node_macos_single_shot").unwrap();
+        let android_id = NodeId::new("node_android_single_shot").unwrap();
+        let host_manifest = make_manifest(
+            "node_macos_single_shot",
+            "macOS",
+            35,
+            NodeLifecycleState::ActiveUser,
+            true,
+        );
+
+        let observed_calls: Arc<Mutex<Vec<(String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        struct CapturingSmallPeerMesh {
+            local_id: NodeId,
+            android_id: NodeId,
+            observed_calls: Arc<Mutex<Vec<(String, usize)>>>,
+        }
+        impl InferenceMeshPort for CapturingSmallPeerMesh {
+            fn local_node_identity(&self) -> Result<(NodeId, String)> {
+                Ok((self.local_id.clone(), "macOS".into()))
+            }
+
+            fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
+                let mut m = make_manifest(
+                    self.android_id.as_str(),
+                    "Android",
+                    4,
+                    NodeLifecycleState::ModelWarm,
+                    false,
+                );
+                m.os = OsFamily::Android;
+                m.compute.context_length = 8_192;
+                m.compute.bench_tok_per_sec = 4.5;
+                Box::pin(
+                    async move { Ok(vec![ElectionCandidate::new(m, PlatformTarget::Android)]) },
+                )
+            }
+
+            fn execute_on_remote_worker(
+                &self,
+                _worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                Box::pin(async { Err(symphony_core::SymphonyError::Inference("unused".into())) })
+            }
+
+            fn execute_on_remote_worker_with_tools_streaming(
+                &self,
+                worker_id: NodeId,
+                _task_id: Uuid,
+                _lease_id: Uuid,
+                messages: Vec<symphony_inference::AgentChatMessage>,
+                openai_tools: Vec<serde_json::Value>,
+                _on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+            ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
+                let sys = messages
+                    .first()
+                    .and_then(|m| m.content.clone())
+                    .unwrap_or_default();
+                self.observed_calls
+                    .lock()
+                    .unwrap()
+                    .push((sys, openai_tools.len()));
+                Box::pin(async move {
+                    Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
+                        content: "Verified: clean.".into(),
+                        tokens_generated: 120,
+                        tok_per_sec: 5.0,
+                        model_id: "gemma-4-e4b".into(),
+                        responder_node_id: worker_id,
+                        responder_display_name: "Android".into(),
+                        tool_calls: Vec::new(),
+                        prompt_tokens: Some(900),
+                        prefill_ms: Some(12_400),
+                        truncated: true,
+                    }))
+                })
+            }
+
+            fn execute_on_local_conductor(
+                &self,
+                _system_prompt: String,
+                _user_prompt: String,
+            ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
+                Box::pin(async { Err(symphony_core::SymphonyError::Inference("unused".into())) })
+            }
+
+            fn on_goal_bundle_updated(
+                &self,
+                _bundle: symphony_core::domain::GoalDetailBundle,
+            ) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let exec_port: Arc<dyn WorkspaceExecPort> =
+            Arc::new(LocalTestExecAdapter { host_manifest });
+        let mesh = Arc::new(CapturingSmallPeerMesh {
+            local_id,
+            android_id,
+            observed_calls: Arc::clone(&observed_calls),
+        });
+        let engine = OrchestratorEngine::new(store, mesh, exec_port);
+        let mk_spec = |title: &str, file: &str, body: &str| SubagentTaskSpec {
+            title: title.into(),
+            role: AgentRole::Researcher,
+            system_prompt: "Original tool-enabled system prompt.".into(),
+            user_prompt: format!("Subtask: {title}\n\nCheck {file}."),
+            workspace: Some(ws.clone()),
+            worktree_path: Some(repo.display().to_string()),
+            allow_writes: false,
+            owned_target_files: Vec::new(),
+            prefer_remote_workers: true,
+            base_user_prompt: Some(format!("Subtask: {title}\n\nCheck {file}.")),
+            attached_files: vec![SubagentAttachedFile {
+                path: file.into(),
+                content: Some(format!("File: {file} (lines 1-1 of 1)\n    1 | {body}")),
+                truncated_by_tool: false,
+                status_note: None,
+            }],
+            local_context_length: Some(65_536),
+            single_shot: None,
+        };
+
+        let results = engine
+            .delegate_subtasks(vec![
+                mk_spec("Chunk 1", "chunk1.js", "function a() { return 1; }"),
+                mk_spec("Chunk 2", "chunk2.js", "function b() { return 2; }"),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].prefill_ms, Some(12_400));
+        assert!(results[0].truncated);
+        assert!(
+            results[0].turn_history[0].contains("12.4s prefill")
+                && results[0].turn_history[0].contains("truncated"),
+            "expected prefill + truncated in execution trace: {:?}",
+            results[0].turn_history
+        );
+
+        let calls = observed_calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0].1, 0,
+            "complete attachment on small edge peer must omit tool schemas"
+        );
+        assert_eq!(
+            calls[1].1, 0,
+            "second sibling chunk must also omit tool schemas"
+        );
+        assert_eq!(
+            calls[0].0, calls[1].0,
+            "sibling chunks must share an identical system prompt for KV-cache prefix reuse"
+        );
+    }
+
+    #[test]
+    fn worker_ranking_penalizes_hot_and_unreliable_peers() {
+        let mut healthy = make_manifest(
+            "node_android_cool",
+            "Cool Android",
+            4,
+            NodeLifecycleState::ModelWarm,
+            false,
+        );
+        healthy.os = OsFamily::Android;
+        healthy.compute.bench_tok_per_sec = 4.0;
+        healthy.power.battery_temp_c = Some(33.0);
+
+        let mut hot_flaky = make_manifest(
+            "node_android_hot",
+            "Hot Android",
+            4,
+            NodeLifecycleState::ModelWarm,
+            false,
+        );
+        hot_flaky.os = OsFamily::Android;
+        hot_flaky.compute.bench_tok_per_sec = 7.0; // Higher raw tok/s, but hot + flaky!
+        hot_flaky.power.thermal = ThermalStatus::Fair;
+        hot_flaky.power.battery_temp_c = Some(41.0);
+
+        let bad_profile = PeerModelProfile {
+            node_id: hot_flaky.node_id.clone(),
+            model_id: "gemma-4-e4b".into(),
+            completed_turns: 2,
+            yield_count: 3,
+            truncation_count: 2,
+            error_count: 1,
+            ema_decode_tok_per_sec: Some(2.0),
+            ema_prefill_ms: Some(90_000.0),
+            ema_prefill_tok_per_sec: Some(18.0),
+            last_updated_at: Utc::now(),
+        };
+
+        let candidates = vec![
+            ElectionCandidate::new(hot_flaky, PlatformTarget::Android)
+                .with_peer_profile(Some(bad_profile)),
+            ElectionCandidate::new(healthy.clone(), PlatformTarget::Android),
+        ];
+
+        let ranked = rank_workers_for_role(AgentRole::Researcher, &candidates, &[]);
+        assert_eq!(
+            ranked.first().map(NodeId::as_str),
+            Some("node_android_cool"),
+            "cool reliable peer should outrank thermally warm, frequently yielding peer"
         );
     }
 }

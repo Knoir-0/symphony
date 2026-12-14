@@ -258,6 +258,24 @@ CREATE INDEX IF NOT EXISTS idx_automation_runs_auto_started
     ON automation_runs (automation_id, started_at DESC);
 "#;
 
+const MIGRATION_0010_PEER_MODEL_PROFILES: &str = r#"
+CREATE TABLE IF NOT EXISTS peer_model_profiles (
+    node_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    completed_turns INTEGER NOT NULL DEFAULT 0,
+    yield_count INTEGER NOT NULL DEFAULT 0,
+    truncation_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    ema_decode_tok_per_sec REAL,
+    ema_prefill_ms REAL,
+    ema_prefill_tok_per_sec REAL,
+    last_updated_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, model_id)
+);
+CREATE INDEX IF NOT EXISTS idx_peer_model_profiles_node
+    ON peer_model_profiles (node_id, last_updated_at DESC);
+"#;
+
 struct Migration {
     version: i64,
     sql: &'static str,
@@ -308,6 +326,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 9,
         sql: MIGRATION_0009_AUTOMATIONS,
+        disable_foreign_keys: false,
+    },
+    Migration {
+        version: 10,
+        sql: MIGRATION_0010_PEER_MODEL_PROFILES,
         disable_foreign_keys: false,
     },
 ];

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
-    GoalDetailBundle, NodeCapability, NodeId, OsFamily, RegisteredWorkspace, ThinkingLevel,
+    GoalDetailBundle, NodeCapability, NodeId, OsFamily, PeerModelProfile, PeerModelTurnSample,
+    RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
@@ -33,13 +34,47 @@ const DEFAULT_REMOTE_SUBTASK_FIRST_EVENT_TIMEOUT_SECS: u64 = 180;
 /// streaming (SSE keep-alive comments do NOT reset this timer).
 const DEFAULT_REMOTE_SUBTASK_IDLE_TIMEOUT_SECS: u64 = 90;
 
+fn is_small_edge_peer(manifest: &symphony_core::domain::CapabilityManifest) -> bool {
+    manifest.os == OsFamily::Android
+        || (manifest.compute.context_length > 0 && manifest.compute.context_length <= 12_288)
+        || (manifest.compute.bench_tok_per_sec > 0.0 && manifest.compute.bench_tok_per_sec < 15.0)
+}
+
 fn remote_subtask_thinking_level(
     manifest: &symphony_core::domain::CapabilityManifest,
 ) -> Option<ThinkingLevel> {
-    let is_small_edge = manifest.os == OsFamily::Android
-        || (manifest.compute.context_length > 0 && manifest.compute.context_length <= 12_288);
-    if is_small_edge {
+    if is_small_edge_peer(manifest) {
         Some(ThinkingLevel::Off)
+    } else {
+        None
+    }
+}
+
+/// Bounds per-turn generation on small/edge or slower peers so an unknown or verbose reasoning
+/// model cannot burn tens of minutes on a single subtask turn.
+fn remote_subtask_max_tokens(
+    manifest: &symphony_core::domain::CapabilityManifest,
+    has_tools: bool,
+) -> Option<u32> {
+    if !is_small_edge_peer(manifest) {
+        return None;
+    }
+    let ctx = manifest.compute.context_length;
+    let base = if has_tools { 1_536 } else { 1_024 };
+    if ctx > 0 {
+        Some(base.min((ctx / 3).max(512)))
+    } else {
+        Some(base)
+    }
+}
+
+/// Caps internal reasoning/thought tokens on small/edge peers so even models that reopen a
+/// thought channel despite `ThinkingLevel::Off` transition cleanly to a concise visible answer.
+fn remote_subtask_thought_budget(
+    manifest: &symphony_core::domain::CapabilityManifest,
+) -> Option<u32> {
+    if is_small_edge_peer(manifest) {
+        Some(384)
     } else {
         None
     }
@@ -66,6 +101,7 @@ fn remote_subtask_idle_timeout() -> Duration {
 async fn consume_remote_subtask_sse_stream(
     inner: &MeshInner,
     worker_id: &NodeId,
+    expected_model_id: Option<&str>,
     endpoint: SocketAddr,
     resp: reqwest::Response,
     on_token_progress: Option<Arc<dyn Fn(u32) + Send + Sync>>,
@@ -94,6 +130,13 @@ async fn consume_remote_subtask_sse_stream(
             } else {
                 "before first token"
             };
+            if let Some(model) = expected_model_id {
+                let _ = inner.runtime.store().record_peer_model_turn(
+                    worker_id,
+                    model,
+                    PeerModelTurnSample::Errored,
+                );
+            }
             return Err(SymphonyError::Network(format!(
                 "remote worker {} stalled {} ({}s without inference events)",
                 endpoint,
@@ -163,6 +206,17 @@ async fn consume_remote_subtask_sse_stream(
                                 &payload.model_id,
                                 payload.tok_per_sec,
                             );
+                            let _ = inner.runtime.store().record_peer_model_turn(
+                                worker_id,
+                                &payload.model_id,
+                                PeerModelTurnSample::Completed {
+                                    decode_tok_per_sec: (payload.tok_per_sec > 0.0)
+                                        .then_some(payload.tok_per_sec),
+                                    prefill_ms: payload.prefill_ms,
+                                    prompt_tokens: payload.prompt_tokens,
+                                    truncated: payload.truncated,
+                                },
+                            );
                             let responder_id = NodeId::new(&payload.responder_node_id)
                                 .unwrap_or_else(|_| worker_id.clone());
                             return Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
@@ -173,14 +227,31 @@ async fn consume_remote_subtask_sse_stream(
                                 responder_node_id: responder_id,
                                 responder_display_name: payload.responder_display_name,
                                 tool_calls: payload.tool_calls,
+                                prompt_tokens: payload.prompt_tokens,
+                                prefill_ms: payload.prefill_ms,
+                                truncated: payload.truncated,
                             }));
                         }
                         RemoteSubtaskSseEvent::Yielded { event } => {
                             inner.mark_peer_subtask_yielded(worker_id);
                             inner.record_yield_event(event.clone());
+                            if let Some(model) = expected_model_id {
+                                let _ = inner.runtime.store().record_peer_model_turn(
+                                    worker_id,
+                                    model,
+                                    PeerModelTurnSample::Yielded,
+                                );
+                            }
                             return Ok(WorkerSubtaskStep::Yielded(event));
                         }
                         RemoteSubtaskSseEvent::Error { error } => {
+                            if let Some(model) = expected_model_id {
+                                let _ = inner.runtime.store().record_peer_model_turn(
+                                    worker_id,
+                                    model,
+                                    PeerModelTurnSample::Errored,
+                                );
+                            }
                             return Err(SymphonyError::Inference(error));
                         }
                     }
@@ -393,6 +464,15 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
 
     fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
         Box::pin(async move {
+            let profiles: std::collections::HashMap<(String, String), PeerModelProfile> = self
+                .inner
+                .runtime
+                .store()
+                .list_peer_model_profiles()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| ((p.node_id.to_string(), p.model_id.clone()), p))
+                .collect();
             let candidates = self
                 .inner
                 .live_peers
@@ -400,10 +480,19 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 .map(|g| {
                     g.values()
                         .filter(|p| p.online)
-                        .map(|p| ElectionCandidate {
-                            manifest: p.manifest.clone(),
-                            platform: p.platform,
-                            has_cached_models: !p.cached_models.is_empty(),
+                        .map(|p| {
+                            let peer_profile =
+                                p.manifest.compute.loaded_model.as_deref().and_then(|m| {
+                                    profiles
+                                        .get(&(p.manifest.node_id.to_string(), m.to_string()))
+                                        .cloned()
+                                });
+                            ElectionCandidate {
+                                manifest: p.manifest.clone(),
+                                platform: p.platform,
+                                has_cached_models: !p.cached_models.is_empty(),
+                                peer_profile,
+                            }
                         })
                         .collect::<Vec<_>>()
                 })
@@ -452,6 +541,8 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     messages: Vec::new(),
                     tools: Vec::new(),
                     thinking_level: remote_subtask_thinking_level(&peer_entry.manifest),
+                    max_tokens: remote_subtask_max_tokens(&peer_entry.manifest, false),
+                    thought_budget_tokens: remote_subtask_thought_budget(&peer_entry.manifest),
                 })
                 .send()
                 .await
@@ -474,6 +565,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
             consume_remote_subtask_sse_stream(
                 &self.inner,
                 &worker_id,
+                peer_entry.manifest.compute.loaded_model.as_deref(),
                 peer_entry.endpoint,
                 resp,
                 None,
@@ -530,6 +622,9 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     responder_node_id: cfg.node_id,
                     responder_display_name: cfg.display_name,
                     tool_calls: Vec::new(),
+                    prompt_tokens: out.prompt_tokens,
+                    prefill_ms: out.prefill_ms,
+                    truncated: out.truncated,
                 });
             }
 
@@ -604,6 +699,9 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 responder_node_id: rid,
                 responder_display_name: done.responder_display_name,
                 tool_calls: done.tool_calls,
+                prompt_tokens: done.prompt_tokens,
+                prefill_ms: done.prefill_ms,
+                truncated: done.truncated,
             })
         })
     }
@@ -665,8 +763,13 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     model_id: None,
                     temperature: Some(0.2),
                     messages,
-                    tools: openai_tools,
+                    tools: openai_tools.clone(),
                     thinking_level: remote_subtask_thinking_level(&peer_entry.manifest),
+                    max_tokens: remote_subtask_max_tokens(
+                        &peer_entry.manifest,
+                        !openai_tools.is_empty(),
+                    ),
+                    thought_budget_tokens: remote_subtask_thought_budget(&peer_entry.manifest),
                 })
                 .send()
                 .await
@@ -689,6 +792,7 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
             consume_remote_subtask_sse_stream(
                 &self.inner,
                 &worker_id,
+                peer_entry.manifest.compute.loaded_model.as_deref(),
                 peer_entry.endpoint,
                 resp,
                 on_token_progress,
@@ -740,6 +844,9 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                     responder_node_id: cfg.node_id,
                     responder_display_name: cfg.display_name,
                     tool_calls: out.tool_calls,
+                    prompt_tokens: out.prompt_tokens,
+                    prefill_ms: out.prefill_ms,
+                    truncated: out.truncated,
                 });
             }
 

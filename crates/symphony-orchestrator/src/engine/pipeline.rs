@@ -299,6 +299,9 @@ impl OrchestratorEngine {
                         responder_node_id: local_id,
                         responder_display_name: local_name,
                         tool_calls: Vec::new(),
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     };
                     Ok::<(Uuid, WorkerCompletionPayload, Vec<String>), SymphonyError>((
                         task.id,
@@ -635,6 +638,9 @@ impl OrchestratorEngine {
                         tokens_generated: payload.tokens_generated,
                         tok_per_sec: payload.tok_per_sec,
                         model_id: payload.model_id,
+                        prompt_tokens: payload.prompt_tokens,
+                        prefill_ms: payload.prefill_ms,
+                        truncated: payload.truncated,
                     })
                 })
             }

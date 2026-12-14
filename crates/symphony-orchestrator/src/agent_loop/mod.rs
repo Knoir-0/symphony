@@ -243,6 +243,10 @@ pub struct SubagentTaskSpec {
     /// Local Conductor's active context window (if known), used when a subtask runs locally.
     #[serde(default)]
     pub local_context_length: Option<u32>,
+    /// Optional explicit single-shot hint: when `Some(true)`, omits workspace tool schemas and
+    /// runs a single-turn completion against the attached context (saving prefill tokens on small peers).
+    #[serde(default)]
+    pub single_shot: Option<bool>,
 }
 
 /// Completed result returned by a subagent worker for `delegate_subtasks`.
@@ -254,6 +258,12 @@ pub struct SubagentTaskResult {
     pub responder_display_name: String,
     pub model_id: String,
     pub tok_per_sec: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_ms: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
     #[serde(default)]
     pub modified_files: Vec<String>,
     #[serde(default)]
@@ -291,6 +301,9 @@ pub struct MeshDeviceStatus {
     pub battery_temp_c: Option<f32>,
     pub in_flight_slots: usize,
     pub max_slots: usize,
+    /// Empirical runtime profile observed for `(node_id, loaded_model)` across prior subtasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_profile: Option<symphony_core::domain::PeerModelProfile>,
 }
 
 /// Live snapshot of the Symphony LAN mesh returned by `SubagentDelegationPort::mesh_status`.

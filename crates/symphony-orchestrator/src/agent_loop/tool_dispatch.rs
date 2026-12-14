@@ -496,6 +496,24 @@ pub(super) async fn build_orchestration_guidance(
                     if d.bench_tok_per_sec > 0.0 {
                         specs.push(format!("{:.1} tok/s", d.bench_tok_per_sec));
                     }
+                    match d.peer_profile.as_ref() {
+                        Some(prof) if prof.completed_turns > 0 => {
+                            if let Some(ms) = prof.ema_prefill_ms.filter(|&m| m >= 1_000.0) {
+                                specs.push(format!("~{:.0}s prefill", ms / 1000.0));
+                            }
+                            let disrupt = prof.disruption_rate();
+                            if prof.total_attempts() >= 2 && disrupt >= 0.25 {
+                                specs.push(format!("{:.0}% yields/errs", disrupt * 100.0));
+                            }
+                            let trunc = prof.truncation_rate();
+                            if prof.completed_turns >= 2 && trunc >= 0.25 {
+                                specs.push(format!("{:.0}% trunc", trunc * 100.0));
+                            }
+                        }
+                        _ => {
+                            specs.push("uncalibrated".to_string());
+                        }
+                    }
                     if specs.is_empty() {
                         d.display_name.clone()
                     } else {
@@ -514,13 +532,28 @@ pub(super) async fn build_orchestration_guidance(
                 summary.join(", "),
                 more
             ));
+            let has_uncalibrated_peer = remote_ready.iter().any(|d| {
+                d.peer_profile
+                    .as_ref()
+                    .map(|p| p.completed_turns == 0)
+                    .unwrap_or(true)
+            });
+            if has_uncalibrated_peer {
+                lines.push(
+                    "- Uncalibrated Peer Probing: For any `uncalibrated` remote peer, send 1 small canary subtask first (a single <=200-line slice with a short structured response) to measure its real prefill/decode speed and accuracy before fanning out a large batch.".to_string(),
+                );
+            }
             let has_edge_peer = remote_ready.iter().any(|d| {
                 (d.context_length > 0 && d.context_length <= 12_288)
                     || (d.bench_tok_per_sec > 0.0 && d.bench_tok_per_sec < 15.0)
+                    || d.peer_profile
+                        .as_ref()
+                        .and_then(|p| p.ema_prefill_ms)
+                        .is_some_and(|ms| ms >= 15_000.0)
             });
             if has_edge_peer {
                 lines.push(
-                    "- Edge/Mobile Peer Sizing: Small-context (`<= 12K` ctx) or slower (`< 15 tok/s`) peers run best on focused, chunked subtasks (1–2 small files or a narrow question) so they finish cleanly before thermal limits. For files >200 lines, split into line-ranged `target_files` (e.g. `games/pong/script.js:1-200`, `games/pong/script.js:201-400`) and avoid bundling large unrelated CSS/asset files into the same subtask.".to_string(),
+                    "- Edge/Mobile Peer Sizing: Small-context (`<= 12K` ctx) or slower (`< 15 tok/s`) peers run best on focused, chunked subtasks (1–2 small files, short structured output capped to <=10 lines, no essays) so they finish cleanly before thermal limits. For files >200 lines, split into line-ranged `target_files` with ~15-line overlap across chunk boundaries (e.g. `script.js:1-200`, `script.js:186-399`) and avoid bundling large unrelated CSS/asset files. Prefer concrete checklist/invariant checks (e.g. \"verify units/bounds in each loop and give a 1-line check per function\") over open-ended \"find bugs or say NO BUGS\" prompts, which bias small models to rubber-stamp clean verdicts.".to_string(),
                 );
             }
         } else if !remote_online.is_empty() {
@@ -700,6 +733,39 @@ pub(super) async fn execute_get_mesh_status(
                             dev.in_flight_slots,
                             dev.max_slots,
                         ));
+                        let profile_str = match dev.peer_profile.as_ref() {
+                            Some(prof) if prof.completed_turns > 0 => {
+                                let decode = prof
+                                    .ema_decode_tok_per_sec
+                                    .map(|v| format!("{v:.1} tok/s decode"))
+                                    .unwrap_or_else(|| "decode n/a".into());
+                                let prefill = prof
+                                    .ema_prefill_ms
+                                    .map(|ms| {
+                                        if ms >= 1_000.0 {
+                                            format!("{:.1}s prefill", ms / 1000.0)
+                                        } else {
+                                            format!("{ms:.0}ms prefill")
+                                        }
+                                    })
+                                    .unwrap_or_else(|| "prefill n/a".into());
+                                format!(
+                                    "{} turns ({decode}, {prefill}, {} yields, {} truncated, {} errs)",
+                                    prof.completed_turns,
+                                    prof.yield_count,
+                                    prof.truncation_count,
+                                    prof.error_count
+                                )
+                            }
+                            Some(prof) if prof.total_attempts() > 0 => {
+                                format!(
+                                    "uncalibrated (0 completed, {} yields, {} errs)",
+                                    prof.yield_count, prof.error_count
+                                )
+                            }
+                            _ => "uncalibrated (no completed turns yet)".to_string(),
+                        };
+                        out.push_str(&format!("\n  history: {profile_str}"));
                     }
                     out.push('\n');
                 }
@@ -1115,6 +1181,7 @@ pub(super) async fn execute_delegate_subtasks(
     }
 
     let batch_allow_writes = clean_args.get("allow_writes").and_then(Value::as_bool);
+    let batch_single_shot = clean_args.get("single_shot").and_then(Value::as_bool);
     let mut claimed_write_files: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
 
@@ -1277,8 +1344,13 @@ pub(super) async fn execute_delegate_subtasks(
                 }
             }
         }
+        let single_shot = item
+            .get("single_shot")
+            .and_then(Value::as_bool)
+            .or(batch_single_shot);
+        let task_user_prompt = format!("Subtask: {title}\n\n{raw_prompt}");
         let full_prompt = render_subagent_user_prompt(
-            raw_prompt,
+            &task_user_prompt,
             &attached_files,
             parent_context_length.filter(|&c| c >= 24_000),
         );
@@ -1294,20 +1366,22 @@ pub(super) async fn execute_delegate_subtasks(
             );
         }
 
+        // Keep `sys_prompt` invariant across sibling subtasks (putting `Subtask: {title}` in the
+        // user prompt instead) so remote workers reuse the entire system + tool KV-cache prefix
+        // across chunks in a batch.
         let sys_prompt = match (role, allow_writes) {
             (AgentRole::Coder, true) => format!(
-                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
-                title,
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
             ),
             (AgentRole::Coder, false) => format!(
-                "You are a Symphony Coder subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
-                title, workspace.name
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                workspace.name
             ),
             _ => format!(
-                "You are a Symphony Researcher subagent working on `{}` inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, say so explicitly rather than inventing speculative issues. Return a concise, high-signal technical brief.",
-                title, workspace.name
+                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
+                workspace.name
             ),
         };
 
@@ -1321,9 +1395,10 @@ pub(super) async fn execute_delegate_subtasks(
             allow_writes,
             owned_target_files,
             prefer_remote_workers,
-            base_user_prompt: (!attached_files.is_empty()).then(|| raw_prompt.to_string()),
+            base_user_prompt: (!attached_files.is_empty()).then_some(task_user_prompt),
             attached_files,
             local_context_length: parent_context_length,
+            single_shot,
         });
     }
 
@@ -1393,11 +1468,18 @@ pub(super) async fn execute_delegate_subtasks(
                     && (!r.routing_notes.is_empty()
                         || r.turn_history.len() > 1
                         || !r.attachment_summary.is_empty()
-                        || r.yielded_partial_output.is_some())
+                        || r.yielded_partial_output.is_some()
+                        || r.prefill_ms.is_some()
+                        || r.truncated)
                 {
                     format!("[Execution Trace: {}]\n", r.turn_history.join(" | "))
                 } else {
                     String::new()
+                };
+                let truncated_line = if r.truncated {
+                    "[Warning: Subagent hit its output or context token cap — consider splitting into smaller chunks or narrowing the prompt.]\n"
+                } else {
+                    ""
                 };
                 let partial_line = if let Some(ref partial) = r.yielded_partial_output {
                     let cap = 800usize;
@@ -1413,7 +1495,7 @@ pub(super) async fn execute_delegate_subtasks(
                     String::new()
                 };
                 rendered.push_str(&format!(
-                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}{}{}{}",
+                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}{}{}{}{}",
                     i + 1,
                     r.title,
                     r.role,
@@ -1423,6 +1505,7 @@ pub(super) async fn execute_delegate_subtasks(
                     routing_line,
                     attached_line,
                     trace_line,
+                    truncated_line,
                     partial_line,
                     body
                 ));

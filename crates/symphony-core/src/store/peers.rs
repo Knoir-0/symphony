@@ -1,7 +1,9 @@
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 
-use crate::domain::{CapabilityManifest, NodeId};
+use crate::domain::{
+    smooth_tok_per_sec, CapabilityManifest, NodeId, PeerModelProfile, PeerModelTurnSample,
+};
 use crate::error::Result;
 
 use super::{append_event_tx, parse_dt, PairedPeerRecord, SymphonyStore};
@@ -138,4 +140,172 @@ impl SymphonyStore {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
+
+    /// Records a single empirical turn outcome for `(node_id, model_id)` using EMA smoothing for
+    /// observed decode throughput and prompt prefill latency/rate.
+    pub fn record_peer_model_turn(
+        &self,
+        node_id: &NodeId,
+        model_id: &str,
+        sample: PeerModelTurnSample,
+    ) -> Result<PeerModelProfile> {
+        let model_key = model_id.trim();
+        let model_key = if model_key.is_empty() {
+            "unknown"
+        } else {
+            model_key
+        };
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+
+        let existing: Option<PeerModelProfile> = tx
+            .query_row(
+                "SELECT node_id, model_id, completed_turns, yield_count, truncation_count,
+                        error_count, ema_decode_tok_per_sec, ema_prefill_ms,
+                        ema_prefill_tok_per_sec, last_updated_at
+                 FROM peer_model_profiles
+                 WHERE node_id = ?1 AND model_id = ?2",
+                params![node_id.as_str(), model_key],
+                row_to_peer_model_profile,
+            )
+            .optional()?;
+
+        let mut profile = existing.unwrap_or_else(|| PeerModelProfile {
+            node_id: node_id.clone(),
+            model_id: model_key.to_string(),
+            completed_turns: 0,
+            yield_count: 0,
+            truncation_count: 0,
+            error_count: 0,
+            ema_decode_tok_per_sec: None,
+            ema_prefill_ms: None,
+            ema_prefill_tok_per_sec: None,
+            last_updated_at: now,
+        });
+
+        match sample {
+            PeerModelTurnSample::Completed {
+                decode_tok_per_sec,
+                prefill_ms,
+                prompt_tokens,
+                truncated,
+            } => {
+                profile.completed_turns = profile.completed_turns.saturating_add(1);
+                if truncated {
+                    profile.truncation_count = profile.truncation_count.saturating_add(1);
+                }
+                if let Some(tps) = decode_tok_per_sec.filter(|v| v.is_finite() && *v > 0.0) {
+                    profile.ema_decode_tok_per_sec =
+                        Some(smooth_tok_per_sec(profile.ema_decode_tok_per_sec, tps));
+                }
+                if let Some(ms) = prefill_ms.filter(|&m| m > 0) {
+                    let ms_f = ms as f32;
+                    profile.ema_prefill_ms = Some(smooth_tok_per_sec(profile.ema_prefill_ms, ms_f));
+                    if let Some(ptok) = prompt_tokens.filter(|&n| n > 0) {
+                        let prefill_tps = (ptok as f32) / ((ms_f / 1000.0).max(0.001));
+                        if prefill_tps.is_finite() && prefill_tps > 0.0 {
+                            profile.ema_prefill_tok_per_sec = Some(smooth_tok_per_sec(
+                                profile.ema_prefill_tok_per_sec,
+                                prefill_tps,
+                            ));
+                        }
+                    }
+                }
+            }
+            PeerModelTurnSample::Yielded => {
+                profile.yield_count = profile.yield_count.saturating_add(1);
+            }
+            PeerModelTurnSample::Errored => {
+                profile.error_count = profile.error_count.saturating_add(1);
+            }
+        }
+        profile.last_updated_at = now;
+
+        tx.execute(
+            "INSERT INTO peer_model_profiles (
+                 node_id, model_id, completed_turns, yield_count, truncation_count,
+                 error_count, ema_decode_tok_per_sec, ema_prefill_ms,
+                 ema_prefill_tok_per_sec, last_updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(node_id, model_id) DO UPDATE SET
+                 completed_turns = excluded.completed_turns,
+                 yield_count = excluded.yield_count,
+                 truncation_count = excluded.truncation_count,
+                 error_count = excluded.error_count,
+                 ema_decode_tok_per_sec = excluded.ema_decode_tok_per_sec,
+                 ema_prefill_ms = excluded.ema_prefill_ms,
+                 ema_prefill_tok_per_sec = excluded.ema_prefill_tok_per_sec,
+                 last_updated_at = excluded.last_updated_at",
+            params![
+                profile.node_id.as_str(),
+                &profile.model_id,
+                profile.completed_turns as i64,
+                profile.yield_count as i64,
+                profile.truncation_count as i64,
+                profile.error_count as i64,
+                profile.ema_decode_tok_per_sec.map(f64::from),
+                profile.ema_prefill_ms.map(f64::from),
+                profile.ema_prefill_tok_per_sec.map(f64::from),
+                profile.last_updated_at.to_rfc3339(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(profile)
+    }
+
+    pub fn get_peer_model_profile(
+        &self,
+        node_id: &NodeId,
+        model_id: &str,
+    ) -> Result<Option<PeerModelProfile>> {
+        let model_key = model_id.trim();
+        if model_key.is_empty() {
+            return Ok(None);
+        }
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT node_id, model_id, completed_turns, yield_count, truncation_count,
+                        error_count, ema_decode_tok_per_sec, ema_prefill_ms,
+                        ema_prefill_tok_per_sec, last_updated_at
+                 FROM peer_model_profiles
+                 WHERE node_id = ?1 AND model_id = ?2",
+                params![node_id.as_str(), model_key],
+                row_to_peer_model_profile,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_peer_model_profiles(&self) -> Result<Vec<PeerModelProfile>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT node_id, model_id, completed_turns, yield_count, truncation_count,
+                    error_count, ema_decode_tok_per_sec, ema_prefill_ms,
+                    ema_prefill_tok_per_sec, last_updated_at
+             FROM peer_model_profiles
+             ORDER BY last_updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_peer_model_profile)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+}
+
+fn row_to_peer_model_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<PeerModelProfile> {
+    let node_str: String = row.get(0)?;
+    Ok(PeerModelProfile {
+        node_id: NodeId::new(node_str).unwrap_or_else(|_| NodeId::generate("invalid")),
+        model_id: row.get(1)?,
+        completed_turns: row.get::<_, i64>(2)?.max(0) as u32,
+        yield_count: row.get::<_, i64>(3)?.max(0) as u32,
+        truncation_count: row.get::<_, i64>(4)?.max(0) as u32,
+        error_count: row.get::<_, i64>(5)?.max(0) as u32,
+        ema_decode_tok_per_sec: row.get::<_, Option<f64>>(6)?.map(|v| v as f32),
+        ema_prefill_ms: row.get::<_, Option<f64>>(7)?.map(|v| v as f32),
+        ema_prefill_tok_per_sec: row.get::<_, Option<f64>>(8)?.map(|v| v as f32),
+        last_updated_at: parse_dt(&row.get::<_, String>(9)?),
+    })
 }

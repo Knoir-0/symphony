@@ -1485,6 +1485,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     tokens_generated: 1,
                     tok_per_sec: 20.0,
                     model_id: model_id.to_string(),
+                    ..Default::default()
                 })
             }
         }
@@ -1607,6 +1608,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     tokens_generated: 32,
                     tok_per_sec: tps,
                     model_id: model_id.to_string(),
+                    ..Default::default()
                 })
             }
         }
@@ -1697,5 +1699,170 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             "expected EMA-smoothed tok/s {expected_smoothed}, got {:?}",
             engine.status().last_tok_per_sec
         );
+    }
+
+    #[tokio::test]
+    async fn android_jni_uses_native_chat_template_forwards_thought_budget_and_reports_prefill_telemetry(
+    ) {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        use symphony_core::domain::{
+            CpuArch, InstalledModel, ModelTier, OsFamily, PlatformTarget, ThinkingLevel,
+        };
+
+        struct NativeTemplateAndBudgetDriver {
+            loaded: AtomicBool,
+            last_prompt: Mutex<String>,
+            last_thought_budget: AtomicU32,
+        }
+        impl EmbeddedLlamaDriver for NativeTemplateAndBudgetDriver {
+            fn backend_kind(&self) -> InferenceBackend {
+                InferenceBackend::Vulkan
+            }
+            fn backend_description(&self) -> String {
+                "NativeTemplateAndBudgetDriver".into()
+            }
+            fn load_model(
+                &self,
+                _model: &InstalledModel,
+                _context_length: u32,
+                _gpu_layers: u32,
+                _threads: u32,
+            ) -> symphony_core::Result<()> {
+                self.loaded.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            fn unload_model(&self) -> symphony_core::Result<()> {
+                self.loaded.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+            fn abort_active_decode(&self) {}
+            fn is_loaded(&self) -> bool {
+                self.loaded.load(Ordering::SeqCst)
+            }
+            fn format_chat_messages(
+                &self,
+                model_id: &str,
+                messages: &[ChatMessageInput],
+                _thinking_level: Option<ThinkingLevel>,
+            ) -> Option<String> {
+                if model_id.contains("llama-3") {
+                    let body = messages
+                        .iter()
+                        .map(|m| format!("[NATIVE:{}]{}", m.role, m.content.as_text_lossy()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some(format!("<|begin_of_text|>{body}<|assistant|>"))
+                } else {
+                    None
+                }
+            }
+            fn generate_streaming(
+                &self,
+                _prompt: &str,
+                _model_id: &str,
+                _temperature: f32,
+                _max_tokens: u32,
+                _min_token_interval: Option<Duration>,
+                _cancel: tokio_util::sync::CancellationToken,
+                _on_delta: &mut (dyn FnMut(&str) + Send),
+            ) -> symphony_core::Result<ChatCompletionOutput> {
+                unreachable!("should dispatch via generate_streaming_with_budget")
+            }
+            fn generate_streaming_with_budget(
+                &self,
+                prompt: &str,
+                model_id: &str,
+                _temperature: f32,
+                _max_tokens: u32,
+                thought_budget_tokens: Option<u32>,
+                _min_token_interval: Option<Duration>,
+                _cancel: tokio_util::sync::CancellationToken,
+                on_delta: &mut (dyn FnMut(&str) + Send),
+            ) -> symphony_core::Result<ChatCompletionOutput> {
+                *self.last_prompt.lock().unwrap() = prompt.to_string();
+                self.last_thought_budget
+                    .store(thought_budget_tokens.unwrap_or(0), Ordering::SeqCst);
+                on_delta("Checked OK");
+                Ok(ChatCompletionOutput {
+                    content: "Checked OK".into(),
+                    tokens_generated: 42,
+                    tok_per_sec: 5.5,
+                    model_id: model_id.to_string(),
+                    prompt_tokens: Some(1_234),
+                    prefill_ms: Some(14_500),
+                    truncated: true,
+                })
+            }
+        }
+
+        let driver = Arc::new(NativeTemplateAndBudgetDriver {
+            loaded: AtomicBool::new(false),
+            last_prompt: Mutex::new(String::new()),
+            last_thought_budget: AtomicU32::new(0),
+        });
+        let hw = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "ARM64".into(),
+            cpu_cores: 8,
+            gpu_name: "Adreno".into(),
+            total_ram_mb: 8_192,
+            usable_mem_mb: 4_096,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Vulkan,
+            recommended_tier: ModelTier::Small,
+        };
+        let engine = InProcessLlamaEngine::new(driver.clone(), &hw);
+        let tmp = tempfile::tempdir().unwrap();
+        let gguf = tmp.path().join("llama3.gguf");
+        std::fs::write(&gguf, b"GGUF\x03\x00\x00\x00").unwrap();
+        let model = InstalledModel {
+            model_id: "llama-3.2-3b-instruct".into(),
+            display_name: "Llama 3.2 3B".into(),
+            file_path: gguf.display().to_string(),
+            size_bytes: 2_000_000_000,
+            sha256: "ef".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 3,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            installed_at: chrono::Utc::now(),
+        };
+        engine.load_model(&model, None).await.unwrap();
+
+        let msgs = vec![
+            ChatMessageInput::text("system", "Be concise."),
+            ChatMessageInput::text("user", "Check bounds."),
+        ];
+        let out = engine
+            .stream_chat_completion_cancellable_with_options(
+                &msgs,
+                Some(0.2),
+                Some(512),
+                Some(ThinkingLevel::Off),
+                Some(384),
+                None,
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert!(driver
+            .last_prompt
+            .lock()
+            .unwrap()
+            .starts_with("<|begin_of_text|>[NATIVE:system]Be concise."));
+        assert_eq!(driver.last_thought_budget.load(Ordering::SeqCst), 384);
+        assert_eq!(out.prompt_tokens, Some(1_234));
+        assert_eq!(out.prefill_ms, Some(14_500));
+        assert!(out.truncated);
     }
 }

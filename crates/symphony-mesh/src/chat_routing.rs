@@ -1045,6 +1045,7 @@ impl MeshManager {
                                 manifest: p.manifest.clone(),
                                 platform: p.platform,
                                 has_cached_models: !p.cached_models.is_empty(),
+                                peer_profile: None,
                             })
                             .collect()
                     })
@@ -1187,6 +1188,8 @@ impl MeshManager {
                 messages: Vec::new(),
                 tools: Vec::new(),
                 thinking_level: None,
+                max_tokens: None,
+                thought_budget_tokens: None,
             })
             .send()
             .await

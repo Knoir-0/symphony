@@ -38,6 +38,14 @@ type FnUnloadModel = unsafe extern "C" fn() -> i32;
 type FnAbort = unsafe extern "C" fn();
 type FnSetMinTokenInterval = unsafe extern "C" fn(u32);
 type FnIsLoaded = unsafe extern "C" fn() -> i32;
+type FnFormatChat = unsafe extern "C" fn(
+    *const *const c_char,
+    *const *const c_char,
+    usize,
+    i32,
+    *mut c_char,
+    usize,
+) -> i32;
 type FnGenerateStream = unsafe extern "C" fn(
     *const c_char,
     c_float,
@@ -47,6 +55,22 @@ type FnGenerateStream = unsafe extern "C" fn(
     *mut c_void,
     *mut u32,
     *mut c_float,
+    *mut c_char,
+    usize,
+) -> i32;
+type FnGenerateStreamEx = unsafe extern "C" fn(
+    *const c_char,
+    c_float,
+    u32,
+    u32,
+    u32,
+    TokenStreamCallback,
+    *mut c_void,
+    *mut u32,
+    *mut u64,
+    *mut u32,
+    *mut c_float,
+    *mut i32,
     *mut c_char,
     usize,
 ) -> i32;
@@ -74,6 +98,16 @@ pub trait EmbeddedLlamaDriver: Send + Sync {
     /// removes pacing) so thermal throttling can engage or relax before hitting a hard yield.
     fn set_live_min_token_interval(&self, _interval: Option<Duration>) {}
     fn is_loaded(&self) -> bool;
+    /// Formats `messages` using the loaded GGUF's embedded chat template when supported by the
+    /// native driver. Returns `None` to fall back to [`format_prompt_for_model`].
+    fn format_chat_messages(
+        &self,
+        _model_id: &str,
+        _messages: &[ChatMessageInput],
+        _thinking_level: Option<ThinkingLevel>,
+    ) -> Option<String> {
+        None
+    }
     fn generate_streaming(
         &self,
         prompt: &str,
@@ -84,6 +118,31 @@ pub trait EmbeddedLlamaDriver: Send + Sync {
         cancel: CancellationToken,
         on_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<ChatCompletionOutput>;
+
+    /// Extended streaming decode supporting an optional reasoning/thought-token budget cap.
+    /// Defaults to calling [`Self::generate_streaming`].
+    #[allow(clippy::too_many_arguments)]
+    fn generate_streaming_with_budget(
+        &self,
+        prompt: &str,
+        model_id: &str,
+        temperature: f32,
+        max_tokens: u32,
+        _thought_budget_tokens: Option<u32>,
+        min_token_interval: Option<Duration>,
+        cancel: CancellationToken,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<ChatCompletionOutput> {
+        self.generate_streaming(
+            prompt,
+            model_id,
+            temperature,
+            max_tokens,
+            min_token_interval,
+            cancel,
+            on_delta,
+        )
+    }
 }
 
 /// Dynamic C-ABI binder to `libsymphony_llama_jni.so` (or `.dylib` on macOS test hosts) loaded via `dlopen`.
@@ -94,7 +153,9 @@ pub struct DynamicNdkLlamaDriver {
     fn_abort: FnAbort,
     fn_set_min_token_interval: Option<FnSetMinTokenInterval>,
     fn_is_loaded: FnIsLoaded,
+    fn_format_chat: Option<FnFormatChat>,
     fn_generate: FnGenerateStream,
+    fn_generate_ex: Option<FnGenerateStreamEx>,
     detected_backend: InferenceBackend,
     gpu_label: String,
     has_real_inference: bool,
@@ -156,8 +217,12 @@ impl DynamicNdkLlamaDriver {
             .ok();
             let fn_is_loaded: FnIsLoaded =
                 resolve_sym(lookup_handle, b"symphony_ndk_llama_is_loaded\0")?;
+            let fn_format_chat: Option<FnFormatChat> =
+                resolve_sym(lookup_handle, b"symphony_ndk_llama_format_chat\0").ok();
             let fn_generate: FnGenerateStream =
                 resolve_sym(lookup_handle, b"symphony_ndk_llama_generate_stream\0")?;
+            let fn_generate_ex: Option<FnGenerateStreamEx> =
+                resolve_sym(lookup_handle, b"symphony_ndk_llama_generate_stream_ex\0").ok();
             let has_real_inference = resolve_sym::<FnIsRealInference>(
                 lookup_handle,
                 b"symphony_ndk_llama_is_real_inference\0",
@@ -181,7 +246,9 @@ impl DynamicNdkLlamaDriver {
                 fn_abort,
                 fn_set_min_token_interval,
                 fn_is_loaded,
+                fn_format_chat,
                 fn_generate,
+                fn_generate_ex,
                 detected_backend,
                 gpu_label: if gpu_label.is_empty() {
                     match detected_backend {
@@ -306,6 +373,86 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
         unsafe { (self.fn_is_loaded)() != 0 }
     }
 
+    fn format_chat_messages(
+        &self,
+        model_id: &str,
+        messages: &[ChatMessageInput],
+        thinking_level: Option<ThinkingLevel>,
+    ) -> Option<String> {
+        let fn_format = self.fn_format_chat?;
+        let id = model_id.to_ascii_lowercase();
+        // Keep Gemma 4 on the specialized Rust formatter so `<|think|>` / `<|channel>thought`
+        // controls and multi-turn KV-cache prefix reuse stay exact.
+        if id.contains("gemma-4") || id.contains("gemma4") || messages.is_empty() {
+            return None;
+        }
+        let mut c_roles: Vec<CString> = Vec::with_capacity(messages.len());
+        let mut c_contents: Vec<CString> = Vec::with_capacity(messages.len());
+        let mut total_chars: usize = 0;
+        for msg in messages {
+            let role = msg.role.trim();
+            let content = msg.content.as_text_lossy();
+            total_chars = total_chars.saturating_add(content.len()).saturating_add(32);
+            c_roles.push(CString::new(role).ok()?);
+            c_contents.push(CString::new(content.trim()).ok()?);
+        }
+        let role_ptrs: Vec<*const c_char> = c_roles.iter().map(|s| s.as_ptr()).collect();
+        let content_ptrs: Vec<*const c_char> = c_contents.iter().map(|s| s.as_ptr()).collect();
+
+        let mut buf_len = (total_chars.saturating_mul(2)).max(2_048);
+        let mut buf = vec![0u8; buf_len];
+        let mut needed = unsafe {
+            fn_format(
+                role_ptrs.as_ptr(),
+                content_ptrs.as_ptr(),
+                messages.len(),
+                1,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len(),
+            )
+        };
+        if needed <= 0 {
+            return None;
+        }
+        if (needed as usize) >= buf_len {
+            buf_len = (needed as usize).saturating_add(64);
+            buf.resize(buf_len, 0);
+            needed = unsafe {
+                fn_format(
+                    role_ptrs.as_ptr(),
+                    content_ptrs.as_ptr(),
+                    messages.len(),
+                    1,
+                    buf.as_mut_ptr() as *mut c_char,
+                    buf.len(),
+                )
+            };
+            if needed <= 0 || (needed as usize) >= buf.len() {
+                return None;
+            }
+        }
+        let mut formatted = String::from_utf8_lossy(&buf[..(needed as usize)]).into_owned();
+        if formatted.is_empty() {
+            return None;
+        }
+        // Apply `<think>` prefill hints for ChatML/Qwen/DeepSeek models that still use native
+        // templates when the caller explicitly requested thinking on/off.
+        if let Some(enable) = thinking_level.and_then(|l| l.enable_thinking()) {
+            let is_think_tag_family = id.contains("qwen")
+                || id.contains("deepseek")
+                || id.contains("qwq")
+                || id.contains("r1");
+            if is_think_tag_family {
+                if !enable && !formatted.ends_with("</think>\n\n") {
+                    formatted.push_str("<think>\n\n</think>\n\n");
+                } else if enable && !formatted.ends_with("<think>\n") {
+                    formatted.push_str("<think>\n");
+                }
+            }
+        }
+        Some(formatted)
+    }
+
     fn generate_streaming(
         &self,
         prompt: &str,
@@ -316,11 +463,35 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
         cancel: CancellationToken,
         on_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<ChatCompletionOutput> {
+        self.generate_streaming_with_budget(
+            prompt,
+            model_id,
+            temperature,
+            max_tokens,
+            None,
+            min_token_interval,
+            cancel,
+            on_delta,
+        )
+    }
+
+    fn generate_streaming_with_budget(
+        &self,
+        prompt: &str,
+        model_id: &str,
+        temperature: f32,
+        max_tokens: u32,
+        thought_budget_tokens: Option<u32>,
+        min_token_interval: Option<Duration>,
+        cancel: CancellationToken,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<ChatCompletionOutput> {
         let c_prompt = CString::new(prompt)
             .map_err(|_| SymphonyError::Validation("prompt contains interior NUL byte".into()))?;
         let interval_us = min_token_interval
             .map(|d| d.as_micros().min(u32::MAX as u128) as u32)
             .unwrap_or(0);
+        let thought_budget = thought_budget_tokens.unwrap_or(0);
 
         // Bridge Tokio's `CancellationToken` to the C++ atomic decode abort flag (`<500ms` contract).
         let fn_abort = self.fn_abort;
@@ -339,8 +510,11 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
         }
 
         let mut full_content = String::new();
+        let mut out_prompt_tokens: u32 = 0;
+        let mut out_prefill_ms: u64 = 0;
         let mut out_tokens: u32 = 0;
         let mut out_tps: c_float = 0.0;
+        let mut out_truncated: i32 = 0;
         let mut err_buf = vec![0u8; 512];
 
         let mut forwarding = |piece: &str| {
@@ -352,18 +526,37 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
         };
 
         let rc = unsafe {
-            (self.fn_generate)(
-                c_prompt.as_ptr(),
-                temperature,
-                max_tokens,
-                interval_us,
-                token_stream_trampoline,
-                (&mut cb_ctx as *mut CallbackTrampolineCtx<'_>) as *mut c_void,
-                &mut out_tokens,
-                &mut out_tps,
-                err_buf.as_mut_ptr() as *mut c_char,
-                err_buf.len(),
-            )
+            if let Some(fn_ex) = self.fn_generate_ex {
+                fn_ex(
+                    c_prompt.as_ptr(),
+                    temperature,
+                    max_tokens,
+                    interval_us,
+                    thought_budget,
+                    token_stream_trampoline,
+                    (&mut cb_ctx as *mut CallbackTrampolineCtx<'_>) as *mut c_void,
+                    &mut out_prompt_tokens,
+                    &mut out_prefill_ms,
+                    &mut out_tokens,
+                    &mut out_tps,
+                    &mut out_truncated,
+                    err_buf.as_mut_ptr() as *mut c_char,
+                    err_buf.len(),
+                )
+            } else {
+                (self.fn_generate)(
+                    c_prompt.as_ptr(),
+                    temperature,
+                    max_tokens,
+                    interval_us,
+                    token_stream_trampoline,
+                    (&mut cb_ctx as *mut CallbackTrampolineCtx<'_>) as *mut c_void,
+                    &mut out_tokens,
+                    &mut out_tps,
+                    err_buf.as_mut_ptr() as *mut c_char,
+                    err_buf.len(),
+                )
+            }
         };
         finished.store(true, Ordering::Release);
 
@@ -394,6 +587,9 @@ impl EmbeddedLlamaDriver for DynamicNdkLlamaDriver {
             tokens_generated: out_tokens,
             tok_per_sec: effective_tps,
             model_id: model_id.to_string(),
+            prompt_tokens: (out_prompt_tokens > 0).then_some(out_prompt_tokens),
+            prefill_ms: (out_prefill_ms > 0).then_some(out_prefill_ms),
+            truncated: out_truncated != 0,
         })
     }
 }
@@ -506,15 +702,18 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
 
         let reply = synthesize_small_worker_reply(prompt);
         let pieces: Vec<&str> = reply.split_inclusive(' ').collect();
+        let total_pieces = pieces.len() as u32;
         let started = Instant::now();
         let mut full = String::new();
         let mut emitted: u32 = 0;
+        let mut truncated = false;
 
         for piece in pieces {
             if cancel.is_cancelled() || self.abort_flag.load(Ordering::Acquire) {
                 break;
             }
             if max_tokens > 0 && emitted >= max_tokens {
+                truncated = total_pieces > max_tokens;
                 break;
             }
             full.push_str(piece);
@@ -533,11 +732,15 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
 
         let elapsed = started.elapsed().as_secs_f32().max(0.005);
         let tps = (emitted.max(1) as f32) / elapsed;
+        let est_prompt_tokens = ((prompt.len() as u32) / 4).max(1);
         Ok(ChatCompletionOutput {
             content: full,
             tokens_generated: emitted.max(1),
             tok_per_sec: tps,
             model_id: model_id.to_string(),
+            prompt_tokens: Some(est_prompt_tokens),
+            prefill_ms: Some(1),
+            truncated,
         })
     }
 }
@@ -978,6 +1181,34 @@ impl InProcessLlamaEngine {
         thinking_level: Option<ThinkingLevel>,
         max_tok_per_sec: Option<f32>,
         external_cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<ChatCompletionOutput>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.stream_chat_completion_cancellable_with_options(
+            messages,
+            temperature,
+            max_tokens,
+            thinking_level,
+            None,
+            max_tok_per_sec,
+            external_cancel,
+            on_delta,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_chat_completion_cancellable_with_options<F>(
+        &self,
+        messages: &[ChatMessageInput],
+        temperature: Option<f32>,
+        max_tokens: Option<u32>,
+        thinking_level: Option<ThinkingLevel>,
+        thought_budget_tokens: Option<u32>,
+        max_tok_per_sec: Option<f32>,
+        external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatCompletionOutput>
     where
@@ -996,10 +1227,8 @@ impl InProcessLlamaEngine {
                     .loaded_model_id
                     .unwrap_or_else(|| "android-jni-model".into());
                 return Ok(ChatCompletionOutput {
-                    content: String::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id: fallback_id,
+                    ..Default::default()
                 });
             }
             permit = self.generation_lock.lock() => permit,
@@ -1037,7 +1266,10 @@ impl InProcessLlamaEngine {
             }
         });
 
-        let prompt = format_prompt_for_model(&model_id, messages, thinking_level);
+        let prompt = self
+            .driver
+            .format_chat_messages(&model_id, messages, thinking_level)
+            .unwrap_or_else(|| format_prompt_for_model(&model_id, messages, thinking_level));
         let min_interval = max_tok_per_sec
             .filter(|&tps| tps > 0.5)
             .map(|tps| Duration::from_secs_f32(1.0 / tps));
@@ -1057,11 +1289,12 @@ impl InProcessLlamaEngine {
             let mut push = |piece: &str| {
                 let _ = tx.send(piece.to_string());
             };
-            driver.generate_streaming(
+            driver.generate_streaming_with_budget(
                 &prompt,
                 &model_id_clone,
                 temp,
                 effective_max_tokens,
+                thought_budget_tokens,
                 min_interval,
                 gen_cancel,
                 &mut push,

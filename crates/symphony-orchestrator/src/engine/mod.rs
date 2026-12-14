@@ -82,6 +82,12 @@ pub struct WorkerCompletionPayload {
     pub responder_display_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_ms: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Outcome of dispatching a single attempt of a preemptible subtask to an idle worker.

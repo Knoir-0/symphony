@@ -625,6 +625,65 @@ pub fn smooth_tok_per_sec(previous: Option<f32>, sample: f32) -> f32 {
     }
 }
 
+/// Persisted empirical runtime profile observed for a `(node_id, model_id)` pair across
+/// delegated subtasks. Enables the Conductor to treat newly paired/uncalibrated peers
+/// cautiously and make data-driven routing/sizing decisions across all workspaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerModelProfile {
+    pub node_id: NodeId,
+    pub model_id: String,
+    pub completed_turns: u32,
+    pub yield_count: u32,
+    pub truncation_count: u32,
+    pub error_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ema_decode_tok_per_sec: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ema_prefill_ms: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ema_prefill_tok_per_sec: Option<f32>,
+    pub last_updated_at: DateTime<Utc>,
+}
+
+impl PeerModelProfile {
+    /// Total observed attempts (completed + yielded + errored).
+    pub fn total_attempts(&self) -> u32 {
+        self.completed_turns
+            .saturating_add(self.yield_count)
+            .saturating_add(self.error_count)
+    }
+
+    /// Fraction of observed attempts that yielded or failed (`0.0..=1.0`).
+    pub fn disruption_rate(&self) -> f32 {
+        let total = self.total_attempts();
+        if total == 0 {
+            return 0.0;
+        }
+        (self.yield_count.saturating_add(self.error_count) as f32) / (total as f32)
+    }
+
+    /// Fraction of completed turns that hit output/context truncation (`0.0..=1.0`).
+    pub fn truncation_rate(&self) -> f32 {
+        if self.completed_turns == 0 {
+            return 0.0;
+        }
+        (self.truncation_count as f32) / (self.completed_turns as f32)
+    }
+}
+
+/// Outcome sample recorded after a remote worker subtask turn finishes, yields, or fails.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PeerModelTurnSample {
+    Completed {
+        decode_tok_per_sec: Option<f32>,
+        prefill_ms: Option<u64>,
+        prompt_tokens: Option<u32>,
+        truncated: bool,
+    },
+    Yielded,
+    Errored,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeCapability {

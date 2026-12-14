@@ -89,6 +89,9 @@ pub struct ChatCompletionOptions {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub thinking_level: Option<ThinkingLevel>,
+    /// Optional cap on reasoning/thought tokens before forcing a transition to the visible answer
+    /// (applied natively on Android NDK/JNI and via `reasoning_budget` on `llama-server`).
+    pub thought_budget_tokens: Option<u32>,
     pub cancel_token: Option<CancellationToken>,
 }
 
@@ -117,23 +120,34 @@ impl ChatCompletionOptions {
         self
     }
 
+    pub fn with_thought_budget(mut self, thought_budget_tokens: Option<u32>) -> Self {
+        self.thought_budget_tokens = thought_budget_tokens;
+        self
+    }
+
     pub fn with_cancel(mut self, cancel_token: Option<CancellationToken>) -> Self {
         self.cancel_token = cancel_token;
         self
     }
 }
 
-/// Completed assistant response along with token throughput telemetry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Completed assistant response along with token throughput and prefill telemetry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatCompletionOutput {
     pub content: String,
     pub tokens_generated: u32,
     pub tok_per_sec: f32,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_ms: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Completed assistant response supporting native OpenAI `tool_calls` and XML fallback tool calls.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolChatCompletionOutput {
     pub content: String,
     #[serde(default)]
@@ -141,6 +155,12 @@ pub struct ToolChatCompletionOutput {
     pub tokens_generated: u32,
     pub tok_per_sec: f32,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_ms: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 struct RunningProcess {
@@ -672,18 +692,21 @@ impl LlamaServerSupervisor {
             opts.temperature,
             opts.max_tokens,
             opts.thinking_level,
+            opts.thought_budget_tokens,
             opts.cancel_token,
             on_delta,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_chat_completion_inner<F>(
         &self,
         messages: &[ChatMessageInput],
         temperature: Option<f32>,
         max_tokens: Option<u32>,
         thinking_level: Option<ThinkingLevel>,
+        thought_budget_tokens: Option<u32>,
         external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatCompletionOutput>
@@ -693,11 +716,12 @@ impl LlamaServerSupervisor {
         let throttle_tps = self.current_thermal_throttle_tps();
         if let Some(ref jni) = self.embedded_jni {
             return jni
-                .stream_chat_completion_cancellable_with_thinking(
+                .stream_chat_completion_cancellable_with_options(
                     messages,
                     temperature,
                     max_tokens,
                     thinking_level,
+                    thought_budget_tokens,
                     throttle_tps,
                     external_cancel,
                     on_delta,
@@ -714,10 +738,8 @@ impl LlamaServerSupervisor {
                     .loaded_model_id
                     .unwrap_or_else(|| "local-model".to_string());
                 return Ok(ChatCompletionOutput {
-                    content: String::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id: fallback_model_id,
+                    ..Default::default()
                 });
             }
             permit = self.generation_lock.lock() => permit,
@@ -754,6 +776,12 @@ impl LlamaServerSupervisor {
             }
         }
         apply_thinking_level(&mut body, thinking_level);
+        if let Some(budget) = thought_budget_tokens.filter(|&b| b > 0) {
+            if let Some(obj) = body.as_object_mut() {
+                obj.entry("reasoning_budget".to_string())
+                    .or_insert_with(|| serde_json::json!(budget));
+            }
+        }
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();
@@ -763,10 +791,8 @@ impl LlamaServerSupervisor {
                     *guard = None;
                 }
                 return Ok(ChatCompletionOutput {
-                    content: String::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id,
+                    ..Default::default()
                 });
             }
             _ = ext_token.cancelled() => {
@@ -774,10 +800,8 @@ impl LlamaServerSupervisor {
                     *guard = None;
                 }
                 return Ok(ChatCompletionOutput {
-                    content: String::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id,
+                    ..Default::default()
                 });
             }
             r = send_fut => r,
@@ -799,6 +823,9 @@ impl LlamaServerSupervisor {
         let mut full_content = String::new();
         let mut token_pieces: u32 = 0;
         let mut server_reported_tps: Option<f32> = None;
+        let mut prompt_tokens: Option<u32> = None;
+        let mut prefill_ms: Option<u64> = None;
+        let mut truncated = false;
         let mut sse_buffer = String::new();
         let mut reasoning_bridge = ReasoningStreamBridge::default();
         let mut byte_stream = resp.bytes_stream();
@@ -881,6 +908,30 @@ impl LlamaServerSupervisor {
                                                 token_pieces = predicted_n as u32;
                                             }
                                         }
+                                        if let Some(prompt_n) = json_val
+                                            .pointer("/timings/prompt_n")
+                                            .or_else(|| json_val.pointer("/usage/prompt_tokens"))
+                                            .and_then(|v| v.as_u64())
+                                        {
+                                            if prompt_n > 0 {
+                                                prompt_tokens = Some(prompt_n as u32);
+                                            }
+                                        }
+                                        if let Some(p_ms) = json_val
+                                            .pointer("/timings/prompt_ms")
+                                            .and_then(|v| v.as_f64())
+                                        {
+                                            if p_ms.is_finite() && p_ms > 0.0 {
+                                                prefill_ms = Some(p_ms.round() as u64);
+                                            }
+                                        }
+                                        if json_val
+                                            .pointer("/choices/0/finish_reason")
+                                            .and_then(|v| v.as_str())
+                                            == Some("length")
+                                        {
+                                            truncated = true;
+                                        }
                                     }
                                 }
                             }
@@ -926,6 +977,9 @@ impl LlamaServerSupervisor {
             tokens_generated: estimated_tokens,
             tok_per_sec,
             model_id,
+            prompt_tokens,
+            prefill_ms,
+            truncated,
         })
     }
 
@@ -945,16 +999,18 @@ impl LlamaServerSupervisor {
         let temperature = opts.temperature;
         let max_tokens = opts.max_tokens;
         let thinking_level = opts.thinking_level;
+        let thought_budget_tokens = opts.thought_budget_tokens;
         let external_cancel = opts.cancel_token;
         let throttle_tps = self.current_thermal_throttle_tps();
         if let Some(ref jni) = self.embedded_jni {
             let flat_msgs = flatten_messages_for_jni_with_xml_tools(messages, tools);
             let out = jni
-                .stream_chat_completion_cancellable_with_thinking(
+                .stream_chat_completion_cancellable_with_options(
                     &flat_msgs,
                     temperature,
                     max_tokens,
                     thinking_level,
+                    thought_budget_tokens,
                     throttle_tps,
                     external_cancel,
                     on_delta,
@@ -967,6 +1023,9 @@ impl LlamaServerSupervisor {
                 tokens_generated: out.tokens_generated,
                 tok_per_sec: out.tok_per_sec,
                 model_id: out.model_id,
+                prompt_tokens: out.prompt_tokens,
+                prefill_ms: out.prefill_ms,
+                truncated: out.truncated,
             });
         }
 
@@ -978,11 +1037,8 @@ impl LlamaServerSupervisor {
                     .loaded_model_id
                     .unwrap_or_else(|| "local-model".to_string());
                 return Ok(ToolChatCompletionOutput {
-                    content: String::new(),
-                    tool_calls: Vec::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id: fallback_model_id,
+                    ..Default::default()
                 });
             }
             permit = self.generation_lock.lock() => permit,
@@ -1028,6 +1084,12 @@ impl LlamaServerSupervisor {
             }
         }
         apply_thinking_level(&mut body, thinking_level);
+        if let Some(budget) = thought_budget_tokens.filter(|&b| b > 0) {
+            if let Some(obj) = body.as_object_mut() {
+                obj.entry("reasoning_budget".to_string())
+                    .or_insert_with(|| serde_json::json!(budget));
+            }
+        }
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();
@@ -1037,11 +1099,8 @@ impl LlamaServerSupervisor {
                     *guard = None;
                 }
                 return Ok(ToolChatCompletionOutput {
-                    content: String::new(),
-                    tool_calls: Vec::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id,
+                    ..Default::default()
                 });
             }
             _ = ext_token.cancelled() => {
@@ -1049,11 +1108,8 @@ impl LlamaServerSupervisor {
                     *guard = None;
                 }
                 return Ok(ToolChatCompletionOutput {
-                    content: String::new(),
-                    tool_calls: Vec::new(),
-                    tokens_generated: 0,
-                    tok_per_sec: 0.0,
                     model_id,
+                    ..Default::default()
                 });
             }
             r = send_fut => r,
@@ -1075,6 +1131,9 @@ impl LlamaServerSupervisor {
         let mut full_content = String::new();
         let mut token_pieces: u32 = 0;
         let mut server_reported_tps: Option<f32> = None;
+        let mut prompt_tokens: Option<u32> = None;
+        let mut prefill_ms: Option<u64> = None;
+        let mut truncated = false;
         let mut sse_buffer = String::new();
         let mut reasoning_bridge = ReasoningStreamBridge::default();
         let mut byte_stream = resp.bytes_stream();
@@ -1244,6 +1303,30 @@ impl LlamaServerSupervisor {
                                                 token_pieces = predicted_n as u32;
                                             }
                                         }
+                                        if let Some(prompt_n) = json_val
+                                            .pointer("/timings/prompt_n")
+                                            .or_else(|| json_val.pointer("/usage/prompt_tokens"))
+                                            .and_then(|v| v.as_u64())
+                                        {
+                                            if prompt_n > 0 {
+                                                prompt_tokens = Some(prompt_n as u32);
+                                            }
+                                        }
+                                        if let Some(p_ms) = json_val
+                                            .pointer("/timings/prompt_ms")
+                                            .and_then(|v| v.as_f64())
+                                        {
+                                            if p_ms.is_finite() && p_ms > 0.0 {
+                                                prefill_ms = Some(p_ms.round() as u64);
+                                            }
+                                        }
+                                        if json_val
+                                            .pointer("/choices/0/finish_reason")
+                                            .and_then(|v| v.as_str())
+                                            == Some("length")
+                                        {
+                                            truncated = true;
+                                        }
                                     }
                                 }
                             }
@@ -1308,6 +1391,9 @@ impl LlamaServerSupervisor {
             tokens_generated: estimated_tokens,
             tok_per_sec,
             model_id,
+            prompt_tokens,
+            prefill_ms,
+            truncated,
         })
     }
 

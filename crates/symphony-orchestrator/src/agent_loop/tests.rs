@@ -153,6 +153,7 @@ impl AgentLlmPort for ScriptedMultiTurnLlm {
                     tokens_generated: 24,
                     tok_per_sec: 40.0,
                     model_id: "mock-14b".into(),
+                    ..Default::default()
                 }),
                 1 => Ok(ToolChatCompletionOutput {
                     content: "Found the bug! Editing app.py and saving a memory note.".into(),
@@ -178,6 +179,7 @@ impl AgentLlmPort for ScriptedMultiTurnLlm {
                     tokens_generated: 30,
                     tok_per_sec: 42.0,
                     model_id: "mock-14b".into(),
+                    ..Default::default()
                 }),
                 _ => Ok(ToolChatCompletionOutput {
                     content: "Fixed `add` in `app.py` and verified.".into(),
@@ -185,6 +187,7 @@ impl AgentLlmPort for ScriptedMultiTurnLlm {
                     tokens_generated: 12,
                     tok_per_sec: 45.0,
                     model_id: "mock-14b".into(),
+                    ..Default::default()
                 }),
             }
         })
@@ -323,6 +326,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
                         tokens_generated: 10,
                         tok_per_sec: 30.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: "Compacting context to free space.".into(),
@@ -336,6 +340,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
                         tokens_generated: 15,
                         tok_per_sec: 30.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     }),
                     _ => Ok(ToolChatCompletionOutput {
                         content: "Finished cleanly after compacting context.".into(),
@@ -343,6 +348,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
                         tokens_generated: 12,
                         tok_per_sec: 30.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     }),
                 }
             })
@@ -447,6 +453,7 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
                         tokens_generated: 10,
                         tok_per_sec: 30.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     })
                 } else {
                     Ok(ToolChatCompletionOutput {
@@ -456,6 +463,7 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
                         tokens_generated: 20,
                         tok_per_sec: 30.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     })
                 }
             })
@@ -551,6 +559,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
                         tokens_generated: 5,
                         tok_per_sec: 50.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     })
                 } else {
                     Ok(ToolChatCompletionOutput {
@@ -559,6 +568,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "mock".into(),
+                        ..Default::default()
                     })
                 }
             })
@@ -750,6 +760,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
                         tokens_generated: 15,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     })
                 } else {
                     let tool_results: Vec<String> = messages
@@ -764,6 +775,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
                         tokens_generated: 10,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     })
                 }
             })
@@ -960,6 +972,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => {
                         let has_handle = messages.iter().any(|m| {
@@ -985,6 +998,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                     _ => {
@@ -1007,6 +1021,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                 }
@@ -1227,6 +1242,7 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -1250,6 +1266,7 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => {
                         for m in &messages {
@@ -1270,6 +1287,7 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                 }
@@ -1364,6 +1382,9 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -1404,6 +1425,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -1415,6 +1437,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => {
                         if messages.iter().any(|m| {
@@ -1432,6 +1455,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                 }
@@ -1529,6 +1553,9 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -1572,6 +1599,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => {
                         if messages.iter().any(|m| {
@@ -1590,6 +1618,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                             tokens_generated: 5,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                 }
@@ -1790,6 +1819,7 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -1801,6 +1831,7 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     2 => {
                         if messages.iter().any(|m| {
@@ -1824,6 +1855,7 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                     3 => Ok(ToolChatCompletionOutput {
@@ -1832,6 +1864,7 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
                         tokens_generated: 5,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => {
                         if messages.iter().any(|m| {
@@ -1849,6 +1882,7 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                 }
@@ -1966,6 +2000,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -1981,6 +2016,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     2 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -1992,6 +2028,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     3 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -2017,6 +2054,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => {
                         if messages.iter().any(|m| {
@@ -2039,6 +2077,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                 }
@@ -2205,6 +2244,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             battery_temp_c: None,
                             in_flight_slots: 0,
                             max_slots: 1,
+                            peer_profile: None,
                         },
                         MeshDeviceStatus {
                             node_id: "node_pixel_offline".into(),
@@ -2228,6 +2268,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             battery_temp_c: Some(34.2),
                             in_flight_slots: 0,
                             max_slots: 1,
+                            peer_profile: None,
                         },
                     ],
                     active_delegations: vec![],
@@ -2309,6 +2350,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                         tokens_generated: 15,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -2331,6 +2373,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                         tokens_generated: 15,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => Ok(ToolChatCompletionOutput {
                         content: "All orchestration checks complete.".into(),
@@ -2338,6 +2381,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                         tokens_generated: 10,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                 }
             })
@@ -2491,6 +2535,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
                     tokens_generated: 4,
                     tok_per_sec: 40.0,
                     model_id: "test-model".into(),
+                    ..Default::default()
                 })
             })
         }
@@ -2528,6 +2573,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             battery_temp_c: None,
             in_flight_slots: 0,
             max_slots: 1,
+            peer_profile: None,
         }],
     });
     let cfg_agent = AgentLoopConfig {
@@ -2567,8 +2613,9 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     let sys_agent = captured_agent.lock().unwrap().clone();
     assert!(sys_agent.contains("Mesh Orchestration:"));
     assert!(sys_agent.contains(
-        "1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b, 32768 ctx, 55.0 tok/s))"
+        "1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b, 32768 ctx, 55.0 tok/s, uncalibrated))"
     ));
+    assert!(sys_agent.contains("Uncalibrated Peer Probing:"));
     assert!(!sys_agent.contains("Edge/Mobile Peer Sizing"));
     assert!(sys_agent.contains("Be proactive about parallelizing work"));
     assert!(sys_agent.contains("escalate_to_coding_goal"));
@@ -2672,6 +2719,9 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -2855,6 +2905,9 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     });
                 }
                 Ok(results)
@@ -3061,6 +3114,9 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -3222,6 +3278,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
                     tokens_generated: 5,
                     tok_per_sec: 10.0,
                     model_id: "test-model".into(),
+                    ..Default::default()
                 })
             })
         }
@@ -3349,6 +3406,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
                         tokens_generated: 8,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     })
                 } else {
                     Err(SymphonyError::Inference(
@@ -3550,6 +3608,9 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                     turn_history: Vec::new(),
                     attachment_summary: Vec::new(),
                     yielded_partial_output: None,
+                    prompt_tokens: None,
+                    prefill_ms: None,
+                    truncated: false,
                 }])
             })
         }
@@ -3601,6 +3662,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         tokens_generated: 10,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -3616,6 +3678,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         tokens_generated: 8,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     _ => Ok(ToolChatCompletionOutput {
                         content: "All done.".into(),
@@ -3623,6 +3686,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         tokens_generated: 5,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                 }
             })
@@ -3727,6 +3791,9 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -3875,6 +3942,9 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -3919,6 +3989,7 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                     1 => {
                         tokio::time::sleep(Duration::from_millis(60)).await;
@@ -3943,6 +4014,7 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                     2 => {
@@ -3975,6 +4047,7 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
                             model_id: "test-model".into(),
+                            ..Default::default()
                         })
                     }
                     _ => Ok(ToolChatCompletionOutput {
@@ -3983,6 +4056,7 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     }),
                 }
             })
@@ -4085,6 +4159,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     })
                 } else {
                     if messages.iter().any(|m| {
@@ -4101,6 +4176,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     })
                 }
             })
@@ -4240,6 +4316,9 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         turn_history: Vec::new(),
                         attachment_summary: Vec::new(),
                         yielded_partial_output: None,
+                        prompt_tokens: None,
+                        prefill_ms: None,
+                        truncated: false,
                     })
                     .collect())
             })
@@ -4272,6 +4351,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         battery_temp_c: Some(38.4),
                         in_flight_slots: 0,
                         max_slots: 1,
+                        peer_profile: None,
                     }],
                     active_delegations: Vec::new(),
                 })
@@ -4331,6 +4411,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     });
                 }
                 if t == 1 {
@@ -4345,6 +4426,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     });
                 }
                 if t == 2 {
@@ -4375,6 +4457,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
+                        ..Default::default()
                     });
                 }
                 Ok(ToolChatCompletionOutput {
@@ -4383,6 +4466,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                     tokens_generated: 10,
                     tok_per_sec: 50.0,
                     model_id: "test-model".into(),
+                    ..Default::default()
                 })
             })
         }
@@ -4646,6 +4730,9 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
                     ],
                     attachment_summary: rendered.attachment_summaries,
                     yielded_partial_output: None,
+                    prompt_tokens: None,
+                    prefill_ms: None,
+                    truncated: false,
                 });
             }
             Box::pin(async move { Ok(results) })

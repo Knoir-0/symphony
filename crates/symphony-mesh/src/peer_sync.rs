@@ -1433,6 +1433,7 @@ impl MeshManager {
             manifest: local_manifest.clone(),
             platform: cfg.platform,
             has_cached_models: local_has_cached,
+            peer_profile: None,
         }];
 
         for sp in saved_peers {
@@ -1446,6 +1447,7 @@ impl MeshManager {
                         manifest: live.manifest.clone(),
                         platform: live.platform,
                         has_cached_models: !live.cached_models.is_empty(),
+                        peer_profile: None,
                     });
                 }
                 paired_views.push(PairedPeerStatusView {
@@ -1492,6 +1494,7 @@ impl MeshManager {
                         manifest: live.manifest.clone(),
                         platform: live.platform,
                         has_cached_models: !live.cached_models.is_empty(),
+                        peer_profile: None,
                     });
                 }
                 paired_views.push(PairedPeerStatusView {

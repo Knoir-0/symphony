@@ -1099,7 +1099,9 @@ impl LocalInferenceRuntime {
     {
         let model_id_hint = opts.model_id_hint;
         let temperature = opts.temperature;
+        let max_tokens = opts.max_tokens;
         let thinking_level = opts.thinking_level;
+        let thought_budget_tokens = opts.thought_budget_tokens;
         let client_cancel = opts.cancel_token;
         if messages.is_empty() {
             return Err(SymphonyError::Validation(
@@ -1159,7 +1161,9 @@ impl LocalInferenceRuntime {
                 messages,
                 ChatCompletionOptions::new()
                     .with_temperature(temperature)
+                    .with_max_tokens(max_tokens)
                     .with_thinking(thinking_level)
+                    .with_thought_budget(thought_budget_tokens)
                     .with_cancel(Some(combined_tok.clone())),
                 |delta| {
                     handle.record_delta(delta);
@@ -1219,7 +1223,9 @@ impl LocalInferenceRuntime {
     {
         let model_id_hint = opts.model_id_hint;
         let temperature = opts.temperature;
+        let max_tokens = opts.max_tokens;
         let thinking_level = opts.thinking_level;
+        let thought_budget_tokens = opts.thought_budget_tokens;
         let client_cancel = opts.cancel_token;
         if messages.is_empty() {
             return Err(SymphonyError::Validation(
@@ -1279,7 +1285,9 @@ impl LocalInferenceRuntime {
                 tools,
                 ChatCompletionOptions::new()
                     .with_temperature(temperature)
+                    .with_max_tokens(max_tokens)
                     .with_thinking(thinking_level)
+                    .with_thought_budget(thought_budget_tokens)
                     .with_cancel(Some(combined_tok.clone())),
                 |delta| {
                     handle.record_delta(delta);

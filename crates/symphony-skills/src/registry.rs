@@ -807,6 +807,10 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                         "type": "boolean",
                         "description": "Optional batch default (default false). When true, 'coder' subtasks in this batch may edit/write ONLY their own disjoint target_files."
                     },
+                    "single_shot": {
+                        "type": "boolean",
+                        "description": "Optional batch default. When true on 'researcher' subtasks with self-contained target_files, omits workspace tool schemas for faster single-turn prefill on small/edge peers."
+                    },
                     "subtasks": {
                         "type": "array",
                         "description": "1 to 24 independent subtasks to run concurrently across connected mesh devices (automatically paced to fleet capacity).",
@@ -819,6 +823,10 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                                 "allow_writes": {
                                     "type": "boolean",
                                     "description": "Optional (default false). Only valid when role is 'coder' and target_files is non-empty and disjoint from other write-enabled subtasks."
+                                },
+                                "single_shot": {
+                                    "type": "boolean",
+                                    "description": "Optional. When true on a 'researcher' subtask, disables workspace tool schemas and runs a single-turn response against attached target_files."
                                 },
                                 "prompt": { "type": "string", "description": "Self-contained instructions for the subagent." },
                                 "target_files": {

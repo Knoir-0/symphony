@@ -142,6 +142,12 @@ pub struct RemoteChatDonePayload {
     /// Structured tool calls emitted by the remote worker when invoked in tool-aware multi-turn mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_ms: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// SSE event stream emitted by `POST /mesh/v1/chat/completions`.
@@ -175,6 +181,10 @@ pub struct RemoteSubtaskRequest {
     pub tools: Vec<serde_json::Value>,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_budget_tokens: Option<u32>,
 }
 
 /// SSE event stream emitted by `POST /mesh/v1/subtasks/execute`.
@@ -837,6 +847,9 @@ async fn handle_remote_chat(
                         responder_node_id: cfg.node_id.to_string(),
                         responder_display_name: cfg.display_name,
                         tool_calls: out.tool_calls,
+                        prompt_tokens: out.prompt_tokens,
+                        prefill_ms: out.prefill_ms,
+                        truncated: out.truncated,
                     })
                     .into_response()
                 }
@@ -869,6 +882,9 @@ async fn handle_remote_chat(
                 responder_node_id: cfg.node_id.to_string(),
                 responder_display_name: cfg.display_name,
                 tool_calls: Vec::new(),
+                prompt_tokens: out.prompt_tokens,
+                prefill_ms: out.prefill_ms,
+                truncated: out.truncated,
             })
             .into_response(),
             Ok(PreemptibleCompletionOutcome::Yielded(ev)) => mesh_err(
@@ -939,6 +955,9 @@ async fn handle_remote_chat(
                             responder_node_id,
                             responder_display_name,
                             tool_calls: out.tool_calls,
+                            prompt_tokens: out.prompt_tokens,
+                            prefill_ms: out.prefill_ms,
+                            truncated: out.truncated,
                         },
                     });
                 }
@@ -983,6 +1002,9 @@ async fn handle_remote_chat(
                             responder_node_id,
                             responder_display_name,
                             tool_calls: Vec::new(),
+                            prompt_tokens: out.prompt_tokens,
+                            prefill_ms: out.prefill_ms,
+                            truncated: out.truncated,
                         },
                     });
                 }
@@ -1248,7 +1270,9 @@ async fn handle_remote_subtask(
                     ChatCompletionOptions::new()
                         .with_model_hint(req.model_id)
                         .with_temperature(req.temperature)
+                        .with_max_tokens(req.max_tokens)
                         .with_thinking(req.thinking_level)
+                        .with_thought_budget(req.thought_budget_tokens)
                         .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
@@ -1269,6 +1293,9 @@ async fn handle_remote_subtask(
                             responder_node_id,
                             responder_display_name,
                             tool_calls: out.tool_calls,
+                            prompt_tokens: out.prompt_tokens,
+                            prefill_ms: out.prefill_ms,
+                            truncated: out.truncated,
                         },
                     });
                 }
@@ -1301,7 +1328,9 @@ async fn handle_remote_subtask(
                     ChatCompletionOptions::new()
                         .with_model_hint(req.model_id)
                         .with_temperature(req.temperature)
+                        .with_max_tokens(req.max_tokens)
                         .with_thinking(req.thinking_level)
+                        .with_thought_budget(req.thought_budget_tokens)
                         .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteSubtaskSseEvent::Delta {
@@ -1322,6 +1351,9 @@ async fn handle_remote_subtask(
                             responder_node_id,
                             responder_display_name,
                             tool_calls: Vec::new(),
+                            prompt_tokens: out.prompt_tokens,
+                            prefill_ms: out.prefill_ms,
+                            truncated: out.truncated,
                         },
                     });
                 }

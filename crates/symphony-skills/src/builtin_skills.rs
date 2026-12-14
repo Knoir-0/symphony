@@ -72,6 +72,8 @@ Default to parallelizing and escalating multi-part work instead of grinding thro
 ## 3. Fan Out High-Signal Subtasks
 - Make every subtask self-contained: state the exact question, scope, and expected output format.
 - Always attach relevant `target_files` so remote peers receive the exact source context without guessing.
+- For **uncalibrated** remote peers (0 completed turns in `get_mesh_status`), send **1 small canary subtask** first (<=200 lines, concise structured output) to measure real prefill/decode speed before fanning out a large batch.
+- For **small/edge peers** (`<= 12K` ctx or `< 15 tok/s`): chunk files >200 lines into line-ranged `target_files` with ~15-line overlap across chunk boundaries (`file.js:1-200`, `file.js:186-399`), cap output length, and ask for **specific invariant/checklist verification** (1-line proof per checked function/invariant) rather than open-ended "find bugs or say NO BUGS" prompts. Self-contained read-only chunks automatically skip tool schemas (`single_shot`) to save mobile prefill time.
 - When delegating file creation or edits to a `role: "coder"` subagent (outside read-only/Plan mode), set `"allow_writes": true` and list every file it should create or edit in disjoint `target_files` so it can write directly to disk with `write_file`/`edit_file` instead of returning code in chat.
 - Pass `"background": true` on `delegate_subtasks` when you can run local inspection (`grep_search`, `read_file`, `git_log`) in parallel, then collect results automatically or via `manage_job`.
 

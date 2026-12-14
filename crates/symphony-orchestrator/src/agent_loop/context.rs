@@ -417,6 +417,9 @@ pub(crate) fn parse_target_file_spec(raw: &str) -> (String, Option<(usize, usize
 pub(crate) struct RenderedSubagentPrompt {
     pub prompt: String,
     pub attachment_summaries: Vec<String>,
+    /// True when at least one file was attached and every attached file was delivered in full
+    /// without truncation or missing-file fallback (making tool-free single-shot safe on small peers).
+    pub all_attachments_complete: bool,
 }
 
 /// Renders a subagent's initial user prompt with `attached_files` sized to `worker_ctx`,
@@ -430,6 +433,7 @@ pub(crate) fn render_subagent_user_prompt_with_summary(
         return RenderedSubagentPrompt {
             prompt: base_prompt.to_string(),
             attachment_summaries: Vec::new(),
+            all_attachments_complete: false,
         };
     }
 
@@ -443,6 +447,7 @@ pub(crate) fn render_subagent_user_prompt_with_summary(
 
     let mut out = base_prompt.to_string();
     let mut attachment_summaries = Vec::with_capacity(attached_files.len());
+    let mut all_attachments_complete = true;
     for (file, (need, budget)) in attached_files
         .iter()
         .zip(needs.into_iter().zip(budgets.into_iter()))
@@ -456,6 +461,7 @@ pub(crate) fn render_subagent_user_prompt_with_summary(
             let delivered_range = parse_read_file_delivered_range(&snippet);
             out.push_str(&format!("\n\n--- File: `{}` ---\n{snippet}\n", file.path));
             if clipped_by_budget || file.truncated_by_tool {
+                all_attachments_complete = false;
                 if let Some((start, delivered_end, total)) = delivered_range {
                     if delivered_end < total {
                         let next_start = delivered_end.saturating_add(1);
@@ -491,13 +497,17 @@ pub(crate) fn render_subagent_user_prompt_with_summary(
                 attachment_summaries.push(format!("{} (full)", file.path));
             }
         } else if let Some(ref note) = file.status_note {
+            all_attachments_complete = false;
             out.push_str(&format!("\n\n--- File: `{}` ({note}) ---\n", file.path));
             attachment_summaries.push(format!("{} ({note})", file.path));
+        } else {
+            all_attachments_complete = false;
         }
     }
     RenderedSubagentPrompt {
         prompt: out,
         attachment_summaries,
+        all_attachments_complete,
     }
 }
 
