@@ -100,17 +100,36 @@ fn is_small_edge_candidate(candidate: &ElectionCandidate) -> bool {
 }
 
 fn format_turn_trace_metrics(completion: &WorkerCompletionPayload) -> String {
-    let mut parts = vec![
-        format!("{} tok", completion.tokens_generated),
-        format!("{:.1} tok/s", completion.tok_per_sec),
-    ];
-    if let Some(ms) = completion.prefill_ms.filter(|&m| m > 0) {
-        if ms >= 1_000 {
-            parts.push(format!("{:.1}s prefill", (ms as f64) / 1000.0));
-        } else {
-            parts.push(format!("{ms}ms prefill"));
+    let mut parts = Vec::with_capacity(4);
+    let prompt_tok = completion.prompt_tokens.filter(|&n| n > 0);
+    let prefill_ms = completion.prefill_ms.filter(|&m| m > 0);
+    match (prompt_tok, prefill_ms) {
+        (Some(ptok), Some(ms)) => {
+            let secs = (ms as f64) / 1000.0;
+            let prefill_tps = (ptok as f64) / secs.max(0.001);
+            let dur = if ms >= 1_000 {
+                format!("{secs:.1}s prefill")
+            } else {
+                format!("{ms}ms prefill")
+            };
+            parts.push(format!("prompt {ptok} tok ({dur}, {prefill_tps:.1} tok/s)"));
         }
+        (Some(ptok), None) => {
+            parts.push(format!("prompt {ptok} tok"));
+        }
+        (None, Some(ms)) => {
+            if ms >= 1_000 {
+                parts.push(format!("{:.1}s prefill", (ms as f64) / 1000.0));
+            } else {
+                parts.push(format!("{ms}ms prefill"));
+            }
+        }
+        (None, None) => {}
     }
+    parts.push(format!(
+        "gen {} tok ({:.1} tok/s)",
+        completion.tokens_generated, completion.tok_per_sec
+    ));
     if completion.truncated {
         parts.push("truncated".to_string());
     }

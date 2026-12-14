@@ -17,6 +17,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -590,20 +591,47 @@ size_t valid_utf8_prefix_len(const std::string& s) {
     return i;
 }
 
-std::string token_to_piece_str(const llama_vocab* vocab, llama_token token) {
+std::string token_to_piece_str(const llama_vocab* vocab, llama_token token, bool special = false) {
     char stack_buf[256];
-    int32_t n = llama_token_to_piece(vocab, token, stack_buf, sizeof(stack_buf), 0, false);
+    int32_t n = llama_token_to_piece(vocab, token, stack_buf, sizeof(stack_buf), 0, special);
     if (n >= 0) {
         return std::string(stack_buf, static_cast<size_t>(n));
     }
     const size_t needed = static_cast<size_t>(-n);
     std::string heap_buf(needed, '\0');
-    n = llama_token_to_piece(vocab, token, heap_buf.data(), static_cast<int32_t>(heap_buf.size()), 0, false);
+    n = llama_token_to_piece(
+        vocab,
+        token,
+        heap_buf.data(),
+        static_cast<int32_t>(heap_buf.size()),
+        0,
+        special
+    );
     if (n > 0) {
         heap_buf.resize(static_cast<size_t>(n));
         return heap_buf;
     }
     return {};
+}
+
+// Resolves a special delimiter tag (e.g. `<|channel>`, `<think>`) to its single vocab token ID,
+// returning `LLAMA_TOKEN_NULL` if the model's tokenizer splits it into multiple tokens.
+llama_token lookup_single_special_token(const llama_vocab* vocab, const char* tag) {
+    if (!vocab || !tag || tag[0] == '\0') {
+        return LLAMA_TOKEN_NULL;
+    }
+    const int32_t len = static_cast<int32_t>(std::strlen(tag));
+    llama_token single = LLAMA_TOKEN_NULL;
+    const int32_t n = llama_tokenize(vocab, tag, len, &single, 1, false, true);
+    return n == 1 ? single : LLAMA_TOKEN_NULL;
+}
+
+bool ends_with_suffix(const std::string& text, const char* suffix) {
+    if (!suffix) {
+        return false;
+    }
+    const size_t slen = std::strlen(suffix);
+    return text.size() >= slen && text.compare(text.size() - slen, slen, suffix) == 0;
 }
 
 #else
@@ -1062,6 +1090,38 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
         return -4;
     }
 
+    const std::string prompt_tail = prompt_bytes > 64
+        ? std::string(prompt_utf8 + (prompt_bytes - 64), 64)
+        : std::string(prompt_utf8, static_cast<size_t>(prompt_bytes));
+
+    const llama_token tok_channel_open = lookup_single_special_token(vocab, "<|channel>");
+    const llama_token tok_channel_close = lookup_single_special_token(vocab, "<channel|>");
+    const llama_token tok_think_open = lookup_single_special_token(vocab, "<think>");
+    const llama_token tok_think_close = lookup_single_special_token(vocab, "</think>");
+    const llama_token tok_tool_call_open = lookup_single_special_token(vocab, "<|tool_call>");
+    const llama_token tok_tool_call_close = lookup_single_special_token(vocab, "<tool_call|>");
+
+    // When the caller explicitly prefilled a closed empty thought block (`ThinkingLevel::Off`),
+    // logit-bias the single-token reasoning-open delimiter to -inf so models like Gemma 4 cannot
+    // reopen a hidden thought channel and burn hundreds of mobile decode tokens.
+    const bool prompt_closed_channel =
+        ends_with_suffix(prompt_tail, "<|channel>thought\n<channel|>");
+    const bool prompt_closed_think =
+        ends_with_suffix(prompt_tail, "<think>\n\n</think>\n\n") ||
+        ends_with_suffix(prompt_tail, "<think>\n</think>\n") ||
+        ends_with_suffix(prompt_tail, "</think>\n\n");
+    std::vector<llama_logit_bias> suppress_biases;
+    if (prompt_closed_channel && tok_channel_open != LLAMA_TOKEN_NULL) {
+        suppress_biases.push_back(
+            llama_logit_bias{tok_channel_open, -std::numeric_limits<float>::infinity()}
+        );
+    }
+    if (prompt_closed_think && tok_think_open != LLAMA_TOKEN_NULL) {
+        suppress_biases.push_back(
+            llama_logit_bias{tok_think_open, -std::numeric_limits<float>::infinity()}
+        );
+    }
+
     struct SamplerGuard {
         llama_sampler* ptr;
         ~SamplerGuard() {
@@ -1078,6 +1138,16 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
         if (!sampler_guard.ptr) {
             write_c_buf(err_buf, err_len, "llama.cpp failed to initialize sampler");
             return -4;
+        }
+        if (!suppress_biases.empty()) {
+            llama_sampler_chain_add(
+                sampler_guard.ptr,
+                llama_sampler_init_logit_bias(
+                    llama_vocab_n_tokens(vocab),
+                    static_cast<int32_t>(suppress_biases.size()),
+                    suppress_biases.data()
+                )
+            );
         }
         if (temperature <= 0.01f) {
             llama_sampler_chain_add(sampler_guard.ptr, llama_sampler_init_greedy());
@@ -1157,9 +1227,6 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
     std::string active_close_tag;
     std::string recent_tail;
     if (thought_budget_tokens > 0) {
-        const std::string prompt_tail = prompt_bytes > 64
-            ? std::string(prompt_utf8 + (prompt_bytes - 64), 64)
-            : std::string(prompt_utf8, static_cast<size_t>(prompt_bytes));
         const size_t open_think = prompt_tail.rfind("<think>");
         const size_t close_think = prompt_tail.rfind("</think>");
         const size_t open_chan = prompt_tail.rfind("<|channel>thought");
@@ -1188,38 +1255,61 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
             break;
         }
 
-        const std::string piece = token_to_piece_str(vocab, next_tok);
-        if (!piece.empty()) {
-            pending_utf8.append(piece);
+        const bool is_preserved_delimiter =
+            next_tok != LLAMA_TOKEN_NULL &&
+            (next_tok == tok_channel_open || next_tok == tok_channel_close ||
+             next_tok == tok_think_open || next_tok == tok_think_close ||
+             next_tok == tok_tool_call_open || next_tok == tok_tool_call_close);
+        const std::string piece = token_to_piece_str(vocab, next_tok, false);
+        const std::string special_piece =
+            (thought_budget_tokens > 0 || (piece.empty() && is_preserved_delimiter))
+                ? token_to_piece_str(vocab, next_tok, true)
+                : std::string{};
+        const std::string& emit_piece =
+            (!piece.empty()) ? piece : (is_preserved_delimiter ? special_piece : piece);
+        if (!emit_piece.empty()) {
+            pending_utf8.append(emit_piece);
             const size_t emit_len = valid_utf8_prefix_len(pending_utf8);
             if (emit_len > 0) {
                 const std::string valid_chunk = pending_utf8.substr(0, emit_len);
                 if (on_token_cb) {
                     on_token_cb(valid_chunk.c_str(), user_data);
                 }
-                if (thought_budget_tokens > 0) {
-                    recent_tail.append(valid_chunk);
-                    if (recent_tail.size() > 64) {
-                        recent_tail.erase(0, recent_tail.size() - 64);
-                    }
-                    if (!in_thought && !thought_forced_closed) {
-                        if (recent_tail.find("<|channel>thought") != std::string::npos) {
-                            in_thought = true;
-                            active_close_tag = "<channel|>\n";
-                            thought_tokens = 0;
-                        } else if (recent_tail.find("<think>") != std::string::npos) {
-                            in_thought = true;
-                            active_close_tag = "</think>\n";
-                            thought_tokens = 0;
-                        }
-                    } else if (in_thought) {
-                        if (recent_tail.find("<channel|>") != std::string::npos ||
-                            recent_tail.find("</think>") != std::string::npos) {
-                            in_thought = false;
-                        }
-                    }
-                }
                 pending_utf8.erase(0, emit_len);
+            }
+        }
+        if (thought_budget_tokens > 0) {
+            // Inspect special-token-aware pieces and resolved token IDs so Gemma 4 `<|channel>`
+            // (a control token omitted when `special = false`) still trips `thought_budget_tokens`.
+            if (!special_piece.empty()) {
+                recent_tail.append(special_piece);
+                if (recent_tail.size() > 64) {
+                    recent_tail.erase(0, recent_tail.size() - 64);
+                }
+            }
+            if (!in_thought && !thought_forced_closed) {
+                if (recent_tail.find("<|channel>thought") != std::string::npos) {
+                    in_thought = true;
+                    active_close_tag = "<channel|>\n";
+                    thought_tokens = 0;
+                    recent_tail.clear();
+                } else if ((tok_think_open != LLAMA_TOKEN_NULL && next_tok == tok_think_open) ||
+                           recent_tail.find("<think>") != std::string::npos) {
+                    in_thought = true;
+                    active_close_tag = "</think>\n";
+                    thought_tokens = 0;
+                    recent_tail.clear();
+                }
+            } else if (in_thought) {
+                if ((tok_channel_close != LLAMA_TOKEN_NULL && next_tok == tok_channel_close) ||
+                    (tok_think_close != LLAMA_TOKEN_NULL && next_tok == tok_think_close) ||
+                    (tok_tool_call_open != LLAMA_TOKEN_NULL && next_tok == tok_tool_call_open) ||
+                    recent_tail.find("<channel|>") != std::string::npos ||
+                    recent_tail.find("</think>") != std::string::npos ||
+                    recent_tail.find("<|tool_call>") != std::string::npos) {
+                    in_thought = false;
+                    recent_tail.clear();
+                }
             }
         }
 

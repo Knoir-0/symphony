@@ -1469,6 +1469,7 @@ pub(super) async fn execute_delegate_subtasks(
                         || r.turn_history.len() > 1
                         || !r.attachment_summary.is_empty()
                         || r.yielded_partial_output.is_some()
+                        || r.prompt_tokens.is_some()
                         || r.prefill_ms.is_some()
                         || r.truncated)
                 {

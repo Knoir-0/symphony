@@ -3277,9 +3277,10 @@ if __name__ == "__main__":
         assert_eq!(results[0].prefill_ms, Some(12_400));
         assert!(results[0].truncated);
         assert!(
-            results[0].turn_history[0].contains("12.4s prefill")
+            results[0].turn_history[0].contains("prompt 900 tok (12.4s prefill, 72.6 tok/s)")
+                && results[0].turn_history[0].contains("gen 120 tok (5.0 tok/s)")
                 && results[0].turn_history[0].contains("truncated"),
-            "expected prefill + truncated in execution trace: {:?}",
+            "expected explicit prompt/prefill + gen/decode + truncated in execution trace: {:?}",
             results[0].turn_history
         );
 
