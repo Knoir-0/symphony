@@ -40,13 +40,28 @@ fn is_small_edge_peer(manifest: &symphony_core::domain::CapabilityManifest) -> b
         || (manifest.compute.bench_tok_per_sec > 0.0 && manifest.compute.bench_tok_per_sec < 15.0)
 }
 
+fn is_gemma4_model(model_id: Option<&str>) -> bool {
+    model_id.is_some_and(|m| {
+        let lower = m.to_ascii_lowercase();
+        lower.contains("gemma-4") || lower.contains("gemma4")
+    })
+}
+
 fn remote_subtask_thinking_level(
     manifest: &symphony_core::domain::CapabilityManifest,
 ) -> Option<ThinkingLevel> {
-    if is_small_edge_peer(manifest) {
-        Some(ThinkingLevel::Off)
+    if !is_small_edge_peer(manifest) {
+        return None;
+    }
+    // Gemma 4 E2B/E4B frequently ignores closed empty `<|channel>thought\n<channel|>` prefills on
+    // analytical prompts and emits raw reasoning without reopening `<|channel>thought`, bypassing
+    // `thought_budget_tokens`. Requesting `ThinkingLevel::Low` keeps Gemma 4 in its native thought
+    // channel so the edge thought budget (`384` tokens) fires deterministically and transitions
+    // cleanly to a concise final answer without truncation.
+    if is_gemma4_model(manifest.compute.loaded_model.as_deref()) {
+        Some(ThinkingLevel::Low)
     } else {
-        None
+        Some(ThinkingLevel::Off)
     }
 }
 
@@ -1215,5 +1230,88 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 )),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphony_core::domain::{
+        CapabilityManifest, ComputeTelemetry, CpuArch, NodeLifecycleState, PowerTelemetry,
+        ThermalStatus,
+    };
+
+    fn test_manifest(
+        os: OsFamily,
+        loaded_model: Option<&str>,
+        context_length: u32,
+        bench_tok_per_sec: f32,
+    ) -> CapabilityManifest {
+        CapabilityManifest {
+            node_id: NodeId::new("node_test").unwrap(),
+            display_name: "Test".into(),
+            os,
+            arch: CpuArch::Arm64,
+            state: NodeLifecycleState::ModelWarm,
+            power: PowerTelemetry {
+                on_ac: false,
+                battery_pct: 80,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: Some(30.0),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+            compute: ComputeTelemetry {
+                share_enabled: true,
+                loaded_model: loaded_model.map(str::to_string),
+                param_billions: 4,
+                context_length,
+                bench_tok_per_sec,
+                free_mem_mb: 3_600,
+                supports_vision: false,
+                supports_audio: false,
+            },
+            capabilities: vec![NodeCapability::Inference],
+        }
+    }
+
+    #[test]
+    fn remote_subtask_thinking_level_uses_bounded_low_for_gemma4_edge_peers() {
+        let android_gemma4 = test_manifest(
+            OsFamily::Android,
+            Some("gemma-4-e4b-it-qat-ud-q4_k_xl"),
+            8_192,
+            7.1,
+        );
+        assert_eq!(
+            remote_subtask_thinking_level(&android_gemma4),
+            Some(ThinkingLevel::Low)
+        );
+        assert_eq!(remote_subtask_thought_budget(&android_gemma4), Some(384));
+        assert_eq!(
+            remote_subtask_max_tokens(&android_gemma4, false),
+            Some(1_024)
+        );
+
+        let android_qwen = test_manifest(
+            OsFamily::Android,
+            Some("qwen3.5-4b-ud-q4_k_xl"),
+            8_192,
+            10.5,
+        );
+        assert_eq!(
+            remote_subtask_thinking_level(&android_qwen),
+            Some(ThinkingLevel::Off)
+        );
+        assert_eq!(remote_subtask_thought_budget(&android_qwen), Some(384));
+
+        let desktop = test_manifest(
+            OsFamily::Macos,
+            Some("gemma-4-31b-it-ud-q4_k_xl"),
+            65_536,
+            45.0,
+        );
+        assert_eq!(remote_subtask_thinking_level(&desktop), None);
+        assert_eq!(remote_subtask_thought_budget(&desktop), None);
     }
 }

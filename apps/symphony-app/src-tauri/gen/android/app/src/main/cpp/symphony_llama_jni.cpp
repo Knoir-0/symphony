@@ -1101,9 +1101,12 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
     const llama_token tok_tool_call_open = lookup_single_special_token(vocab, "<|tool_call>");
     const llama_token tok_tool_call_close = lookup_single_special_token(vocab, "<tool_call|>");
 
-    // When the caller explicitly prefilled a closed empty thought block (`ThinkingLevel::Off`),
-    // logit-bias the single-token reasoning-open delimiter to -inf so models like Gemma 4 cannot
-    // reopen a hidden thought channel and burn hundreds of mobile decode tokens.
+    // When the caller explicitly prefilled a closed empty `<think>` block with no fallback thought
+    // budget (`ThinkingLevel::Off` on Qwen/DeepSeek), logit-bias `<think>` to -inf.
+    // Do NOT logit-bias Gemma 4 `<|channel>` to -inf: banning `<|channel>` causes Gemma 4 to emit
+    // raw chain-of-thought without `<|channel>thought`, which bypasses `thought_budget_tokens` and
+    // leaks unenclosed reasoning. Instead, keep `<|channel>` observable and enforce the budget
+    // state machine (closing immediately when `thought_budget_tokens == 0`).
     const bool prompt_closed_channel =
         ends_with_suffix(prompt_tail, "<|channel>thought\n<channel|>");
     const bool prompt_closed_think =
@@ -1111,12 +1114,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
         ends_with_suffix(prompt_tail, "<think>\n</think>\n") ||
         ends_with_suffix(prompt_tail, "</think>\n\n");
     std::vector<llama_logit_bias> suppress_biases;
-    if (prompt_closed_channel && tok_channel_open != LLAMA_TOKEN_NULL) {
-        suppress_biases.push_back(
-            llama_logit_bias{tok_channel_open, -std::numeric_limits<float>::infinity()}
-        );
-    }
-    if (prompt_closed_think && tok_think_open != LLAMA_TOKEN_NULL) {
+    if (prompt_closed_think && thought_budget_tokens == 0 && tok_think_open != LLAMA_TOKEN_NULL) {
         suppress_biases.push_back(
             llama_logit_bias{tok_think_open, -std::numeric_limits<float>::infinity()}
         );
@@ -1221,12 +1219,15 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
     bool hit_eog = false;
     std::string pending_utf8;
 
+    const bool enforce_thought_limit =
+        (thought_budget_tokens > 0) || prompt_closed_channel || prompt_closed_think;
+    const uint32_t effective_thought_budget = thought_budget_tokens;
     bool in_thought = false;
-    bool thought_forced_closed = false;
     uint32_t thought_tokens = 0;
+    uint32_t thought_close_injections = 0;
     std::string active_close_tag;
     std::string recent_tail;
-    if (thought_budget_tokens > 0) {
+    if (enforce_thought_limit) {
         const size_t open_think = prompt_tail.rfind("<think>");
         const size_t close_think = prompt_tail.rfind("</think>");
         const size_t open_chan = prompt_tail.rfind("<|channel>thought");
@@ -1234,11 +1235,11 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
         if (open_chan != std::string::npos &&
             (close_chan == std::string::npos || close_chan < open_chan)) {
             in_thought = true;
-            active_close_tag = "<channel|>\n";
+            active_close_tag = "\n<channel|>";
         } else if (open_think != std::string::npos &&
                    (close_think == std::string::npos || close_think < open_think)) {
             in_thought = true;
-            active_close_tag = "</think>\n";
+            active_close_tag = "\n</think>\n";
         }
     }
 
@@ -1262,7 +1263,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
              next_tok == tok_tool_call_open || next_tok == tok_tool_call_close);
         const std::string piece = token_to_piece_str(vocab, next_tok, false);
         const std::string special_piece =
-            (thought_budget_tokens > 0 || (piece.empty() && is_preserved_delimiter))
+            (enforce_thought_limit || (piece.empty() && is_preserved_delimiter))
                 ? token_to_piece_str(vocab, next_tok, true)
                 : std::string{};
         const std::string& emit_piece =
@@ -1278,29 +1279,42 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
                 pending_utf8.erase(0, emit_len);
             }
         }
-        if (thought_budget_tokens > 0) {
+        bool just_opened_thought = false;
+        if (enforce_thought_limit) {
             // Inspect special-token-aware pieces and resolved token IDs so Gemma 4 `<|channel>`
-            // (a control token omitted when `special = false`) still trips `thought_budget_tokens`.
+            // (a control token omitted when `special = false`) still trips thought limits.
             if (!special_piece.empty()) {
                 recent_tail.append(special_piece);
                 if (recent_tail.size() > 64) {
                     recent_tail.erase(0, recent_tail.size() - 64);
                 }
             }
-            if (!in_thought && !thought_forced_closed) {
+            if (!in_thought) {
                 if (recent_tail.find("<|channel>thought") != std::string::npos) {
                     in_thought = true;
-                    active_close_tag = "<channel|>\n";
-                    thought_tokens = 0;
+                    const bool immediate_close =
+                        (effective_thought_budget == 0) ||
+                        (thought_tokens >= effective_thought_budget);
+                    active_close_tag =
+                        (immediate_close && ends_with_suffix(special_piece, "\n"))
+                            ? "<channel|>"
+                            : "\n<channel|>";
                     recent_tail.clear();
+                    just_opened_thought = true;
                 } else if ((tok_think_open != LLAMA_TOKEN_NULL && next_tok == tok_think_open) ||
                            recent_tail.find("<think>") != std::string::npos) {
                     in_thought = true;
-                    active_close_tag = "</think>\n";
-                    thought_tokens = 0;
+                    const bool immediate_close =
+                        (effective_thought_budget == 0) ||
+                        (thought_tokens >= effective_thought_budget);
+                    active_close_tag =
+                        (immediate_close && ends_with_suffix(special_piece, "\n"))
+                            ? "</think>\n"
+                            : "\n</think>\n";
                     recent_tail.clear();
+                    just_opened_thought = true;
                 }
-            } else if (in_thought) {
+            } else {
                 if ((tok_channel_close != LLAMA_TOKEN_NULL && next_tok == tok_channel_close) ||
                     (tok_think_close != LLAMA_TOKEN_NULL && next_tok == tok_think_close) ||
                     (tok_tool_call_open != LLAMA_TOKEN_NULL && next_tok == tok_tool_call_open) ||
@@ -1335,12 +1349,20 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
         st.kv_tokens.push_back(next_tok);
         n_pos += 1;
 
-        // If a reasoning/thought block exceeds `thought_budget_tokens`, cleanly inject its
-        // closing tag into both the KV state and token stream so the model transitions to its
-        // concise visible answer instead of exhausting context or wall-clock time mid-thought.
-        if (thought_budget_tokens > 0 && in_thought && !thought_forced_closed) {
-            thought_tokens += 1;
-            if (thought_tokens >= thought_budget_tokens && !active_close_tag.empty()) {
+        // If a reasoning/thought block exceeds `effective_thought_budget` (or reopens after the
+        // budget is exhausted / under a closed empty channel), cleanly inject its closing tag into
+        // both the KV state and token stream so the model transitions to its concise visible answer.
+        if (enforce_thought_limit && in_thought && thought_close_injections < 4) {
+            if (!just_opened_thought) {
+                thought_tokens += 1;
+            }
+            const bool utf8_ready =
+                pending_utf8.empty() || (thought_tokens >= effective_thought_budget + 4);
+            if (thought_tokens >= effective_thought_budget && utf8_ready &&
+                !active_close_tag.empty()) {
+                if (!pending_utf8.empty()) {
+                    pending_utf8.clear();
+                }
                 const int32_t n_close_needed = -llama_tokenize(
                     vocab,
                     active_close_tag.c_str(),
@@ -1381,7 +1403,7 @@ SYMPHONY_EXPORT int32_t symphony_ndk_llama_generate_stream_ex(
                             }
                             generated += static_cast<uint32_t>(close_toks.size());
                             in_thought = false;
-                            thought_forced_closed = true;
+                            thought_close_injections += 1;
                             recent_tail.clear();
                         }
                     }

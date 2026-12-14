@@ -1057,7 +1057,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     #[test]
     fn apply_thinking_level_maps_all_modes_correctly() {
-        use crate::supervisor::apply_thinking_level;
+        use crate::supervisor::{apply_thinking_level, apply_thought_budget_override};
         use symphony_core::domain::ThinkingLevel;
 
         let base = serde_json::json!({ "model": "qwen4", "stream": true });
@@ -1065,11 +1065,16 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let mut auto_body = base.clone();
         apply_thinking_level(&mut auto_body, Some(ThinkingLevel::Auto));
         assert_eq!(auto_body, base);
+        apply_thought_budget_override(&mut auto_body, Some(384));
+        assert_eq!(auto_body["reasoning_budget"], 384);
 
         let mut off_body = base.clone();
         apply_thinking_level(&mut off_body, Some(ThinkingLevel::Off));
         assert_eq!(off_body["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(off_body["reasoning_effort"], "none");
+        assert_eq!(off_body["reasoning_budget"], 0);
+        // Tighter zero budget stays zero even when a fallback thought budget is supplied.
+        apply_thought_budget_override(&mut off_body, Some(384));
         assert_eq!(off_body["reasoning_budget"], 0);
 
         let mut low_body = base.clone();
@@ -1077,6 +1082,9 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(low_body["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(low_body["reasoning_effort"], "low");
         assert_eq!(low_body["reasoning_budget"], 512);
+        // Tighter explicit subtask thought budget overrides Low's 512 default.
+        apply_thought_budget_override(&mut low_body, Some(384));
+        assert_eq!(low_body["reasoning_budget"], 384);
 
         let mut med_body = base.clone();
         apply_thinking_level(&mut med_body, Some(ThinkingLevel::Medium));
@@ -1089,6 +1097,8 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(high_body["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(high_body["reasoning_effort"], "high");
         assert_eq!(high_body["reasoning_budget"], -1);
+        apply_thought_budget_override(&mut high_body, Some(384));
+        assert_eq!(high_body["reasoning_budget"], 384);
 
         assert_eq!(ThinkingLevel::from_opt_str(Some("OFF")), ThinkingLevel::Off);
         assert_eq!(ThinkingLevel::from_opt_str(Some("low")), ThinkingLevel::Low);
@@ -1864,5 +1874,22 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(out.prompt_tokens, Some(1_234));
         assert_eq!(out.prefill_ms, Some(14_500));
         assert!(out.truncated);
+
+        // When no explicit `thought_budget_tokens` is provided, `ThinkingLevel::Low` derives its
+        // default reasoning budget (512 tokens) for Android JNI decode.
+        engine
+            .stream_chat_completion_cancellable_with_options(
+                &msgs,
+                Some(0.2),
+                Some(512),
+                Some(ThinkingLevel::Low),
+                None,
+                None,
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(driver.last_thought_budget.load(Ordering::SeqCst), 512);
     }
 }

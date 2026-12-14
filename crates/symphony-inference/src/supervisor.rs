@@ -776,12 +776,7 @@ impl LlamaServerSupervisor {
             }
         }
         apply_thinking_level(&mut body, thinking_level);
-        if let Some(budget) = thought_budget_tokens.filter(|&b| b > 0) {
-            if let Some(obj) = body.as_object_mut() {
-                obj.entry("reasoning_budget".to_string())
-                    .or_insert_with(|| serde_json::json!(budget));
-            }
-        }
+        apply_thought_budget_override(&mut body, thought_budget_tokens);
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();
@@ -1084,12 +1079,7 @@ impl LlamaServerSupervisor {
             }
         }
         apply_thinking_level(&mut body, thinking_level);
-        if let Some(budget) = thought_budget_tokens.filter(|&b| b > 0) {
-            if let Some(obj) = body.as_object_mut() {
-                obj.entry("reasoning_budget".to_string())
-                    .or_insert_with(|| serde_json::json!(budget));
-            }
-        }
+        apply_thought_budget_override(&mut body, thought_budget_tokens);
 
         let started = Instant::now();
         let send_fut = self.http_client.post(&url).json(&body).send();
@@ -1407,6 +1397,30 @@ impl LlamaServerSupervisor {
 /// Injects `llama-server` reasoning/thinking parameters (`chat_template_kwargs.enable_thinking`,
 /// `reasoning_effort`, and `reasoning_budget`) into a `/v1/chat/completions` JSON payload.
 /// Leaves `body` unchanged when `level` is `None` or `Some(ThinkingLevel::Auto)`.
+/// Applies an explicit caller thought-token cap to a `llama-server` request body without
+/// loosening an already-stricter budget (e.g., `ThinkingLevel::Off` keeps `0`, while
+/// `ThinkingLevel::Low`'s `512` tightens to `384` when `thought_budget_tokens = Some(384)`).
+pub fn apply_thought_budget_override(
+    body: &mut serde_json::Value,
+    thought_budget_tokens: Option<u32>,
+) {
+    let Some(budget) = thought_budget_tokens.filter(|&b| b > 0) else {
+        return;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let should_replace = match obj.get("reasoning_budget").and_then(|v| v.as_i64()) {
+        None => true,
+        Some(existing) if existing < 0 => true,
+        Some(existing) if existing > i64::from(budget) => true,
+        Some(_) => false,
+    };
+    if should_replace {
+        obj.insert("reasoning_budget".to_string(), serde_json::json!(budget));
+    }
+}
+
 pub fn apply_thinking_level(body: &mut serde_json::Value, level: Option<ThinkingLevel>) {
     let Some(level) = level else {
         return;

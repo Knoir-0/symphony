@@ -1283,6 +1283,11 @@ impl InProcessLlamaEngine {
         let effective_max_tokens = max_tokens
             .filter(|&limit| limit > 0)
             .unwrap_or_else(|| default_jni_max_tokens(curr.context_length));
+        let effective_thought_budget = thought_budget_tokens.filter(|&b| b > 0).or_else(|| {
+            thinking_level
+                .and_then(|level| level.reasoning_budget())
+                .and_then(|b| (b > 0).then_some(b as u32))
+        });
         let gen_cancel = combined_cancel.clone();
 
         let blocking_fut = tokio::task::spawn_blocking(move || {
@@ -1294,7 +1299,7 @@ impl InProcessLlamaEngine {
                 &model_id_clone,
                 temp,
                 effective_max_tokens,
-                thought_budget_tokens,
+                effective_thought_budget,
                 min_interval,
                 gen_cancel,
                 &mut push,
