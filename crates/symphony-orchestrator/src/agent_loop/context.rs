@@ -38,6 +38,127 @@ pub(crate) fn estimate_messages_tokens(
     total
 }
 
+/// Scales [`estimate_messages_tokens`] by the server-calibrated token ratio (`>= 1.0`).
+pub(super) fn calibrated_messages_tokens(
+    messages: &[AgentChatMessage],
+    openai_tools: &[Value],
+    token_scale: f64,
+) -> usize {
+    let raw = estimate_messages_tokens(messages, openai_tools);
+    let scale = if token_scale.is_finite() && token_scale > 1.0 {
+        token_scale
+    } else {
+        1.0
+    };
+    ((raw as f64) * scale).ceil() as usize
+}
+
+/// Mechanically compacts large `role == "tool"` messages (oldest first) down to compact stubs so
+/// long multi-turn runs free context space without waiting on an LLM `compact_context` turn.
+///
+/// When `include_latest` is `false`, tool results belonging to the most recent assistant tool-call
+/// turn are preserved verbatim so the model can still act on its fresh reads.
+/// Returns the number of tool messages compacted.
+pub(super) fn compact_older_tool_outputs(
+    messages: &mut [AgentChatMessage],
+    target_tokens: usize,
+    token_scale: f64,
+    openai_tools: &[Value],
+    ctx_len: u32,
+    include_latest: bool,
+) -> usize {
+    if calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens {
+        return 0;
+    }
+
+    let cutoff_idx = if include_latest {
+        messages.len()
+    } else {
+        messages
+            .iter()
+            .rposition(|m| {
+                m.role == "assistant"
+                    && m.tool_calls
+                        .as_ref()
+                        .map(|c| !c.is_empty())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(0)
+    };
+
+    let mut compacted_count = 0usize;
+    for idx in 1..cutoff_idx {
+        if messages[idx].role != "tool" {
+            continue;
+        }
+        let Some(ref content) = messages[idx].content else {
+            continue;
+        };
+        if content.chars().count() <= 500 || content.contains("compacted to free") {
+            continue;
+        }
+
+        let stub = if let Some((first_line, rest)) = content.split_once('\n') {
+            if first_line.starts_with("File: ") {
+                let (preview, _) = clip_chars_at_line_boundary(rest, 220);
+                format!(
+                    "{first_line}\n{preview}\n...[earlier file read compacted to free {ctx_len}-token context; call `read_file` with `start_line`/`end_line` if you need to re-inspect]"
+                )
+            } else {
+                let (preview, _) = clip_chars_at_line_boundary(content, 360);
+                format!(
+                    "{preview}\n...[earlier tool output compacted to free {ctx_len}-token context]"
+                )
+            }
+        } else {
+            let (preview, _) = clip_chars_at_line_boundary(content, 360);
+            format!("{preview}\n...[earlier tool output compacted to free {ctx_len}-token context]")
+        };
+
+        if stub.chars().count() < content.chars().count() {
+            messages[idx].content = Some(stub);
+            compacted_count += 1;
+            if calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens {
+                break;
+            }
+        }
+    }
+
+    compacted_count
+}
+
+/// Parses `llama-server` context-overflow errors (`exceed_context_size_error` /
+/// `"exceeds the available context size"`) and extracts `(n_prompt_tokens, n_ctx)` when present.
+pub(super) fn parse_context_overflow_error(err_msg: &str) -> Option<(Option<u32>, Option<u32>)> {
+    let lower = err_msg.to_ascii_lowercase();
+    let is_overflow = lower.contains("exceed_context_size_error")
+        || lower.contains("exceeds the available context size")
+        || lower.contains("context length exceeded")
+        || lower.contains("maximum context length");
+    if !is_overflow {
+        return None;
+    }
+
+    let mut n_prompt: Option<u32> = None;
+    let mut n_ctx: Option<u32> = None;
+    if let Some(json_start) = err_msg.find('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(&err_msg[json_start..]) {
+            let err_obj = val.get("error").unwrap_or(&val);
+            n_prompt = err_obj
+                .get("n_prompt_tokens")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0);
+            n_ctx = err_obj
+                .get("n_ctx")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0);
+        }
+    }
+    Some((n_prompt, n_ctx))
+}
+
 /// Returns the maximum character budget for a single tool result pushed into LLM `messages`
 /// (~35% of `context_length`, clamped to `[2_000, MAX_TOOL_OUTPUT_CHARS]` chars).
 pub(super) fn tool_output_context_char_limit(context_length: Option<u32>) -> Option<usize> {
@@ -197,15 +318,51 @@ pub(super) fn trim_messages_for_wrap_up(
     initial_user_prompt: &str,
     target_max_tokens: usize,
 ) {
+    let header_text = format!(
+        "[Earlier turns were trimmed to reserve space for your final wrap-up summary.]\nOriginal task:\n{initial_user_prompt}"
+    );
+    trim_messages_with_header(messages, header_text, target_max_tokens);
+}
+
+/// Emergency mechanical compaction used when a `compact_context` call is truncated by the context
+/// limit or `llama-server` rejects a prompt with `exceed_context_size_error`. Preserves modified
+/// files, running background jobs, and the most recent turns that fit inside `target_max_tokens`.
+pub(super) fn trim_messages_for_context_recovery(
+    messages: &mut Vec<AgentChatMessage>,
+    initial_user_prompt: &str,
+    modified_files: &[String],
+    running_jobs: &[String],
+    target_max_tokens: usize,
+    reason: &str,
+) {
+    let files_section = if modified_files.is_empty() {
+        String::new()
+    } else {
+        format!("\nModified files so far: {}", modified_files.join(", "))
+    };
+    let jobs_section = if running_jobs.is_empty() {
+        String::new()
+    } else {
+        format!("\nActive background jobs: {}", running_jobs.join(", "))
+    };
+    let header_text = format!(
+        "[Context Automatically Compacted]\n{reason}\nOriginal task:\n{initial_user_prompt}{files_section}{jobs_section}\n\nEarlier turns and large tool outputs were trimmed to free context space. Continue from this state (call `read_file` with targeted `start_line`/`end_line` if you need to re-check specific lines)."
+    );
+    trim_messages_with_header(messages, header_text, target_max_tokens);
+}
+
+fn trim_messages_with_header(
+    messages: &mut Vec<AgentChatMessage>,
+    header_text: String,
+    target_max_tokens: usize,
+) {
     if estimate_messages_tokens(messages, &[]) <= target_max_tokens || messages.len() <= 2 {
         return;
     }
 
     let system_msg = messages[0].clone();
     let mut kept_tail: Vec<AgentChatMessage> = Vec::new();
-    let header_msg = AgentChatMessage::user(format!(
-        "[Earlier turns were trimmed to reserve space for your final wrap-up summary.]\nOriginal task:\n{initial_user_prompt}"
-    ));
+    let header_msg = AgentChatMessage::user(header_text);
     let base_tokens = estimate_messages_tokens(&[system_msg.clone(), header_msg.clone()], &[]);
     let mut budget_remaining = target_max_tokens.saturating_sub(base_tokens);
 
@@ -559,12 +716,7 @@ pub(crate) fn compact_subagent_turn0_attachments(
     true
 }
 
-/// Strips `<think>...</think>` and Gemma 4 `<|channel>thought...<channel|>` reasoning blocks
-/// (including unclosed trailing blocks) from subagent outputs so chain-of-thought does not
-/// consume parent context or UI preview budgets.
-/// If a model only emitted reasoning and no visible final answer, falls back to a clearly labelled
-/// excerpt of the reasoning so the caller is not handed an empty string.
-pub(crate) fn strip_think_blocks(raw: &str) -> String {
+fn split_think_blocks(raw: &str) -> (String, String) {
     let lower = raw.to_ascii_lowercase();
     let tag_pairs = [("<think>", "</think>"), ("<|channel>thought", "<channel|>")];
 
@@ -634,15 +786,35 @@ pub(crate) fn strip_think_blocks(raw: &str) -> String {
         visible.push_str(&raw[cursor..]);
     }
 
-    let cleaned = visible.trim();
+    (
+        visible.trim().to_string(),
+        reasoning_fallback.trim().to_string(),
+    )
+}
+
+/// Strips `<think>...</think>` and Gemma 4 `<|channel>thought...<channel|>` reasoning blocks
+/// (including unclosed trailing blocks) from subagent outputs so chain-of-thought does not
+/// consume parent context or UI preview budgets.
+/// If a model only emitted reasoning and no visible final answer, falls back to a clearly labelled
+/// excerpt of the reasoning so the caller is not handed an empty string.
+pub(crate) fn strip_think_blocks(raw: &str) -> String {
+    let (cleaned, fallback) = split_think_blocks(raw);
     if !cleaned.is_empty() {
-        return cleaned.to_string();
+        return cleaned;
     }
-    let fallback = reasoning_fallback.trim();
     if !fallback.is_empty() {
         return format!("[Incomplete reasoning — no final answer emitted]\n{fallback}");
     }
     String::new()
+}
+
+/// Strips `<think>...</think>` and `<|channel>thought...<channel|>` reasoning blocks from
+/// assistant messages retained in multi-turn LLM `messages` history. Unlike [`strip_think_blocks`],
+/// returns `None` when the turn only contained chain-of-thought so huge prior reasoning blocks
+/// are never re-fed into subsequent prompts.
+pub(super) fn strip_think_blocks_for_history(raw: &str) -> Option<String> {
+    let (cleaned, _) = split_think_blocks(raw);
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Builds a clean UI/event preview for tool output, clipping at a word/line boundary with `…`

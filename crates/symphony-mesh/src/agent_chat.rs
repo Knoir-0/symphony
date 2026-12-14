@@ -993,7 +993,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         task_id: None,
         workspace: workspace.clone(),
         worktree_path: workspace.root_path.clone(),
-        include_xml_tool_guide: true,
+        include_xml_tool_guide: false,
         allow_web_tools: cfg.allow_web_tools,
         allow_git_push: cfg.allow_git_push,
         trim_tools_to_skills: false,

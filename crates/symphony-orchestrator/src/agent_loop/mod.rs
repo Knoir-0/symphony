@@ -34,12 +34,16 @@ use background_jobs::{
     is_concurrent_safe_tool, partition_tool_batches, record_call_outcome, strip_background_arg,
     BackgroundJobManager, BatchCallOutcome, PendingResolution,
 };
+use context::{
+    calibrated_messages_tokens, compact_conversation_messages, compact_older_tool_outputs,
+    parse_context_overflow_error, push_user_notice, strip_think_blocks_for_history,
+    trim_messages_for_context_recovery, trim_messages_for_wrap_up,
+};
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
     normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
     strip_think_blocks, suggested_read_chunk_lines_for_ctx,
 };
-use context::{compact_conversation_messages, push_user_notice, trim_messages_for_wrap_up};
 use tool_dispatch::{
     await_with_subagent_progress, build_orchestration_guidance, dispatch_single_tool,
     execute_delegate_subtasks, execute_get_goal_status, execute_get_mesh_status,
@@ -169,9 +173,12 @@ pub const DEFAULT_BACKGROUND_TOOL_GRACE_MS: u64 = 4_000;
 /// Maximum number of subtasks accepted in a single `delegate_subtasks` invocation.
 pub const MAX_DELEGATED_SUBTASKS: usize = 24;
 
-const CONTEXT_WARN_RATIO: f64 = 0.78;
-const CONTEXT_HARD_WRAP_UP_RATIO: f64 = 0.90;
-const WRAP_UP_TRIM_RATIO: f64 = 0.78;
+const CONTEXT_WARN_RATIO: f64 = 0.72;
+const CONTEXT_MECHANICAL_COMPACT_RATIO: f64 = 0.78;
+const CONTEXT_MECHANICAL_TARGET_RATIO: f64 = 0.58;
+const CONTEXT_HARD_WRAP_UP_RATIO: f64 = 0.88;
+const WRAP_UP_TRIM_RATIO: f64 = 0.70;
+const MAX_CONTEXT_OVERFLOW_RECOVERIES: usize = 2;
 const MAX_CONSECUTIVE_DUPLICATE_TURNS: usize = 3;
 
 /// Final summary returned when the multi-turn ReAct agent loop completes.
@@ -505,7 +512,7 @@ where
 
     let mut messages = Vec::with_capacity(history_messages.len() + 2);
     messages.push(AgentChatMessage::system(enriched_system));
-    for h in history_messages {
+    for mut h in history_messages {
         if h.role == "system" {
             if let Some(content) = h.content.filter(|s| !s.trim().is_empty()) {
                 push_user_notice(&mut messages, format!("[System Notice] {content}"));
@@ -513,6 +520,33 @@ where
         } else if h.role == "user" && h.tool_calls.is_none() && h.content_parts.is_none() {
             if let Some(content) = h.content {
                 push_user_notice(&mut messages, content);
+            }
+        } else if h.role == "assistant" && h.content_parts.is_none() {
+            let cleaned = h
+                .content
+                .as_deref()
+                .and_then(strip_think_blocks_for_history);
+            if h.tool_calls.is_none() {
+                if let Some(text) = cleaned {
+                    if let Some(last) = messages
+                        .last_mut()
+                        .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
+                    {
+                        if let Some(ref mut existing) = last.content {
+                            if !existing.is_empty() {
+                                existing.push_str("\n\n");
+                            }
+                            existing.push_str(&text);
+                        } else {
+                            last.content = Some(text);
+                        }
+                    } else {
+                        messages.push(AgentChatMessage::assistant(text));
+                    }
+                }
+            } else {
+                h.content = cleaned;
+                messages.push(h);
             }
         } else {
             messages.push(h);
@@ -553,6 +587,8 @@ where
     let mut consecutive_duplicate_turns = 0usize;
     let mut context_warned = false;
     let mut bg_exit_waited = false;
+    let mut token_scale: f64 = 1.0;
+    let mut overflow_recoveries = 0usize;
     let final_content;
 
     loop {
@@ -572,6 +608,7 @@ where
             &mut on_event,
         );
 
+        let pre_turn_est = estimate_messages_tokens(&messages, &openai_tools);
         turns_used += 1;
         let turn = turns_used;
         let out = match tokio::select! {
@@ -589,6 +626,67 @@ where
         } {
             Ok(out) => out,
             Err(err) => {
+                if let Some((reported_prompt, reported_ctx)) =
+                    parse_context_overflow_error(&err.to_string())
+                {
+                    if overflow_recoveries < MAX_CONTEXT_OVERFLOW_RECOVERIES {
+                        overflow_recoveries += 1;
+                        turns_used = turns_used.saturating_sub(1);
+                        if let Some(actual) = reported_prompt {
+                            if pre_turn_est > 0 {
+                                token_scale =
+                                    (actual as f64 / pre_turn_est as f64).clamp(token_scale, 3.0);
+                            }
+                        } else {
+                            token_scale = (token_scale * 1.25).clamp(1.25, 3.0);
+                        }
+                        let eff_ctx = reported_ctx
+                            .or(config.context_length.filter(|&c| c > 0))
+                            .unwrap_or(8_192);
+                        let target_total = ((eff_ctx as f64) * 0.55) as usize;
+                        let compacted_tools = compact_older_tool_outputs(
+                            &mut messages,
+                            target_total,
+                            token_scale,
+                            &openai_tools,
+                            eff_ctx,
+                            true,
+                        );
+                        let after_tools_est =
+                            calibrated_messages_tokens(&messages, &openai_tools, token_scale);
+                        if after_tools_est > ((eff_ctx as f64) * 0.68) as usize
+                            || compacted_tools == 0
+                        {
+                            let tool_tokens =
+                                calibrated_messages_tokens(&[], &openai_tools, token_scale);
+                            let scaled_msg_budget = target_total.saturating_sub(tool_tokens);
+                            let raw_msg_budget =
+                                ((scaled_msg_budget as f64) / token_scale.max(1.0)) as usize;
+                            let running_jobs = job_manager.running_job_summaries();
+                            trim_messages_for_context_recovery(
+                                &mut messages,
+                                initial_user_prompt,
+                                &modified_files,
+                                &running_jobs,
+                                raw_msg_budget,
+                                "The previous request exceeded the model's context window.",
+                            );
+                        }
+                        context_warned = false;
+                        recent_call_signatures.clear();
+                        consecutive_duplicate_turns = 0;
+                        tracing::warn!(
+                            goal_id = %config.goal_id,
+                            turn,
+                            eff_ctx,
+                            reported_prompt = ?reported_prompt,
+                            token_scale,
+                            compacted_tools,
+                            "Recovered from context overflow error via automatic mechanical compaction"
+                        );
+                        continue;
+                    }
+                }
                 tracing::error!(
                     goal_id = %config.goal_id,
                     turn,
@@ -603,6 +701,12 @@ where
                 return Err(err);
             }
         };
+
+        if let Some(actual_prompt) = out.prompt_tokens.filter(|&n| n > 0) {
+            if pre_turn_est > 0 {
+                token_scale = (actual_prompt as f64 / pre_turn_est as f64).clamp(1.0, 2.5);
+            }
+        }
 
         total_tokens = total_tokens.saturating_add(out.tokens_generated);
         if out.tok_per_sec > 0.0 {
@@ -628,10 +732,10 @@ where
                     on_event(AgentLoopEvent::TextDelta {
                         delta: format!("{prose}\n"),
                     });
-                    messages.push(AgentChatMessage::assistant(prose));
-                } else {
-                    messages.push(AgentChatMessage::assistant(out.content.clone()));
                 }
+                let history_prose = strip_think_blocks_for_history(&prose)
+                    .unwrap_or_else(|| "[Waiting for background jobs to finish.]".to_string());
+                messages.push(AgentChatMessage::assistant(history_prose));
 
                 let completed_notices = tokio::select! {
                     biased;
@@ -674,10 +778,28 @@ where
             });
         }
 
+        let messages_len_before_turn = messages.len();
+        let history_prose = strip_think_blocks_for_history(&prose);
         messages.push(AgentChatMessage::assistant_with_tool_calls(
-            if prose.is_empty() { None } else { Some(prose) },
+            history_prose,
             &out.tool_calls,
         ));
+
+        let truncated_compact_call = out.truncated
+            && out
+                .tool_calls
+                .iter()
+                .any(|c| c.name == "compact_context" && c.malformed_args_error().is_some());
+        let all_calls_truncated_compact = truncated_compact_call
+            && out
+                .tool_calls
+                .iter()
+                .all(|c| c.name == "compact_context" && c.malformed_args_error().is_some());
+        let truncated_other_malformed = out.truncated
+            && out
+                .tool_calls
+                .iter()
+                .any(|c| c.name != "compact_context" && c.malformed_args_error().is_some());
 
         let mut all_duplicates = true;
         let mut pending_compaction: Option<(String, usize)> = None;
@@ -721,7 +843,14 @@ where
                         serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".into());
 
                     if let Some(err_msg) = call.malformed_args_error() {
-                        let out = ToolExecutionOutput::err(&call.name, err_msg, 0);
+                        let detailed = if out.truncated {
+                            format!(
+                                "{err_msg} (Generation was truncated by the model's context/output limit; reduce payload size or batch smaller edits.)"
+                            )
+                        } else {
+                            err_msg.to_string()
+                        };
+                        let out = ToolExecutionOutput::err(&call.name, detailed, 0);
                         batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                         continue;
                     }
@@ -945,7 +1074,16 @@ where
                     });
 
                     let outcome = if let Some(err_msg) = call.malformed_args_error() {
-                        BatchCallOutcome::Finished(ToolExecutionOutput::err(&call.name, err_msg, 0))
+                        let detailed = if out.truncated {
+                            format!(
+                                "{err_msg} (Generation was truncated by the model's context/output limit; reduce payload size or batch smaller edits.)"
+                            )
+                        } else {
+                            err_msg.to_string()
+                        };
+                        BatchCallOutcome::Finished(ToolExecutionOutput::err(
+                            &call.name, detailed, 0,
+                        ))
                     } else if call.name == "compact_context" {
                         let started = Instant::now();
                         let out = if !allowed_tool_names.contains("compact_context") {
@@ -1181,8 +1319,10 @@ where
             break;
         }
 
-        let compacted_this_turn = if let Some((summary, keep_recent)) = pending_compaction.take() {
-            let before_tokens = estimate_messages_tokens(&messages, &openai_tools);
+        let mut compacted_this_turn = if let Some((summary, keep_recent)) =
+            pending_compaction.take()
+        {
+            let before_tokens = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
             let running_jobs = job_manager.running_job_summaries();
             compact_conversation_messages(
                 &mut messages,
@@ -1203,6 +1343,74 @@ where
             false
         };
 
+        // If `compact_context` itself was truncated by the context limit, mechanically free space
+        // right away instead of retrying into an already-full prompt.
+        if !compacted_this_turn && truncated_compact_call {
+            if all_calls_truncated_compact && messages.len() > messages_len_before_turn {
+                messages.truncate(messages_len_before_turn);
+            }
+            let eff_ctx = config.context_length.filter(|&c| c > 0).unwrap_or(8_192);
+            let target_total = ((eff_ctx as f64) * 0.55) as usize;
+            let compacted_tools = compact_older_tool_outputs(
+                &mut messages,
+                target_total,
+                token_scale,
+                &openai_tools,
+                eff_ctx,
+                true,
+            );
+            let after_tools_est = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
+            let trimmed_history = if after_tools_est > ((eff_ctx as f64) * 0.68) as usize
+                || compacted_tools == 0
+            {
+                let tool_tokens = calibrated_messages_tokens(&[], &openai_tools, token_scale);
+                let scaled_msg_budget = target_total.saturating_sub(tool_tokens);
+                let raw_msg_budget = ((scaled_msg_budget as f64) / token_scale.max(1.0)) as usize;
+                let running_jobs = job_manager.running_job_summaries();
+                trim_messages_for_context_recovery(
+                    &mut messages,
+                    initial_user_prompt,
+                    &modified_files,
+                    &running_jobs,
+                    raw_msg_budget,
+                    "Your `compact_context` call was truncated by the model's context limit.",
+                );
+                true
+            } else {
+                false
+            };
+            if !trimmed_history {
+                push_user_notice(
+                    &mut messages,
+                    "[System Notice] Your previous `compact_context` call was truncated by the context limit, so older tool outputs were automatically compacted to free space. Continue the task from here (or call `compact_context` with a shorter summary if needed).".to_string(),
+                );
+            }
+            recent_call_signatures.clear();
+            consecutive_duplicate_turns = 0;
+            context_warned = false;
+            compacted_this_turn = true;
+            tracing::warn!(
+                goal_id = %config.goal_id,
+                turn,
+                eff_ctx,
+                compacted_tools,
+                trimmed_history,
+                "Recovered from truncated compact_context call via automatic mechanical compaction"
+            );
+        } else if !compacted_this_turn && truncated_other_malformed {
+            if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+                let target_total = ((ctx_len as f64) * CONTEXT_MECHANICAL_TARGET_RATIO) as usize;
+                compact_older_tool_outputs(
+                    &mut messages,
+                    target_total,
+                    token_scale,
+                    &openai_tools,
+                    ctx_len,
+                    false,
+                );
+            }
+        }
+
         if !compacted_this_turn {
             if all_duplicates {
                 consecutive_duplicate_turns += 1;
@@ -1211,11 +1419,42 @@ where
             }
         }
 
-        // Check whether we should run a graceful wrap-up summary turn (with tools disabled).
+        // Check whether we should proactively compact older tool outputs, nudge `compact_context`,
+        // or run a graceful wrap-up summary turn (with tools disabled).
         let mut wrap_up_reason: Option<String> = None;
 
         if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
-            let est_tokens = estimate_messages_tokens(&messages, &openai_tools);
+            let post_turn_raw_est = estimate_messages_tokens(&messages, &openai_tools);
+            let scaled_est = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
+            let mut est_tokens = if !compacted_this_turn {
+                if let Some(actual_prompt) = out.prompt_tokens.filter(|&n| n > 0) {
+                    let delta_raw = post_turn_raw_est.saturating_sub(pre_turn_est);
+                    let delta_scaled = ((delta_raw as f64) * token_scale.max(1.0)).ceil() as usize;
+                    scaled_est.max((actual_prompt as usize).saturating_add(delta_scaled))
+                } else {
+                    scaled_est
+                }
+            } else {
+                scaled_est
+            };
+
+            if !compacted_this_turn
+                && (est_tokens as f64 / ctx_len as f64) >= CONTEXT_MECHANICAL_COMPACT_RATIO
+            {
+                let target_total = ((ctx_len as f64) * CONTEXT_MECHANICAL_TARGET_RATIO) as usize;
+                let compacted_tools = compact_older_tool_outputs(
+                    &mut messages,
+                    target_total,
+                    token_scale,
+                    &openai_tools,
+                    ctx_len,
+                    false,
+                );
+                if compacted_tools > 0 {
+                    est_tokens = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
+                }
+            }
+
             let ratio = est_tokens as f64 / ctx_len as f64;
             let pct = (ratio * 100.0).round() as u32;
             if ratio >= CONTEXT_HARD_WRAP_UP_RATIO {
@@ -1227,7 +1466,7 @@ where
                 push_user_notice(
                     &mut messages,
                     format!(
-                        "[System Notice] Context usage is nearing the model's limit (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens). On your next turn, choose one of two options:\n1. Call `compact_context` with a thorough working summary to free space and continue working, OR\n2. Stop calling tools and provide a clear wrap-up summary of what you completed, key findings, and any remaining steps."
+                        "[System Notice] Context usage is nearing the model's limit (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens). On your next turn, choose one of two options:\n1. Call `compact_context` with a concise working summary to free space and continue working, OR\n2. Stop calling tools and provide a clear wrap-up summary of what you completed, key findings, and any remaining steps."
                     ),
                 );
             }
@@ -1251,7 +1490,8 @@ where
 
         if let Some(reason) = wrap_up_reason {
             if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
-                let target_tokens = ((ctx_len as f64) * WRAP_UP_TRIM_RATIO) as usize;
+                let target_tokens =
+                    (((ctx_len as f64) * WRAP_UP_TRIM_RATIO) / token_scale.max(1.0)) as usize;
                 trim_messages_for_wrap_up(&mut messages, initial_user_prompt, target_tokens);
             }
             push_user_notice(
@@ -1261,7 +1501,7 @@ where
                 ),
             );
 
-            let wrap_out = match tokio::select! {
+            let wrap_attempt = tokio::select! {
                 biased;
                 _ = cancel_token.cancelled() => {
                     final_content = String::new();
@@ -1273,21 +1513,75 @@ where
                     Some(&mut job_manager),
                     &mut on_event,
                 ) => res,
-            } {
+            };
+            let wrap_out = match wrap_attempt {
                 Ok(out) => out,
                 Err(err) => {
-                    tracing::error!(
-                        goal_id = %config.goal_id,
-                        turn,
-                        "Agent wrap-up turn failed: {err}"
-                    );
-                    job_manager.abort_all_and_record(
-                        &format!("Aborted because wrap-up turn failed: {err}"),
-                        config,
-                        store,
-                        &mut on_event,
-                    );
-                    return Err(err);
+                    if let Some((reported_prompt, reported_ctx)) =
+                        parse_context_overflow_error(&err.to_string())
+                    {
+                        let eff_ctx = reported_ctx
+                            .or(config.context_length.filter(|&c| c > 0))
+                            .unwrap_or(8_192);
+                        let wrap_est = estimate_messages_tokens(&messages, &[]);
+                        if let Some(actual) = reported_prompt {
+                            if wrap_est > 0 {
+                                token_scale =
+                                    (actual as f64 / wrap_est as f64).clamp(token_scale, 3.0);
+                            }
+                        } else {
+                            token_scale = (token_scale * 1.35).clamp(1.35, 3.0);
+                        }
+                        let aggressive_target =
+                            (((eff_ctx as f64) * 0.45) / token_scale.max(1.0)) as usize;
+                        trim_messages_for_wrap_up(
+                            &mut messages,
+                            initial_user_prompt,
+                            aggressive_target,
+                        );
+                        match tokio::select! {
+                            biased;
+                            _ = cancel_token.cancelled() => {
+                                final_content = String::new();
+                                break;
+                            }
+                            res = await_with_subagent_progress(
+                                llm_port.complete_turn(messages.clone(), vec![]),
+                                &mut subagent_progress_rx,
+                                Some(&mut job_manager),
+                                &mut on_event,
+                            ) => res,
+                        } {
+                            Ok(out) => out,
+                            Err(retry_err) => {
+                                tracing::error!(
+                                    goal_id = %config.goal_id,
+                                    turn,
+                                    "Agent wrap-up turn failed after emergency trim: {retry_err}"
+                                );
+                                job_manager.abort_all_and_record(
+                                    &format!("Aborted because wrap-up turn failed: {retry_err}"),
+                                    config,
+                                    store,
+                                    &mut on_event,
+                                );
+                                return Err(retry_err);
+                            }
+                        }
+                    } else {
+                        tracing::error!(
+                            goal_id = %config.goal_id,
+                            turn,
+                            "Agent wrap-up turn failed: {err}"
+                        );
+                        job_manager.abort_all_and_record(
+                            &format!("Aborted because wrap-up turn failed: {err}"),
+                            config,
+                            store,
+                            &mut on_event,
+                        );
+                        return Err(err);
+                    }
                 }
             };
             turns_used += 1;

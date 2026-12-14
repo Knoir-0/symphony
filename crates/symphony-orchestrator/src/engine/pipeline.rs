@@ -701,7 +701,7 @@ impl OrchestratorEngine {
             task_id: Some(task.id),
             workspace: workspace.clone(),
             worktree_path: worktree_path.to_string(),
-            include_xml_tool_guide: true,
+            include_xml_tool_guide: false,
             allow_web_tools: false,
             allow_git_push: false,
             trim_tools_to_skills: false,

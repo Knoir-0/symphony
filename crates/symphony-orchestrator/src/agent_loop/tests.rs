@@ -4819,3 +4819,733 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
         .output
         .contains("overlapping write target_file 'script.js'"));
 }
+
+#[tokio::test]
+async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emitted_to_ui() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("game.js"), "const TILE = 32;\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Think strip", "Enhance game.js", None)
+        .unwrap();
+
+    struct ThinkSpyLlm {
+        step: AtomicUsize,
+        captured_turns: std::sync::Mutex<Vec<Vec<AgentChatMessage>>>,
+    }
+
+    impl AgentLlmPort for ThinkSpyLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            self.captured_turns.lock().unwrap().push(messages);
+            Box::pin(async move {
+                if turn == 0 {
+                    let huge_thought = "draft_plan ".repeat(400);
+                    Ok(ToolChatCompletionOutput {
+                        content: format!("<think>{huge_thought}</think>\nReading game.js now."),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "game.js"}),
+                        }],
+                        tokens_generated: 500,
+                        tok_per_sec: 45.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Done enhancing game.js.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 12,
+                        tok_per_sec: 45.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let history = vec![
+        AgentChatMessage::user("Earlier question"),
+        AgentChatMessage::assistant("<think>ONLY_REASONING_HISTORY_SECRET</think>"),
+        AgentChatMessage::assistant("<think>OLD_THINK_SECRET</think>\nVisible earlier answer."),
+    ];
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = ThinkSpyLlm {
+        step: AtomicUsize::new(0),
+        captured_turns: std::sync::Mutex::new(Vec::new()),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+    let mut ui_deltas: Vec<String> = Vec::new();
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Enhance game.js",
+        history,
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::TextDelta { delta } = ev {
+                ui_deltas.push(delta);
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(res.final_content.contains("Done enhancing"));
+    // Live UI deltas MUST still include `<think>` for user visibility.
+    assert!(
+        ui_deltas.iter().any(|d| d.contains("<think>draft_plan")),
+        "expected UI TextDelta to preserve live <think> stream"
+    );
+
+    let turns = llm.captured_turns.lock().unwrap();
+    assert_eq!(turns.len(), 2);
+    for (idx, msgs) in turns.iter().enumerate() {
+        let joined: String = msgs
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !joined.contains("ONLY_REASONING_HISTORY_SECRET"),
+            "turn {idx} leaked think-only history block"
+        );
+        assert!(
+            !joined.contains("OLD_THINK_SECRET"),
+            "turn {idx} leaked old <think> block from history"
+        );
+        assert!(
+            joined.contains("Visible earlier answer."),
+            "turn {idx} dropped visible history text"
+        );
+        assert!(
+            !joined.contains("draft_plan"),
+            "turn {idx} leaked Turn-0 <think> block into prompt history"
+        );
+    }
+    let turn1_assistant = turns[1]
+        .iter()
+        .find(|m| m.role == "assistant" && m.tool_calls.is_some())
+        .expect("turn 1 should contain Turn 0 tool-calling assistant message");
+    assert_eq!(
+        turn1_assistant.content.as_deref(),
+        Some("Reading game.js now.")
+    );
+}
+
+#[tokio::test]
+async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(
+        repo.join("map.js"),
+        "'..........ooo.........',\n".repeat(40),
+    )
+    .unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Calibration test", "Inspect map.js", None)
+        .unwrap();
+
+    struct HighTokenDensityLlm {
+        step: AtomicUsize,
+        saw_warning_notice: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for HighTokenDensityLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            if messages.iter().any(|m| {
+                m.content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Context usage is nearing the model's limit")
+            }) {
+                self.saw_warning_notice.store(true, Ordering::SeqCst);
+            }
+            Box::pin(async move {
+                if turn == 0 {
+                    // Report server-side prompt_tokens = 6_200 on a 10_000-ctx model even though
+                    // the raw char heuristic is much smaller (~2_500). After reading map.js,
+                    // calibrated usage must cross 72% and trigger the nudge.
+                    Ok(ToolChatCompletionOutput {
+                        content: "Reading map.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "map.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        prompt_tokens: Some(6_800),
+                        prefill_ms: Some(120),
+                        truncated: false,
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Wrapped up after calibration nudge.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(4),
+        context_length: Some(10_000),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = HighTokenDensityLlm {
+        step: AtomicUsize::new(0),
+        saw_warning_notice: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Inspect map.js",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        llm.saw_warning_notice.load(Ordering::SeqCst),
+        "expected calibrated prompt_tokens to trigger context warning notice"
+    );
+    assert!(res.final_content.contains("Wrapped up"));
+}
+
+#[tokio::test]
+async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_keeping_latest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let a_content = (1..=130)
+        .map(|i| format!("const alpha_line_{i} = 'ALPHA_UNIQUE_PAYLOAD_{i}';\n"))
+        .collect::<String>();
+    let b_content = (1..=130)
+        .map(|i| format!("const beta_line_{i} = 'BETA_UNIQUE_PAYLOAD_{i}';\n"))
+        .collect::<String>();
+    std::fs::write(repo.join("a.js"), &a_content).unwrap();
+    std::fs::write(repo.join("b.js"), &b_content).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Proactive compact", "Read a.js and b.js", None)
+        .unwrap();
+
+    struct TwoReadLlm {
+        step: AtomicUsize,
+        turn2_messages: std::sync::Mutex<Vec<AgentChatMessage>>,
+    }
+
+    impl AgentLlmPort for TwoReadLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            if turn == 2 {
+                *self.turn2_messages.lock().unwrap() = messages;
+            }
+            Box::pin(async move {
+                match turn {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Reading a.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "a.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "Reading b.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r2".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "b.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Finished reading both files.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    // Choose a window where each 130-line file fits below the per-tool cap, while holding both
+    // files together crosses CONTEXT_MECHANICAL_COMPACT_RATIO (0.78) on Turn 1, causing Turn 0's
+    // `a.js` read to be mechanically stubbed while Turn 1's fresh `b.js` read stays verbatim.
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(5),
+        context_length: Some(7_800),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = TwoReadLlm {
+        step: AtomicUsize::new(0),
+        turn2_messages: std::sync::Mutex::new(Vec::new()),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Read a.js and b.js",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(res.final_content.contains("Finished reading both files"));
+    let turn2 = llm.turn2_messages.lock().unwrap();
+    let tool_r1 = turn2
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("r1"))
+        .and_then(|m| m.content.as_deref())
+        .expect("r1 tool result should still exist as stub");
+    let tool_r2 = turn2
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("r2"))
+        .and_then(|m| m.content.as_deref())
+        .expect("r2 tool result should exist verbatim");
+    assert!(
+        tool_r1.contains("earlier file read compacted to free"),
+        "expected older read_file r1 to be mechanically compacted, got: {tool_r1}"
+    );
+    assert!(
+        !tool_r1.contains("ALPHA_UNIQUE_PAYLOAD_130"),
+        "expected tail of compacted older file r1 to be elided"
+    );
+    assert!(
+        !tool_r2.contains("earlier file read compacted"),
+        "expected latest turn's read_file r2 not to be compacted"
+    );
+    assert!(
+        tool_r2.contains("BETA_UNIQUE_PAYLOAD_130"),
+        "expected latest turn's read_file r2 to remain intact"
+    );
+}
+
+#[tokio::test]
+async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let big_file = (1..=220)
+        .map(|i| format!("function step_{i}() {{ return {i} * 2; }}\n"))
+        .collect::<String>();
+    std::fs::write(repo.join("script.js"), &big_file).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Truncated compact", "Enhance script.js", None)
+        .unwrap();
+
+    struct TruncatedCompactLlm {
+        step: AtomicUsize,
+        turn1_chars: AtomicUsize,
+        turn2_chars: AtomicUsize,
+        turn2_has_broken_compact_error: std::sync::atomic::AtomicBool,
+        turn2_has_auto_compact_notice: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for TruncatedCompactLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            let total_chars: usize = messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .map(str::len)
+                .sum();
+            if turn == 1 {
+                self.turn1_chars.store(total_chars, Ordering::SeqCst);
+            } else if turn == 2 {
+                self.turn2_chars.store(total_chars, Ordering::SeqCst);
+                let joined: String = messages
+                    .iter()
+                    .filter_map(|m| m.content.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if joined.contains("EOF while parsing a string at line 1 column 454") {
+                    self.turn2_has_broken_compact_error
+                        .store(true, Ordering::SeqCst);
+                }
+                if joined.contains("automatically compacted")
+                    || joined.contains("[Context Automatically Compacted]")
+                {
+                    self.turn2_has_auto_compact_notice
+                        .store(true, Ordering::SeqCst);
+                }
+            }
+            Box::pin(async move {
+                match turn {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Reading script.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "script.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "<think>Context is tight, compacting now.</think>".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "c1".into(),
+                            name: "compact_context".into(),
+                            arguments: json!({
+                                symphony_inference::MALFORMED_TOOL_ARGS_ERROR_KEY:
+                                    "malformed JSON in tool call arguments for 'compact_context': EOF while parsing a string at line 1 column 454. Re-issue the tool call with valid JSON."
+                            }),
+                        }],
+                        tokens_generated: 120,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        prompt_tokens: Some(6_200),
+                        prefill_ms: Some(100),
+                        truncated: true,
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Recovered after automatic compaction and completed.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 15,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(5),
+        context_length: Some(8_192),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = TruncatedCompactLlm {
+        step: AtomicUsize::new(0),
+        turn1_chars: AtomicUsize::new(0),
+        turn2_chars: AtomicUsize::new(0),
+        turn2_has_broken_compact_error: std::sync::atomic::AtomicBool::new(false),
+        turn2_has_auto_compact_notice: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Enhance script.js",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(res
+        .final_content
+        .contains("Recovered after automatic compaction"));
+    assert!(
+        !llm.turn2_has_broken_compact_error.load(Ordering::SeqCst),
+        "broken truncated compact_context error should not be left in messages"
+    );
+    assert!(
+        llm.turn2_has_auto_compact_notice.load(Ordering::SeqCst),
+        "expected automatic compaction notice on turn 2"
+    );
+    assert!(
+        llm.turn2_chars.load(Ordering::SeqCst) < llm.turn1_chars.load(Ordering::SeqCst),
+        "expected turn 2 prompt chars ({}) to shrink below turn 1 ({})",
+        llm.turn2_chars.load(Ordering::SeqCst),
+        llm.turn1_chars.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let big_file = (1..=220)
+        .map(|i| format!("const item_{i} = 'VALUE_{i}';\n"))
+        .collect::<String>();
+    std::fs::write(repo.join("data.js"), &big_file).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Overflow recovery", "Inspect data.js", None)
+        .unwrap();
+
+    struct OverflowThenRecoverLlm {
+        step: AtomicUsize,
+        chars_before_recovery: AtomicUsize,
+        chars_after_recovery: AtomicUsize,
+    }
+
+    impl AgentLlmPort for OverflowThenRecoverLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let call_idx = self.step.fetch_add(1, Ordering::SeqCst);
+            let total_chars: usize = messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .map(str::len)
+                .sum();
+            Box::pin(async move {
+                match call_idx {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Reading data.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "data.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    1 => {
+                        self.chars_before_recovery
+                            .store(total_chars, Ordering::SeqCst);
+                        Err(SymphonyError::Inference(
+                            r#"llama-server HTTP 400: {"error":{"code":400,"message":"request (8250 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":8250,"n_ctx":8192}}"#
+                                .into(),
+                        ))
+                    }
+                    _ => {
+                        self.chars_after_recovery
+                            .store(total_chars, Ordering::SeqCst);
+                        Ok(ToolChatCompletionOutput {
+                            content: "Completed cleanly after context overflow recovery.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 14,
+                            tok_per_sec: 40.0,
+                            model_id: "mock".into(),
+                            ..Default::default()
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(5),
+        context_length: Some(8_192),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = OverflowThenRecoverLlm {
+        step: AtomicUsize::new(0),
+        chars_before_recovery: AtomicUsize::new(0),
+        chars_after_recovery: AtomicUsize::new(0),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Inspect data.js",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(res
+        .final_content
+        .contains("Completed cleanly after context overflow recovery"));
+    assert!(
+        llm.chars_after_recovery.load(Ordering::SeqCst)
+            < llm.chars_before_recovery.load(Ordering::SeqCst),
+        "expected prompt size after overflow recovery ({}) to be smaller than before ({})",
+        llm.chars_after_recovery.load(Ordering::SeqCst),
+        llm.chars_before_recovery.load(Ordering::SeqCst)
+    );
+}
