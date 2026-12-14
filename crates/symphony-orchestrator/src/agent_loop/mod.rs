@@ -179,6 +179,7 @@ const CONTEXT_MECHANICAL_TARGET_RATIO: f64 = 0.58;
 const CONTEXT_HARD_WRAP_UP_RATIO: f64 = 0.88;
 const WRAP_UP_TRIM_RATIO: f64 = 0.70;
 const MAX_CONTEXT_OVERFLOW_RECOVERIES: usize = 2;
+const MAX_TRUNCATED_EMPTY_RECOVERIES: usize = 2;
 const MAX_CONSECUTIVE_DUPLICATE_TURNS: usize = 3;
 
 /// Final summary returned when the multi-turn ReAct agent loop completes.
@@ -589,6 +590,7 @@ where
     let mut bg_exit_waited = false;
     let mut token_scale: f64 = 1.0;
     let mut overflow_recoveries = 0usize;
+    let mut truncated_empty_recoveries = 0usize;
     let final_content;
 
     loop {
@@ -703,7 +705,9 @@ where
         };
 
         if let Some(actual_prompt) = out.prompt_tokens.filter(|&n| n > 0) {
-            if pre_turn_est > 0 {
+            // Guard against older peers/servers that report only uncached `timings.prompt_n`
+            // (far smaller than the full prompt estimate) from resetting a calibrated `token_scale`.
+            if pre_turn_est > 0 && (actual_prompt as usize).saturating_mul(2) >= pre_turn_est {
                 token_scale = (actual_prompt as f64 / pre_turn_est as f64).clamp(1.0, 2.5);
             }
         }
@@ -721,10 +725,115 @@ where
             break;
         }
 
-        // If the model emitted no tool calls, check whether background jobs are still running
-        // before exiting so we don't silently abort in-flight work.
+        // If the model emitted no tool calls, handle truncated outputs (e.g. hitting the context
+        // ceiling mid-`<think>` before emitting `compact_context` or a visible reply) and check
+        // whether background jobs are still running before exiting.
         if out.tool_calls.is_empty() {
             let can_continue = max_turns.map(|limit| turn < limit).unwrap_or(true);
+            if out.truncated {
+                let prose = strip_xml_tool_calls(&out.content);
+                let visible_prose = strip_think_blocks_for_history(&prose);
+                if visible_prose.is_none() {
+                    if can_continue && truncated_empty_recoveries < MAX_TRUNCATED_EMPTY_RECOVERIES {
+                        truncated_empty_recoveries += 1;
+                        turns_used = turns_used.saturating_sub(1);
+                        let eff_ctx = config.context_length.filter(|&c| c > 0).unwrap_or(8_192);
+                        let likely_turn_cap = (eff_ctx / 2).clamp(4_096, 16_384);
+                        if out.prompt_tokens.is_none()
+                            && pre_turn_est > 0
+                            && out.tokens_generated < likely_turn_cap
+                        {
+                            let inferred_prompt =
+                                eff_ctx.saturating_sub(out.tokens_generated) as usize;
+                            token_scale = (inferred_prompt as f64 / pre_turn_est as f64)
+                                .clamp(token_scale.max(1.25), 3.0);
+                        }
+                        let target_total = ((eff_ctx as f64) * 0.55) as usize;
+                        let compacted_tools = compact_older_tool_outputs(
+                            &mut messages,
+                            target_total,
+                            token_scale,
+                            &openai_tools,
+                            eff_ctx,
+                            true,
+                        );
+                        let after_tools_est =
+                            calibrated_messages_tokens(&messages, &openai_tools, token_scale);
+                        let trimmed_history = if after_tools_est
+                            > ((eff_ctx as f64) * 0.68) as usize
+                            || (compacted_tools == 0 && after_tools_est > target_total)
+                        {
+                            let tool_tokens =
+                                calibrated_messages_tokens(&[], &openai_tools, token_scale);
+                            let scaled_msg_budget = target_total.saturating_sub(tool_tokens);
+                            let raw_msg_budget =
+                                ((scaled_msg_budget as f64) / token_scale.max(1.0)) as usize;
+                            let running_jobs = job_manager.running_job_summaries();
+                            trim_messages_for_context_recovery(
+                                &mut messages,
+                                initial_user_prompt,
+                                &modified_files,
+                                &running_jobs,
+                                raw_msg_budget,
+                                "Your previous response was truncated by the model's context/output limit before producing a visible answer or tool call.",
+                            );
+                            true
+                        } else {
+                            false
+                        };
+                        if !trimmed_history {
+                            let notice = if compacted_tools > 0 {
+                                "[System Notice] Your previous response was truncated by the model's context/output limit before producing a visible answer or tool call, so older tool outputs were automatically compacted to free space. Keep your reasoning concise and either call the next tool or provide a clear final response."
+                            } else {
+                                "[System Notice] Your previous response was truncated by the model's context/output limit before producing a visible answer or tool call. Keep your reasoning brief and either call the next tool or provide a concise final response."
+                            };
+                            push_user_notice(&mut messages, notice.to_string());
+                        }
+                        context_warned = false;
+                        recent_call_signatures.clear();
+                        consecutive_duplicate_turns = 0;
+                        bg_exit_waited = false;
+                        tracing::warn!(
+                            goal_id = %config.goal_id,
+                            turn,
+                            recovery_attempt = truncated_empty_recoveries,
+                            tokens_generated = out.tokens_generated,
+                            prompt_tokens = ?out.prompt_tokens,
+                            eff_ctx,
+                            token_scale,
+                            compacted_tools,
+                            trimmed_history,
+                            "Recovered from truncated empty-tool turn (no visible output) via automatic mechanical compaction"
+                        );
+                        continue;
+                    }
+                    tracing::warn!(
+                        goal_id = %config.goal_id,
+                        turn,
+                        tokens_generated = out.tokens_generated,
+                        prompt_tokens = ?out.prompt_tokens,
+                        recoveries_used = truncated_empty_recoveries,
+                        "Agent turn was truncated before producing any visible response or tool call; exiting loop"
+                    );
+                    let mut content = out.content;
+                    if !content.is_empty() && !content.ends_with("\n\n") {
+                        content.push_str("\n\n");
+                    }
+                    content.push_str(
+                        "[Generation was truncated by the model's context/output limit before producing a visible response. Send a follow-up message to continue.]",
+                    );
+                    final_content = content;
+                    break;
+                }
+                tracing::warn!(
+                    goal_id = %config.goal_id,
+                    turn,
+                    tokens_generated = out.tokens_generated,
+                    prompt_tokens = ?out.prompt_tokens,
+                    visible_chars = visible_prose.as_ref().map_or(0, String::len),
+                    "Agent final response was truncated by the model's context/output limit"
+                );
+            }
             if job_manager.has_running_jobs() && can_continue && !bg_exit_waited {
                 bg_exit_waited = true;
                 let prose = strip_xml_tool_calls(&out.content);
@@ -1594,10 +1703,35 @@ where
             }
 
             let cleaned = strip_xml_tool_calls(&wrap_out.content);
-            final_content = if !cleaned.trim().is_empty() {
+            let wrap_visible = strip_think_blocks_for_history(&cleaned);
+            if wrap_out.truncated {
+                tracing::warn!(
+                    goal_id = %config.goal_id,
+                    turn,
+                    tokens_generated = wrap_out.tokens_generated,
+                    prompt_tokens = ?wrap_out.prompt_tokens,
+                    visible_empty = wrap_visible.is_none(),
+                    "Agent wrap-up turn was truncated by the model's context/output limit"
+                );
+            }
+            final_content = if wrap_visible.is_some() {
+                cleaned
+            } else if !cleaned.trim().is_empty() && !wrap_out.truncated {
                 cleaned
             } else if !wrap_out.content.trim().is_empty() {
-                wrap_out.content
+                if wrap_out.truncated {
+                    let mut content = wrap_out.content;
+                    if !content.ends_with("\n\n") {
+                        content.push_str("\n\n");
+                    }
+                    content.push_str(&format!(
+                        "Completed {} tool call(s) across {} turn(s). {}",
+                        tool_calls_executed, turns_used, reason
+                    ));
+                    content
+                } else {
+                    wrap_out.content
+                }
             } else {
                 format!(
                     "Completed {} tool call(s) across {} turn(s). {}",

@@ -621,15 +621,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/v1/chat/completions":
             length = int(self.headers.get("Content-Length", "0"))
-            _ = self.rfile.read(length)
+            req_body = json.loads(self.rfile.read(length).decode("utf-8"))
+            include_usage = bool((req_body.get("stream_options") or {}).get("include_usage"))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             chunks = [
                 {"choices": [{"delta": {"content": "Hello "}}]},
                 {"choices": [{"delta": {"content": "from "}}]},
-                {"choices": [{"delta": {"content": "Symphony!"}}], "timings": {"predicted_n": 3, "predicted_per_second": 48.5}},
+                {"choices": [{"delta": {"content": "Symphony!"}}], "timings": {"cache_n": 4000, "prompt_n": 250, "predicted_n": 3, "predicted_per_second": 48.5}},
             ]
+            if include_usage:
+                chunks.append({"choices": [], "usage": {"prompt_tokens": 4250, "completion_tokens": 3}})
             for c in chunks:
                 self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
                 self.wfile.flush()
@@ -686,6 +689,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(out.content, "Hello from Symphony!");
         assert_eq!(deltas, vec!["Hello ", "from ", "Symphony!"]);
         assert!((out.tok_per_sec - 48.5).abs() < 0.1);
+        assert_eq!(out.prompt_tokens, Some(4_250));
 
         let unload_started = std::time::Instant::now();
         let stopped = sup.unload_model().await.expect("unload");

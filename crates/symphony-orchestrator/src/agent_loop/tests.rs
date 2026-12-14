@@ -5549,3 +5549,386 @@ async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
         llm.chars_before_recovery.load(Ordering::SeqCst)
     );
 }
+
+#[tokio::test]
+async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let big_file = (1..=220)
+        .map(|i| format!("function level_row_{i}() {{ return '####....####_{i}'; }}\n"))
+        .collect::<String>();
+    std::fs::write(repo.join("script.js"), &big_file).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Truncated think recovery",
+            "Enhance script.js",
+            None,
+        )
+        .unwrap();
+
+    struct TruncatedThinkLlm {
+        step: AtomicUsize,
+        turn1_chars: AtomicUsize,
+        turn2_chars: AtomicUsize,
+        turn2_has_truncation_notice: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for TruncatedThinkLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            let total_chars: usize = messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .map(str::len)
+                .sum();
+            if turn == 1 {
+                self.turn1_chars.store(total_chars, Ordering::SeqCst);
+            } else if turn == 2 {
+                self.turn2_chars.store(total_chars, Ordering::SeqCst);
+                let joined: String = messages
+                    .iter()
+                    .filter_map(|m| m.content.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if joined.contains("truncated by the model's context/output limit") {
+                    self.turn2_has_truncation_notice
+                        .store(true, Ordering::SeqCst);
+                }
+            }
+            Box::pin(async move {
+                match turn {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Reading script.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "script.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    // Simulate hitting context ceiling mid-`<think>` before emitting `compact_context`
+                    // or any visible text: `tool_calls` is empty, `truncated` is true.
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "<think>I'm approaching the context limit. I should compress the context — I need</think>\n\n".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 1_200,
+                        tok_per_sec: 30.0,
+                        model_id: "mock".into(),
+                        prompt_tokens: Some(6_992),
+                        prefill_ms: Some(250),
+                        truncated: true,
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Recovered from mid-thought truncation and completed the task."
+                            .into(),
+                        tool_calls: vec![],
+                        tokens_generated: 16,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(5),
+        context_length: Some(8_192),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = TruncatedThinkLlm {
+        step: AtomicUsize::new(0),
+        turn1_chars: AtomicUsize::new(0),
+        turn2_chars: AtomicUsize::new(0),
+        turn2_has_truncation_notice: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coder.",
+        "Enhance script.js",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(res
+        .final_content
+        .contains("Recovered from mid-thought truncation"));
+    assert!(
+        llm.turn2_has_truncation_notice.load(Ordering::SeqCst),
+        "expected recovery turn to receive truncation notice"
+    );
+    assert!(
+        llm.turn2_chars.load(Ordering::SeqCst) < llm.turn1_chars.load(Ordering::SeqCst),
+        "expected prompt chars after recovery ({}) to shrink below truncated turn ({})",
+        llm.turn2_chars.load(Ordering::SeqCst),
+        llm.turn1_chars.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Repeated truncation", "Analyze repo", None)
+        .unwrap();
+
+    struct AlwaysTruncatedThinkLlm {
+        calls: AtomicUsize,
+    }
+
+    impl AgentLlmPort for AlwaysTruncatedThinkLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: "<think>Endless reasoning cut off mid-sentence</think>\n\n".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 512,
+                    tok_per_sec: 30.0,
+                    model_id: "mock".into(),
+                    prompt_tokens: Some(7_680),
+                    prefill_ms: Some(100),
+                    truncated: true,
+                })
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: None,
+        context_length: Some(8_192),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = AlwaysTruncatedThinkLlm {
+        calls: AtomicUsize::new(0),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Analyze repo",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    // 1 initial attempt + MAX_TRUNCATED_EMPTY_RECOVERIES (2) retries = 3 total LLM calls.
+    assert_eq!(llm.calls.load(Ordering::SeqCst), 3);
+    assert!(
+        res.final_content
+            .contains("Generation was truncated by the model's context/output limit"),
+        "expected visible truncation notice when recovery budget is exhausted, got: {}",
+        res.final_content
+    );
+}
+
+#[tokio::test]
+async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("a.js"), "'..........ooo.........',\n".repeat(35)).unwrap();
+    std::fs::write(repo.join("b.js"), "'##########...#########',\n".repeat(35)).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Scale retention", "Inspect files", None)
+        .unwrap();
+
+    struct CachedDeltaLlm {
+        step: AtomicUsize,
+        saw_warning: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for CachedDeltaLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            if messages.iter().any(|m| {
+                m.content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Context usage is nearing the model's limit")
+            }) {
+                self.saw_warning.store(true, Ordering::SeqCst);
+            }
+            Box::pin(async move {
+                match turn {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "Reading a.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r1".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "a.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        // Cold turn reports true full prompt (~2x the char heuristic).
+                        prompt_tokens: Some(6_200),
+                        prefill_ms: Some(150),
+                        truncated: false,
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: "Reading b.js".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "r2".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "b.js"}),
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        // Older server reports only uncached KV delta (350 tokens) on turn 1;
+                        // must NOT wipe out the calibrated token_scale from turn 0.
+                        prompt_tokens: Some(350),
+                        prefill_ms: Some(20),
+                        truncated: false,
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Done.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Researcher,
+        max_turns: Some(4),
+        context_length: Some(10_000),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = CachedDeltaLlm {
+        step: AtomicUsize::new(0),
+        saw_warning: std::sync::atomic::AtomicBool::new(false),
+    };
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a researcher.",
+        "Inspect files",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "Done.");
+    assert!(
+        llm.saw_warning.load(Ordering::SeqCst),
+        "expected calibrated token_scale to survive partial KV-cached prompt_tokens report"
+    );
+}

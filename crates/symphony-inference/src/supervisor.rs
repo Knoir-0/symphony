@@ -768,6 +768,7 @@ impl LlamaServerSupervisor {
             "model": model_id,
             "messages": messages,
             "stream": true,
+            "stream_options": { "include_usage": true },
         });
         apply_sampling_preset(&mut body, &model_id, temperature, thinking_level, false);
         if let Some(limit) = max_tokens {
@@ -903,14 +904,13 @@ impl LlamaServerSupervisor {
                                                 token_pieces = predicted_n as u32;
                                             }
                                         }
-                                        if let Some(prompt_n) = json_val
-                                            .pointer("/timings/prompt_n")
-                                            .or_else(|| json_val.pointer("/usage/prompt_tokens"))
-                                            .and_then(|v| v.as_u64())
+                                        if let Some(total_prompt) =
+                                            extract_total_prompt_tokens(&json_val)
                                         {
-                                            if prompt_n > 0 {
-                                                prompt_tokens = Some(prompt_n as u32);
-                                            }
+                                            prompt_tokens = Some(
+                                                prompt_tokens
+                                                    .map_or(total_prompt, |prev| prev.max(total_prompt)),
+                                            );
                                         }
                                         if let Some(p_ms) = json_val
                                             .pointer("/timings/prompt_ms")
@@ -1062,6 +1062,7 @@ impl LlamaServerSupervisor {
             "model": model_id,
             "messages": messages,
             "stream": true,
+            "stream_options": { "include_usage": true },
         });
         apply_sampling_preset(&mut body, &model_id, temperature, thinking_level, true);
         let effective_max_tokens =
@@ -1293,14 +1294,13 @@ impl LlamaServerSupervisor {
                                                 token_pieces = predicted_n as u32;
                                             }
                                         }
-                                        if let Some(prompt_n) = json_val
-                                            .pointer("/timings/prompt_n")
-                                            .or_else(|| json_val.pointer("/usage/prompt_tokens"))
-                                            .and_then(|v| v.as_u64())
+                                        if let Some(total_prompt) =
+                                            extract_total_prompt_tokens(&json_val)
                                         {
-                                            if prompt_n > 0 {
-                                                prompt_tokens = Some(prompt_n as u32);
-                                            }
+                                            prompt_tokens = Some(
+                                                prompt_tokens
+                                                    .map_or(total_prompt, |prev| prev.max(total_prompt)),
+                                            );
                                         }
                                         if let Some(p_ms) = json_val
                                             .pointer("/timings/prompt_ms")
@@ -1757,6 +1757,35 @@ pub(crate) fn default_tool_turn_max_tokens(context_length: Option<u32>) -> u32 {
         .unwrap_or(8_192)
 }
 
+/// Extracts the full prompt token count (cached prefix + uncached suffix) from a `llama-server`
+/// or OpenAI-compatible SSE chunk.
+///
+/// Prefers `/usage/prompt_tokens` (exact total prompt length when `stream_options.include_usage`
+/// is honored) and falls back to `/timings/cache_n + /timings/prompt_n` because `llama-server`'s
+/// `timings.prompt_n` only counts newly evaluated uncached tokens.
+pub(crate) fn extract_total_prompt_tokens(json_val: &serde_json::Value) -> Option<u32> {
+    if let Some(usage_prompt) = json_val
+        .pointer("/usage/prompt_tokens")
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0)
+    {
+        return u32::try_from(usage_prompt).ok();
+    }
+    let cache_n = json_val
+        .pointer("/timings/cache_n")
+        .and_then(|v| v.as_u64());
+    let prompt_n = json_val
+        .pointer("/timings/prompt_n")
+        .and_then(|v| v.as_u64());
+    if cache_n.is_some() || prompt_n.is_some() {
+        let total = cache_n.unwrap_or(0).saturating_add(prompt_n.unwrap_or(0));
+        if total > 0 {
+            return u32::try_from(total).ok();
+        }
+    }
+    None
+}
+
 /// Byte ceiling for a single streamed OpenAI tool call's raw JSON `arguments` payload.
 /// Bulk write/delegation tools get 128 KiB; compact query/navigation tools get 16 KiB.
 pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
@@ -1952,6 +1981,41 @@ mod jni_tool_prompt_tests {
         assert_eq!(
             aborted.malformed_args_error(),
             Some("detected runaway repetition loop")
+        );
+    }
+
+    #[test]
+    fn extract_total_prompt_tokens_prefers_usage_and_sums_kv_cache_plus_prompt() {
+        // Prefer usage.prompt_tokens even when timings.prompt_n only reports uncached delta.
+        let both = json!({
+            "usage": { "prompt_tokens": 58_420, "completion_tokens": 120 },
+            "timings": { "cache_n": 56_000, "prompt_n": 2_420 }
+        });
+        assert_eq!(extract_total_prompt_tokens(&both), Some(58_420));
+
+        // When usage is omitted, sum timings.cache_n + timings.prompt_n.
+        let cached_timings = json!({
+            "timings": { "cache_n": 48_000, "prompt_n": 1_500 }
+        });
+        assert_eq!(extract_total_prompt_tokens(&cached_timings), Some(49_500));
+
+        // 100% cache hit (prompt_n == 0, cache_n > 0) still reports full prompt length.
+        let full_cache_hit = json!({
+            "timings": { "cache_n": 32_000, "prompt_n": 0 }
+        });
+        assert_eq!(extract_total_prompt_tokens(&full_cache_hit), Some(32_000));
+
+        // Cold uncached turn (no cache_n field) falls back to prompt_n.
+        let uncached = json!({
+            "timings": { "prompt_n": 4_096 }
+        });
+        assert_eq!(extract_total_prompt_tokens(&uncached), Some(4_096));
+
+        // Absent or zero counts return None.
+        assert_eq!(extract_total_prompt_tokens(&json!({})), None);
+        assert_eq!(
+            extract_total_prompt_tokens(&json!({"timings": {"cache_n": 0, "prompt_n": 0}})),
+            None
         );
     }
 }
