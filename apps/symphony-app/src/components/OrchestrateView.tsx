@@ -189,6 +189,7 @@ export interface OrchestrateViewProps {
   onEditQueuedPrompt: (id: string) => void;
   onClearQueuedPrompts: () => void;
   onRunNextQueuedPrompt: () => void;
+  onSendQueuedPromptNow: (id: string) => void;
   onTriggerFastYield: () => void;
 }
 
@@ -281,6 +282,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onEditQueuedPrompt,
     onClearQueuedPrompts,
     onRunNextQueuedPrompt,
+    onSendQueuedPromptNow,
     onTriggerFastYield,
   } = props;
 
@@ -1695,6 +1697,24 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             {item.composeMode}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          title={
+                            isGenerating
+                              ? "Stop current response and send now"
+                              : "Send this prompt now"
+                          }
+                          aria-label={
+                            isGenerating
+                              ? "Stop current response and send queued prompt now"
+                              : "Send queued prompt now"
+                          }
+                          onClick={() => onSendQueuedPromptNow(item.id)}
+                          className="inline-flex items-center gap-1 p-1 sm:px-1.5 sm:py-0.5 rounded-md text-[11px] font-medium text-violet-300 hover:text-violet-200 hover:bg-violet-500/15 transition shrink-0"
+                        >
+                          <Send className="h-3 w-3" />
+                          <span className="hidden sm:inline">Send now</span>
+                        </button>
                         <button
                           type="button"
                           title="Move back to composer to edit"

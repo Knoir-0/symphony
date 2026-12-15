@@ -406,6 +406,10 @@ export default function App() {
   queuedPromptsByGoalRef.current = queuedPromptsByGoal;
   const abortedGoalIdsRef = useRef<Set<string>>(new Set());
   const locallyInitiatedGoalsRef = useRef<Set<string>>(new Set());
+  const dispatchSeqByGoalRef = useRef<Map<string, number>>(new Map());
+  const inFlightDispatchByGoalRef = useRef<Map<string, Promise<void>>>(
+    new Map(),
+  );
   const recentlyFinishedGoalAtRef = useRef<Map<string, number>>(new Map());
   const daemonPortRef = useRef<number>(status.daemon_port);
   daemonPortRef.current = status.daemon_port;
@@ -1242,6 +1246,8 @@ export default function App() {
       return next;
     });
     locallyInitiatedGoalsRef.current.delete(goalId);
+    dispatchSeqByGoalRef.current.delete(goalId);
+    inFlightDispatchByGoalRef.current.delete(goalId);
     recentlyFinishedGoalAtRef.current.delete(goalId);
     abortedGoalIdsRef.current.delete(goalId);
 
@@ -1326,6 +1332,17 @@ export default function App() {
     });
   }
 
+  function prependQueuedPromptForGoal(goalId: string, item: QueuedPrompt) {
+    setQueuedPromptsByGoal((prev) => {
+      const next = {
+        ...prev,
+        [goalId]: [item, ...(prev[goalId] ?? [])],
+      };
+      queuedPromptsByGoalRef.current = next;
+      return next;
+    });
+  }
+
   function popNextQueuedPrompt(goalId: string): QueuedPrompt | null {
     const list = queuedPromptsByGoalRef.current[goalId];
     if (!list || list.length === 0) return null;
@@ -1339,6 +1356,27 @@ export default function App() {
     queuedPromptsByGoalRef.current = nextMap;
     setQueuedPromptsByGoal(nextMap);
     return head;
+  }
+
+  function takeQueuedPromptById(
+    goalId: string,
+    itemId: string,
+  ): QueuedPrompt | null {
+    const list = queuedPromptsByGoalRef.current[goalId];
+    if (!list || list.length === 0) return null;
+    const idx = list.findIndex((q) => q.id === itemId);
+    if (idx === -1) return null;
+    const item = list[idx];
+    const rest = [...list.slice(0, idx), ...list.slice(idx + 1)];
+    const nextMap = { ...queuedPromptsByGoalRef.current };
+    if (rest.length === 0) {
+      delete nextMap[goalId];
+    } else {
+      nextMap[goalId] = rest;
+    }
+    queuedPromptsByGoalRef.current = nextMap;
+    setQueuedPromptsByGoal(nextMap);
+    return item;
   }
 
   async function dispatchChatPrompt(
@@ -1372,6 +1410,9 @@ export default function App() {
     setModelPopoverOpen(false);
 
     let targetGoalId: string | null = initialGoalId;
+    let turnSeq: number | null = null;
+    let turnSettled: Promise<void> | null = null;
+    let resolveTurn: () => void = () => {};
     try {
       if (!targetGoalId) {
         const initialTitle = isTauriRuntime()
@@ -1412,6 +1453,12 @@ export default function App() {
       }
 
       const goalId = targetGoalId;
+      turnSeq = (dispatchSeqByGoalRef.current.get(goalId) ?? 0) + 1;
+      dispatchSeqByGoalRef.current.set(goalId, turnSeq);
+      turnSettled = new Promise<void>((resolve) => {
+        resolveTurn = resolve;
+      });
+      inFlightDispatchByGoalRef.current.set(goalId, turnSettled);
       abortedGoalIdsRef.current.delete(goalId);
       const optimisticUser: AgentMessage = {
         id: `optimistic-${Date.now()}`,
@@ -1496,6 +1543,9 @@ export default function App() {
         effectiveThinking,
         effectiveAttachments.map((att) => att.input),
       );
+      if (dispatchSeqByGoalRef.current.get(goalId) !== turnSeq) {
+        return;
+      }
       setLastTurnTps(turn.tok_per_sec);
       setLastTurnTpsByGoal((prev) => ({ ...prev, [goalId]: turn.tok_per_sec }));
       if (turn.routed_display_name) {
@@ -1511,10 +1561,16 @@ export default function App() {
             () => [] as ToolInvocationRecord[],
           ),
         ]);
-        if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
+        if (
+          !pendingDeleteGoalIdsRef.current.has(goalId) &&
+          dispatchSeqByGoalRef.current.get(goalId) === turnSeq
+        ) {
           setMessagesByGoal((prev) => ({ ...prev, [goalId]: freshMessages }));
           setToolInvocationsByGoal((prev) => ({ ...prev, [goalId]: freshTools }));
         }
+      }
+      if (dispatchSeqByGoalRef.current.get(goalId) !== turnSeq) {
+        return;
       }
       // Clear the streaming indicator as soon as persisted messages are loaded,
       // before awaiting background status/fleet refresh.
@@ -1522,6 +1578,13 @@ export default function App() {
       clearGoalGeneratingState(goalId);
       await refreshAll();
     } catch (err) {
+      const isCurrentTurn =
+        !targetGoalId ||
+        turnSeq === null ||
+        dispatchSeqByGoalRef.current.get(targetGoalId) === turnSeq;
+      if (!isCurrentTurn) {
+        return;
+      }
       const wasUserAborted = Boolean(
         targetGoalId && abortedGoalIdsRef.current.has(targetGoalId),
       );
@@ -1542,18 +1605,31 @@ export default function App() {
     } finally {
       if (targetGoalId) {
         const finishedGoalId = targetGoalId;
-        locallyInitiatedGoalsRef.current.delete(finishedGoalId);
-        clearGoalGeneratingState(finishedGoalId);
+        if (
+          turnSettled &&
+          inFlightDispatchByGoalRef.current.get(finishedGoalId) === turnSettled
+        ) {
+          inFlightDispatchByGoalRef.current.delete(finishedGoalId);
+        }
+        resolveTurn();
 
-        const wasAborted = abortedGoalIdsRef.current.delete(finishedGoalId);
-        if (!wasAborted && !pendingDeleteGoalIdsRef.current.has(finishedGoalId)) {
-          const nextQueued = popNextQueuedPrompt(finishedGoalId);
-          if (nextQueued) {
-            void dispatchChatPrompt(finishedGoalId, nextQueued.text, {
-              composeMode: nextQueued.composeMode,
-              targetNodeId: nextQueued.targetNodeId,
-              thinkingLevel: nextQueued.thinkingLevel,
-            });
+        const isCurrentTurn =
+          turnSeq !== null &&
+          dispatchSeqByGoalRef.current.get(finishedGoalId) === turnSeq;
+        if (isCurrentTurn) {
+          locallyInitiatedGoalsRef.current.delete(finishedGoalId);
+          clearGoalGeneratingState(finishedGoalId);
+
+          const wasAborted = abortedGoalIdsRef.current.delete(finishedGoalId);
+          if (!wasAborted && !pendingDeleteGoalIdsRef.current.has(finishedGoalId)) {
+            const nextQueued = popNextQueuedPrompt(finishedGoalId);
+            if (nextQueued) {
+              void dispatchChatPrompt(finishedGoalId, nextQueued.text, {
+                composeMode: nextQueued.composeMode,
+                targetNodeId: nextQueued.targetNodeId,
+                thinkingLevel: nextQueued.thinkingLevel,
+              });
+            }
           }
         }
       }
@@ -1590,10 +1666,57 @@ export default function App() {
     });
   }
 
+  async function handleSendQueuedPromptNow(goalId: string, itemId: string) {
+    const item = takeQueuedPromptById(goalId, itemId);
+    if (!item) return;
+
+    const isCurrentlyActive =
+      Boolean(generatingGoalIdsRef.current[goalId]) ||
+      inFlightDispatchByGoalRef.current.has(goalId);
+
+    if (isCurrentlyActive) {
+      const interruptSeq = (dispatchSeqByGoalRef.current.get(goalId) ?? 0) + 1;
+      dispatchSeqByGoalRef.current.set(goalId, interruptSeq);
+      abortedGoalIdsRef.current.add(goalId);
+      const prevTurn = inFlightDispatchByGoalRef.current.get(goalId);
+      locallyInitiatedGoalsRef.current.delete(goalId);
+      clearGoalGeneratingState(goalId);
+      await abortChatGeneration(goalId).catch(() => false);
+      if (prevTurn) {
+        await Promise.race([
+          prevTurn,
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
+        ]);
+      }
+      if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
+      if (dispatchSeqByGoalRef.current.get(goalId) !== interruptSeq) {
+        prependQueuedPromptForGoal(goalId, item);
+        return;
+      }
+      if (isTauriRuntime()) {
+        await refreshGoalHistory(goalId);
+      }
+      if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
+      if (dispatchSeqByGoalRef.current.get(goalId) !== interruptSeq) {
+        prependQueuedPromptForGoal(goalId, item);
+        return;
+      }
+    }
+
+    await dispatchChatPrompt(goalId, item.text, {
+      composeMode: item.composeMode,
+      targetNodeId: item.targetNodeId,
+      thinkingLevel: item.thinkingLevel,
+    });
+  }
+
   async function handleStopGeneration() {
     if (!activeGoalId) return;
     const targetGoalId = activeGoalId;
+    const stopSeq = (dispatchSeqByGoalRef.current.get(targetGoalId) ?? 0) + 1;
+    dispatchSeqByGoalRef.current.set(targetGoalId, stopSeq);
     abortedGoalIdsRef.current.add(targetGoalId);
+    locallyInitiatedGoalsRef.current.delete(targetGoalId);
     clearGoalGeneratingState(targetGoalId);
     await abortChatGeneration(targetGoalId).catch(() => false);
     void refreshGoalHistory(targetGoalId);
@@ -2198,6 +2321,11 @@ export default function App() {
             }}
             onRunNextQueuedPrompt={() => {
               if (activeGoalId) void handleRunNextQueuedPrompt(activeGoalId);
+            }}
+            onSendQueuedPromptNow={(itemId) => {
+              if (activeGoalId) {
+                void handleSendQueuedPromptNow(activeGoalId, itemId);
+              }
             }}
             onTriggerFastYield={() => void handleTriggerFastYield()}
           />
