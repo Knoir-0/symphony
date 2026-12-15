@@ -13,7 +13,7 @@ Symphony follows a **"Calm Studio / Quiet Card Stack"** aesthetic tailored for l
 - **Dark-first, neutral chrome**: Built on Tailwind CSS v4's `zinc` neutral scale so technical telemetry, code, and conversation content remain primary, accented sparingly with `violet` for brand identity and interactive focus.
 - **Border-defined hierarchy**: Depth is communicated through `1px` hairline borders (`border-zinc-800`) and subtle surface opacity steps (`bg-zinc-950` vs. `bg-zinc-900/50`) rather than heavy drop shadows. Shadows are reserved for floating surfaces (composer, popovers, drawers, sheets).
 - **Information-dense, scannable telemetry**: High-signal status dots, compact `11px–12px` labels, monospace technical values, and progressive disclosure (collapsible detail drawers for hardware, certificates, sensors, and tool calls) keep views calm by default while preserving engineering depth.
-- **Cross-platform adaptive**: Designed in a single React + Tauri v2 frontend targeting desktop (`1240×820` default window, `380×600` minimum) and mobile/Android (safe-area insets, bottom tab bar, slide-over drawers, and bottom sheets).
+- **Cross-platform adaptive**: Designed in a single React + Tauri v2 frontend targeting desktop (`1240×820` default window, `380×600` minimum) and mobile/Android (safe-area insets, unified single-row top bar, slide-over navigation & threads drawers, and bottom sheets).
 
 ---
 
@@ -93,8 +93,9 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
   - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
   - Main content pane scrolls independently (`md:max-h-screen md:overflow-y-auto md:p-7`) for standard views, or locks to the viewport (`h-[100dvh] overflow-hidden`) for `Orchestrate`.
 - **Mobile (`< md`)**:
-  - Sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with brand/conductor summary, active compute pill, 1-tap `Automate` shortcut, and 1-tap `Settings` shortcut (`Orchestrate` renders its own compact single-row top bar).
-  - Fixed 5-tab bottom navigation bar (`safe-bottom`, `grid-cols-5`, `min-h-[48px]` touch targets) for `Orchestrate`, `Models`, `Intelligence`, `Sharing`, and `Network` with unified violet badges (`bg-violet-500/25 border-violet-400/35 text-violet-200`) and pulse states matching desktop.
+  - Unified single-row sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a left `☰` navigation drawer button (showing a pulsing violet activity dot when serving, downloading, or running automations), the current view or thread title + status subtitle, and only contextual right actions (active compute pill when running, plus `+ New` on `Orchestrate`).
+  - Full-height content with **no bottom tab bar** (`safe-bottom` applied to scrollable view containers and the flush `Orchestrate` composer).
+  - Global slide-over navigation drawer (`w-[84%] max-w-[310px]`, `Escape` and backdrop dismiss) mirroring the exact desktop 7-item order (`Orchestrate`, `Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings`) in a scrollable list plus the pinned live Engine/Mesh/LLM/Compute status card at the bottom. On `Orchestrate`, tapping the thread title opens the Projects & Threads drawer.
 
 ### View Layout Archetypes
 
@@ -221,4 +222,3 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
 - Global keyboard focus-visible rings (`outline: 2px solid color-mix(in oklab, var(--color-violet-500) 75%, transparent)`) are defined in `apps/symphony-app/src/index.css` for all buttons, links, switches, radio cards, and tabs.
 - Radio groups, tabs, and switches use semantic `role="radiogroup"`, `role="radio"`, `role="tablist"`, `role="tab"`, `role="switch"`, and `aria-checked`/`aria-selected`.
 - Overlays (popovers, mobile drawers, sheets) support `Escape` key and backdrop-click dismissal.
-- Mobile bottom tab bar enforces `min-h-[48px]` touch targets.

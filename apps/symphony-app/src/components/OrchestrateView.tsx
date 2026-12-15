@@ -36,7 +36,6 @@ import {
   Radio,
   RefreshCw,
   Send,
-  Settings,
   Square,
   TerminalSquare,
   Trash2,
@@ -104,6 +103,8 @@ export interface OrchestrateViewProps {
   canCreateProjects: boolean;
   isTauri: boolean;
   isServingRemoteCompute: boolean;
+  isDeviceComputing?: boolean;
+  hasMobileNavActivity?: boolean;
   activeTps: number | null;
   lastRoutedLabel: string | null;
 
@@ -160,6 +161,7 @@ export interface OrchestrateViewProps {
   onSetCloneDestDir: (v: string) => void;
   onSetManualFolderPath: (v: string) => void;
   onSetMobileProjectsOpen: (v: boolean) => void;
+  onOpenMobileNav?: () => void;
   onToggleRail: () => void;
   onSetComposeMode: (mode: OrchestrateComposeMode) => void;
   onSetThinkingLevel: (level: ThinkingLevel) => void;
@@ -215,6 +217,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     canCreateProjects,
     isTauri,
     isServingRemoteCompute,
+    isDeviceComputing = false,
+    hasMobileNavActivity = false,
     activeTps,
     projects,
     activeProjectId,
@@ -255,6 +259,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onSetCloneDestDir,
     onSetManualFolderPath,
     onSetMobileProjectsOpen,
+    onOpenMobileNav,
     onToggleRail,
     onSetComposeMode,
     onSetThinkingLevel,
@@ -1245,9 +1250,21 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => onOpenMobileNav?.()}
+              aria-label="Open navigation menu"
+              className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+            >
+              <Menu className="h-4 w-4" />
+              {hasMobileNavActivity && (
+                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => onSetMobileProjectsOpen(true)}
               aria-label="Open projects and threads"
-              className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+              className="hidden md:flex lg:hidden h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 items-center justify-center shrink-0 transition"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -1255,13 +1272,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             <button
               type="button"
               onClick={() => onSetMobileProjectsOpen(true)}
+              aria-label="Switch project or thread"
               className="flex-1 min-w-0 text-left px-1 py-0.5 rounded-lg hover:bg-zinc-900/60 transition"
             >
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1 min-w-0">
                 <span className="text-sm font-semibold text-zinc-100 truncate leading-tight">
                   {activeSession?.title ??
                     (activeProject ? activeProject.name : "Symphony")}
                 </span>
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
                 {activeSessionDotClass && (
                   <span
                     className={`h-1.5 w-1.5 rounded-full shrink-0 ${activeSessionDotClass}`}
@@ -1274,15 +1293,28 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </button>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onSetSection("settings")}
-                aria-label="Open settings"
-                title="Settings"
-                className="md:hidden h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
-              >
-                <Settings className="h-4 w-4" />
-              </button>
+              {isDeviceComputing && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSetSection(
+                      isServingRemoteCompute ? "sharing" : "orchestrate",
+                    )
+                  }
+                  className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[11px] font-medium shrink-0 transition ${
+                    isServingRemoteCompute
+                      ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
+                      : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                      isServingRemoteCompute ? "bg-violet-400" : "bg-emerald-400"
+                    }`}
+                  />
+                  {isServingRemoteCompute ? "Serving" : "Computing"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onCreateSession(activeProject?.id ?? null)}
@@ -1616,7 +1648,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           )}
 
           {/* Streamlined Adaptive Composer */}
-          <div className="px-3 pt-2 pb-2.5 border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">
+          <div className="px-3 pt-2 pb-2.5 safe-bottom border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">
             <div
               ref={composerControlsRef}
               onDragOver={handleComposerDragOver}
@@ -2204,17 +2236,18 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   </span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSetMobileProjectsOpen(false);
-                    onSetSection("settings");
-                  }}
-                  className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-zinc-300 hover:text-zinc-100 transition"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Settings
-                </button>
+                {onOpenMobileNav && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetMobileProjectsOpen(false);
+                      onOpenMobileNav();
+                    }}
+                    className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-violet-300 hover:text-violet-200 transition"
+                  >
+                    All Menus →
+                  </button>
+                )}
               </div>
             </div>
           </aside>

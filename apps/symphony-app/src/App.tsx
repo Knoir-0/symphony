@@ -3,6 +3,7 @@ import {
   Clock,
   Cpu,
   HardDriveDownload,
+  Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Power,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
   TerminalSquare,
+  X,
 } from "lucide-react";
 import {
   abortChatGeneration,
@@ -137,6 +139,18 @@ export default function App() {
   );
   const [sidebarExpandedOnOrchestrate, setSidebarExpandedOnOrchestrate] =
     useState<boolean>(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     try {
@@ -1775,6 +1789,36 @@ export default function App() {
   }, [projects, activeSession, activeProjectId]);
 
   const isOrchestrate = section === "orchestrate";
+  const hasMobileNavActivity =
+    isServingRemoteCompute ||
+    hasActiveDownloads ||
+    automationsSummary.running > 0;
+  const mobileSectionTitle =
+    section === "automate"
+      ? "Automate"
+      : section === "models"
+        ? "Models"
+        : section === "skills"
+          ? "Intelligence"
+          : section === "sharing"
+            ? "Sharing"
+            : section === "network"
+              ? "Network"
+              : settingsSubView === "error-log"
+                ? "Error Log"
+                : "Settings";
+  const mobileSectionSubtitle = electedConductor
+    ? `Conductor: ${electedConductor.display_name}`
+    : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
+
+  const navigateFromMobileDrawer = (next: NavSection) => {
+    setSection(next);
+    if (next === "settings") {
+      setSettingsSubView("root");
+    }
+    setMobileNavOpen(false);
+  };
+
   const effectiveSidebarCollapsed = isOrchestrate
     ? !sidebarExpandedOnOrchestrate
     : sidebarCollapsed;
@@ -2065,83 +2109,57 @@ export default function App() {
         )}
       </aside>
 
-      {/* Mobile Safe-Area Top Header (hidden on Orchestrate, which renders its own unified top bar) */}
+      {/* Mobile Unified Single-Row Top Header (hidden on Orchestrate, which renders its own unified top bar) */}
       {!isOrchestrate && (
-        <div className="md:hidden shrink-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-4 pb-2.5 safe-top flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-              <Radio className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
-                Symphony
-              </div>
-              <div className="text-[11px] text-violet-300 truncate">
-                {electedConductor
-                  ? `Conductor: ${electedConductor.display_name}`
-                  : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {isDeviceComputing && (
-              <button
-                type="button"
-                onClick={() =>
-                  setSection(isServingRemoteCompute ? "sharing" : "orchestrate")
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
-                  isServingRemoteCompute
-                    ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                    : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full animate-pulse ${
-                    isServingRemoteCompute ? "bg-violet-400" : "bg-emerald-400"
-                  }`}
-                />
-                {isServingRemoteCompute ? "Serving" : "Computing"}
-              </button>
+        <header className="md:hidden shrink-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-3 pb-2.5 safe-top flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open navigation menu"
+            className="relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+          >
+            <Menu className="h-4 w-4" />
+            {hasMobileNavActivity && (
+              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
             )}
-            <button
-              type="button"
-              onClick={() => setSection("automate")}
-              aria-label="Open automate"
-              className={`relative p-2 rounded-xl border transition shrink-0 ${
-                section === "automate"
-                  ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
-                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
-              }`}
-            >
-              <Clock className="h-4 w-4" />
-              {automationsSummary.running > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSection("settings");
-                setSettingsSubView("root");
-              }}
-              aria-label="Open settings"
-              className={`p-2 rounded-xl border transition shrink-0 ${
-                section === "settings"
-                  ? "border-violet-500/50 bg-violet-500/20 text-violet-200"
-                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-zinc-100"
-              }`}
-            >
-              <Settings className="h-4 w-4" />
-            </button>
+          </button>
+
+          <div className="flex-1 min-w-0 px-1">
+            <h2 className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+              {mobileSectionTitle}
+            </h2>
+            <div className="text-[11px] text-zinc-400 truncate leading-tight mt-0.5">
+              {mobileSectionSubtitle}
+            </div>
           </div>
-        </div>
+
+          {isDeviceComputing && (
+            <button
+              type="button"
+              onClick={() =>
+                setSection(isServingRemoteCompute ? "sharing" : "orchestrate")
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium shrink-0 transition ${
+                isServingRemoteCompute
+                  ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
+                  : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                  isServingRemoteCompute ? "bg-violet-400" : "bg-emerald-400"
+                }`}
+              />
+              {isServingRemoteCompute ? "Serving" : "Computing"}
+            </button>
+          )}
+        </header>
       )}
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         {!isOrchestrate && (
-          <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 md:px-7 md:pt-7 md:pb-5 border-b border-zinc-800/80">
+          <header className="hidden md:flex shrink-0 flex-wrap items-center justify-between gap-3 md:px-7 md:pt-7 md:pb-5 border-b border-zinc-800/80">
             <div>
               <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
                 <ShieldCheck className="h-4 w-4" />
@@ -2222,6 +2240,8 @@ export default function App() {
             canCreateProjects={canCreateProjects}
             isTauri={isTauriRuntime()}
             isServingRemoteCompute={isServingRemoteCompute}
+            isDeviceComputing={isDeviceComputing}
+            hasMobileNavActivity={hasMobileNavActivity}
             activeTps={activeChatTps}
             lastRoutedLabel={lastRoutedLabel}
             projects={projects}
@@ -2266,6 +2286,7 @@ export default function App() {
             onSetCloneDestDir={setCloneDestDir}
             onSetManualFolderPath={setManualFolderPath}
             onSetMobileProjectsOpen={setMobileProjectsOpen}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
             onToggleRail={() => setOrchestrateRailOpen((v) => !v)}
             onSetComposeMode={setComposeMode}
             onSetThinkingLevel={setThinkingLevel}
@@ -2333,7 +2354,7 @@ export default function App() {
         ) : (
           <div
             key={section}
-            className="flex-1 min-h-0 overflow-y-auto px-4 py-5 md:px-7 md:py-6"
+            className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
           >
             {bannerError && (
               <Banner
@@ -2498,104 +2519,210 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Tab Navigation Bar (Android / Narrow Viewports) */}
-      <nav className="md:hidden shrink-0 z-40 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-2 pt-1.5 safe-bottom grid grid-cols-5 gap-1">
-        <MobileTabButton
-          active={section === "orchestrate"}
-          onClick={() => setSection("orchestrate")}
-          icon={<TerminalSquare className="h-4 w-4" />}
-          label="Orchestrate"
-        />
-        <MobileTabButton
-          active={section === "models"}
-          onClick={() => setSection("models")}
-          icon={<HardDriveDownload className="h-4 w-4" />}
-          label="Models"
-          badgePulse={hasActiveDownloads}
-          badge={
-            hasActiveDownloads
-              ? "DL"
-              : inventory.installed.length > 0
-                ? String(inventory.installed.length)
-                : undefined
-          }
-        />
-        <MobileTabButton
-          active={section === "skills"}
-          onClick={() => setSection("skills")}
-          icon={<Sparkles className="h-4 w-4" />}
-          label="Intelligence"
-          badge={
-            skillsCount != null && skillsCount > 0
-              ? String(skillsCount)
-              : undefined
-          }
-        />
-        <MobileTabButton
-          active={section === "sharing"}
-          onClick={() => setSection("sharing")}
-          icon={<Share2 className="h-4 w-4" />}
-          label="Sharing"
-          badgePulse={isServingRemoteCompute}
-          badge={
-            isServingRemoteCompute || sharingMode !== "off"
-              ? sharingBadge
-              : undefined
-          }
-        />
-        <MobileTabButton
-          active={section === "network"}
-          onClick={() => setSection("network")}
-          icon={<Cpu className="h-4 w-4" />}
-          label="Network"
-          badge={
-            fleet.paired_peers.length > 0
-              ? `${status.online_peers_count}/${fleet.paired_peers.length}`
-              : undefined
-          }
-        />
-      </nav>
-    </div>
-  );
-}
-
-function MobileTabButton({
-  active,
-  onClick,
-  icon,
-  label,
-  badge,
-  badgePulse = false,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  badge?: string;
-  badgePulse?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-medium transition min-h-[48px] ${
-        active
-          ? "text-violet-200 bg-violet-500/15"
-          : "text-zinc-400 hover:text-zinc-200"
-      }`}
-    >
-      {icon}
-      <span>{label}</span>
-      {badge && (
-        <span
-          className={`absolute top-1 right-2 px-1.5 py-0.5 rounded-full bg-violet-500/25 border border-violet-400/35 text-[9px] leading-none font-mono text-violet-200 ${
-            badgePulse ? "animate-pulse" : ""
-          }`}
+      {/* Mobile Slide-Over Navigation Drawer (Mirrors Desktop Sidebar Order) */}
+      {mobileNavOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex"
+          onClick={() => setMobileNavOpen(false)}
         >
-          {badge}
-        </span>
+          <aside
+            aria-label="Mobile navigation"
+            className="w-[84%] max-w-[310px] h-full bg-zinc-950 border-r border-zinc-800 shadow-2xl flex flex-col justify-between safe-top safe-bottom px-3.5 pb-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-col min-h-0 flex-1">
+              {/* Brand Header */}
+              <div className="flex items-center justify-between gap-2 pb-3.5 mb-2 border-b border-zinc-800/80">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                    <Radio className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+                      Symphony
+                    </div>
+                    <div className="text-[11px] text-violet-300 truncate">
+                      {mobileSectionSubtitle}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileNavOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Scrollable Primary Navigation (Exact Desktop Order) */}
+              <nav className="flex-1 overflow-y-auto no-scrollbar flex flex-col gap-1 py-1">
+                <NavButton
+                  active={section === "orchestrate"}
+                  onClick={() => navigateFromMobileDrawer("orchestrate")}
+                  icon={<TerminalSquare className="h-4 w-4 shrink-0" />}
+                  label="Orchestrate"
+                />
+                <NavButton
+                  active={section === "automate"}
+                  onClick={() => navigateFromMobileDrawer("automate")}
+                  icon={<Clock className="h-4 w-4 shrink-0" />}
+                  label="Automate"
+                  badgePulse={automationsSummary.running > 0}
+                  badge={
+                    automationsSummary.running > 0
+                      ? `${automationsSummary.running} RUN`
+                      : automationsSummary.active > 0
+                        ? String(automationsSummary.active)
+                        : undefined
+                  }
+                />
+                <NavButton
+                  active={section === "models"}
+                  onClick={() => navigateFromMobileDrawer("models")}
+                  icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
+                  label="Models"
+                  badgePulse={hasActiveDownloads}
+                  badge={
+                    hasActiveDownloads
+                      ? "DL"
+                      : inventory.installed.length > 0
+                        ? String(inventory.installed.length)
+                        : undefined
+                  }
+                />
+                <NavButton
+                  active={section === "skills"}
+                  onClick={() => navigateFromMobileDrawer("skills")}
+                  icon={<Sparkles className="h-4 w-4 shrink-0" />}
+                  label="Intelligence"
+                  badge={
+                    skillsCount != null && skillsCount > 0
+                      ? String(skillsCount)
+                      : undefined
+                  }
+                />
+                <NavButton
+                  active={section === "sharing"}
+                  onClick={() => navigateFromMobileDrawer("sharing")}
+                  icon={<Share2 className="h-4 w-4 shrink-0" />}
+                  label="Sharing"
+                  badgePulse={isServingRemoteCompute}
+                  badge={sharingBadge}
+                />
+                <NavButton
+                  active={section === "network"}
+                  onClick={() => navigateFromMobileDrawer("network")}
+                  icon={<Cpu className="h-4 w-4 shrink-0" />}
+                  label="Network"
+                  badge={
+                    fleet.paired_peers.length > 0
+                      ? `${status.online_peers_count}/${fleet.paired_peers.length}`
+                      : undefined
+                  }
+                />
+                <NavButton
+                  active={section === "settings"}
+                  onClick={() => navigateFromMobileDrawer("settings")}
+                  icon={<Settings className="h-4 w-4 shrink-0" />}
+                  label="Settings"
+                />
+              </nav>
+            </div>
+
+            {/* Bottom Pinned Runtime Status Card */}
+            <div className="shrink-0 pt-3 mt-2 border-t border-zinc-800/80">
+              <div
+                className={`rounded-xl border p-3 text-xs space-y-2 transition ${
+                  isServingRemoteCompute
+                    ? "border-violet-500/45 bg-violet-500/10"
+                    : isComputingLocally
+                      ? "border-emerald-500/40 bg-emerald-500/10"
+                      : "border-zinc-800 bg-zinc-900/80"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
+                  <span className="text-zinc-400">Compute</span>
+                  {isServingRemoteCompute ? (
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
+                        <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                        Serving peer
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleTriggerFastYield()}
+                        className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-medium transition"
+                        title="Stop serving remote compute on this device"
+                      >
+                        Stop
+                      </button>
+                    </div>
+                  ) : isComputingLocally ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      Active local
+                    </span>
+                  ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                    status.lifecycle_state === "MODEL_WARM" ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      Ready to share
+                    </span>
+                  ) : (
+                    <span className="text-zinc-500 font-medium">Idle</span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Engine</span>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Active · :{status.daemon_port}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">mTLS Mesh</span>
+                  <span className="font-mono text-violet-200 truncate">
+                    :{status.mesh_port} · {status.online_peers_count} online
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Local LLM</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-medium truncate max-w-[140px] ${
+                      sup.state === "ready"
+                        ? "bg-violet-500/20 text-violet-200"
+                        : sup.state === "starting"
+                          ? "bg-amber-500/20 text-amber-200"
+                          : sup.state === "error"
+                            ? "bg-rose-500/20 text-rose-200"
+                            : "bg-zinc-800 text-zinc-400"
+                    }`}
+                  >
+                    {sup.state === "ready"
+                      ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                      : sup.state.toUpperCase()}
+                  </span>
+                </div>
+
+                {activeTps != null && (
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+                    <span className="text-zinc-400">Throughput</span>
+                    <span className="font-mono text-emerald-300">
+                      {activeTps.toFixed(1)} tok/s
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
       )}
-    </button>
+    </div>
   );
 }
 
