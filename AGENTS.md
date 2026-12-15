@@ -1,32 +1,45 @@
 # Repository Agent Guidelines
 
+## Workflow & Approval Gates
+
+Follow these rules in order before modifying any code:
+
+1. **No unsolicited redesigns.** Default to minimal, surgical changes within the existing architecture and UI. Never redesign, rewrite, or replace existing UI views, core architecture, state machines, protocols, or data models unless the user explicitly asks for a redesign.
+2. **Clarify before coding (hard stop).** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions and **stop with zero file edits**. Never guess unclear requirements and start implementing.
+3. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
+4. **UI mock-ups BEFORE any code edits (hard stop).** Before modifying layouts, styles, navigation, or view components (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`):
+   - **Do not edit any source files first.**
+   - Clarify unclear requirements, present a mock-up for approval, and **stop and wait** for explicit user approval before writing code.
+   - Never implement UI changes first and ask for approval or generate mock-ups afterwards.
+   - *Exception:* Small, targeted updates to non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) for an already-approved backend change do not require a UI mock-up.
+5. **Keep changes strictly scoped.** Only modify code required for the approved task. Do not refactor unrelated code in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and never add silent fallbacks, stubbed implementations, or swallowed errors to work around failures.
+
 ## Workspace Overview
 
-- **Rust workspace (`Cargo.toml`):** `symphony-core`, `symphony-mesh`, `symphony-inference`, `symphony-idle`, `symphony-orchestrator`, `symphony-exec`, `symphony-skills`, `symphony-daemon`, and `apps/symphony-app/src-tauri`.
-- **Frontend (`apps/symphony-app/src/`):** Tauri v2 + React 19 + TypeScript + Tailwind v4 targeting desktop (macOS, Linux) and mobile (Android).
+- **Rust workspace (`Cargo.toml`):** `symphony-core`, `symphony-mesh`, `symphony-inference`, `symphony-idle`, `symphony-orchestrator`, `symphony-exec`, `symphony-skills`, `symphony-daemon`, and `apps/symphony-app/src-tauri` (modular `src/commands/`, `src/events.rs`, `src/android_bridge.rs`).
+- **Frontend (`apps/symphony-app/src/`):** Tauri v2 + React 19 + TypeScript + Tailwind v4 targeting desktop (macOS, Linux) and mobile (Android). Views live in `components/`, shared primitives in `components/ui/`, state hooks in `hooks/`, modular IPC in `api/` (re-exported by `api.ts`), and shared types in `types.ts`.
+- **Native Inference (`third_party/llama.cpp/`):** Desktop nodes supervise `llama-server`; Android (`arm64-v8a`) compiles `third_party/llama.cpp` via NDK/JNI (`symphony-inference/src/jni_backend.rs`).
 - **Packaging & Scripts:** `packaging/` (Flatpak, `systemd --user`), `scripts/` (platform build scripts), and `mise.toml` (pinned toolchains and tasks).
-
-## UI & Views
-
-- **Before making large alterations to UI views, generate mock-ups for user approval** Before modifying layouts, styles, or view components (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`), generate mock-ups for user approval.
-- Small, targeted updates to non-visual plumbing (`api.ts`, `types.ts`, `orchestrateTimeline.ts`) to match backend IPC changes are fine without prior UI approval.
-- Keep desktop and mobile (Android) layouts in mind when proposing or making UI changes.
 
 ## Architecture & Invariants
 
 - **Cross-platform portability:** Symphony targets macOS (`arm64`), Linux (`x86_64`, `arm64`), and Android (`arm64-v8a`).
-  - Keep dependencies pure-Rust or bundled where possible (`rustls` + `ring`, bundled `rusqlite`, pure-Rust `mdns-sd`). Do not add OpenSSL or host-specific native C dependencies without approval.
-  - Gate OS-specific code properly with `#[cfg(...)]` (especially in `symphony-idle` and `src-tauri/src/android_bridge.rs`).
-- **Keep IPC/API contracts in sync:** When changing types, commands, or events, update all affected layers (`symphony-core`, `symphony-daemon`, `apps/symphony-app/src-tauri/src/lib.rs`, `apps/symphony-app/src/types.ts`, `apps/symphony-app/src/api.ts`).
+  - Keep dependencies pure-Rust or bundled where possible (`rustls` + `ring`, bundled `rusqlite`, pure-Rust `mdns-sd`). Do not add OpenSSL or new host-specific native C dependencies without approval.
+  - Gate OS-specific code properly with `#[cfg(...)]` (especially in `symphony-idle`, `symphony-inference/src/jni_backend.rs`, and `src-tauri/src/android_bridge.rs`).
+- **IPC/API contracts:** Prefer reusing existing types, commands, and events. When a contract change is approved, update all affected layers in sync (`symphony-core`, `symphony-daemon`, `apps/symphony-app/src-tauri/src/commands/` + `events.rs`, `apps/symphony-app/src/types.ts`, `apps/symphony-app/src/api/`).
+- **UI & Theming (`DESIGN.md`):**
+  - Keep desktop and mobile (Android) layouts in mind when proposing or making UI changes.
+  - Reuse existing primitives in `src/components/ui/` and hooks in `src/hooks/`.
+  - Author styles using dark-mode Tailwind v4 tokens only — **never** use `dark:` prefixes or hardcoded hex colors (light mode remaps CSS custom properties under `html:not(.dark)` in `index.css`).
 - **Local-first & security boundaries:**
   - Never add telemetry, cloud dependencies, or unauthenticated mesh endpoints.
   - Preserve mTLS 1.3 (Ed25519) for peer communication, SHA-256 verification for model artifacts, and worktree/opt-in (`--enable-code-exec`) isolation for code execution.
-- **Fast preemption:** Changes to `symphony-idle`, `symphony-inference`, or `symphony-orchestrator` should preserve `<500ms` yield behavior when a device becomes active.
+- **Fast preemption:** Changes to `symphony-idle`, `symphony-inference`, or `symphony-orchestrator` must preserve `<500ms` yield behavior when a device becomes active.
 
 ## Verification
 
-Run the relevant checks before finishing a task (via `mise run ...` or directly):
+Run the relevant checks before finishing an approved implementation (via `mise run ...` or directly):
 
-- **Rust:** `cargo test --workspace`, `cargo clippy --workspace --all-targets`, and `cargo fmt --all -- --check`
+- **Rust:** `cargo test --workspace`, `cargo clippy --workspace --all-targets`, and `cargo fmt --all -- --check` *(note: running on macOS does not compile `#[cfg(target_os = "android")]` or `#[cfg(target_os = "linux")]` blocks — audit cross-platform `#[cfg]` edits carefully)*
 - **Frontend:** `npm run build` in `apps/symphony-app` (`tsc --noEmit && vite build`)
 - **Linux packaging (if touched):** `./scripts/package-linux.sh --validate`

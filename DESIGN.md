@@ -2,6 +2,8 @@
 
 This document outlines the current design language, visual tokens, layout architecture, and component patterns implemented in the Symphony application (`apps/symphony-app`).
 
+> **Working in the UI:** Treat this document as a reference for matching existing patterns — not a prompt to restyle untouched views. Reuse existing shared primitives in `src/components/ui/` and state hooks in `src/hooks/` rather than duplicating markup or state logic.
+
 ---
 
 ## 1. Design Philosophy & Aesthetic Direction
@@ -21,7 +23,8 @@ Symphony supports three theme preferences (`dark`, `light`, `auto`), defaulting 
 
 ### Theme Token Architecture
 
-Rather than duplicating `dark:` utility classes across every component, Symphony authors components using dark-mode Tailwind v4 tokens and remaps the underlying CSS custom properties under `html:not(.dark)` in `apps/symphony-app/src/index.css`.
+- **Author using dark-mode Tailwind v4 tokens only — never add `dark:` prefixes or hardcoded hex colors in components.** Symphony remaps the underlying `--color-zinc-*`, `--color-violet-*`, `--color-emerald-*`, `--color-amber-*`, and `--color-rose-*` CSS custom properties under `html:not(.dark)` in `apps/symphony-app/src/index.css`.
+- **Custom Nightshade Brand Palette (`@theme` in `index.css`):** Symphony overrides Tailwind's default `--color-violet-50` through `--color-violet-950` tokens with a custom OKLCH deep violet-plum midpoint (`hue ~300.5°–301.5°`). Use standard `violet-*` utilities rather than raw hex/oklch values.
 
 #### Neutral Surface & Ink Scale (`zinc`)
 
@@ -62,7 +65,7 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 | Level | Classes | Usage |
 | --- | --- | --- |
-| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level view header (`Models`, `Intelligence`, `Sharing`, `Network`, `Settings`) |
+| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level view header (`Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings`, `Error Log`) |
 | Hero / Pairing Display | `text-base md:text-lg font-semibold tracking-tight` (`text-2xl font-mono font-bold tracking-widest` for 6-digit PIN) | Hero status headlines, 6-digit pairing PIN |
 | Section / Card Heading | `text-sm font-semibold` (or `text-xs font-semibold` in compact card headers) | Card titles, drawer headers, loaded model name |
 | Conversational Body | `text-sm leading-relaxed` | User chat bubbles, assistant `MarkdownContent` prose, composer textarea |
@@ -87,21 +90,21 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 - **Desktop (`md:` ≥ 768px)**:
   - Horizontal flex shell with a persistent collapsible left `<aside>` (`md:w-68 p-4` expanded, `md:w-16 p-2.5` collapsed, animated via `transition-[width] duration-200`, persisted in `localStorage["symphony.sidebarCollapsed"]`).
-  - Contains the Symphony brand lockup, a flat 6-item primary navigation list (**Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget.
+  - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
   - Main content pane scrolls independently (`md:max-h-screen md:overflow-y-auto md:p-7`) for standard views, or locks to the viewport (`h-[100dvh] overflow-hidden`) for `Orchestrate`.
 - **Mobile (`< md`)**:
-  - Sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with brand/conductor summary, active compute pill, and 1-tap Settings shortcut (`Orchestrate` renders its own compact single-row top bar that also includes the 1-tap Settings gear button).
-  - Fixed 5-tab bottom navigation bar (`safe-bottom`, `grid-cols-5`, `min-h-[48px]` touch targets) with unified violet badges (`bg-violet-500/25 border-violet-400/35 text-violet-200`) and pulse states matching desktop.
+  - Sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with brand/conductor summary, active compute pill, 1-tap `Automate` shortcut, and 1-tap `Settings` shortcut (`Orchestrate` renders its own compact single-row top bar).
+  - Fixed 5-tab bottom navigation bar (`safe-bottom`, `grid-cols-5`, `min-h-[48px]` touch targets) for `Orchestrate`, `Models`, `Intelligence`, `Sharing`, and `Network` with unified violet badges (`bg-violet-500/25 border-violet-400/35 text-violet-200`) and pulse states matching desktop.
 
 ### View Layout Archetypes
 
 1. **Edge-to-Edge Split Studio (`OrchestrateView`)**:
-   - Full-height canvas (`h-[100dvh]`) with a collapsible desktop project rail (`lg:w-64`, `bg-zinc-900/35`), unified breadcrumb header, centered message stream (`max-w-3xl mx-auto`), and adaptive bottom composer (flush on mobile, floating card on desktop).
-2. **Quiet Card Stack (`Models`, `Network`, `Sharing`, `Settings`)**:
-   - Vertical stack of `rounded-2xl` cards constrained for comfortable scanning (`max-w-3xl` in Models/Network/Settings; `max-w-4xl` with a `md:grid-cols-2` settings card grid in Sharing).
+   - Full-height canvas (`h-[100dvh]`) with a collapsible desktop project rail (`lg:w-64`, `bg-zinc-900/35`), unified breadcrumb header, centered message stream (`max-w-3xl mx-auto`), optional HTML artifact preview split pane (`CanvasFocusPane` + `HtmlPreviewFrame`), and adaptive bottom composer (flush on mobile, floating card on desktop). Supporting sub-components live under `src/components/orchestrate/` (`RuntimePopover`, `AddProjectForms`, `PersistedAttachmentChip`).
+2. **Quiet Card Stack (`Models`, `Network`, `Sharing`, `Settings`, `ErrorLogView`)**:
+   - Vertical stack of `rounded-2xl` cards constrained for comfortable scanning (`max-w-3xl` in Models/Network/Settings/ErrorLog; `max-w-4xl` with a `md:grid-cols-2` settings card grid in Sharing).
    - Follows a consistent top-to-bottom rhythm: Hero Status Card → Active/Action Panel → Grouped Entity List Card → Secondary/Advanced Collapsible Card.
-3. **Adaptive Master-Detail (`SkillsView`)**:
-   - Full-width layout with segmented tab bar (`Playbooks`, `Tools`, `MCP`), search + horizontal scrollable filter chips, and a `lg:grid-cols-12` (5/7) split pane on desktop that collapses into a list → full-screen drill-down flow on mobile.
+3. **Adaptive Master-Detail (`SkillsView`, `AutomateView`)**:
+   - Full-width layout with segmented tabs or search/filter controls and a `lg:grid-cols-12` split pane on desktop that collapses into a list → detail drill-down flow on mobile (with slide-over drawers / mobile bottom sheets for create/edit forms).
 
 ### Custom Utility Classes (`apps/symphony-app/src/index.css`)
 
@@ -184,13 +187,14 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
 
 ### Overlays, Popovers & Sheets
 - **Desktop Popovers (`OrchestrateView`)**: Positioned `absolute bottom-full mb-2 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30`; closed on outside click or `Escape`.
-- **Responsive Drawer / Bottom Sheet (`SkillsView`, `OrchestrateView`)**: Full-screen backdrop `fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]`, `bg-zinc-900` surface, mobile bottom sheets with `rounded-t-3xl`, `max-h-[85dvh]`, centered `w-10 h-1` grab handle, and bordered square `<X>` close button (`h-8 w-8 rounded-lg border-zinc-800 bg-zinc-950/70`). Desktop drawers dock right (`md:max-w-md` / `md:max-w-lg`); mobile project drawer docks left (`w-[84%] max-w-[320px]`).
+- **Responsive Drawer / Bottom Sheet (`SkillsView`, `AutomateView`, `OrchestrateView`)**: Full-screen backdrop `fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]`, `bg-zinc-900` surface, mobile bottom sheets with `rounded-t-3xl`, `max-h-[85dvh]` / `max-h-[88dvh]`, centered `w-10 h-1` grab handle, and bordered square `<X>` close button (`h-8 w-8 rounded-lg border-zinc-800 bg-zinc-950/70`). Desktop drawers dock right (`md:max-w-md` / `md:max-w-lg`); mobile project drawer docks left (`w-[84%] max-w-[320px]`).
 
 ### Conversational & Agentic Components
 - **User Message**: Right-aligned `max-w-[85%] rounded-2xl rounded-br-md bg-violet-600 text-white px-4 py-3 text-sm shadow-sm`.
 - **Assistant Message**: Full-width `rounded-2xl border border-zinc-800/90 bg-zinc-900/60 px-4 py-3.5` (switches to `border-violet-500/35` while streaming) rendering `MarkdownContent` (GFM tables, syntax-labeled copyable code blocks, violet-accented blockquotes and links).
 - **Tool Execution Panel (`ToolCallsPanel`)**: Collapsible `rounded-xl border` summary showing running spinner / emerald check / amber warning, tool & skill counts, total duration, and per-call expandable JSON arguments and output previews.
 - **Queued Prompts Tray**: Inset `rounded-xl border-zinc-800/90 bg-zinc-950/75` strip above the composer textarea with numbered follow-ups, mode badges, edit-back-to-composer, and remove controls.
+- **HTML Artifact Preview (`CanvasFocusPane` + `HtmlPreviewFrame`)**: Interactive split pane in `OrchestrateView` with `Preview`/`Code` toggle, desktop/mobile viewport switch, reload/copy controls, and sandboxed iframe rendering.
 
 ---
 

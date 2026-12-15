@@ -8,9 +8,11 @@ All model weights, prompts, repositories, and inter-device traffic stay strictly
 
 - **Local-First mTLS Mesh:** Zero-cloud peer discovery via mDNS (`_symphony._tcp.local`) with manual IP/Tailscale fallback, QR/PIN pairing, and Ed25519 mTLS 1.3 transport.
 - **Instant Preemption (`<500ms` Yield):** Watches OS input, AC/battery state, thermals, and active games (`gamescope` / Steam) to abort inference and release RAM/VRAM as soon as a device is picked up.
-- **Multi-Agent Orchestration:** Automatically elects the strongest node as **Conductor**, decomposes coding goals into Task DAGs, dispatches context-packed subtasks to idle workers, and re-queues interrupted work seamlessly.
+- **Multi-Device Agentic Orchestration & Live Sync:** Elects the strongest node as **Conductor**, runs an interactive agent loop with tool calls, subagent delegation, bounded context/thought budgets, and Task DAG planning, streams live turns across paired devices, and re-queues interrupted work seamlessly.
+- **Skills, Playbooks & MCP:** Ships built-in workspace tools, loads `SKILL.md` playbooks, and connects to local MCP servers via `symphony-skills`.
+- **Scheduled Automations:** Runs recurring and one-shot agentic jobs on the daemon scheduler with run history, live status, and cancellation.
 - **Isolated Code Execution:** Runs file edits, builds, and tests inside isolated Git worktrees (`.symphony/worktrees/`) only on explicitly opted-in `code_exec` development hosts.
-- **Unified GGUF Runtime & LAN Cache:** Supervises `llama-server` (`llama.cpp` over Metal, CUDA, Vulkan, or ARM NEON; NDK/JNI on Android) with SHA-256 verified downloads and peer-to-peer LAN model caching.
+- **Unified GGUF Runtime & LAN Cache:** Supervises `llama-server` (`llama.cpp` over Metal, CUDA, Vulkan, or ARM NEON) on desktop and embeds `third_party/llama.cpp` via NDK/JNI on Android, with SHA-256 verified downloads and peer-to-peer LAN model caching.
 
 ## Supported Platforms
 
@@ -27,26 +29,31 @@ All model weights, prompts, repositories, and inter-device traffic stay strictly
 symphony/
 ├── apps/
 │   └── symphony-app/            # Tauri v2 desktop & mobile UI (React 19 + TypeScript + Tailwind v4)
+│       ├── src/                 # Views, UI primitives (components/ui/), hooks/, and modular api/
+│       └── src-tauri/           # Tauri v2 bridge, modular commands/, events, and Android JNI bridge
 ├── crates/
 │   ├── symphony-core/           # Domain types, protocol schemas, Ed25519 CA/mTLS, SQLite WAL store
 │   ├── symphony-mesh/           # mDNS discovery, QR/PIN pairing, HTTP/2 + WebSocket mTLS transport
-│   ├── symphony-inference/      # Hardware profiler, GGUF manager, LAN peer cache, llama-server supervisor
+│   ├── symphony-inference/      # Hardware profiler, GGUF manager, LAN peer cache, llama-server & Android JNI runtimes
 │   ├── symphony-idle/           # Platform idle/power/thermal/game monitors & fast-yield state machine
-│   ├── symphony-orchestrator/   # Conductor election, Task DAG planner, scheduler & preemption handoff
+│   ├── symphony-orchestrator/   # Conductor election, agent loop, Task DAG planner, scheduler & preemption handoff
 │   ├── symphony-exec/           # Git worktree isolation and sandboxed build/test execution
-│   └── symphony-daemon/         # Headless background daemon & local control API
+│   ├── symphony-skills/         # Built-in tools, SKILL.md playbook loader, MCP client & registry
+│   └── symphony-daemon/         # Headless background daemon, local control HTTP API, automation scheduler & error logs
+├── third_party/
+│   └── llama.cpp/               # Vendored llama.cpp source for native/Android NDK JNI inference builds
 ├── packaging/                   # Flatpak (x86_64 & aarch64) and Linux systemd --user manifests
-├── scripts/                     # Cross-platform build and packaging scripts
+├── scripts/                     # Cross-platform build and Linux packaging scripts
 └── mise.toml                    # mise toolchain pins (Rust, Node.js, JDK 21) & common tasks
 ```
 
 ## Prerequisites
 
-- **Toolchain Manager (recommended):** [`mise`](https://mise.jdx.dev/) — run `mise install` in the repository root to provision Rust, Node.js, and JDK 21 from [mise.toml](mise.toml)
+- **Toolchain Manager (recommended):** [`mise`](https://mise.jdx.dev/) — run `mise install` in the repository root to provision Rust (`latest`), Node.js (`26`), and JDK `21` from [mise.toml](mise.toml)
 - **Rust:** `1.80+` (`rustup` or `mise`)
-- **Node.js:** `20+` and `npm` (for building `apps/symphony-app`)
+- **Node.js:** `20+` (`mise.toml` pins `26`) and `npm` (for building `apps/symphony-app`)
 - **Java (Android builds):** JDK `21` (for Android Gradle Plugin compatibility)
-- **Inference Runtime:** `llama-server` (`llama.cpp`) on `PATH` for live local GGUF inference on macOS and Linux nodes
+- **Inference Runtime:** `llama-server` (`llama.cpp`) on `PATH` for live local GGUF inference on macOS and Linux nodes (Android builds compile `third_party/llama.cpp` via NDK/JNI)
 - **Platform Toolchains (optional):** Android SDK/NDK (`arm64-v8a`) for Android builds; Tauri v2 system dependencies on Linux (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, etc.)
 
 ## Quick Start
