@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS installed_models (
     mmproj_path TEXT,
     supports_vision INTEGER NOT NULL DEFAULT 0,
     supports_audio INTEGER NOT NULL DEFAULT 0,
+    thinking_levels_json TEXT,
     installed_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_installed_models_sha256 ON installed_models(sha256);
@@ -303,5 +304,35 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
         }
     }
 
+    // Ensure additive columns exist on pre-existing databases.
+    ensure_column_exists(conn, "installed_models", "thinking_levels_json", "TEXT")?;
+
+    Ok(())
+}
+
+fn ensure_column_exists(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    col_type: &str,
+) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    let mut found = false;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name.eq_ignore_ascii_case(column) {
+            found = true;
+            break;
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    if !found {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {col_type}"),
+            [],
+        )?;
+    }
     Ok(())
 }

@@ -1101,6 +1101,7 @@ impl InProcessLlamaEngine {
             if !same_model {
                 s.last_tok_per_sec = None;
             }
+            s.thinking_levels = model.thinking_levels.clone();
             s.last_error = None;
         });
 
@@ -1144,6 +1145,7 @@ impl InProcessLlamaEngine {
             s.endpoint = None;
             s.pid = None;
             s.context_length = None;
+            s.thinking_levels = None;
             s.last_error = None;
         });
         Ok(self.status())

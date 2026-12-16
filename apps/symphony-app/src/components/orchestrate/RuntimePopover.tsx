@@ -11,16 +11,129 @@ import type {
   ThinkingLevel,
 } from "../../types";
 
-export const THINKING_OPTIONS: ReadonlyArray<{
+export interface ThinkingOption {
   id: ThinkingLevel;
   label: string;
-}> = [
+}
+
+export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
+  auto: "Auto",
+  off: "Off",
+  on: "On",
+  minimal: "Min",
+  low: "Low",
+  medium: "Med",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+export const THINKING_SHORT_BADGE_LABELS: Record<ThinkingLevel, string | null> = {
+  auto: null,
+  off: "No think",
+  on: "Think",
+  minimal: "Min",
+  low: "Low",
+  medium: "Med",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+export const THINKING_OPTIONS: ReadonlyArray<ThinkingOption> = [
   { id: "auto", label: "Auto" },
   { id: "off", label: "Off" },
+  { id: "on", label: "On" },
+  { id: "minimal", label: "Min" },
   { id: "low", label: "Low" },
   { id: "medium", label: "Med" },
   { id: "high", label: "High" },
+  { id: "xhigh", label: "XHigh" },
+  { id: "max", label: "Max" },
 ];
+
+export interface ResolvedThinkingCapabilities {
+  options: ReadonlyArray<ThinkingOption>;
+  unprobed: boolean;
+}
+
+function buildThinkingOptions(levels: ReadonlyArray<ThinkingLevel>): ThinkingOption[] {
+  if (levels.length === 0) return [];
+  const seen = new Set<ThinkingLevel>(["auto"]);
+  const out: ThinkingOption[] = [{ id: "auto", label: THINKING_LEVEL_LABELS.auto }];
+  for (const lvl of levels) {
+    if (!seen.has(lvl)) {
+      seen.add(lvl);
+      out.push({ id: lvl, label: THINKING_LEVEL_LABELS[lvl] ?? lvl });
+    }
+  }
+  return out;
+}
+
+export function resolveModelThinkingCapabilities(params: {
+  selectedModelId: string;
+  selectedLocalModel: InstalledModel | null;
+  sup: SupervisorStatus;
+  externalProviders: ExternalProviderConfig[];
+}): ResolvedThinkingCapabilities {
+  const { selectedModelId, selectedLocalModel, sup, externalProviders } = params;
+
+  // 1. Check if an external API model is selected.
+  for (const p of externalProviders) {
+    if (!p.enabled) continue;
+    for (const m of p.models) {
+      if (formatExternalModelId(p.id, m.id) === selectedModelId) {
+        if (m.thinking_levels != null) {
+          return {
+            options: buildThinkingOptions(m.thinking_levels),
+            unprobed: false,
+          };
+        }
+        if (m.supports_reasoning === false) {
+          return { options: [], unprobed: false };
+        }
+        return {
+          options: buildThinkingOptions(["off", "low", "medium", "high"]),
+          unprobed: false,
+        };
+      }
+    }
+  }
+
+  // 2. Local model: prefer live probed levels from running supervisor, then cached InstalledModel levels.
+  const activeLocalId = selectedLocalModel?.model_id ?? selectedModelId;
+  const liveLevels =
+    sup.state === "ready" &&
+    sup.loaded_model_id &&
+    sup.loaded_model_id === activeLocalId
+      ? sup.thinking_levels
+      : undefined;
+
+  const resolvedLevels =
+    liveLevels !== undefined && liveLevels !== null
+      ? liveLevels
+      : selectedLocalModel?.thinking_levels;
+
+  if (resolvedLevels != null) {
+    return {
+      options: buildThinkingOptions(resolvedLevels),
+      unprobed: false,
+    };
+  }
+
+  // 3. Unprobed custom local GGUF (not yet loaded once) or remote-only auto routing.
+  if (selectedLocalModel != null) {
+    return {
+      options: buildThinkingOptions(["off", "on"]),
+      unprobed: true,
+    };
+  }
+
+  return {
+    options: buildThinkingOptions(["off", "on", "low", "medium", "high"]),
+    unprobed: false,
+  };
+}
 
 export interface RuntimePopoverProps {
   open: boolean;
@@ -83,6 +196,13 @@ export function RuntimePopover({
           latencyMs: p.latency_ms,
         })),
     );
+
+  const thinkingCaps = resolveModelThinkingCapabilities({
+    selectedModelId,
+    selectedLocalModel,
+    sup,
+    externalProviders,
+  });
 
   return (
     <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
@@ -314,28 +434,45 @@ export function RuntimePopover({
         )}
       </div>
 
-      {/* Thinking Budget */}
-      <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
-        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-          Thinking Budget
+      {/* Thinking */}
+      {thinkingCaps.options.length > 0 && (
+        <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
+          <div className="px-1 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Thinking
+            </span>
+            {thinkingCaps.unprobed && (
+              <span className="text-[10px] text-zinc-500">Load to detect</span>
+            )}
+          </div>
+          <div
+            className={`grid gap-1 ${
+              thinkingCaps.options.length <= 3
+                ? "grid-cols-3"
+                : thinkingCaps.options.length === 4
+                  ? "grid-cols-4"
+                  : thinkingCaps.options.length === 5
+                    ? "grid-cols-5"
+                    : "grid-cols-4"
+            }`}
+          >
+            {thinkingCaps.options.map((lvl) => (
+              <button
+                key={lvl.id}
+                type="button"
+                onClick={() => onSetThinkingLevel(lvl.id)}
+                className={`py-1.5 rounded-lg border text-xs font-medium transition ${
+                  thinkingLevel === lvl.id
+                    ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
+                    : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                {lvl.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="grid grid-cols-5 gap-1">
-          {THINKING_OPTIONS.map((lvl) => (
-            <button
-              key={lvl.id}
-              type="button"
-              onClick={() => onSetThinkingLevel(lvl.id)}
-              className={`py-1.5 rounded-lg border text-xs font-medium transition ${
-                thinkingLevel === lvl.id
-                  ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
-                  : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              {lvl.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
     </div>
   );
 }

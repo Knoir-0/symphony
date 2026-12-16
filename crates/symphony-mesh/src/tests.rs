@@ -275,6 +275,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         mmproj: None,
         supports_vision: false,
         supports_audio: false,
+        thinking_levels: None,
     };
 
     assert_eq!(

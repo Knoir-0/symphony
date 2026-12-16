@@ -71,7 +71,8 @@ import {
 import { PersistedAttachmentChip } from "./orchestrate/PersistedAttachmentChip";
 import {
   RuntimePopover,
-  THINKING_OPTIONS,
+  THINKING_SHORT_BADGE_LABELS,
+  resolveModelThinkingCapabilities,
 } from "./orchestrate/RuntimePopover";
 import {
   formatRelativeTime,
@@ -509,6 +510,52 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   );
 
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesContentRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const wasOutputtingRef = useRef(false);
+
+  const isAgentOutputting =
+    isGenerating ||
+    activeSession?.status === "running" ||
+    activeSession?.status === "planning";
+  const isAgentOutputtingRef = useRef(isAgentOutputting);
+  isAgentOutputtingRef.current = isAgentOutputting;
+
+  const scrollMessagesToBottom = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    const currentScrollTop = el.scrollTop;
+    const distanceFromBottom =
+      el.scrollHeight - currentScrollTop - el.clientHeight;
+    const prevScrollTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = currentScrollTop;
+
+    // Ignore bounce/overscroll at the very bottom (e.g. macOS rubber-banding).
+    if (distanceFromBottom <= 8) {
+      shouldAutoScrollRef.current = true;
+      return;
+    }
+
+    // If the user scrolled upward away from the bottom, stop following output.
+    if (currentScrollTop < prevScrollTop - 2) {
+      shouldAutoScrollRef.current = false;
+      return;
+    }
+
+    // If the user scrolled back down near the bottom, resume following output.
+    if (distanceFromBottom <= 32 && currentScrollTop >= prevScrollTop) {
+      shouldAutoScrollRef.current = true;
+    }
+  }, []);
 
   const timeline = useMemo(
     () => buildOrchestrateTimeline(messages, toolInvocations),
@@ -545,7 +592,53 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     setModePopoverOpen(false);
     setMobileRuntimeSheetOpen(false);
     setConfirmDeleteSessionId(null);
+    shouldAutoScrollRef.current = true;
+    lastScrollTopRef.current = 0;
+    wasOutputtingRef.current = false;
   }, [activeGoalId]);
+
+  const hasChatContent =
+    timeline.length > 0 || liveStreamBlocks.length > 0 || isGenerating;
+
+  // Auto-scroll while the agent is outputting unless the user scrolled away from the bottom.
+  useEffect(() => {
+    const startedOutputting = isAgentOutputting && !wasOutputtingRef.current;
+    const justFinishedOutputting = !isAgentOutputting && wasOutputtingRef.current;
+    wasOutputtingRef.current = isAgentOutputting;
+
+    if (startedOutputting) {
+      shouldAutoScrollRef.current = true;
+    }
+
+    if (
+      (isAgentOutputting || justFinishedOutputting) &&
+      shouldAutoScrollRef.current &&
+      canvasPreviewIndex === null
+    ) {
+      scrollMessagesToBottom();
+    }
+  }, [
+    isAgentOutputting,
+    liveStreamBlocks,
+    timeline,
+    canvasPreviewIndex,
+    scrollMessagesToBottom,
+  ]);
+
+  // Also track async height changes (markdown blocks, images, tool panels) while outputting.
+  useEffect(() => {
+    if (canvasPreviewIndex !== null || !hasChatContent) return;
+    const contentEl = messagesContentRef.current;
+    if (!contentEl || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      if (isAgentOutputtingRef.current && shouldAutoScrollRef.current) {
+        scrollMessagesToBottom();
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [activeGoalId, canvasPreviewIndex, hasChatContent, scrollMessagesToBottom]);
 
   // Auto-advance Canvas Focus when a follow-up prompt produces a new HTML mockup.
   const prevPreviewCountRef = useRef(sessionPreviews.length);
@@ -752,14 +845,30 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         ? "text-violet-300"
         : "text-zinc-300";
 
+  const thinkingCaps = useMemo(
+    () =>
+      resolveModelThinkingCapabilities({
+        selectedModelId,
+        selectedLocalModel,
+        sup,
+        externalProviders,
+      }),
+    [selectedModelId, selectedLocalModel, sup, externalProviders],
+  );
+
+  useEffect(() => {
+    if (
+      thinkingLevel !== "auto" &&
+      !thinkingCaps.options.some((o) => o.id === thinkingLevel)
+    ) {
+      onSetThinkingLevel("auto");
+    }
+  }, [thinkingCaps.options, thinkingLevel, onSetThinkingLevel]);
+
   const thinkingShortLabel =
-    thinkingLevel === "auto"
+    thinkingCaps.options.length === 0
       ? null
-      : thinkingLevel === "off"
-        ? "No think"
-        : thinkingLevel === "medium"
-          ? "Med"
-          : thinkingLevel.charAt(0).toUpperCase() + thinkingLevel.slice(1);
+      : (THINKING_SHORT_BADGE_LABELS[thinkingLevel] ?? null);
 
   const mobileStatusSubtitle = (() => {
     const parts: string[] = [];
@@ -1444,6 +1553,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           ) : (
             <div
               key={activeGoalId ?? "__new__"}
+              ref={messagesScrollRef}
+              onScroll={handleMessagesScroll}
               className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6"
             >
             <div className="max-w-3xl mx-auto h-full flex flex-col">
@@ -1528,7 +1639,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     )}
                 </div>
               ) : (
-                <div className="space-y-6">
+                <div ref={messagesContentRef} className="space-y-6">
                   {timeline.map((entry, entryIdx) => {
                     if (entry.kind === "user") {
                       const msgAttachments = entry.message.attachments ?? [];
@@ -2343,27 +2454,46 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                Thinking Level
+            {thinkingCaps.options.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Thinking
+                  </span>
+                  {thinkingCaps.unprobed && (
+                    <span className="text-[10px] text-zinc-500">
+                      Load to detect
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`grid gap-1 ${
+                    thinkingCaps.options.length <= 3
+                      ? "grid-cols-3"
+                      : thinkingCaps.options.length === 4
+                        ? "grid-cols-4"
+                        : thinkingCaps.options.length === 5
+                          ? "grid-cols-5"
+                          : "grid-cols-4"
+                  }`}
+                >
+                  {thinkingCaps.options.map((lvl) => (
+                    <button
+                      key={lvl.id}
+                      type="button"
+                      onClick={() => onSetThinkingLevel(lvl.id)}
+                      className={`py-2 rounded-xl border text-xs font-medium transition ${
+                        thinkingLevel === lvl.id
+                          ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
+                          : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
+                      }`}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-5 gap-1">
-                {THINKING_OPTIONS.map((lvl) => (
-                  <button
-                    key={lvl.id}
-                    type="button"
-                    onClick={() => onSetThinkingLevel(lvl.id)}
-                    className={`py-2 rounded-xl border text-xs font-medium transition ${
-                      thinkingLevel === lvl.id
-                        ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
-                        : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
-                    }`}
-                  >
-                    {lvl.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">

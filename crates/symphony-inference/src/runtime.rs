@@ -563,8 +563,13 @@ impl LocalInferenceRuntime {
     pub async fn models_inventory(&self) -> Result<ModelsInventorySnapshot> {
         let raw_installed = self.store.list_installed_models()?;
         let mut installed = Vec::with_capacity(raw_installed.len());
-        for m in raw_installed {
+        for mut m in raw_installed {
             if Path::new(&m.file_path).is_file() {
+                if m.thinking_levels.is_none() {
+                    if let Some(cat) = find_catalog_entry(&m.model_id) {
+                        m.thinking_levels = cat.thinking_levels;
+                    }
+                }
                 installed.push(m);
             } else {
                 let _ = self.store.remove_installed_model(&m.model_id);
@@ -701,6 +706,12 @@ impl LocalInferenceRuntime {
                 effective_ctx,
             )
             .await?;
+
+        if let Some(ref levels) = status.thinking_levels {
+            let _ = self
+                .store
+                .update_model_thinking_levels(&model.model_id, levels);
+        }
 
         if let Ok(mut guard) = self.node_config.lock() {
             guard.preferred_model_id = Some(model.model_id.clone());

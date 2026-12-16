@@ -1543,9 +1543,13 @@ export function AutomateView({
                   >
                     <option value="auto">Auto</option>
                     <option value="off">Off</option>
+                    <option value="on">On (Binary)</option>
+                    <option value="minimal">Minimal</option>
                     <option value="low">Low</option>
                     <option value="medium">Medium</option>
                     <option value="high">High</option>
+                    <option value="xhigh">XHigh</option>
+                    <option value="max">Max</option>
                   </select>
                 </div>
 

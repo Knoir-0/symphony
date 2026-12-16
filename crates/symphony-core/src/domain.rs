@@ -188,34 +188,60 @@ pub enum InferenceBackend {
     CpuNeon,
 }
 
-/// Controls the reasoning/thinking depth for thinking-capable local models
-/// (e.g. Qwen 3.5 / Qwen 4 / Gemma 4 via `llama-server --jinja`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Controls the reasoning/thinking depth for thinking-capable models
+/// (local Jinja templates via `llama-server --jinja` / Android JNI, and external API providers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingLevel {
-    /// Let the loaded model's chat template default decide.
+    /// Let the loaded model's chat template or provider default decide.
     #[default]
     Auto,
-    /// Disable thinking/reasoning blocks (`enable_thinking: false`, `reasoning_budget: 0`).
+    /// Disable thinking/reasoning blocks (`enable_thinking: false` or `reasoning_effort: "none"`).
     Off,
-    /// Light, concise reasoning (`reasoning_effort: "low"`, `reasoning_budget: 512`).
+    /// Enable thinking on binary-toggle models (`enable_thinking: true`).
+    On,
+    /// Minimal reasoning effort (`reasoning_effort: "minimal"`).
+    Minimal,
+    /// Light, concise reasoning (`reasoning_effort: "low"`).
     Low,
-    /// Balanced reasoning depth (`reasoning_effort: "medium"`, `reasoning_budget: 2048`).
+    /// Balanced reasoning depth (`reasoning_effort: "medium"`).
     Medium,
-    /// Deep, unrestricted reasoning (`reasoning_effort: "high"`, `reasoning_budget: -1`).
+    /// Deep reasoning (`reasoning_effort: "high"`).
     High,
+    /// Extra-high reasoning effort (`reasoning_effort: "xhigh"`).
+    Xhigh,
+    /// Maximum reasoning effort (`reasoning_effort: "max"`).
+    Max,
 }
 
 impl ThinkingLevel {
-    /// Parses an optional string (`"auto"`, `"off"`/`"none"`, `"low"`, `"medium"`, `"high"`).
-    /// Unknown or missing values fall back to `ThinkingLevel::Auto`.
+    /// Parses an optional string (`"auto"`, `"off"`/`"none"`, `"on"`, `"minimal"`, `"low"`,
+    /// `"medium"`, `"high"`, `"xhigh"`, `"max"`). Unknown or missing values fall back to `Auto`.
     pub fn from_opt_str(raw: Option<&str>) -> Self {
         match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
             Some("off" | "none" | "disabled") => Self::Off,
-            Some("low" | "minimal") => Self::Low,
+            Some("on" | "enabled" | "true") => Self::On,
+            Some("minimal" | "min") => Self::Minimal,
+            Some("low") => Self::Low,
             Some("medium" | "med" | "balanced") => Self::Medium,
-            Some("high" | "max" | "deep") => Self::High,
+            Some("high" | "deep") => Self::High,
+            Some("xhigh" | "x-high" | "extra_high" | "extra-high") => Self::Xhigh,
+            Some("max") => Self::Max,
             _ => Self::Auto,
+        }
+    }
+
+    /// Parses a `llama.cpp` `chat_template_caps.reasoning_effort_levels` entry into a `ThinkingLevel`.
+    pub fn from_llama_effort_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::Off),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
+            _ => None,
         }
     }
 
@@ -223,10 +249,22 @@ impl ThinkingLevel {
         match self {
             Self::Auto => "auto",
             Self::Off => "off",
+            Self::On => "on",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
         }
+    }
+
+    /// Returns true if this level represents a discrete reasoning-effort tier (rather than `Auto`/`Off`/`On`).
+    pub fn is_effort_tier(self) -> bool {
+        matches!(
+            self,
+            Self::Minimal | Self::Low | Self::Medium | Self::High | Self::Xhigh | Self::Max
+        )
     }
 
     /// Returns the Jinja `chat_template_kwargs.enable_thinking` override, or `None` for `Auto`.
@@ -234,18 +272,27 @@ impl ThinkingLevel {
         match self {
             Self::Auto => None,
             Self::Off => Some(false),
-            Self::Low | Self::Medium | Self::High => Some(true),
+            Self::On
+            | Self::Minimal
+            | Self::Low
+            | Self::Medium
+            | Self::High
+            | Self::Xhigh
+            | Self::Max => Some(true),
         }
     }
 
-    /// Returns the OpenAI / `llama-server` `reasoning_effort` value, or `None` for `Auto`.
+    /// Returns the OpenAI / `llama-server` `reasoning_effort` value, or `None` for `Auto`/`On`.
     pub fn reasoning_effort(self) -> Option<&'static str> {
         match self {
-            Self::Auto => None,
+            Self::Auto | Self::On => None,
             Self::Off => Some("none"),
+            Self::Minimal => Some("minimal"),
             Self::Low => Some("low"),
             Self::Medium => Some("medium"),
             Self::High => Some("high"),
+            Self::Xhigh => Some("xhigh"),
+            Self::Max => Some("max"),
         }
     }
 
@@ -255,10 +302,37 @@ impl ThinkingLevel {
         match self {
             Self::Auto => None,
             Self::Off => Some(0),
+            Self::On => Some(-1),
+            Self::Minimal => Some(256),
             Self::Low => Some(512),
             Self::Medium => Some(2048),
-            Self::High => Some(-1),
+            Self::High | Self::Xhigh | Self::Max => Some(-1),
         }
+    }
+
+    /// Resolves this requested level against a model's natively supported non-`Auto` levels.
+    /// - If `supported` is `None` (unprobed), returns `self`.
+    /// - If `supported` is `Some([])` (non-thinking model), returns `ThinkingLevel::Auto`.
+    /// - If `self` is in `supported`, returns `self`.
+    /// - If the model only supports binary `[Off, On]` and an effort tier was requested, maps to `On`.
+    /// - Otherwise falls back to `ThinkingLevel::Auto`.
+    pub fn resolve_for_supported(self, supported: Option<&[ThinkingLevel]>) -> Self {
+        if self == Self::Auto {
+            return Self::Auto;
+        }
+        let Some(levels) = supported else {
+            return self;
+        };
+        if levels.is_empty() {
+            return Self::Auto;
+        }
+        if levels.contains(&self) {
+            return self;
+        }
+        if self.is_effort_tier() && levels.contains(&Self::On) {
+            return Self::On;
+        }
+        Self::Auto
     }
 }
 
@@ -1144,6 +1218,9 @@ pub struct ModelCatalogEntry {
     /// Whether this model supports native audio input when loaded with its `mmproj` projector.
     #[serde(default)]
     pub supports_audio: bool,
+    /// Natively supported non-`Auto` thinking levels (`Some([])` = non-thinking, `None` = unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_levels: Option<Vec<ThinkingLevel>>,
 }
 
 impl ModelCatalogEntry {
@@ -1187,6 +1264,9 @@ pub struct InstalledModel {
     pub supports_vision: bool,
     #[serde(default)]
     pub supports_audio: bool,
+    /// Probed or catalog-seeded natively supported non-`Auto` thinking levels (`Some([])` = non-thinking, `None` = unprobed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_levels: Option<Vec<ThinkingLevel>>,
     pub installed_at: DateTime<Utc>,
 }
 
@@ -1374,6 +1454,9 @@ pub struct ExternalProviderModel {
     pub supports_tools: bool,
     #[serde(default)]
     pub supports_reasoning: bool,
+    /// Natively supported non-`Auto` thinking levels (`Some([])` = non-thinking, `None` = unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_levels: Option<Vec<ThinkingLevel>>,
     #[serde(default = "default_provider_model_available")]
     pub available: bool,
 }

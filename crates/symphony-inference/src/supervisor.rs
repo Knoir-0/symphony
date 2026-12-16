@@ -46,6 +46,9 @@ pub struct SupervisorStatus {
     pub supports_vision: bool,
     #[serde(default)]
     pub supports_audio: bool,
+    /// Probed or catalog-seeded natively supported non-`Auto` thinking levels for the loaded model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_levels: Option<Vec<ThinkingLevel>>,
 }
 
 impl SupervisorStatus {
@@ -62,6 +65,7 @@ impl SupervisorStatus {
             last_error: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
         }
     }
 }
@@ -439,6 +443,7 @@ impl LlamaServerSupervisor {
             s.last_error = None;
             s.supports_vision = active_vision;
             s.supports_audio = active_audio;
+            s.thinking_levels = model.thinking_levels.clone();
         });
 
         let mut cmd = Command::new(llama_server_bin);
@@ -594,10 +599,14 @@ impl LlamaServerSupervisor {
                 .await
             {
                 if resp.status().is_success() {
+                    let probed_thinking = self.probe_thinking_levels(&endpoint).await;
                     self.mutate_status(|s| {
                         s.state = SupervisorState::Ready;
                         s.last_tok_per_sec = model.bench_tok_per_sec.or(s.last_tok_per_sec);
                         s.last_error = None;
+                        if let Some(levels) = probed_thinking {
+                            s.thinking_levels = Some(levels);
+                        }
                     });
                     info!(
                         model_id = %model.model_id,
@@ -627,6 +636,24 @@ impl LlamaServerSupervisor {
     }
 
     /// Stops `llama-server` (or unloads NDK/JNI weights) and releases RAM/VRAM within `<500ms`.
+    /// Queries `GET {endpoint}/props` on a ready `llama-server` to detect the loaded model's
+    /// native thinking/reasoning capabilities from `chat_template_caps` and `chat_template`.
+    async fn probe_thinking_levels(&self, endpoint: &str) -> Option<Vec<ThinkingLevel>> {
+        let props_url = format!("{endpoint}/props");
+        let resp = self
+            .http_client
+            .get(&props_url)
+            .timeout(Duration::from_millis(1500))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: serde_json::Value = resp.json().await.ok()?;
+        parse_thinking_levels_from_props(&body)
+    }
+
     pub async fn unload_model(&self) -> Result<SupervisorStatus> {
         if let Some(ref jni) = self.embedded_jni {
             return jni.unload_model().await;
@@ -671,6 +698,7 @@ impl LlamaServerSupervisor {
             s.last_error = None;
             s.supports_vision = false;
             s.supports_audio = false;
+            s.thinking_levels = None;
         });
 
         Ok(self.status_snapshot_sync())
@@ -776,7 +804,8 @@ impl LlamaServerSupervisor {
                 obj.insert("max_tokens".to_string(), serde_json::json!(limit));
             }
         }
-        apply_thinking_level(&mut body, thinking_level);
+        let supported_thinking = current.thinking_levels.as_deref();
+        apply_thinking_level_for_model(&mut body, thinking_level, supported_thinking);
         apply_thought_budget_override(&mut body, thought_budget_tokens);
 
         let started = Instant::now();
@@ -1079,7 +1108,8 @@ impl LlamaServerSupervisor {
                 body["tool_choice"] = serde_json::Value::String("auto".into());
             }
         }
-        apply_thinking_level(&mut body, thinking_level);
+        let supported_thinking = current.thinking_levels.as_deref();
+        apply_thinking_level_for_model(&mut body, thinking_level, supported_thinking);
         apply_thought_budget_override(&mut body, thought_budget_tokens);
 
         let started = Instant::now();
@@ -1421,24 +1451,124 @@ pub fn apply_thought_budget_override(
     }
 }
 
+/// Parses `llama-server`'s `GET /props` response to determine the loaded model's natively
+/// supported non-`Auto` thinking levels:
+/// 1. If `chat_template_caps.supports_reasoning_effort` is true and `reasoning_effort_levels`
+///    is non-empty, returns those exact mapped levels in order.
+/// 2. Else if the Jinja chat template supports `enable_thinking`, returns `[Off, On]`.
+/// 3. Else if `chat_template_caps` or `chat_template` is present in `/props`, returns `[]`.
+/// 4. Otherwise returns `None` (older `llama-server` without template capability reporting).
+pub fn parse_thinking_levels_from_props(props: &serde_json::Value) -> Option<Vec<ThinkingLevel>> {
+    let caps = props.get("chat_template_caps");
+    if let Some(caps_obj) = caps.and_then(|v| v.as_object()) {
+        let supports_effort = caps_obj
+            .get("supports_reasoning_effort")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if supports_effort {
+            if let Some(arr) = caps_obj
+                .get("reasoning_effort_levels")
+                .and_then(|v| v.as_array())
+            {
+                let mut levels = Vec::new();
+                for item in arr {
+                    if let Some(raw) = item.as_str() {
+                        if let Some(lvl) = ThinkingLevel::from_llama_effort_str(raw) {
+                            if !levels.contains(&lvl) {
+                                levels.push(lvl);
+                            }
+                        }
+                    }
+                }
+                if !levels.is_empty() {
+                    return Some(levels);
+                }
+            }
+        }
+        if caps_obj
+            .get("supports_enable_thinking")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            return Some(vec![ThinkingLevel::Off, ThinkingLevel::On]);
+        }
+    }
+
+    let tmpl_default = props.get("chat_template").and_then(|v| v.as_str());
+    let tmpl_tools = props.get("chat_template_tool_use").and_then(|v| v.as_str());
+    if tmpl_default.is_some_and(|t| t.contains("enable_thinking"))
+        || tmpl_tools.is_some_and(|t| t.contains("enable_thinking"))
+    {
+        return Some(vec![ThinkingLevel::Off, ThinkingLevel::On]);
+    }
+
+    if caps.is_some() || tmpl_default.is_some() {
+        return Some(Vec::new());
+    }
+
+    None
+}
+
 pub fn apply_thinking_level(body: &mut serde_json::Value, level: Option<ThinkingLevel>) {
+    apply_thinking_level_for_model(body, level, None);
+}
+
+/// Injects `llama-server` reasoning/thinking parameters strictly matching the loaded model's
+/// natively supported capabilities:
+/// - Effort-capable models: sends `reasoning_effort` only.
+/// - Binary-toggle models (`[Off, On]`): sends `chat_template_kwargs.enable_thinking` (plus
+///   `reasoning_budget: 0` when `Off` to suppress stray `<think>` tags).
+/// - Non-thinking models (`Some([])`) or `Auto`: leaves `body` unchanged.
+/// - Unprobed models (`None`): falls back to sending `enable_thinking`, `reasoning_effort`,
+///   and `reasoning_budget`.
+pub fn apply_thinking_level_for_model(
+    body: &mut serde_json::Value,
+    level: Option<ThinkingLevel>,
+    supported: Option<&[ThinkingLevel]>,
+) {
     let Some(level) = level else {
         return;
     };
+    let effective = level.resolve_for_supported(supported);
+    if effective == ThinkingLevel::Auto {
+        return;
+    }
     let Some(obj) = body.as_object_mut() else {
         return;
     };
-    if let Some(enable) = level.enable_thinking() {
-        obj.insert(
-            "chat_template_kwargs".to_string(),
-            serde_json::json!({ "enable_thinking": enable }),
-        );
-    }
-    if let Some(effort) = level.reasoning_effort() {
-        obj.insert("reasoning_effort".to_string(), serde_json::json!(effort));
-    }
-    if let Some(budget) = level.reasoning_budget() {
-        obj.insert("reasoning_budget".to_string(), serde_json::json!(budget));
+
+    match supported {
+        Some([]) => {}
+        Some(levels) if levels.iter().any(|l| l.is_effort_tier()) => {
+            if let Some(effort) = effective.reasoning_effort() {
+                obj.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+            }
+        }
+        Some(_) => {
+            if let Some(enable) = effective.enable_thinking() {
+                obj.insert(
+                    "chat_template_kwargs".to_string(),
+                    serde_json::json!({ "enable_thinking": enable }),
+                );
+            }
+            if effective == ThinkingLevel::Off {
+                obj.insert("reasoning_budget".to_string(), serde_json::json!(0));
+            }
+        }
+        None => {
+            if let Some(enable) = effective.enable_thinking() {
+                obj.insert(
+                    "chat_template_kwargs".to_string(),
+                    serde_json::json!({ "enable_thinking": enable }),
+                );
+            }
+            if let Some(effort) = effective.reasoning_effort() {
+                obj.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+            }
+            if let Some(budget) = effective.reasoning_budget() {
+                obj.insert("reasoning_budget".to_string(), serde_json::json!(budget));
+            }
+        }
     }
 }
 

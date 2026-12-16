@@ -391,6 +391,7 @@ CPU revision\t: 1
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
 
@@ -515,6 +516,7 @@ CPU revision\t: 1
             mmproj: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
         };
 
         let installed = mgr
@@ -541,6 +543,7 @@ CPU revision\t: 1
             mmproj: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
         };
         assert!(mgr.download_blocking(bad_entry).await.is_err());
         assert!(!paths.models_dir.join("tampered-model.gguf").exists());
@@ -568,6 +571,7 @@ CPU revision\t: 1
             mmproj: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
         };
         let split_installed = mgr
             .download_blocking(split_entry)
@@ -665,6 +669,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
 
@@ -789,6 +794,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
         assert!(engine.load_model(&oversized_32b, None).await.is_err());
@@ -808,6 +814,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
         assert!(engine.load_model(&bad_small, None).await.is_err());
@@ -827,6 +834,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
         let loaded = engine
@@ -973,6 +981,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
 
@@ -1116,7 +1125,84 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             ThinkingLevel::from_opt_str(Some("high")),
             ThinkingLevel::High
         );
+        assert_eq!(
+            ThinkingLevel::from_opt_str(Some("xhigh")),
+            ThinkingLevel::Xhigh
+        );
+        assert_eq!(ThinkingLevel::from_opt_str(Some("on")), ThinkingLevel::On);
         assert_eq!(ThinkingLevel::from_opt_str(None), ThinkingLevel::Auto);
+    }
+
+    #[test]
+    fn parse_thinking_levels_from_props_and_strict_model_mapping() {
+        use crate::supervisor::{apply_thinking_level_for_model, parse_thinking_levels_from_props};
+        use symphony_core::domain::ThinkingLevel;
+
+        // 1. Effort-capable template including xhigh
+        let effort_props = serde_json::json!({
+            "chat_template_caps": {
+                "supports_reasoning_effort": true,
+                "reasoning_effort_levels": ["none", "low", "medium", "high", "xhigh"]
+            }
+        });
+        let effort_levels = parse_thinking_levels_from_props(&effort_props).unwrap();
+        assert_eq!(
+            effort_levels,
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Xhigh,
+            ]
+        );
+
+        let mut body = serde_json::json!({ "model": "test" });
+        apply_thinking_level_for_model(&mut body, Some(ThinkingLevel::Xhigh), Some(&effort_levels));
+        assert_eq!(body["reasoning_effort"], "xhigh");
+        assert!(body.get("chat_template_kwargs").is_none());
+        assert!(body.get("reasoning_budget").is_none());
+
+        // 2. Binary enable_thinking template (e.g. Qwen 3.5 / Gemma 4)
+        let binary_props = serde_json::json!({
+            "chat_template_caps": { "supports_reasoning_effort": false },
+            "chat_template": "{% if enable_thinking %}<think>{% endif %}"
+        });
+        let binary_levels = parse_thinking_levels_from_props(&binary_props).unwrap();
+        assert_eq!(binary_levels, vec![ThinkingLevel::Off, ThinkingLevel::On]);
+
+        let mut bin_on = serde_json::json!({ "model": "qwen3.5" });
+        apply_thinking_level_for_model(&mut bin_on, Some(ThinkingLevel::On), Some(&binary_levels));
+        assert_eq!(bin_on["chat_template_kwargs"]["enable_thinking"], true);
+        assert!(bin_on.get("reasoning_effort").is_none());
+        assert!(bin_on.get("reasoning_budget").is_none());
+
+        let mut bin_off = serde_json::json!({ "model": "qwen3.5" });
+        apply_thinking_level_for_model(
+            &mut bin_off,
+            Some(ThinkingLevel::Off),
+            Some(&binary_levels),
+        );
+        assert_eq!(bin_off["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(bin_off["reasoning_budget"], 0);
+
+        // 3. Non-thinking template
+        let plain_props = serde_json::json!({
+            "chat_template_caps": { "supports_reasoning_effort": false },
+            "chat_template": "{% for m in messages %}{{ m.content }}{% endfor %}"
+        });
+        let plain_levels = parse_thinking_levels_from_props(&plain_props).unwrap();
+        assert!(plain_levels.is_empty());
+
+        let mut plain_body = serde_json::json!({ "model": "coder" });
+        apply_thinking_level_for_model(
+            &mut plain_body,
+            Some(ThinkingLevel::High),
+            Some(&plain_levels),
+        );
+        assert!(plain_body.get("chat_template_kwargs").is_none());
+        assert!(plain_body.get("reasoning_effort").is_none());
+        assert!(plain_body.get("reasoning_budget").is_none());
     }
 
     #[test]
@@ -1393,6 +1479,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
         let status = engine
@@ -1543,6 +1630,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
 
@@ -1663,6 +1751,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
         let loaded = engine.load_model(&model, None).await.unwrap();
@@ -1849,6 +1938,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
         engine.load_model(&model, None).await.unwrap();

@@ -124,9 +124,13 @@ function loadThinkingLevel(): ThinkingLevel {
     if (
       raw === "auto" ||
       raw === "off" ||
+      raw === "on" ||
+      raw === "minimal" ||
       raw === "low" ||
       raw === "medium" ||
-      raw === "high"
+      raw === "high" ||
+      raw === "xhigh" ||
+      raw === "max"
     ) {
       return raw;
     }

@@ -555,6 +555,7 @@ impl GgufDownloadManager {
             mmproj: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
         };
 
         let mut entry = entry;
@@ -635,6 +636,7 @@ impl GgufDownloadManager {
             mmproj_path: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: None,
             installed_at: Utc::now(),
         };
         self.store.upsert_installed_model(&installed)?;
@@ -908,6 +910,7 @@ impl GgufDownloadManager {
             mmproj_path: mmproj_final_path.map(|p| p.display().to_string()),
             supports_vision: has_mmproj && entry.supports_vision,
             supports_audio: has_mmproj && entry.supports_audio,
+            thinking_levels: entry.thinking_levels.clone(),
             installed_at: Utc::now(),
         };
 

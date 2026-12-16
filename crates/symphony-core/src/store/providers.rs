@@ -208,6 +208,7 @@ impl SymphonyStore {
                             model.supports_vision = live.supports_vision;
                             model.supports_tools = live.supports_tools;
                             model.supports_reasoning = live.supports_reasoning;
+                            model.thinking_levels = live.thinking_levels.clone();
                             model.available = true;
                         } else {
                             model.available = false;
@@ -330,6 +331,7 @@ mod tests {
                 supports_vision: true,
                 supports_tools: true,
                 supports_reasoning: true,
+                thinking_levels: None,
                 available: true,
             }],
             created_at: now,

@@ -276,6 +276,8 @@ fn parse_discovered_models(
                                 || lower.contains("gemini-3")
                                 || lower.contains("gemini-4")
                         });
+                    let thinking_levels =
+                        Some(infer_gemini_thinking_levels(id, supports_reasoning));
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
                         label,
@@ -284,6 +286,7 @@ fn parse_discovered_models(
                         supports_vision,
                         supports_tools: true,
                         supports_reasoning,
+                        thinking_levels,
                         available: true,
                     });
                 }
@@ -323,6 +326,8 @@ fn parse_discovered_models(
                         .get("max_input_tokens")
                         .and_then(Value::as_u64)
                         .map(|n| n.min(u32::MAX as u64) as u32);
+                    let thinking_levels =
+                        Some(infer_anthropic_thinking_levels(id, supports_reasoning));
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
                         label,
@@ -331,6 +336,7 @@ fn parse_discovered_models(
                         supports_vision,
                         supports_tools: true,
                         supports_reasoning,
+                        thinking_levels,
                         available: true,
                     });
                 }
@@ -423,6 +429,8 @@ fn parse_discovered_models(
                         .unwrap_or(id)
                         .to_string();
 
+                    let thinking_levels =
+                        Some(infer_openai_compat_thinking_levels(id, supports_reasoning));
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
                         label,
@@ -431,6 +439,7 @@ fn parse_discovered_models(
                         supports_vision,
                         supports_tools: true,
                         supports_reasoning,
+                        thinking_levels,
                         available: true,
                     });
                 }
@@ -572,6 +581,12 @@ where
         payload["tool_choice"] = json!("auto");
     }
     apply_openai_sampling_params(&mut payload, upstream_model, options);
+    apply_openai_thinking_level(
+        &mut payload,
+        provider,
+        upstream_model,
+        options.thinking_level,
+    );
 
     let mut req = client.post(&url).json(&payload);
     if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -827,6 +842,12 @@ where
     if let Some(temp) = options.temperature {
         payload["temperature"] = json!(temp);
     }
+    apply_anthropic_thinking_level(
+        &mut payload,
+        provider,
+        upstream_model,
+        options.thinking_level,
+    );
     if !tools.is_empty() {
         let converted_tools: Vec<Value> = tools
             .iter()
@@ -1130,6 +1151,229 @@ fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<
     (system_parts.join("\n\n"), out)
 }
 
+fn infer_gemini_thinking_levels(model_id: &str, supports_reasoning: bool) -> Vec<ThinkingLevel> {
+    if !supports_reasoning {
+        return Vec::new();
+    }
+    let lower = model_id.to_ascii_lowercase();
+    if lower.contains("gemini-3") || lower.contains("gemini-4") {
+        if lower.contains("pro") {
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ]
+        } else {
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Minimal,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ]
+        }
+    } else if lower.contains("pro") {
+        vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ]
+    } else {
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ]
+    }
+}
+
+fn infer_anthropic_thinking_levels(model_id: &str, supports_reasoning: bool) -> Vec<ThinkingLevel> {
+    if !supports_reasoning {
+        return Vec::new();
+    }
+    let lower = model_id.to_ascii_lowercase();
+    if lower.contains("claude-opus-4")
+        || lower.contains("claude-sonnet-4")
+        || lower.contains("claude-4")
+    {
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Max,
+        ]
+    } else {
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ]
+    }
+}
+
+fn infer_openai_compat_thinking_levels(
+    model_id: &str,
+    supports_reasoning: bool,
+) -> Vec<ThinkingLevel> {
+    if !supports_reasoning {
+        return Vec::new();
+    }
+    let lower = model_id.to_ascii_lowercase();
+    let short = lower.rsplit('/').next().unwrap_or(&lower);
+    // Models with fixed always-on reasoning and no user effort parameter.
+    if short.contains("deepseek-reasoner")
+        || short.contains("deepseek-r1")
+        || short.starts_with("qwq")
+    {
+        return Vec::new();
+    }
+    if short.starts_with("gpt-5.2") || short.starts_with("gpt-5.3") || short.starts_with("gpt-5.4")
+    {
+        return vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+        ];
+    }
+    if short.starts_with("gpt-5") {
+        return vec![
+            ThinkingLevel::Minimal,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ];
+    }
+    if short.starts_with("o1") || short.starts_with("o3") || short.starts_with("o4") {
+        return vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ];
+    }
+    if short.starts_with("claude-") {
+        return infer_anthropic_thinking_levels(short, true);
+    }
+    if short.starts_with("gemini-") {
+        return infer_gemini_thinking_levels(short, true);
+    }
+    if short.starts_with("qwen3") || short.starts_with("qwen4") || short.starts_with("gemma-4") {
+        return vec![ThinkingLevel::Off, ThinkingLevel::On];
+    }
+    vec![
+        ThinkingLevel::Off,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+    ]
+}
+
+fn provider_model_thinking_levels(
+    provider: &ExternalProviderConfig,
+    upstream_model: &str,
+) -> Option<Vec<ThinkingLevel>> {
+    if let Some(model) = provider
+        .models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(upstream_model))
+    {
+        if let Some(ref levels) = model.thinking_levels {
+            return Some(levels.clone());
+        }
+        return Some(match provider.protocol {
+            ExternalProviderProtocol::Gemini => {
+                infer_gemini_thinking_levels(&model.id, model.supports_reasoning)
+            }
+            ExternalProviderProtocol::Anthropic => {
+                infer_anthropic_thinking_levels(&model.id, model.supports_reasoning)
+            }
+            ExternalProviderProtocol::OpenAiCompatible => {
+                infer_openai_compat_thinking_levels(&model.id, model.supports_reasoning)
+            }
+        });
+    }
+    None
+}
+
+fn apply_openai_thinking_level(
+    payload: &mut Value,
+    provider: &ExternalProviderConfig,
+    upstream_model: &str,
+    level: Option<ThinkingLevel>,
+) {
+    let Some(level) = level else {
+        return;
+    };
+    let supported = provider_model_thinking_levels(provider, upstream_model);
+    let effective = level.resolve_for_supported(supported.as_deref());
+    if effective == ThinkingLevel::Auto {
+        return;
+    }
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    if let Some(levels) = supported.as_deref() {
+        if levels.is_empty() {
+            return;
+        }
+        if !levels.iter().any(|l| l.is_effort_tier()) {
+            // Binary-only reasoning toggle (e.g. OpenRouter Qwen/Gemma).
+            obj.insert(
+                "reasoning".into(),
+                json!({ "enabled": effective == ThinkingLevel::On }),
+            );
+            return;
+        }
+    }
+    if let Some(effort) = effective.reasoning_effort() {
+        obj.insert("reasoning_effort".into(), json!(effort));
+    }
+}
+
+fn apply_anthropic_thinking_level(
+    payload: &mut Value,
+    provider: &ExternalProviderConfig,
+    upstream_model: &str,
+    level: Option<ThinkingLevel>,
+) {
+    let Some(level) = level else {
+        return;
+    };
+    let supported = provider_model_thinking_levels(provider, upstream_model);
+    let effective = level.resolve_for_supported(supported.as_deref());
+    if matches!(effective, ThinkingLevel::Auto | ThinkingLevel::Off) {
+        return;
+    }
+    let budget: u32 = match effective {
+        ThinkingLevel::Minimal => 1024,
+        ThinkingLevel::Low => 2048,
+        ThinkingLevel::Medium | ThinkingLevel::On => 8192,
+        ThinkingLevel::High => 16384,
+        ThinkingLevel::Max | ThinkingLevel::Xhigh => 32768,
+        ThinkingLevel::Auto | ThinkingLevel::Off => return,
+    };
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    // Anthropic requires `max_tokens > thinking.budget_tokens` and disallows custom `temperature`.
+    let current_max = obj
+        .get("max_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(4096) as u32;
+    if current_max <= budget {
+        obj.insert("max_tokens".into(), json!(budget.saturating_add(4096)));
+    }
+    obj.remove("temperature");
+    obj.insert(
+        "thinking".into(),
+        json!({ "type": "enabled", "budget_tokens": budget }),
+    );
+}
+
 fn gemini_model_supports_reasoning(
     provider: &ExternalProviderConfig,
     upstream_model: &str,
@@ -1160,11 +1404,44 @@ fn build_gemini_generation_config(
     if let Some(max_tok) = options.max_tokens {
         gen_cfg.insert("maxOutputTokens".into(), json!(max_tok));
     }
-    if options.thinking_level != Some(ThinkingLevel::Off)
-        && gemini_model_supports_reasoning(provider, upstream_model)
-    {
-        gen_cfg.insert("thinkingConfig".into(), json!({ "includeThoughts": true }));
+    if !gemini_model_supports_reasoning(provider, upstream_model) {
+        return gen_cfg;
     }
+    let supported = provider_model_thinking_levels(provider, upstream_model);
+    let effective = options
+        .thinking_level
+        .unwrap_or(ThinkingLevel::Auto)
+        .resolve_for_supported(supported.as_deref());
+    if effective == ThinkingLevel::Off {
+        return gen_cfg;
+    }
+    let lower = upstream_model.to_ascii_lowercase();
+    let mut thinking_cfg = serde_json::Map::new();
+    thinking_cfg.insert("includeThoughts".into(), json!(true));
+    if lower.contains("gemini-3") || lower.contains("gemini-4") {
+        let level_str = match effective {
+            ThinkingLevel::Minimal => Some("MINIMAL"),
+            ThinkingLevel::Low => Some("LOW"),
+            ThinkingLevel::Medium => Some("MEDIUM"),
+            ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => Some("HIGH"),
+            ThinkingLevel::Auto | ThinkingLevel::Off | ThinkingLevel::On => None,
+        };
+        if let Some(lvl) = level_str {
+            thinking_cfg.insert("thinkingLevel".into(), json!(lvl));
+        }
+    } else {
+        let budget = match effective {
+            ThinkingLevel::Minimal => Some(512),
+            ThinkingLevel::Low => Some(1024),
+            ThinkingLevel::Medium => Some(4096),
+            ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => Some(16384),
+            ThinkingLevel::Auto | ThinkingLevel::Off | ThinkingLevel::On => None,
+        };
+        if let Some(b) = budget {
+            thinking_cfg.insert("thinkingBudget".into(), json!(b));
+        }
+    }
+    gen_cfg.insert("thinkingConfig".into(), Value::Object(thinking_cfg));
     gen_cfg
 }
 
@@ -2042,6 +2319,7 @@ mod tests {
                     supports_vision: true,
                     supports_tools: true,
                     supports_reasoning: true,
+                    thinking_levels: None,
                     available: true,
                 },
                 ExternalProviderModel {
@@ -2052,6 +2330,7 @@ mod tests {
                     supports_vision: true,
                     supports_tools: true,
                     supports_reasoning: false,
+                    thinking_levels: None,
                     available: true,
                 },
             ],
@@ -2070,8 +2349,131 @@ mod tests {
         let off_cfg = build_gemini_generation_config(&provider, "gemini-4-neon", &off_opts);
         assert!(off_cfg.get("thinkingConfig").is_none());
 
+        let high_opts = ChatCompletionOptions::default().with_thinking(Some(ThinkingLevel::High));
+        let high_cfg = build_gemini_generation_config(&provider, "gemini-4-neon", &high_opts);
+        assert_eq!(
+            high_cfg.get("thinkingConfig"),
+            Some(&json!({ "includeThoughts": true, "thinkingLevel": "HIGH" }))
+        );
+
         let non_reasoning_cfg =
             build_gemini_generation_config(&provider, "gemini-2.0-flash", &auto_opts);
         assert!(non_reasoning_cfg.get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn external_provider_thinking_levels_and_payload_mapping() {
+        assert_eq!(
+            infer_openai_compat_thinking_levels("gpt-5.4", true),
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Xhigh,
+            ]
+        );
+        assert!(infer_openai_compat_thinking_levels("deepseek-reasoner", true).is_empty());
+        assert_eq!(
+            infer_openai_compat_thinking_levels("qwen/qwen3-32b", true),
+            vec![ThinkingLevel::Off, ThinkingLevel::On]
+        );
+        assert_eq!(
+            infer_anthropic_thinking_levels("claude-opus-4-6", true),
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max,
+            ]
+        );
+
+        let now = chrono::Utc::now();
+        let openai_provider = ExternalProviderConfig {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            preset: "openai".into(),
+            protocol: ExternalProviderProtocol::OpenAiCompatible,
+            base_url: "https://api.openai.com/v1".into(),
+            key_mask: None,
+            has_api_key: true,
+            enabled: true,
+            status: symphony_core::domain::ExternalProviderStatus::Connected,
+            last_error: None,
+            latency_ms: None,
+            models: vec![ExternalProviderModel {
+                id: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+                context_length: Some(400_000),
+                enabled: true,
+                supports_vision: true,
+                supports_tools: true,
+                supports_reasoning: true,
+                thinking_levels: Some(vec![
+                    ThinkingLevel::Off,
+                    ThinkingLevel::Low,
+                    ThinkingLevel::Medium,
+                    ThinkingLevel::High,
+                    ThinkingLevel::Xhigh,
+                ]),
+                available: true,
+            }],
+            created_at: now,
+            updated_at: now,
+        };
+        let mut oai_payload = json!({ "model": "gpt-5.4" });
+        apply_openai_thinking_level(
+            &mut oai_payload,
+            &openai_provider,
+            "gpt-5.4",
+            Some(ThinkingLevel::Xhigh),
+        );
+        assert_eq!(oai_payload["reasoning_effort"], "xhigh");
+
+        let anthropic_provider = ExternalProviderConfig {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            preset: "anthropic".into(),
+            protocol: ExternalProviderProtocol::Anthropic,
+            base_url: "https://api.anthropic.com".into(),
+            key_mask: None,
+            has_api_key: true,
+            enabled: true,
+            status: symphony_core::domain::ExternalProviderStatus::Connected,
+            last_error: None,
+            latency_ms: None,
+            models: vec![ExternalProviderModel {
+                id: "claude-opus-4-6".into(),
+                label: "Claude Opus 4.6".into(),
+                context_length: Some(200_000),
+                enabled: true,
+                supports_vision: true,
+                supports_tools: true,
+                supports_reasoning: true,
+                thinking_levels: Some(vec![
+                    ThinkingLevel::Off,
+                    ThinkingLevel::Low,
+                    ThinkingLevel::Medium,
+                    ThinkingLevel::High,
+                    ThinkingLevel::Max,
+                ]),
+                available: true,
+            }],
+            created_at: now,
+            updated_at: now,
+        };
+        let mut ant_payload =
+            json!({ "model": "claude-opus-4-6", "max_tokens": 4096, "temperature": 0.7 });
+        apply_anthropic_thinking_level(
+            &mut ant_payload,
+            &anthropic_provider,
+            "claude-opus-4-6",
+            Some(ThinkingLevel::Max),
+        );
+        assert_eq!(ant_payload["thinking"]["type"], "enabled");
+        assert_eq!(ant_payload["thinking"]["budget_tokens"], 32768);
+        assert!(ant_payload["max_tokens"].as_u64().unwrap() > 32768);
+        assert!(ant_payload.get("temperature").is_none());
     }
 }

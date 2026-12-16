@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ModelShardSpec};
+use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ModelShardSpec, ThinkingLevel};
+
+fn binary_thinking_levels() -> Option<Vec<ThinkingLevel>> {
+    Some(vec![ThinkingLevel::Off, ThinkingLevel::On])
+}
 
 /// Enriched catalog entry with host-specific hardware compatibility and installation state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,6 +39,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e2b-it-qat-ud-q4_k_xl".to_string(),
@@ -57,6 +62,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: true,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "qwen3.5-4b-ud-q4_k_xl".to_string(),
@@ -78,6 +84,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e4b-it-qat-ud-q4_k_xl".to_string(),
@@ -100,6 +107,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: true,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "qwen3.5-9b-ud-q4_k_xl".to_string(),
@@ -121,6 +129,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "gemma-4-12b-it-qat-ud-q4_k_xl".to_string(),
@@ -142,6 +151,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "gemma-4-26b-a4b-it-qat-ud-q4_k_xl".to_string(),
@@ -163,6 +173,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "qwen3.8-27b-ud-q4_k_xl".to_string(),
@@ -184,6 +195,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "qwen4-35b-a3b-ud-q4_k_xl".to_string(),
@@ -210,6 +222,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             }),
             supports_vision: true,
             supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "qwen3-coder-next-ud-q4_k_xl".to_string(),
@@ -226,6 +239,7 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
             mmproj: None,
             supports_vision: false,
             supports_audio: false,
+            thinking_levels: Some(Vec::new()),
         },
     ]
 }

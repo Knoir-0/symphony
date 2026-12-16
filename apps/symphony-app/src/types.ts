@@ -125,6 +125,7 @@ export interface SupervisorStatus {
   last_error: string | null;
   supports_vision?: boolean;
   supports_audio?: boolean;
+  thinking_levels?: ThinkingLevel[] | null;
 }
 
 export interface ElectedConductorView {
@@ -199,6 +200,7 @@ export interface ComputeTelemetry {
   free_mem_mb: number;
   supports_vision?: boolean;
   supports_audio?: boolean;
+  thinking_levels?: ThinkingLevel[] | null;
 }
 
 export interface CapabilityManifest {
@@ -324,6 +326,7 @@ export interface ModelCatalogEntry {
   mmproj?: ModelShardSpec | null;
   supports_vision?: boolean;
   supports_audio?: boolean;
+  thinking_levels?: ThinkingLevel[] | null;
 }
 
 export interface CatalogModelView {
@@ -347,6 +350,7 @@ export interface InstalledModel {
   mmproj_path?: string | null;
   supports_vision?: boolean;
   supports_audio?: boolean;
+  thinking_levels?: ThinkingLevel[] | null;
   installed_at: string;
 }
 
@@ -763,7 +767,16 @@ export interface VerificationReport {
 
 export type SkillScope = "builtin" | "global" | "workspace";
 export type ChatAgentMode = "chat" | "plan" | "agent";
-export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high";
+export type ThinkingLevel =
+  | "auto"
+  | "off"
+  | "on"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
 
 export interface QueuedPrompt {
   id: string;
@@ -972,6 +985,7 @@ export interface ExternalProviderModel {
   supports_vision?: boolean;
   supports_tools?: boolean;
   supports_reasoning?: boolean;
+  thinking_levels?: ThinkingLevel[] | null;
   available?: boolean;
 }
 
