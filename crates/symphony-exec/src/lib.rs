@@ -2,6 +2,7 @@
 //! for explicitly authorized `code_exec` hosts (`PLAN.md` §4.3, §6.4, §9 Phase 4).
 
 pub mod agent_tools;
+pub mod ingest;
 pub mod runner;
 pub mod tools;
 pub mod worktree;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 pub use agent_tools::{
     detect_default_linter_command, execute_exec_tool, ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
 };
+pub use ingest::truncate_head_tail;
 pub use runner::{
     detect_default_test_command, run_sandboxed_verification, validate_verification_command,
     VerificationReport,

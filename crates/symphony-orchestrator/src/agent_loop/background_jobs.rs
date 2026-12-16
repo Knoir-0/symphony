@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::engine::WorkspaceExecPort;
 
 use super::context::{
-    build_tool_output_preview, cap_tool_output_for_context, push_user_notice,
+    build_tool_output_preview, cap_tool_output_for_context_named, push_user_notice,
     TOOL_OUTPUT_PREVIEW_MAX_CHARS,
 };
 use super::tool_dispatch::execute_delegate_subtasks;
@@ -1307,7 +1307,12 @@ pub(super) fn record_call_outcome<F>(
             } else {
                 format!("ERROR: {}", exec_out.output)
             };
-            let tool_msg = cap_tool_output_for_context(&raw_tool_msg, config.context_length);
+            let tool_msg = cap_tool_output_for_context_named(
+                &call.name,
+                exec_out.success,
+                &raw_tool_msg,
+                config.context_length,
+            );
             messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_msg));
         }
         BatchCallOutcome::Detached(detached) => {

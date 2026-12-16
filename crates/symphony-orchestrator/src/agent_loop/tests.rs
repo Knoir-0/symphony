@@ -5153,10 +5153,10 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let a_content = (1..=130)
+    let a_content = (1..=100)
         .map(|i| format!("const alpha_line_{i} = 'ALPHA_UNIQUE_PAYLOAD_{i}';\n"))
         .collect::<String>();
-    let b_content = (1..=130)
+    let b_content = (1..=100)
         .map(|i| format!("const beta_line_{i} = 'BETA_UNIQUE_PAYLOAD_{i}';\n"))
         .collect::<String>();
     std::fs::write(repo.join("a.js"), &a_content).unwrap();
@@ -5226,13 +5226,13 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
         }
     }
 
-    // Choose a window where each 130-line file fits below the per-tool cap, while holding both
-    // files together crosses CONTEXT_MECHANICAL_COMPACT_RATIO (0.78) on Turn 1, causing Turn 0's
+    // Choose a window where each 100-line file fits below the 25% per-tool cap, while holding both
+    // files together crosses the 68% local mechanical compaction trigger on Turn 1, causing Turn 0's
     // `a.js` read to be mechanically stubbed while Turn 1's fresh `b.js` read stays verbatim.
     let cfg = AgentLoopConfig {
         role: AgentRole::Researcher,
         max_turns: Some(5),
-        context_length: Some(7_800),
+        context_length: Some(8_000),
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -5290,7 +5290,7 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
         "expected older read_file r1 to be mechanically compacted, got: {tool_r1}"
     );
     assert!(
-        !tool_r1.contains("ALPHA_UNIQUE_PAYLOAD_130"),
+        !tool_r1.contains("ALPHA_UNIQUE_PAYLOAD_100"),
         "expected tail of compacted older file r1 to be elided"
     );
     assert!(
@@ -5298,7 +5298,7 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
         "expected latest turn's read_file r2 not to be compacted"
     );
     assert!(
-        tool_r2.contains("BETA_UNIQUE_PAYLOAD_130"),
+        tool_r2.contains("BETA_UNIQUE_PAYLOAD_100"),
         "expected latest turn's read_file r2 to remain intact"
     );
 }
@@ -5999,12 +5999,13 @@ fn compaction_curve_scales_sublinearly_above_16k() {
         mechanical_compact_trigger_tokens,
     };
 
-    // <= 16K preserves exact 78% / 58% / 72% local-model behavior.
-    assert_eq!(mechanical_compact_trigger_tokens(8_192), 6_390);
-    assert_eq!(mechanical_compact_target_tokens(8_192), 4_751);
-    assert_eq!(context_warn_trigger_tokens(8_192), 5_898);
-    assert_eq!(mechanical_compact_trigger_tokens(16_384), 12_780);
-    assert_eq!(mechanical_compact_target_tokens(16_384), 9_503);
+    // <= 16K uses conservative 68% / 50% / 65% local-model thresholds.
+    assert_eq!(mechanical_compact_trigger_tokens(8_192), 5_571);
+    assert_eq!(mechanical_compact_target_tokens(8_192), 4_096);
+    assert_eq!(context_warn_trigger_tokens(8_192), 5_325);
+    assert_eq!(mechanical_compact_trigger_tokens(16_384), 11_141);
+    assert_eq!(mechanical_compact_target_tokens(16_384), 8_192);
+    assert_eq!(context_warn_trigger_tokens(16_384), 10_650);
 
     // Above 16K: strictly increasing absolute tokens, strictly decreasing percentage.
     let windows = [16_384u32, 32_768, 65_536, 131_072, 200_000, 1_048_576];
@@ -6136,4 +6137,43 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
         .as_str()
         .unwrap()
         .contains("[compacted:"));
+}
+
+#[test]
+fn small_context_tool_output_limit_and_tool_aware_capping() {
+    use super::context::{cap_tool_output_for_context_named, tool_output_context_char_limit};
+
+    // <= 16K uses 25% single-tool budget; > 16K preserves 35% (clamped to MAX_TOOL_OUTPUT_CHARS).
+    assert_eq!(tool_output_context_char_limit(Some(4_096)), Some(3_072));
+    assert_eq!(tool_output_context_char_limit(Some(8_192)), Some(6_144));
+    assert_eq!(tool_output_context_char_limit(Some(16_384)), Some(12_288));
+    assert_eq!(tool_output_context_char_limit(Some(32_768)), Some(32_000));
+
+    // Command/verification output preserves head + tail errors instead of amputating the end.
+    let mut log_lines = vec!["FAILED in 120ms (`cargo test`, exit Some(1))".to_string()];
+    for i in 0..300 {
+        log_lines.push(format!(
+            "verbose output line {i:03} with diagnostic padding"
+        ));
+    }
+    log_lines.push("error[E0425]: cannot find value `missing_ident` in this scope".to_string());
+    let big_log = log_lines.join("\n");
+
+    let capped_cmd = cap_tool_output_for_context_named("run_tests", false, &big_log, Some(4_096));
+    assert!(capped_cmd.starts_with("FAILED in 120ms"));
+    assert!(capped_cmd.contains("cannot find value `missing_ident`"));
+    assert!(capped_cmd.contains("truncated"));
+
+    // `read_file` truncates at line boundary with a `start_line` continuation hint.
+    let mut file_lines = vec!["File: src/main.rs (lines 1-200 of 200)".to_string()];
+    for i in 1..=200 {
+        file_lines.push(format!(
+            "{i:4} | fn helper_{i:03}() -> usize {{ {i} + 42 }}"
+        ));
+    }
+    let big_file = file_lines.join("\n");
+
+    let capped_read = cap_tool_output_for_context_named("read_file", true, &big_file, Some(4_096));
+    assert!(capped_read.contains("call `read_file` with `start_line="));
+    assert!(capped_read.contains("of 200"));
 }

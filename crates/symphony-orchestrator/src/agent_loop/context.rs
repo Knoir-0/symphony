@@ -53,20 +53,21 @@ pub(super) fn calibrated_messages_tokens(
     ((raw as f64) * scale).ceil() as usize
 }
 
-/// Reference context window where the linear `78%` compaction ratio transitions to the
-/// sublinear power-law curve so small local models (`<= 16K`) keep existing behavior while
-/// large-context models (`32K–1M+`) compact sooner as a percentage of their window.
+/// Reference context window where the linear small-context compaction ratio transitions to the
+/// sublinear power-law curve so small local models (`<= 16K`) stay lean while large-context
+/// models (`32K–1M+`) compact sooner as a percentage of their window.
 pub(super) const COMPACTION_CURVE_REF_CTX: u32 = 16_384;
 pub(super) const COMPACTION_CURVE_EXPONENT: f64 = 0.36;
 const COMPACTION_CURVE_BASE_RATIO: f64 = 0.78;
 const COMPACTION_CURVE_TARGET_FRACTION: f64 = 0.65;
-const LOCAL_MECHANICAL_TARGET_RATIO: f64 = 0.58;
-const LOCAL_WARN_RATIO: f64 = 0.72;
+const LOCAL_MECHANICAL_TRIGGER_RATIO: f64 = 0.68;
+const LOCAL_MECHANICAL_TARGET_RATIO: f64 = 0.50;
+const LOCAL_WARN_RATIO: f64 = 0.65;
 
 /// Computes the mechanical compaction trigger threshold (in tokens) for a model with
 /// `ctx_len` context tokens.
 ///
-/// - For `ctx_len <= 16_384`: `0.78 * ctx_len` (unchanged local-model behavior).
+/// - For `ctx_len <= 16_384`: `0.68 * ctx_len` (leaner small-context local/mobile budget).
 /// - For `ctx_len > 16_384`: `0.78 * 16_384 * (ctx_len / 16_384)^0.36`, strictly increasing
 ///   in absolute tokens while strictly decreasing as a percentage of `ctx_len`.
 pub(super) fn mechanical_compact_trigger_tokens(ctx_len: u32) -> usize {
@@ -75,7 +76,7 @@ pub(super) fn mechanical_compact_trigger_tokens(ctx_len: u32) -> usize {
     }
     let c = ctx_len as f64;
     let trigger = if ctx_len <= COMPACTION_CURVE_REF_CTX {
-        c * COMPACTION_CURVE_BASE_RATIO
+        c * LOCAL_MECHANICAL_TRIGGER_RATIO
     } else {
         let c0 = COMPACTION_CURVE_REF_CTX as f64;
         let base = c0 * COMPACTION_CURVE_BASE_RATIO;
@@ -86,7 +87,7 @@ pub(super) fn mechanical_compact_trigger_tokens(ctx_len: u32) -> usize {
 
 /// Computes the post-compaction target token budget for `ctx_len`.
 ///
-/// Leaving hysteresis (`~65%` of trigger for large windows, `58%` of `ctx_len` for `<= 16K`)
+/// Leaving hysteresis (`~65%` of trigger for large windows, `50%` vs `68%` of `ctx_len` for `<= 16K`)
 /// ensures compaction fires periodically rather than every turn, keeping prompt prefixes
 /// immutable across turns for provider prefix caching.
 pub(super) fn mechanical_compact_target_tokens(ctx_len: u32) -> usize {
@@ -103,7 +104,7 @@ pub(super) fn mechanical_compact_target_tokens(ctx_len: u32) -> usize {
 
 /// Computes the `compact_context` nudge threshold (in tokens) for `ctx_len`.
 ///
-/// For `<= 16_384`, nudges at `72%` of `ctx_len` (existing behavior). For larger windows,
+/// For `<= 16_384`, nudges at `65%` of `ctx_len`. For larger windows,
 /// nudges only if post-compaction usage still exceeds the curve's mechanical trigger.
 pub(super) fn context_warn_trigger_tokens(ctx_len: u32) -> usize {
     if ctx_len == 0 {
@@ -318,17 +319,32 @@ pub(super) fn parse_context_overflow_error(err_msg: &str) -> Option<(Option<u32>
     Some((n_prompt, n_ctx))
 }
 
-/// Returns the maximum character budget for a single tool result pushed into LLM `messages`
-/// (~35% of `context_length`, clamped to `[2_000, MAX_TOOL_OUTPUT_CHARS]` chars).
+/// Returns the maximum character budget for a single tool result pushed into LLM `messages`:
+/// - `<= 16K` local/mobile windows: ~25% of `context_length`, clamped to `[1_800, MAX_TOOL_OUTPUT_CHARS]`.
+/// - `> 16K` windows: ~35% of `context_length`, clamped to `[2_000, MAX_TOOL_OUTPUT_CHARS]`.
 pub(super) fn tool_output_context_char_limit(context_length: Option<u32>) -> Option<usize> {
     let ctx_len = context_length.filter(|&c| c > 0)?;
-    Some(((ctx_len as usize) * 35 / 100 * 3).clamp(2_000, symphony_exec::MAX_TOOL_OUTPUT_CHARS))
+    if ctx_len <= COMPACTION_CURVE_REF_CTX {
+        Some(((ctx_len as usize) * 25 / 100 * 3).clamp(1_800, symphony_exec::MAX_TOOL_OUTPUT_CHARS))
+    } else {
+        Some(((ctx_len as usize) * 35 / 100 * 3).clamp(2_000, symphony_exec::MAX_TOOL_OUTPUT_CHARS))
+    }
 }
 
-/// Caps a single tool result pushed into LLM `messages` proportionally to the active model's
-/// `context_length` (~35% of window, clamped to `[2_000, 32_000]` chars) so one huge `read_file`
-/// or `run_tests` output cannot instantly overflow an 8K context model in a single turn.
-pub(super) fn cap_tool_output_for_context(text: &str, context_length: Option<u32>) -> String {
+/// Tool-aware capping of a single tool result pushed into LLM `messages` proportionally to the
+/// active model's `context_length` so one huge `read_file` or `run_tests` output cannot instantly
+/// overflow a small context model in a single turn.
+///
+/// - Command/verification outputs (`run_shell`, `run_tests`, `run_linter`) and failed tool results
+///   use head+tail truncation (20% head / 80% tail) so trailing errors/summaries survive.
+/// - `read_file` truncates at a line boundary and appends a `start_line` continuation hint.
+/// - Other tools truncate cleanly at a line boundary.
+pub(super) fn cap_tool_output_for_context_named(
+    tool_name: &str,
+    success: bool,
+    text: &str,
+    context_length: Option<u32>,
+) -> String {
     let Some(ctx_len) = context_length.filter(|&c| c > 0) else {
         return text.to_string();
     };
@@ -336,11 +352,35 @@ pub(super) fn cap_tool_output_for_context(text: &str, context_length: Option<u32
     if text.chars().count() <= max_chars {
         return text.to_string();
     }
-    let mut out: String = text.chars().take(max_chars).collect();
-    out.push_str(&format!(
-        "\n...[truncated to {max_chars} chars to fit {ctx_len}-token context window]..."
-    ));
-    out
+
+    let prefer_tail = !success
+        || matches!(tool_name, "run_shell" | "run_tests" | "run_linter")
+        || text.starts_with("ERROR: ");
+    if prefer_tail {
+        return symphony_exec::truncate_head_tail(text, max_chars, 20);
+    }
+
+    let (clipped, _) = clip_chars_at_line_boundary(text, max_chars);
+    if tool_name == "read_file" {
+        if let Some((_, delivered_end, total)) = parse_read_file_delivered_range(&clipped) {
+            if delivered_end < total {
+                let next_start = delivered_end.saturating_add(1);
+                return format!(
+                    "{clipped}\n...[truncated at line {delivered_end} of {total} to fit {ctx_len}-token context window; call `read_file` with `start_line={next_start}` to continue]..."
+                );
+            }
+        }
+    }
+
+    format!(
+        "{clipped}\n...[truncated to {max_chars} chars to fit {ctx_len}-token context window]..."
+    )
+}
+
+/// Convenience wrapper for [`cap_tool_output_for_context_named`] without tool metadata.
+#[cfg(test)]
+pub(super) fn cap_tool_output_for_context(text: &str, context_length: Option<u32>) -> String {
+    cap_tool_output_for_context_named("", true, text, context_length)
 }
 
 /// Appends a user-role notice while preventing consecutive `user` messages, which strict

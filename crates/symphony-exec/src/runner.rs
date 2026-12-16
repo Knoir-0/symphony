@@ -12,6 +12,60 @@ use tokio::process::Command;
 use crate::authorize_workspace_access;
 
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+const HEAD_CAPTURE_BYTES: usize = 16 * 1024;
+const TAIL_CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES - HEAD_CAPTURE_BYTES;
+
+/// Drains an async pipe into a bounded head + rolling-tail buffer so long command
+/// outputs never block the child process and always preserve the final error/summary lines.
+async fn read_pipe_head_tail<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> String {
+    let mut head: Vec<u8> = Vec::new();
+    let mut tail: Vec<u8> = Vec::new();
+    let mut omitted_bytes: usize = 0;
+    let mut chunk = [0u8; 8192];
+
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let mut slice = &chunk[..n];
+                if head.len() < HEAD_CAPTURE_BYTES {
+                    let take = (HEAD_CAPTURE_BYTES - head.len()).min(slice.len());
+                    head.extend_from_slice(&slice[..take]);
+                    slice = &slice[take..];
+                }
+                if !slice.is_empty() {
+                    tail.extend_from_slice(slice);
+                    if tail.len() > TAIL_CAPTURE_BYTES * 2 {
+                        let drop_n = tail.len() - TAIL_CAPTURE_BYTES;
+                        tail.drain(..drop_n);
+                        omitted_bytes = omitted_bytes.saturating_add(drop_n);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if tail.len() > TAIL_CAPTURE_BYTES {
+        let drop_n = tail.len() - TAIL_CAPTURE_BYTES;
+        tail.drain(..drop_n);
+        omitted_bytes = omitted_bytes.saturating_add(drop_n);
+    }
+
+    if omitted_bytes == 0 {
+        head.extend_from_slice(&tail);
+        return String::from_utf8_lossy(&head).into_owned();
+    }
+
+    let head_str = String::from_utf8_lossy(&head);
+    let tail_str = String::from_utf8_lossy(&tail);
+    format!(
+        "{}\n...[omitted {} bytes of command output]...\n{}",
+        head_str.trim_end_matches('\n'),
+        omitted_bytes,
+        tail_str.trim_start_matches('\n')
+    )
+}
 
 /// Structured pass/fail report produced by the `symphony-exec` Verifier runner (`PLAN.md` §6.3 & §8.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,29 +285,23 @@ pub async fn run_sandboxed_verification(
     #[cfg(unix)]
     let mut pg_guard = ProcessGroupKillGuard::new(child.id());
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
 
     let read_stdout = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut out) = stdout_pipe {
-            let _ = out
-                .take(MAX_OUTPUT_BYTES as u64)
-                .read_to_end(&mut buf)
-                .await;
+        if let Some(out) = stdout_pipe {
+            read_pipe_head_tail(out).await
+        } else {
+            String::new()
         }
-        String::from_utf8_lossy(&buf).to_string()
     });
 
     let read_stderr = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut err) = stderr_pipe {
-            let _ = err
-                .take(MAX_OUTPUT_BYTES as u64)
-                .read_to_end(&mut buf)
-                .await;
+        if let Some(err) = stderr_pipe {
+            read_pipe_head_tail(err).await
+        } else {
+            String::new()
         }
-        String::from_utf8_lossy(&buf).to_string()
     });
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
@@ -309,4 +357,24 @@ pub async fn run_sandboxed_verification(
         summary,
         executed_at: Utc::now(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_pipe_head_tail_preserves_start_and_end_when_exceeding_cap() {
+        let mut payload = String::from("START_MARKER\n");
+        for i in 0..3_000 {
+            payload.push_str(&format!("middle line {i:04} with filler padding bytes\n"));
+        }
+        payload.push_str("END_ERROR_MARKER: assertion failed\n");
+        assert!(payload.len() > MAX_OUTPUT_BYTES);
+
+        let captured = read_pipe_head_tail(payload.as_bytes()).await;
+        assert!(captured.starts_with("START_MARKER"));
+        assert!(captured.contains("omitted"));
+        assert!(captured.ends_with("END_ERROR_MARKER: assertion failed\n"));
+    }
 }

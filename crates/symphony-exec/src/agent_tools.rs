@@ -10,6 +10,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::authorize_workspace_access;
+use crate::ingest::{
+    cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
+};
 use crate::runner::{detect_default_test_command, run_sandboxed_verification};
 use crate::tools::{
     apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
@@ -251,11 +254,11 @@ pub async fn execute_exec_tool(
                 Duration::from_secs(timeout_secs),
             )
             .await?;
-            let formatted = format_verification_report(&report);
+            let formatted = format_verification_report(&report, false);
             return Ok(ToolExecutionOutput {
                 tool_name: tool_name.to_string(),
                 success: report.passed,
-                output: truncate_chars(&formatted, MAX_TOOL_OUTPUT_CHARS),
+                output: truncate_head_tail(&formatted, MAX_TOOL_OUTPUT_CHARS, 20),
                 duration_ms: report.duration_ms,
                 modified_files: vec![],
             });
@@ -273,11 +276,11 @@ pub async fn execute_exec_tool(
                 Duration::from_secs(timeout_secs),
             )
             .await?;
-            let formatted = format_verification_report(&report);
+            let formatted = format_verification_report(&report, true);
             return Ok(ToolExecutionOutput {
                 tool_name: tool_name.to_string(),
                 success: report.passed,
-                output: truncate_chars(&formatted, MAX_TOOL_OUTPUT_CHARS),
+                output: truncate_head_tail(&formatted, MAX_TOOL_OUTPUT_CHARS, 20),
                 duration_ms: report.duration_ms,
                 modified_files: vec![],
             });
@@ -299,11 +302,11 @@ pub async fn execute_exec_tool(
                 Duration::from_secs(timeout_secs),
             )
             .await?;
-            let formatted = format_verification_report(&report);
+            let formatted = format_verification_report(&report, true);
             return Ok(ToolExecutionOutput {
                 tool_name: tool_name.to_string(),
                 success: report.passed,
-                output: truncate_chars(&formatted, MAX_TOOL_OUTPUT_CHARS),
+                output: truncate_head_tail(&formatted, MAX_TOOL_OUTPUT_CHARS, 20),
                 duration_ms: report.duration_ms,
                 modified_files: vec![],
             });
@@ -539,16 +542,21 @@ fn opt_usize(args: &Value, key: &str) -> Option<usize> {
     args.get(key).and_then(Value::as_u64).map(|v| v as usize)
 }
 
-fn format_verification_report(report: &crate::runner::VerificationReport) -> String {
+fn format_verification_report(
+    report: &crate::runner::VerificationReport,
+    compact_verification_noise: bool,
+) -> String {
     let mut out = format!("{}\n", report.summary);
-    if !report.stdout.trim().is_empty() {
+    let stdout = compact_command_stream(&report.stdout, report.passed, compact_verification_noise);
+    if !stdout.trim().is_empty() {
         out.push_str("\n--- stdout ---\n");
-        out.push_str(report.stdout.trim());
+        out.push_str(stdout.trim());
         out.push('\n');
     }
-    if !report.stderr.trim().is_empty() {
+    let stderr = compact_command_stream(&report.stderr, report.passed, compact_verification_noise);
+    if !stderr.trim().is_empty() {
         out.push_str("\n--- stderr ---\n");
-        out.push_str(report.stderr.trim());
+        out.push_str(stderr.trim());
         out.push('\n');
     }
     out
@@ -874,7 +882,11 @@ async fn tool_grep_search(
             // Cap output lines globally (allowing extra lines when context_lines > 0).
             let line_cap =
                 max_matches.saturating_mul(context_lines.saturating_mul(2).saturating_add(1));
-            let lines: Vec<&str> = stdout.lines().take(line_cap).collect();
+            let lines: Vec<String> = stdout
+                .lines()
+                .take(line_cap)
+                .map(|l| cap_grep_line(l, MAX_GREP_LINE_CHARS))
+                .collect();
             return Ok(if lines.is_empty() {
                 format!("No matches for '{query}'.")
             } else {
@@ -934,7 +946,8 @@ async fn tool_grep_search(
                 let end = (idx + context_lines + 1).min(all_lines.len());
                 for (c_idx, ctx_line) in all_lines.iter().enumerate().take(end).skip(start) {
                     let sep = if c_idx == idx { ':' } else { '-' };
-                    results.push(format!("{rel}{sep}{}{sep}{}", c_idx + 1, ctx_line.trim()));
+                    let formatted = format!("{rel}{sep}{}{sep}{}", c_idx + 1, ctx_line.trim());
+                    results.push(cap_grep_line(&formatted, MAX_GREP_LINE_CHARS));
                 }
                 match_count += 1;
                 if match_count >= max_matches {
