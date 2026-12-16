@@ -123,6 +123,10 @@ export function appendLiveTextDelta(
  * arriving after streamed text starts a new tools block below that text.
  * Completion events update their matching tool call in-place in its original group.
  */
+function liveToolKey(turn: number, callId: string): string {
+  return `turn:${turn}:${callId}`;
+}
+
 export function applyLiveToolEvent(
   blocks: LiveStreamBlock[],
   payload: ChatToolEventPayload,
@@ -141,10 +145,11 @@ export function applyLiveToolEvent(
   }
 
   if (payload.kind === "tool_start") {
-    if (hasLiveToolId(blocks, payload.call_id)) return blocks;
+    const id = liveToolKey(payload.turn, payload.call_id);
+    if (hasLiveToolId(blocks, id)) return blocks;
     const argsJson = JSON.stringify(payload.arguments ?? {});
     return appendToolItemToLiveBlocks(blocks, {
-      id: payload.call_id,
+      id,
       tool_name: payload.tool_name,
       arguments_json: argsJson,
       output_preview: "",
@@ -154,9 +159,10 @@ export function applyLiveToolEvent(
   }
 
   if (payload.kind === "tool_end") {
+    const id = liveToolKey(payload.turn, payload.call_id);
     const updated = updateToolItemInLiveBlocks(
       blocks,
-      (item) => item.id === payload.call_id,
+      (item) => item.id === id,
       (item) => ({
         ...item,
         output_preview: payload.output_preview,
@@ -168,7 +174,7 @@ export function applyLiveToolEvent(
     if (updated) return updated;
 
     return appendToolItemToLiveBlocks(blocks, {
-      id: payload.call_id,
+      id,
       tool_name: payload.tool_name,
       arguments_json: "{}",
       output_preview: payload.output_preview,
@@ -179,9 +185,10 @@ export function applyLiveToolEvent(
   }
 
   if (payload.kind === "tool_backgrounded") {
+    const id = liveToolKey(payload.turn, payload.call_id);
     const updated = updateToolItemInLiveBlocks(
       blocks,
-      (item) => item.id === payload.call_id,
+      (item) => item.id === id,
       (item) => ({
         ...item,
         job_id: payload.job_id,
@@ -220,8 +227,10 @@ export function applyLiveToolEvent(
 
   if (payload.kind === "subagent_progress") {
     const u = payload.update;
+    const suffix = u.call_id ? `:${u.call_id}` : "";
     const matcher = u.call_id
-      ? (item: LiveToolCallItem) => item.id === u.call_id
+      ? (item: LiveToolCallItem) =>
+          item.id === u.call_id || item.id.endsWith(suffix)
       : (item: LiveToolCallItem) =>
           item.tool_name === "delegate_subtasks" && item.status === "running";
     const updated = updateToolItemInLiveBlocks(blocks, matcher, (item) => ({

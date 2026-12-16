@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use symphony_core::domain::{
     ExternalProviderConfig, ExternalProviderModel, ExternalProviderProtocol,
-    ExternalProviderTestResult,
+    ExternalProviderTestResult, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 
@@ -27,6 +28,13 @@ struct StreamedToolCall {
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 const TEST_TIMEOUT_SECS: u64 = 20;
+
+static NEXT_SYNTHETIC_CALL_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_synthetic_call_id(prefix: &str) -> String {
+    let seq = NEXT_SYNTHETIC_CALL_ID.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{seq}")
+}
 
 fn build_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
@@ -266,6 +274,7 @@ fn parse_discovered_models(
                             lower.contains("thinking")
                                 || lower.contains("2.5")
                                 || lower.contains("gemini-3")
+                                || lower.contains("gemini-4")
                         });
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
@@ -737,7 +746,7 @@ fn parse_openai_sse_chunk<F: FnMut(&str)>(
         for tc in tcs {
             let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
             let entry = tool_acc.entry(idx).or_insert_with(|| StreamedToolCall {
-                id: format!("call_{idx}"),
+                id: next_synthetic_call_id(&format!("call_{idx}")),
                 ..Default::default()
             });
             if let Some(id) = tc.get("id").and_then(Value::as_str) {
@@ -1121,6 +1130,44 @@ fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<
     (system_parts.join("\n\n"), out)
 }
 
+fn gemini_model_supports_reasoning(
+    provider: &ExternalProviderConfig,
+    upstream_model: &str,
+) -> bool {
+    if let Some(model) = provider
+        .models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(upstream_model))
+    {
+        return model.supports_reasoning;
+    }
+    let lower = upstream_model.to_ascii_lowercase();
+    lower.contains("thinking")
+        || lower.contains("2.5")
+        || lower.contains("gemini-3")
+        || lower.contains("gemini-4")
+}
+
+fn build_gemini_generation_config(
+    provider: &ExternalProviderConfig,
+    upstream_model: &str,
+    options: &ChatCompletionOptions,
+) -> serde_json::Map<String, Value> {
+    let mut gen_cfg = serde_json::Map::new();
+    if let Some(temp) = options.temperature {
+        gen_cfg.insert("temperature".into(), json!(temp));
+    }
+    if let Some(max_tok) = options.max_tokens {
+        gen_cfg.insert("maxOutputTokens".into(), json!(max_tok));
+    }
+    if options.thinking_level != Some(ThinkingLevel::Off)
+        && gemini_model_supports_reasoning(provider, upstream_model)
+    {
+        gen_cfg.insert("thinkingConfig".into(), json!({ "includeThoughts": true }));
+    }
+    gen_cfg
+}
+
 async fn stream_gemini_chat<F>(
     provider: &ExternalProviderConfig,
     api_key: Option<&str>,
@@ -1144,13 +1191,7 @@ where
             "parts": [{ "text": system_prompt }]
         });
     }
-    let mut gen_cfg = serde_json::Map::new();
-    if let Some(temp) = options.temperature {
-        gen_cfg.insert("temperature".into(), json!(temp));
-    }
-    if let Some(max_tok) = options.max_tokens {
-        gen_cfg.insert("maxOutputTokens".into(), json!(max_tok));
-    }
+    let gen_cfg = build_gemini_generation_config(provider, upstream_model, options);
     if !gen_cfg.is_empty() {
         payload["generationConfig"] = Value::Object(gen_cfg);
     }
@@ -1341,8 +1382,14 @@ fn parse_gemini_sse_chunk<F: FnMut(&str)>(
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
+                    let call_id = fc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| next_synthetic_call_id("gemini_call"));
                     tool_calls.push(ToolCallRequest {
-                        id: format!("gemini_call_{}", tool_calls.len() + 1),
+                        id: call_id,
                         name: name.to_string(),
                         arguments: args,
                         thought_signature,
@@ -1924,5 +1971,107 @@ mod tests {
         assert!(models[0].supports_vision);
         assert!(models[0].supports_reasoning);
         assert!(models[0].supports_tools);
+    }
+
+    #[test]
+    fn gemini_synthetic_tool_call_ids_are_unique_across_turns() {
+        let evt = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "functionCall": { "name": "read_file", "args": { "path": "a.rs" } }
+                    }]
+                }
+            }]
+        });
+
+        let mut turn1_calls = Vec::new();
+        let mut turn2_calls = Vec::new();
+        let started = Instant::now();
+        for calls in [&mut turn1_calls, &mut turn2_calls] {
+            let mut content = String::new();
+            let mut in_reasoning = false;
+            let mut tokens = 0;
+            let mut prompt_tokens = None;
+            let mut first_ms = None;
+            let mut truncated = false;
+            parse_gemini_sse_chunk(
+                &evt,
+                started,
+                &mut first_ms,
+                &mut content,
+                &mut in_reasoning,
+                calls,
+                &mut tokens,
+                &mut prompt_tokens,
+                &mut truncated,
+                &mut |_| {},
+            )
+            .expect("gemini sse chunk");
+        }
+
+        assert_eq!(turn1_calls.len(), 1);
+        assert_eq!(turn2_calls.len(), 1);
+        assert_ne!(
+            turn1_calls[0].id, turn2_calls[0].id,
+            "synthetic Gemini call IDs must not collide across turns"
+        );
+    }
+
+    #[test]
+    fn gemini_generation_config_includes_thoughts_for_reasoning_models() {
+        let now = chrono::Utc::now();
+        let provider = ExternalProviderConfig {
+            id: "google-gemini".into(),
+            name: "Google Gemini".into(),
+            preset: "gemini".into(),
+            protocol: ExternalProviderProtocol::Gemini,
+            base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
+            key_mask: None,
+            has_api_key: true,
+            enabled: true,
+            status: symphony_core::domain::ExternalProviderStatus::Connected,
+            last_error: None,
+            latency_ms: None,
+            models: vec![
+                ExternalProviderModel {
+                    id: "gemini-4-neon".into(),
+                    label: "Gemini 4 Neon".into(),
+                    context_length: Some(1_048_576),
+                    enabled: true,
+                    supports_vision: true,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    available: true,
+                },
+                ExternalProviderModel {
+                    id: "gemini-2.0-flash".into(),
+                    label: "Gemini 2.0 Flash".into(),
+                    context_length: Some(1_048_576),
+                    enabled: true,
+                    supports_vision: true,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    available: true,
+                },
+            ],
+            created_at: now,
+            updated_at: now,
+        };
+
+        let auto_opts = ChatCompletionOptions::default();
+        let reasoning_cfg = build_gemini_generation_config(&provider, "gemini-4-neon", &auto_opts);
+        assert_eq!(
+            reasoning_cfg.get("thinkingConfig"),
+            Some(&json!({ "includeThoughts": true }))
+        );
+
+        let off_opts = ChatCompletionOptions::default().with_thinking(Some(ThinkingLevel::Off));
+        let off_cfg = build_gemini_generation_config(&provider, "gemini-4-neon", &off_opts);
+        assert!(off_cfg.get("thinkingConfig").is_none());
+
+        let non_reasoning_cfg =
+            build_gemini_generation_config(&provider, "gemini-2.0-flash", &auto_opts);
+        assert!(non_reasoning_cfg.get("thinkingConfig").is_none());
     }
 }
