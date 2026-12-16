@@ -1421,11 +1421,13 @@ if __name__ == "__main__":
                                         "start_line": 251,
                                         "end_line": 300
                                     }),
+                                    thought_signature: None,
                                 },
                                 symphony_inference::ToolCallRequest {
                                     id: "c_edit".into(),
                                     name: "edit_file".into(),
                                     arguments: serde_json::json!({ "path": "script.js" }),
+                                    thought_signature: None,
                                 },
                             ],
                             prompt_tokens: None,
@@ -1635,6 +1637,7 @@ if __name__ == "__main__":
                                         "target": "const version = 1;",
                                         "replacement": "const version = 2;"
                                     }),
+                                    thought_signature: None,
                                 },
                                 symphony_inference::ToolCallRequest {
                                     id: "w_bad".into(),
@@ -1644,6 +1647,7 @@ if __name__ == "__main__":
                                         "target": "const secret = 42;",
                                         "replacement": "const secret = 0;"
                                     }),
+                                    thought_signature: None,
                                 },
                             ],
                             prompt_tokens: None,
@@ -2203,6 +2207,7 @@ if __name__ == "__main__":
                                 id: "rf1".into(),
                                 name: "read_file".into(),
                                 arguments: serde_json::json!({ "path": "big.js" }),
+                                thought_signature: None,
                             }],
                             prompt_tokens: None,
                             prefill_ms: None,
@@ -2633,6 +2638,7 @@ if __name__ == "__main__":
                                     "start_line": 1,
                                     "end_line": 20
                                 }),
+                                thought_signature: None,
                             }],
                             prompt_tokens: None,
                             prefill_ms: None,
@@ -2953,6 +2959,7 @@ if __name__ == "__main__":
                                     "path": "script.js",
                                     "start_line": next_start
                                 }),
+                                thought_signature: None,
                             }],
                             prompt_tokens: None,
                             prefill_ms: None,
@@ -2976,6 +2983,7 @@ if __name__ == "__main__":
                                     "start_line": next_start,
                                     "end_line": 320
                                 }),
+                                thought_signature: None,
                             }],
                             prompt_tokens: None,
                             prefill_ms: None,

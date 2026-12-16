@@ -1838,6 +1838,7 @@ pub(crate) fn finalize_streamed_tool_call(
             id,
             name: clean_name,
             arguments: serde_json::json!({ MALFORMED_TOOL_ARGS_ERROR_KEY: reason }),
+            thought_signature: None,
         };
     }
     let trimmed = raw_args.trim();
@@ -1846,6 +1847,7 @@ pub(crate) fn finalize_streamed_tool_call(
             id,
             name: clean_name,
             arguments: serde_json::json!({}),
+            thought_signature: None,
         };
     }
     let arguments = match serde_json::from_str::<serde_json::Value>(trimmed) {
@@ -1873,6 +1875,7 @@ pub(crate) fn finalize_streamed_tool_call(
         id,
         name: clean_name,
         arguments,
+        thought_signature: None,
     }
 }
 

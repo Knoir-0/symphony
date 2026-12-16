@@ -17,6 +17,10 @@ pub struct ToolCallRequest {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+    /// Opaque provider reasoning signature (e.g. Gemini `thoughtSignature`) that must be
+    /// echoed back on subsequent turns for thinking models that enforce signed tool calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 impl ToolCallRequest {
@@ -266,14 +270,18 @@ impl AgentChatMessage {
                 } else {
                     serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into())
                 };
-                serde_json::json!({
+                let mut obj = serde_json::json!({
                     "id": c.id,
                     "type": "function",
                     "function": {
                         "name": c.name,
                         "arguments": args_str,
                     }
-                })
+                });
+                if let Some(sig) = c.thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    obj["thought_signature"] = Value::String(sig.to_string());
+                }
+                obj
             })
             .collect();
         Self {
@@ -581,6 +589,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                         id: format!("xml_call_{seq}"),
                         name,
                         arguments: args,
+                        thought_signature: None,
                     });
                 } else if let Ok(val) = serde_json::from_str::<Value>(body) {
                     if let Some(name) = val.get("name").and_then(Value::as_str) {
@@ -599,6 +608,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                             id: format!("xml_call_{seq}"),
                             name: name.to_string(),
                             arguments: parsed_args,
+                            thought_signature: None,
                         });
                     }
                 }
@@ -617,6 +627,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                         id: format!("xml_call_{seq}"),
                         name,
                         arguments,
+                        thought_signature: None,
                     });
                 }
                 cursor = &body_start[end_idx + GEMMA4_TOOL_CLOSE.len()..];

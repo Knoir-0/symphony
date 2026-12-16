@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -9,8 +9,20 @@ use symphony_core::domain::{
 };
 use symphony_core::{Result, SymphonyError};
 
+use crate::provider_quirks::{
+    apply_openai_sampling_params, extract_openai_tool_call_thought_signature,
+    prepare_openai_messages, sanitize_gemini_schema,
+};
 use crate::supervisor::{ChatCompletionOptions, ToolChatCompletionOutput};
 use crate::tool_parser::{AgentChatMessage, ContentPart, ToolCallRequest};
+
+#[derive(Default)]
+struct StreamedToolCall {
+    id: String,
+    name: String,
+    raw_args: String,
+    thought_signature: Option<String>,
+}
 
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -540,21 +552,17 @@ where
     let url = format!("{base}/chat/completions");
     let client = build_http_client(None)?;
 
+    let openai_messages = prepare_openai_messages(&base, upstream_model, messages);
     let mut payload = json!({
         "model": upstream_model,
-        "messages": messages,
+        "messages": openai_messages,
         "stream": true,
     });
     if !tools.is_empty() {
         payload["tools"] = json!(tools);
         payload["tool_choice"] = json!("auto");
     }
-    if let Some(temp) = options.temperature {
-        payload["temperature"] = json!(temp);
-    }
-    if let Some(max_tok) = options.max_tokens {
-        payload["max_tokens"] = json!(max_tok);
-    }
+    apply_openai_sampling_params(&mut payload, upstream_model, options);
 
     let mut req = client.post(&url).json(&payload);
     if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -578,7 +586,7 @@ where
 
     let mut content = String::new();
     let mut in_reasoning = false;
-    let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut tool_acc: BTreeMap<usize, StreamedToolCall> = BTreeMap::new();
     let mut tokens_generated: u32 = 0;
     let mut prompt_tokens: Option<u32> = None;
     let mut first_token_ms: Option<u64> = None;
@@ -619,7 +627,7 @@ where
                     &mut prompt_tokens,
                     &mut truncated,
                     &mut on_delta,
-                );
+                )?;
             }
         }
     }
@@ -654,12 +662,23 @@ fn parse_openai_sse_chunk<F: FnMut(&str)>(
     first_token_ms: &mut Option<u64>,
     content: &mut String,
     in_reasoning: &mut bool,
-    tool_acc: &mut BTreeMap<usize, (String, String, String)>,
+    tool_acc: &mut BTreeMap<usize, StreamedToolCall>,
     tokens_generated: &mut u32,
     prompt_tokens: &mut Option<u32>,
     truncated: &mut bool,
     on_delta: &mut F,
-) {
+) -> Result<()> {
+    if let Some(err_val) = evt.get("error").filter(|v| !v.is_null()) {
+        let detail = err_val
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| err_val.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("upstream stream error");
+        return Err(SymphonyError::Inference(format!("stream error: {detail}")));
+    }
+
     if let Some(usage) = evt.get("usage") {
         if let Some(ct) = usage.get("completion_tokens").and_then(Value::as_u64) {
             *tokens_generated = ct as u32;
@@ -670,14 +689,14 @@ fn parse_openai_sse_chunk<F: FnMut(&str)>(
     }
 
     let Some(choice) = evt.get("choices").and_then(|c| c.get(0)) else {
-        return;
+        return Ok(());
     };
     if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
         *truncated = true;
     }
 
     let Some(delta) = choice.get("delta") else {
-        return;
+        return Ok(());
     };
 
     if let Some(reasoning) = delta
@@ -717,46 +736,50 @@ fn parse_openai_sse_chunk<F: FnMut(&str)>(
     if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
         for tc in tcs {
             let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let entry = tool_acc
-                .entry(idx)
-                .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
+            let entry = tool_acc.entry(idx).or_insert_with(|| StreamedToolCall {
+                id: format!("call_{idx}"),
+                ..Default::default()
+            });
             if let Some(id) = tc.get("id").and_then(Value::as_str) {
                 if !id.is_empty() {
-                    entry.0 = id.to_string();
+                    entry.id = id.to_string();
                 }
+            }
+            if let Some(sig) = extract_openai_tool_call_thought_signature(tc) {
+                entry.thought_signature = Some(sig);
             }
             if let Some(func) = tc.get("function") {
                 if let Some(name) = func.get("name").and_then(Value::as_str) {
-                    entry.1.push_str(name);
+                    entry.name.push_str(name);
                 }
                 if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                    entry.2.push_str(args);
+                    entry.raw_args.push_str(args);
                 }
             }
         }
     }
+    Ok(())
 }
 
-fn finalize_openai_tool_calls(
-    tool_acc: BTreeMap<usize, (String, String, String)>,
-) -> Vec<ToolCallRequest> {
+fn finalize_openai_tool_calls(tool_acc: BTreeMap<usize, StreamedToolCall>) -> Vec<ToolCallRequest> {
     tool_acc
         .into_values()
-        .filter(|(_, name, _)| !name.trim().is_empty())
-        .map(|(id, name, raw_args)| {
-            let arguments = if raw_args.trim().is_empty() {
+        .filter(|tc| !tc.name.trim().is_empty())
+        .map(|tc| {
+            let arguments = if tc.raw_args.trim().is_empty() {
                 json!({})
             } else {
-                serde_json::from_str::<Value>(&raw_args).unwrap_or_else(|e| {
+                serde_json::from_str::<Value>(&tc.raw_args).unwrap_or_else(|e| {
                     json!({
                         crate::tool_parser::MALFORMED_TOOL_ARGS_ERROR_KEY: format!("invalid JSON arguments: {e}")
                     })
                 })
             };
             ToolCallRequest {
-                id,
-                name,
+                id: tc.id,
+                name: tc.name,
                 arguments,
+                thought_signature: tc.thought_signature,
             }
         })
         .collect()
@@ -836,7 +859,7 @@ where
     }
 
     let mut content = String::new();
-    let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut tool_acc: BTreeMap<usize, StreamedToolCall> = BTreeMap::new();
     let mut tokens_generated: u32 = 0;
     let mut prompt_tokens: Option<u32> = None;
     let mut first_token_ms: Option<u64> = None;
@@ -873,7 +896,7 @@ where
                     &mut prompt_tokens,
                     &mut truncated,
                     &mut on_delta,
-                );
+                )?;
             }
         }
     }
@@ -902,14 +925,24 @@ fn parse_anthropic_sse_chunk<F: FnMut(&str)>(
     started: Instant,
     first_token_ms: &mut Option<u64>,
     content: &mut String,
-    tool_acc: &mut BTreeMap<usize, (String, String, String)>,
+    tool_acc: &mut BTreeMap<usize, StreamedToolCall>,
     tokens_generated: &mut u32,
     prompt_tokens: &mut Option<u32>,
     truncated: &mut bool,
     on_delta: &mut F,
-) {
+) -> Result<()> {
     let evt_type = evt.get("type").and_then(Value::as_str).unwrap_or("");
     match evt_type {
+        "error" => {
+            let detail = evt
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| evt.pointer("/error/type").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Anthropic stream error");
+            return Err(SymphonyError::Inference(format!("stream error: {detail}")));
+        }
         "message_start" => {
             if let Some(pt) = evt
                 .pointer("/message/usage/input_tokens")
@@ -932,7 +965,15 @@ fn parse_anthropic_sse_chunk<F: FnMut(&str)>(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    tool_acc.insert(idx, (id, name, String::new()));
+                    tool_acc.insert(
+                        idx,
+                        StreamedToolCall {
+                            id,
+                            name,
+                            raw_args: String::new(),
+                            thought_signature: None,
+                        },
+                    );
                 }
             }
         }
@@ -954,7 +995,7 @@ fn parse_anthropic_sse_chunk<F: FnMut(&str)>(
                     Some("input_json_delta") => {
                         if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
                             if let Some(entry) = tool_acc.get_mut(&idx) {
-                                entry.2.push_str(partial);
+                                entry.raw_args.push_str(partial);
                             }
                         }
                     }
@@ -972,6 +1013,22 @@ fn parse_anthropic_sse_chunk<F: FnMut(&str)>(
         }
         _ => {}
     }
+    Ok(())
+}
+
+fn push_anthropic_turn(out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some(role) {
+            if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
+                arr.append(&mut blocks);
+                return;
+            }
+        }
+    }
+    out.push(json!({ "role": role, "content": blocks }));
 }
 
 fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<Value>) {
@@ -991,14 +1048,15 @@ fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<
         if msg.role == "tool" {
             let tool_use_id = msg.tool_call_id.as_deref().unwrap_or("toolu_0");
             let text = msg.content.as_deref().unwrap_or("");
-            out.push(json!({
-                "role": "user",
-                "content": [{
+            push_anthropic_turn(
+                &mut out,
+                "user",
+                vec![json!({
                     "type": "tool_result",
                     "tool_use_id": tool_use_id,
                     "content": text,
-                }]
-            }));
+                })],
+            );
             continue;
         }
 
@@ -1057,9 +1115,7 @@ fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<
             }
         }
 
-        if !blocks.is_empty() {
-            out.push(json!({ "role": role, "content": blocks }));
-        }
+        push_anthropic_turn(&mut out, role, blocks);
     }
 
     (system_parts.join("\n\n"), out)
@@ -1103,10 +1159,14 @@ where
             .iter()
             .filter_map(|t| {
                 let func = t.get("function")?;
+                let raw_params = func
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
                 Some(json!({
                     "name": func.get("name")?.as_str()?,
                     "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
-                    "parameters": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                    "parameters": sanitize_gemini_schema(&raw_params),
                 }))
             })
             .collect();
@@ -1136,6 +1196,7 @@ where
     }
 
     let mut content = String::new();
+    let mut in_reasoning = false;
     let mut tool_calls: Vec<ToolCallRequest> = Vec::new();
     let mut tokens_generated: u32 = 0;
     let mut prompt_tokens: Option<u32> = None;
@@ -1168,14 +1229,20 @@ where
                     started,
                     &mut first_token_ms,
                     &mut content,
+                    &mut in_reasoning,
                     &mut tool_calls,
                     &mut tokens_generated,
                     &mut prompt_tokens,
                     &mut truncated,
                     &mut on_delta,
-                );
+                )?;
             }
         }
+    }
+
+    if in_reasoning {
+        content.push_str("</think>");
+        on_delta("</think>");
     }
 
     let elapsed_secs = started.elapsed().as_secs_f32().max(0.001);
@@ -1201,12 +1268,24 @@ fn parse_gemini_sse_chunk<F: FnMut(&str)>(
     started: Instant,
     first_token_ms: &mut Option<u64>,
     content: &mut String,
+    in_reasoning: &mut bool,
     tool_calls: &mut Vec<ToolCallRequest>,
     tokens_generated: &mut u32,
     prompt_tokens: &mut Option<u32>,
     truncated: &mut bool,
     on_delta: &mut F,
-) {
+) -> Result<()> {
+    if let Some(err_val) = evt.get("error").filter(|v| !v.is_null()) {
+        let detail = err_val
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| err_val.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Gemini stream error");
+        return Err(SymphonyError::Inference(format!("stream error: {detail}")));
+    }
+
     if let Some(usage) = evt.get("usageMetadata") {
         if let Some(ct) = usage.get("candidatesTokenCount").and_then(Value::as_u64) {
             *tokens_generated = ct as u32;
@@ -1217,7 +1296,7 @@ fn parse_gemini_sse_chunk<F: FnMut(&str)>(
     }
 
     let Some(cand) = evt.get("candidates").and_then(|c| c.get(0)) else {
-        return;
+        return Ok(());
     };
     if cand.get("finishReason").and_then(Value::as_str) == Some("MAX_TOKENS") {
         *truncated = true;
@@ -1229,27 +1308,71 @@ fn parse_gemini_sse_chunk<F: FnMut(&str)>(
                     if first_token_ms.is_none() {
                         *first_token_ms = Some(started.elapsed().as_millis() as u64);
                     }
+                    let is_thought = part
+                        .get("thought")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if is_thought {
+                        if !*in_reasoning {
+                            *in_reasoning = true;
+                            content.push_str("<think>");
+                            on_delta("<think>");
+                        }
+                    } else if *in_reasoning {
+                        *in_reasoning = false;
+                        content.push_str("</think>");
+                        on_delta("</think>");
+                    }
                     content.push_str(text);
                     on_delta(text);
                 }
             }
             if let Some(fc) = part.get("functionCall") {
+                if *in_reasoning {
+                    *in_reasoning = false;
+                    content.push_str("</think>");
+                    on_delta("</think>");
+                }
                 if let Some(name) = fc.get("name").and_then(Value::as_str) {
                     let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let thought_signature = part
+                        .get("thoughtSignature")
+                        .or_else(|| part.get("thought_signature"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     tool_calls.push(ToolCallRequest {
                         id: format!("gemini_call_{}", tool_calls.len() + 1),
                         name: name.to_string(),
                         arguments: args,
+                        thought_signature,
                     });
                 }
             }
         }
     }
+    Ok(())
+}
+
+fn push_gemini_turn(out: &mut Vec<Value>, role: &str, mut parts: Vec<Value>) {
+    if parts.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some(role) {
+            if let Some(arr) = last.get_mut("parts").and_then(Value::as_array_mut) {
+                arr.append(&mut parts);
+                return;
+            }
+        }
+    }
+    out.push(json!({ "role": role, "parts": parts }));
 }
 
 fn convert_messages_to_gemini(messages: &[AgentChatMessage]) -> (String, Vec<Value>) {
     let mut system_parts = Vec::new();
     let mut out = Vec::new();
+    let mut call_id_to_name: HashMap<String, String> = HashMap::new();
 
     for msg in messages {
         if msg.role == "system" {
@@ -1262,17 +1385,23 @@ fn convert_messages_to_gemini(messages: &[AgentChatMessage]) -> (String, Vec<Val
         }
 
         if msg.role == "tool" {
-            let name = msg.tool_call_id.as_deref().unwrap_or("tool");
+            let name = msg
+                .tool_call_id
+                .as_deref()
+                .and_then(|id| call_id_to_name.get(id).map(String::as_str))
+                .or(msg.tool_call_id.as_deref())
+                .unwrap_or("tool");
             let text = msg.content.as_deref().unwrap_or("");
-            out.push(json!({
-                "role": "user",
-                "parts": [{
+            push_gemini_turn(
+                &mut out,
+                "user",
+                vec![json!({
                     "functionResponse": {
                         "name": name,
                         "response": { "output": text }
                     }
-                }]
-            }));
+                })],
+            );
             continue;
         }
 
@@ -1311,20 +1440,32 @@ fn convert_messages_to_gemini(messages: &[AgentChatMessage]) -> (String, Vec<Val
                     .pointer("/function/name")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                    if !id.is_empty() && !name.is_empty() {
+                        call_id_to_name.insert(id.to_string(), name.to_string());
+                    }
+                }
                 let args = tc
                     .pointer("/function/arguments")
                     .and_then(Value::as_str)
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .unwrap_or_else(|| json!({}));
-                parts.push(json!({
+                let mut part = json!({
                     "functionCall": { "name": name, "args": args }
-                }));
+                });
+                if let Some(sig) = tc
+                    .get("thought_signature")
+                    .or_else(|| tc.pointer("/extra_content/google/thought_signature"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    part["thoughtSignature"] = Value::String(sig.to_string());
+                }
+                parts.push(part);
             }
         }
 
-        if !parts.is_empty() {
-            out.push(json!({ "role": role, "parts": parts }));
-        }
+        push_gemini_turn(&mut out, role, parts);
     }
 
     (system_parts.join("\n\n"), out)
@@ -1429,7 +1570,8 @@ mod tests {
                 &mut prompt_tokens,
                 &mut truncated,
                 &mut |d| streamed.push_str(d),
-            );
+            )
+            .expect("openai sse chunk");
         }
 
         assert_eq!(content, "Hello ");
@@ -1473,7 +1615,8 @@ mod tests {
                 &mut prompt_tokens,
                 &mut truncated,
                 &mut |d| streamed.push_str(d),
-            );
+            )
+            .expect("anthropic sse chunk");
         }
 
         assert_eq!(content, "Checking file.");
@@ -1488,6 +1631,7 @@ mod tests {
     #[test]
     fn parses_gemini_sse_text_and_function_call() {
         let mut content = String::new();
+        let mut in_reasoning = false;
         let mut tool_calls = Vec::new();
         let mut tokens = 0;
         let mut prompt_tokens = None;
@@ -1500,8 +1644,12 @@ mod tests {
             "candidates": [{
                 "content": {
                     "parts": [
+                        { "text": "Thinking about search", "thought": true },
                         { "text": "Done." },
-                        { "functionCall": { "name": "grep_search", "args": { "query": "foo" } } }
+                        {
+                            "functionCall": { "name": "grep_search", "args": { "query": "foo" } },
+                            "thoughtSignature": "sig_gemini_xyz"
+                        }
                     ]
                 },
                 "finishReason": "STOP"
@@ -1514,19 +1662,161 @@ mod tests {
             started,
             &mut first_ms,
             &mut content,
+            &mut in_reasoning,
             &mut tool_calls,
             &mut tokens,
             &mut prompt_tokens,
             &mut truncated,
             &mut |d| streamed.push_str(d),
-        );
+        )
+        .expect("gemini sse chunk");
 
-        assert_eq!(content, "Done.");
+        assert_eq!(content, "<think>Thinking about search</think>Done.");
         assert_eq!(tokens, 5);
         assert_eq!(prompt_tokens, Some(10));
         assert_eq!(tool_calls.len(), 1);
         assert_eq!(tool_calls[0].name, "grep_search");
         assert_eq!(tool_calls[0].arguments["query"], "foo");
+        assert_eq!(
+            tool_calls[0].thought_signature.as_deref(),
+            Some("sig_gemini_xyz")
+        );
+    }
+
+    #[test]
+    fn converts_gemini_multi_tool_history_with_thought_signature_and_merged_responses() {
+        let calls = vec![
+            ToolCallRequest {
+                id: "gemini_call_1".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "a.rs" }),
+                thought_signature: Some("sig_turn_1".into()),
+            },
+            ToolCallRequest {
+                id: "gemini_call_2".into(),
+                name: "grep_search".into(),
+                arguments: json!({ "query": "foo" }),
+                thought_signature: None,
+            },
+        ];
+        let messages = vec![
+            AgentChatMessage::system("Be concise."),
+            AgentChatMessage::user("Inspect the repo"),
+            AgentChatMessage::assistant_with_tool_calls(None, &calls),
+            AgentChatMessage::tool_result("gemini_call_1", "contents of a.rs"),
+            AgentChatMessage::tool_result("gemini_call_2", "matches for foo"),
+        ];
+
+        let (sys, contents) = convert_messages_to_gemini(&messages);
+        assert_eq!(sys, "Be concise.");
+        // user -> model -> single merged user turn with both functionResponse parts
+        assert_eq!(contents.len(), 3);
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[1]["parts"][0]["thoughtSignature"], "sig_turn_1");
+        assert!(contents[1]["parts"][1].get("thoughtSignature").is_none());
+
+        assert_eq!(contents[2]["role"], "user");
+        let resp_parts = contents[2]["parts"].as_array().expect("parts array");
+        assert_eq!(resp_parts.len(), 2);
+        assert_eq!(resp_parts[0]["functionResponse"]["name"], "read_file");
+        assert_eq!(resp_parts[1]["functionResponse"]["name"], "grep_search");
+    }
+
+    #[test]
+    fn merges_parallel_anthropic_tool_results_into_single_user_turn() {
+        let calls = vec![
+            ToolCallRequest {
+                id: "toolu_1".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "a.rs" }),
+                thought_signature: None,
+            },
+            ToolCallRequest {
+                id: "toolu_2".into(),
+                name: "list_dir".into(),
+                arguments: json!({ "dir": "." }),
+                thought_signature: None,
+            },
+        ];
+        let messages = vec![
+            AgentChatMessage::user("Check files"),
+            AgentChatMessage::assistant_with_tool_calls(None, &calls),
+            AgentChatMessage::tool_result("toolu_1", "file a"),
+            AgentChatMessage::tool_result("toolu_2", "dir listing"),
+        ];
+
+        let (_, out) = convert_messages_to_anthropic(&messages);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["role"], "user");
+        assert_eq!(out[1]["role"], "assistant");
+        assert_eq!(out[2]["role"], "user");
+        let blocks = out[2]["content"].as_array().expect("content array");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["tool_use_id"], "toolu_1");
+        assert_eq!(blocks[1]["tool_use_id"], "toolu_2");
+    }
+
+    #[test]
+    fn surfaces_mid_stream_sse_errors_for_openai_anthropic_and_gemini() {
+        let started = Instant::now();
+        let mut first_ms = None;
+        let mut content = String::new();
+        let mut in_reasoning = false;
+        let mut tool_acc = BTreeMap::new();
+        let mut tool_calls = Vec::new();
+        let mut tokens = 0;
+        let mut prompt_tokens = None;
+        let mut truncated = false;
+
+        let openai_err = json!({ "error": { "message": "upstream rate limit" } });
+        let err = parse_openai_sse_chunk(
+            &openai_err,
+            started,
+            &mut first_ms,
+            &mut content,
+            &mut in_reasoning,
+            &mut tool_acc,
+            &mut tokens,
+            &mut prompt_tokens,
+            &mut truncated,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("upstream rate limit"));
+
+        let anthropic_err = json!({
+            "type": "error",
+            "error": { "type": "overloaded_error", "message": "Overloaded" }
+        });
+        let err = parse_anthropic_sse_chunk(
+            &anthropic_err,
+            started,
+            &mut first_ms,
+            &mut content,
+            &mut tool_acc,
+            &mut tokens,
+            &mut prompt_tokens,
+            &mut truncated,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Overloaded"));
+
+        let gemini_err = json!({ "error": { "message": "quota exceeded" } });
+        let err = parse_gemini_sse_chunk(
+            &gemini_err,
+            started,
+            &mut first_ms,
+            &mut content,
+            &mut in_reasoning,
+            &mut tool_calls,
+            &mut tokens,
+            &mut prompt_tokens,
+            &mut truncated,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("quota exceeded"));
     }
 
     #[test]
