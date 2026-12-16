@@ -53,12 +53,154 @@ pub(super) fn calibrated_messages_tokens(
     ((raw as f64) * scale).ceil() as usize
 }
 
-/// Mechanically compacts large `role == "tool"` messages (oldest first) down to compact stubs so
+/// Reference context window where the linear `78%` compaction ratio transitions to the
+/// sublinear power-law curve so small local models (`<= 16K`) keep existing behavior while
+/// large-context models (`32K–1M+`) compact sooner as a percentage of their window.
+pub(super) const COMPACTION_CURVE_REF_CTX: u32 = 16_384;
+pub(super) const COMPACTION_CURVE_EXPONENT: f64 = 0.36;
+const COMPACTION_CURVE_BASE_RATIO: f64 = 0.78;
+const COMPACTION_CURVE_TARGET_FRACTION: f64 = 0.65;
+const LOCAL_MECHANICAL_TARGET_RATIO: f64 = 0.58;
+const LOCAL_WARN_RATIO: f64 = 0.72;
+
+/// Computes the mechanical compaction trigger threshold (in tokens) for a model with
+/// `ctx_len` context tokens.
+///
+/// - For `ctx_len <= 16_384`: `0.78 * ctx_len` (unchanged local-model behavior).
+/// - For `ctx_len > 16_384`: `0.78 * 16_384 * (ctx_len / 16_384)^0.36`, strictly increasing
+///   in absolute tokens while strictly decreasing as a percentage of `ctx_len`.
+pub(super) fn mechanical_compact_trigger_tokens(ctx_len: u32) -> usize {
+    if ctx_len == 0 {
+        return 0;
+    }
+    let c = ctx_len as f64;
+    let trigger = if ctx_len <= COMPACTION_CURVE_REF_CTX {
+        c * COMPACTION_CURVE_BASE_RATIO
+    } else {
+        let c0 = COMPACTION_CURVE_REF_CTX as f64;
+        let base = c0 * COMPACTION_CURVE_BASE_RATIO;
+        (base * (c / c0).powf(COMPACTION_CURVE_EXPONENT)).min(c * COMPACTION_CURVE_BASE_RATIO)
+    };
+    (trigger.round() as usize).max(1)
+}
+
+/// Computes the post-compaction target token budget for `ctx_len`.
+///
+/// Leaving hysteresis (`~65%` of trigger for large windows, `58%` of `ctx_len` for `<= 16K`)
+/// ensures compaction fires periodically rather than every turn, keeping prompt prefixes
+/// immutable across turns for provider prefix caching.
+pub(super) fn mechanical_compact_target_tokens(ctx_len: u32) -> usize {
+    if ctx_len == 0 {
+        return 0;
+    }
+    if ctx_len <= COMPACTION_CURVE_REF_CTX {
+        ((ctx_len as f64) * LOCAL_MECHANICAL_TARGET_RATIO).round() as usize
+    } else {
+        let trigger = mechanical_compact_trigger_tokens(ctx_len) as f64;
+        (trigger * COMPACTION_CURVE_TARGET_FRACTION).round() as usize
+    }
+}
+
+/// Computes the `compact_context` nudge threshold (in tokens) for `ctx_len`.
+///
+/// For `<= 16_384`, nudges at `72%` of `ctx_len` (existing behavior). For larger windows,
+/// nudges only if post-compaction usage still exceeds the curve's mechanical trigger.
+pub(super) fn context_warn_trigger_tokens(ctx_len: u32) -> usize {
+    if ctx_len == 0 {
+        return 0;
+    }
+    if ctx_len <= COMPACTION_CURVE_REF_CTX {
+        ((ctx_len as f64) * LOCAL_WARN_RATIO).round() as usize
+    } else {
+        mechanical_compact_trigger_tokens(ctx_len)
+    }
+}
+
+/// Compacts large `edit_file` / `write_file` argument payloads in a single historical
+/// OpenAI-format tool-call object while preserving `id`, `name`, `path`, and any
+/// provider metadata such as Gemini `thought_signature`.
+fn compact_tool_call_arguments(tc: &mut Value) -> bool {
+    let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let Some(name) = func.get("name").and_then(Value::as_str) else {
+        return false;
+    };
+    if !matches!(name, "edit_file" | "write_file") {
+        return false;
+    }
+    let Some(raw_args) = func.get("arguments").and_then(Value::as_str) else {
+        return false;
+    };
+    let raw_len = raw_args.chars().count();
+    if raw_len <= 500 || raw_args.contains("[compacted:") {
+        return false;
+    }
+    let Ok(mut args_map) = serde_json::from_str::<serde_json::Map<String, Value>>(raw_args) else {
+        return false;
+    };
+
+    let path = args_map
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("file")
+        .to_string();
+    let mut changed = false;
+
+    let stub_field = |map: &mut serde_json::Map<String, Value>, key: &str, verb: &str| -> bool {
+        if let Some(s) = map.get(key).and_then(Value::as_str) {
+            let n = s.chars().count();
+            if n > 200 && !s.contains("[compacted:") {
+                map.insert(
+                    key.to_string(),
+                    Value::String(format!("[compacted: {n} chars {verb} {path}]")),
+                );
+                return true;
+            }
+        }
+        false
+    };
+
+    match name {
+        "write_file" => {
+            changed |= stub_field(&mut args_map, "content", "written to");
+        }
+        "edit_file" => {
+            changed |= stub_field(&mut args_map, "old_string", "matched in");
+            changed |= stub_field(&mut args_map, "new_string", "written to");
+            if let Some(edits) = args_map.get_mut("edits").and_then(Value::as_array_mut) {
+                for item in edits.iter_mut() {
+                    if let Some(obj) = item.as_object_mut() {
+                        changed |= stub_field(obj, "old_string", "matched in");
+                        changed |= stub_field(obj, "new_string", "written to");
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if !changed {
+        return false;
+    }
+    let Ok(new_args) = serde_json::to_string(&Value::Object(args_map)) else {
+        return false;
+    };
+    if new_args.chars().count() < raw_len {
+        func.insert("arguments".to_string(), Value::String(new_args));
+        true
+    } else {
+        false
+    }
+}
+
+/// Mechanically compacts large `role == "tool"` outputs and superseded `edit_file` /
+/// `write_file` assistant tool-call arguments (oldest first) down to compact stubs so
 /// long multi-turn runs free context space without waiting on an LLM `compact_context` turn.
 ///
-/// When `include_latest` is `false`, tool results belonging to the most recent assistant tool-call
-/// turn are preserved verbatim so the model can still act on its fresh reads.
-/// Returns the number of tool messages compacted.
+/// When `include_latest` is `false`, tool calls and results belonging to the most recent
+/// assistant tool-call turn are preserved verbatim so the model can still act on its fresh reads.
+/// Returns the number of tool messages / tool-call argument payloads compacted.
 pub(super) fn compact_older_tool_outputs(
     messages: &mut [AgentChatMessage],
     target_tokens: usize,
@@ -88,6 +230,23 @@ pub(super) fn compact_older_tool_outputs(
 
     let mut compacted_count = 0usize;
     for idx in 1..cutoff_idx {
+        if messages[idx].role == "assistant" {
+            let mut any_arg_compacted = false;
+            if let Some(ref mut calls) = messages[idx].tool_calls {
+                for tc in calls.iter_mut() {
+                    if compact_tool_call_arguments(tc) {
+                        compacted_count += 1;
+                        any_arg_compacted = true;
+                    }
+                }
+            }
+            if any_arg_compacted
+                && calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens
+            {
+                break;
+            }
+            continue;
+        }
         if messages[idx].role != "tool" {
             continue;
         }

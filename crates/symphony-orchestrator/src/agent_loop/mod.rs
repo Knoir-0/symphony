@@ -36,8 +36,9 @@ use background_jobs::{
 };
 use context::{
     calibrated_messages_tokens, compact_conversation_messages, compact_older_tool_outputs,
-    parse_context_overflow_error, push_user_notice, strip_think_blocks_for_history,
-    trim_messages_for_context_recovery, trim_messages_for_wrap_up,
+    context_warn_trigger_tokens, mechanical_compact_target_tokens,
+    mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
+    strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
@@ -173,9 +174,6 @@ pub const DEFAULT_BACKGROUND_TOOL_GRACE_MS: u64 = 4_000;
 /// Maximum number of subtasks accepted in a single `delegate_subtasks` invocation.
 pub const MAX_DELEGATED_SUBTASKS: usize = 24;
 
-const CONTEXT_WARN_RATIO: f64 = 0.72;
-const CONTEXT_MECHANICAL_COMPACT_RATIO: f64 = 0.78;
-const CONTEXT_MECHANICAL_TARGET_RATIO: f64 = 0.58;
 const CONTEXT_HARD_WRAP_UP_RATIO: f64 = 0.88;
 const WRAP_UP_TRIM_RATIO: f64 = 0.70;
 const MAX_CONTEXT_OVERFLOW_RECOVERIES: usize = 2;
@@ -1508,7 +1506,7 @@ where
             );
         } else if !compacted_this_turn && truncated_other_malformed {
             if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
-                let target_total = ((ctx_len as f64) * CONTEXT_MECHANICAL_TARGET_RATIO) as usize;
+                let target_total = mechanical_compact_target_tokens(ctx_len);
                 compact_older_tool_outputs(
                     &mut messages,
                     target_total,
@@ -1547,10 +1545,9 @@ where
                 scaled_est
             };
 
-            if !compacted_this_turn
-                && (est_tokens as f64 / ctx_len as f64) >= CONTEXT_MECHANICAL_COMPACT_RATIO
-            {
-                let target_total = ((ctx_len as f64) * CONTEXT_MECHANICAL_TARGET_RATIO) as usize;
+            let mechanical_trigger = mechanical_compact_trigger_tokens(ctx_len);
+            if !compacted_this_turn && est_tokens >= mechanical_trigger {
+                let target_total = mechanical_compact_target_tokens(ctx_len);
                 let compacted_tools = compact_older_tool_outputs(
                     &mut messages,
                     target_total,
@@ -1566,11 +1563,12 @@ where
 
             let ratio = est_tokens as f64 / ctx_len as f64;
             let pct = (ratio * 100.0).round() as u32;
+            let warn_trigger = context_warn_trigger_tokens(ctx_len);
             if ratio >= CONTEXT_HARD_WRAP_UP_RATIO {
                 wrap_up_reason = Some(format!(
                     "The model's context window is critically full (~{pct}%, ~{est_tokens}/{ctx_len} estimated tokens)."
                 ));
-            } else if ratio >= CONTEXT_WARN_RATIO && !context_warned {
+            } else if est_tokens >= warn_trigger && !context_warned {
                 context_warned = true;
                 push_user_notice(
                     &mut messages,

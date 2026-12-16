@@ -709,6 +709,18 @@ fn parse_openai_sse_chunk<F: FnMut(&str)>(
         }
         if let Some(pt) = usage.get("prompt_tokens").and_then(Value::as_u64) {
             *prompt_tokens = Some(pt as u32);
+            let cached = usage
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .or_else(|| usage.get("prompt_cache_hit_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if cached > 0 {
+                tracing::debug!(
+                    prompt_tokens = pt,
+                    cached_tokens = cached,
+                    "OpenAI-compatible prompt cache hit"
+                );
+            }
         }
     }
 
@@ -809,6 +821,82 @@ fn finalize_openai_tool_calls(tool_acc: BTreeMap<usize, StreamedToolCall>) -> Ve
         .collect()
 }
 
+/// Attaches Anthropic ephemeral prompt-caching breakpoints (`cache_control`) to up to
+/// 4 stable prefix boundaries: last tool definition, system prompt block, and the last
+/// two user turns (so turn N reads turn N-1's cache and writes turn N's cache).
+fn build_anthropic_chat_payload(
+    provider: &ExternalProviderConfig,
+    upstream_model: &str,
+    messages: &[AgentChatMessage],
+    tools: &[Value],
+    options: &ChatCompletionOptions,
+) -> Value {
+    let (system_prompt, mut anthropic_msgs) = convert_messages_to_anthropic(messages);
+
+    // Mark the last block of up to the two most recent `user` turns as ephemeral cache
+    // breakpoints so multi-turn agent loops hit the prior turn's cache and extend it.
+    let user_indices: Vec<usize> = anthropic_msgs
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| {
+            (m.get("role").and_then(Value::as_str) == Some("user")).then_some(idx)
+        })
+        .collect();
+    for &uidx in user_indices.iter().rev().take(2) {
+        if let Some(last_block) = anthropic_msgs[uidx]
+            .get_mut("content")
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.last_mut())
+            .and_then(Value::as_object_mut)
+        {
+            last_block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        }
+    }
+
+    let mut payload = json!({
+        "model": upstream_model,
+        "max_tokens": options.max_tokens.unwrap_or(4096),
+        "messages": anthropic_msgs,
+        "stream": true,
+    });
+    if !system_prompt.is_empty() {
+        payload["system"] = json!([{
+            "type": "text",
+            "text": system_prompt,
+            "cache_control": { "type": "ephemeral" },
+        }]);
+    }
+    if let Some(temp) = options.temperature {
+        payload["temperature"] = json!(temp);
+    }
+    apply_anthropic_thinking_level(
+        &mut payload,
+        provider,
+        upstream_model,
+        options.thinking_level,
+    );
+    if !tools.is_empty() {
+        let mut converted_tools: Vec<Value> = tools
+            .iter()
+            .filter_map(|t| {
+                let func = t.get("function")?;
+                Some(json!({
+                    "name": func.get("name")?.as_str()?,
+                    "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
+                    "input_schema": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                }))
+            })
+            .collect();
+        if let Some(last_tool) = converted_tools.last_mut().and_then(Value::as_object_mut) {
+            last_tool.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        }
+        if !converted_tools.is_empty() {
+            payload["tools"] = json!(converted_tools);
+        }
+    }
+    payload
+}
+
 async fn stream_anthropic_chat<F>(
     provider: &ExternalProviderConfig,
     api_key: Option<&str>,
@@ -828,42 +916,7 @@ where
         format!("{base}/v1/messages")
     };
     let client = build_http_client(None)?;
-
-    let (system_prompt, anthropic_msgs) = convert_messages_to_anthropic(messages);
-    let mut payload = json!({
-        "model": upstream_model,
-        "max_tokens": options.max_tokens.unwrap_or(4096),
-        "messages": anthropic_msgs,
-        "stream": true,
-    });
-    if !system_prompt.is_empty() {
-        payload["system"] = json!(system_prompt);
-    }
-    if let Some(temp) = options.temperature {
-        payload["temperature"] = json!(temp);
-    }
-    apply_anthropic_thinking_level(
-        &mut payload,
-        provider,
-        upstream_model,
-        options.thinking_level,
-    );
-    if !tools.is_empty() {
-        let converted_tools: Vec<Value> = tools
-            .iter()
-            .filter_map(|t| {
-                let func = t.get("function")?;
-                Some(json!({
-                    "name": func.get("name")?.as_str()?,
-                    "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
-                    "input_schema": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-                }))
-            })
-            .collect();
-        if !converted_tools.is_empty() {
-            payload["tools"] = json!(converted_tools);
-        }
-    }
+    let payload = build_anthropic_chat_payload(provider, upstream_model, messages, tools, options);
 
     let mut req = client
         .post(&url)
@@ -974,11 +1027,34 @@ fn parse_anthropic_sse_chunk<F: FnMut(&str)>(
             return Err(SymphonyError::Inference(format!("stream error: {detail}")));
         }
         "message_start" => {
-            if let Some(pt) = evt
-                .pointer("/message/usage/input_tokens")
-                .and_then(Value::as_u64)
-            {
-                *prompt_tokens = Some(pt as u32);
+            if let Some(usage) = evt.pointer("/message/usage") {
+                let base_in = usage
+                    .get("input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cache_read = usage
+                    .get("cache_read_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cache_create = usage
+                    .get("cache_creation_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total_in = base_in
+                    .saturating_add(cache_read)
+                    .saturating_add(cache_create);
+                if total_in > 0 {
+                    *prompt_tokens = Some(total_in as u32);
+                }
+                if cache_read > 0 || cache_create > 0 {
+                    tracing::debug!(
+                        input_tokens = base_in,
+                        cache_read_input_tokens = cache_read,
+                        cache_creation_input_tokens = cache_create,
+                        total_prompt_tokens = total_in,
+                        "Anthropic prompt cache usage"
+                    );
+                }
             }
         }
         "content_block_start" => {
@@ -1610,6 +1686,17 @@ fn parse_gemini_sse_chunk<F: FnMut(&str)>(
         }
         if let Some(pt) = usage.get("promptTokenCount").and_then(Value::as_u64) {
             *prompt_tokens = Some(pt as u32);
+            let cached = usage
+                .get("cachedContentTokenCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if cached > 0 {
+                tracing::debug!(
+                    prompt_tokens = pt,
+                    cached_content_tokens = cached,
+                    "Gemini implicit prompt cache hit"
+                );
+            }
         }
     }
 
@@ -2475,5 +2562,102 @@ mod tests {
         assert_eq!(ant_payload["thinking"]["budget_tokens"], 32768);
         assert!(ant_payload["max_tokens"].as_u64().unwrap() > 32768);
         assert!(ant_payload.get("temperature").is_none());
+    }
+
+    #[test]
+    fn anthropic_payload_adds_ephemeral_cache_control_breakpoints_within_limit() {
+        let now = chrono::Utc::now();
+        let provider = ExternalProviderConfig {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            preset: "anthropic".into(),
+            protocol: ExternalProviderProtocol::Anthropic,
+            base_url: "https://api.anthropic.com".into(),
+            key_mask: None,
+            has_api_key: true,
+            enabled: true,
+            status: symphony_core::domain::ExternalProviderStatus::Connected,
+            last_error: None,
+            latency_ms: None,
+            models: vec![],
+            created_at: now,
+            updated_at: now,
+        };
+        let messages = vec![
+            AgentChatMessage::system("You are a helpful coding assistant."),
+            AgentChatMessage::user("Turn 1 prompt"),
+            AgentChatMessage::assistant("Turn 1 reply"),
+            AgentChatMessage::user("Turn 2 prompt"),
+            AgentChatMessage::assistant("Turn 2 reply"),
+            AgentChatMessage::user("Turn 3 prompt"),
+        ];
+        let tools = vec![
+            json!({"type": "function", "function": {"name": "read_file", "description": "Read", "parameters": {"type": "object"}}}),
+            json!({"type": "function", "function": {"name": "edit_file", "description": "Edit", "parameters": {"type": "object"}}}),
+        ];
+
+        let payload = build_anthropic_chat_payload(
+            &provider,
+            "claude-sonnet-4-5",
+            &messages,
+            &tools,
+            &ChatCompletionOptions::new(),
+        );
+
+        // System block has ephemeral cache_control.
+        assert_eq!(
+            payload["system"][0]["cache_control"],
+            json!({ "type": "ephemeral" })
+        );
+        // Only the last tool has ephemeral cache_control.
+        assert!(payload["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            payload["tools"][1]["cache_control"],
+            json!({ "type": "ephemeral" })
+        );
+        // Only the last two user turns (indices 2 and 4 in converted messages) have cache_control.
+        let msgs = payload["messages"].as_array().unwrap();
+        assert!(msgs[0]["content"][0].get("cache_control").is_none());
+        assert_eq!(
+            msgs[2]["content"][0]["cache_control"],
+            json!({ "type": "ephemeral" })
+        );
+        assert_eq!(
+            msgs[4]["content"][0]["cache_control"],
+            json!({ "type": "ephemeral" })
+        );
+    }
+
+    #[test]
+    fn anthropic_sse_message_start_sums_cached_and_uncached_prompt_tokens() {
+        let mut content = String::new();
+        let mut tool_acc = BTreeMap::new();
+        let mut tokens = 0;
+        let mut prompt_tokens = None;
+        let mut first_token_ms = None;
+        let mut truncated = false;
+        let evt = json!({
+            "type": "message_start",
+            "message": {
+                "usage": {
+                    "input_tokens": 120,
+                    "cache_read_input_tokens": 18_500,
+                    "cache_creation_input_tokens": 400
+                }
+            }
+        });
+        parse_anthropic_sse_chunk(
+            &evt,
+            Instant::now(),
+            &mut first_token_ms,
+            &mut content,
+            &mut tool_acc,
+            &mut tokens,
+            &mut prompt_tokens,
+            &mut truncated,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(prompt_tokens, Some(19_020));
     }
 }

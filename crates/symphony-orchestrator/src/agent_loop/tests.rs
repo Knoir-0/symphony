@@ -5991,3 +5991,149 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
         "expected calibrated token_scale to survive partial KV-cached prompt_tokens report"
     );
 }
+
+#[test]
+fn compaction_curve_scales_sublinearly_above_16k() {
+    use super::context::{
+        context_warn_trigger_tokens, mechanical_compact_target_tokens,
+        mechanical_compact_trigger_tokens,
+    };
+
+    // <= 16K preserves exact 78% / 58% / 72% local-model behavior.
+    assert_eq!(mechanical_compact_trigger_tokens(8_192), 6_390);
+    assert_eq!(mechanical_compact_target_tokens(8_192), 4_751);
+    assert_eq!(context_warn_trigger_tokens(8_192), 5_898);
+    assert_eq!(mechanical_compact_trigger_tokens(16_384), 12_780);
+    assert_eq!(mechanical_compact_target_tokens(16_384), 9_503);
+
+    // Above 16K: strictly increasing absolute tokens, strictly decreasing percentage.
+    let windows = [16_384u32, 32_768, 65_536, 131_072, 200_000, 1_048_576];
+    for pair in windows.windows(2) {
+        let (small, large) = (pair[0], pair[1]);
+        let t_small = mechanical_compact_trigger_tokens(small);
+        let t_large = mechanical_compact_trigger_tokens(large);
+        assert!(
+            t_large > t_small,
+            "expected trigger({large})={t_large} > trigger({small})={t_small}"
+        );
+        let pct_small = t_small as f64 / small as f64;
+        let pct_large = t_large as f64 / large as f64;
+        assert!(
+            pct_large < pct_small,
+            "expected trigger_pct({large})={pct_large:.4} < trigger_pct({small})={pct_small:.4}"
+        );
+        let target_large = mechanical_compact_target_tokens(large);
+        assert!(
+            target_large < t_large,
+            "expected hysteresis target ({target_large}) < trigger ({t_large})"
+        );
+    }
+
+    // Spot-check p = 0.36 at 1M context (~57k trigger, ~37k target).
+    let t_1m = mechanical_compact_trigger_tokens(1_048_576);
+    assert!(
+        (56_500..=57_500).contains(&t_1m),
+        "expected ~57,053 trigger at 1M, got {t_1m}"
+    );
+    let target_1m = mechanical_compact_target_tokens(1_048_576);
+    assert!(
+        (36_500..=37_600).contains(&target_1m),
+        "expected ~37,084 target at 1M, got {target_1m}"
+    );
+}
+
+#[test]
+fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_signatures() {
+    use super::context::compact_older_tool_outputs;
+
+    let big_old = "const oldLine = 1;\n".repeat(40);
+    let big_new = "const newLine = 2;\n".repeat(40);
+    let big_content = "function level() { return 42; }\n".repeat(60);
+
+    let mut messages = vec![
+        AgentChatMessage::system("System prompt"),
+        AgentChatMessage::user("Improve super meadow"),
+        // Turn 1: write_file with large content + Gemini thought_signature
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_write_1".into(),
+                name: "write_file".into(),
+                arguments: json!({
+                    "path": "games/super-meadow/script.js",
+                    "content": big_content,
+                }),
+                thought_signature: Some("sig_write_1".into()),
+            }],
+        ),
+        AgentChatMessage::tool_result("call_write_1", "Wrote 1920 bytes."),
+        // Turn 2: edit_file with large old_string/new_string
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_edit_2".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "games/super-meadow/script.js",
+                    "old_string": big_old,
+                    "new_string": big_new,
+                }),
+                thought_signature: Some("sig_edit_2".into()),
+            }],
+        ),
+        AgentChatMessage::tool_result("call_edit_2", "Applied edit."),
+        // Turn 3 (latest): must be preserved verbatim when include_latest == false
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_edit_3".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "games/super-meadow/styles.css",
+                    "old_string": big_old,
+                    "new_string": big_new,
+                }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_edit_3", "Applied latest edit."),
+    ];
+
+    let compacted = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 1_048_576, false);
+    assert_eq!(
+        compacted, 2,
+        "expected turn 1 write_file + turn 2 edit_file compacted"
+    );
+
+    // Turn 1 write_file compacted & thought_signature preserved
+    let tc1 = &messages[2].tool_calls.as_ref().unwrap()[0];
+    assert_eq!(tc1["thought_signature"], "sig_write_1");
+    let args1: Value =
+        serde_json::from_str(tc1["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args1["path"], "games/super-meadow/script.js");
+    assert!(args1["content"].as_str().unwrap().contains("[compacted:"));
+
+    // Turn 2 edit_file compacted & thought_signature preserved
+    let tc2 = &messages[4].tool_calls.as_ref().unwrap()[0];
+    assert_eq!(tc2["thought_signature"], "sig_edit_2");
+    let args2: Value =
+        serde_json::from_str(tc2["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args2["path"], "games/super-meadow/script.js");
+    assert!(args2["old_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+    assert!(args2["new_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+
+    // Turn 3 (latest) untouched
+    let tc3 = &messages[6].tool_calls.as_ref().unwrap()[0];
+    let args3: Value =
+        serde_json::from_str(tc3["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert!(!args3["old_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+}
