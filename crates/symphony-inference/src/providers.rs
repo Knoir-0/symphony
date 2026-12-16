@@ -1,0 +1,1344 @@
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use symphony_core::domain::{
+    ExternalProviderConfig, ExternalProviderModel, ExternalProviderProtocol,
+    ExternalProviderTestResult,
+};
+use symphony_core::{Result, SymphonyError};
+
+use crate::supervisor::{ChatCompletionOptions, ToolChatCompletionOutput};
+use crate::tool_parser::{AgentChatMessage, ContentPart, ToolCallRequest};
+
+const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+const CONNECT_TIMEOUT_SECS: u64 = 15;
+const TEST_TIMEOUT_SECS: u64 = 20;
+
+fn build_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .user_agent("Symphony/0.1");
+    if let Some(secs) = timeout_secs {
+        builder = builder.timeout(Duration::from_secs(secs));
+    }
+    builder
+        .build()
+        .map_err(|e| SymphonyError::Inference(format!("failed to build HTTP client: {e}")))
+}
+
+/// Normalizes a user-provided provider base URL (trims whitespace and trailing slashes).
+pub fn normalize_base_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(SymphonyError::Validation(
+            "provider base_url must not be empty".into(),
+        ));
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(SymphonyError::Validation(
+            "provider base_url must start with http:// or https://".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Generates a filesystem- and identifier-safe slug from a provider display name.
+pub fn slugify_provider_id(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!(
+            "provider-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..6]
+        )
+    } else {
+        trimmed
+    }
+}
+
+/// Tests connectivity and discovers available models for an external AI provider.
+pub async fn test_provider_connection(
+    protocol: ExternalProviderProtocol,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> ExternalProviderTestResult {
+    let started = Instant::now();
+    let normalized = match normalize_base_url(base_url) {
+        Ok(u) => u,
+        Err(e) => {
+            return ExternalProviderTestResult {
+                ok: false,
+                latency_ms: 0,
+                discovered_models: Vec::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let client = match build_http_client(Some(TEST_TIMEOUT_SECS)) {
+        Ok(c) => c,
+        Err(e) => {
+            return ExternalProviderTestResult {
+                ok: false,
+                latency_ms: 0,
+                discovered_models: Vec::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let clean_key = api_key.map(str::trim).filter(|k| !k.is_empty());
+
+    let res = match protocol {
+        ExternalProviderProtocol::Anthropic => {
+            let url = if normalized.ends_with("/v1") {
+                format!("{normalized}/models")
+            } else {
+                format!("{normalized}/v1/models")
+            };
+            let mut req = client
+                .get(&url)
+                .header("anthropic-version", ANTHROPIC_API_VERSION);
+            if let Some(key) = clean_key {
+                req = req.header("x-api-key", key);
+            }
+            req.send().await
+        }
+        ExternalProviderProtocol::Gemini => {
+            let url = format!("{normalized}/models");
+            let mut req = client.get(&url);
+            if let Some(key) = clean_key {
+                req = req.header("x-goog-api-key", key);
+            }
+            req.send().await
+        }
+        ExternalProviderProtocol::OpenAi | ExternalProviderProtocol::OpenAiCompatible => {
+            let url = format!("{normalized}/models");
+            let mut req = client.get(&url);
+            if let Some(key) = clean_key {
+                req = req.bearer_auth(key);
+            }
+            req.send().await
+        }
+    };
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let resp = match res {
+        Ok(r) => r,
+        Err(e) => {
+            return ExternalProviderTestResult {
+                ok: false,
+                latency_ms,
+                discovered_models: Vec::new(),
+                error: Some(format!("connection failed: {e}")),
+            };
+        }
+    };
+
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let detail =
+            extract_error_message(&body).unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+        return ExternalProviderTestResult {
+            ok: false,
+            latency_ms,
+            discovered_models: Vec::new(),
+            error: Some(format!("HTTP {} · {detail}", status.as_u16())),
+        };
+    }
+
+    let discovered_models = parse_discovered_models(protocol, &body);
+    ExternalProviderTestResult {
+        ok: true,
+        latency_ms,
+        discovered_models,
+        error: None,
+    }
+}
+
+fn extract_error_message(body: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(body).ok()?;
+    val.get("error")
+        .and_then(|e| {
+            e.get("message")
+                .and_then(Value::as_str)
+                .or_else(|| e.as_str())
+        })
+        .or_else(|| val.get("message").and_then(Value::as_str))
+        .map(|s| s.trim().chars().take(180).collect())
+}
+
+fn parse_discovered_models(
+    protocol: ExternalProviderProtocol,
+    body: &str,
+) -> Vec<ExternalProviderModel> {
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+
+    match protocol {
+        ExternalProviderProtocol::Gemini => {
+            if let Some(arr) = val.get("models").and_then(Value::as_array) {
+                for item in arr {
+                    let methods = item
+                        .get("supportedGenerationMethods")
+                        .and_then(Value::as_array);
+                    let supports_chat = methods
+                        .is_none_or(|m| m.iter().any(|v| v.as_str() == Some("generateContent")));
+                    if !supports_chat {
+                        continue;
+                    }
+                    let Some(raw_name) = item.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = raw_name.strip_prefix("models/").unwrap_or(raw_name);
+                    let label = item
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string();
+                    let ctx = item
+                        .get("inputTokenLimit")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.min(u32::MAX as u64) as u32);
+                    out.push(ExternalProviderModel {
+                        id: id.to_string(),
+                        label,
+                        context_length: ctx,
+                        enabled: out.len() < 3,
+                    });
+                    if out.len() >= 30 {
+                        break;
+                    }
+                }
+            }
+        }
+        ExternalProviderProtocol::Anthropic => {
+            if let Some(arr) = val.get("data").and_then(Value::as_array) {
+                for item in arr {
+                    let Some(id) = item.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let label = item
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string();
+                    out.push(ExternalProviderModel {
+                        id: id.to_string(),
+                        label,
+                        context_length: Some(200_000),
+                        enabled: out.len() < 3,
+                    });
+                    if out.len() >= 30 {
+                        break;
+                    }
+                }
+            }
+        }
+        ExternalProviderProtocol::OpenAi | ExternalProviderProtocol::OpenAiCompatible => {
+            if let Some(arr) = val.get("data").and_then(Value::as_array) {
+                for item in arr {
+                    let Some(id) = item.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let lower = id.to_ascii_lowercase();
+                    // Skip obvious non-chat embedding/audio/moderation models for cleaner UX.
+                    if lower.contains("embedding")
+                        || lower.contains("whisper")
+                        || lower.contains("tts-")
+                        || lower.contains("dall-e")
+                        || lower.contains("moderation")
+                    {
+                        continue;
+                    }
+                    let ctx = item
+                        .get("context_length")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.min(u32::MAX as u64) as u32);
+                    out.push(ExternalProviderModel {
+                        id: id.to_string(),
+                        label: id.to_string(),
+                        context_length: ctx,
+                        enabled: out.len() < 3,
+                    });
+                    if out.len() >= 40 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Streams a chat completion (with optional tool calling) from an external AI provider.
+pub async fn stream_provider_chat<F>(
+    provider: &ExternalProviderConfig,
+    api_key: Option<&str>,
+    upstream_model: &str,
+    messages: &[AgentChatMessage],
+    tools: &[Value],
+    options: &ChatCompletionOptions,
+    on_delta: F,
+) -> Result<ToolChatCompletionOutput>
+where
+    F: FnMut(&str),
+{
+    match provider.protocol {
+        ExternalProviderProtocol::OpenAi | ExternalProviderProtocol::OpenAiCompatible => {
+            stream_openai_chat(
+                provider,
+                api_key,
+                upstream_model,
+                messages,
+                tools,
+                options,
+                on_delta,
+            )
+            .await
+        }
+        ExternalProviderProtocol::Anthropic => {
+            stream_anthropic_chat(
+                provider,
+                api_key,
+                upstream_model,
+                messages,
+                tools,
+                options,
+                on_delta,
+            )
+            .await
+        }
+        ExternalProviderProtocol::Gemini => {
+            stream_gemini_chat(
+                provider,
+                api_key,
+                upstream_model,
+                messages,
+                tools,
+                options,
+                on_delta,
+            )
+            .await
+        }
+    }
+}
+
+async fn stream_openai_chat<F>(
+    provider: &ExternalProviderConfig,
+    api_key: Option<&str>,
+    upstream_model: &str,
+    messages: &[AgentChatMessage],
+    tools: &[Value],
+    options: &ChatCompletionOptions,
+    mut on_delta: F,
+) -> Result<ToolChatCompletionOutput>
+where
+    F: FnMut(&str),
+{
+    let base = normalize_base_url(&provider.base_url)?;
+    let url = format!("{base}/chat/completions");
+    let client = build_http_client(None)?;
+
+    let mut payload = json!({
+        "model": upstream_model,
+        "messages": messages,
+        "stream": true,
+    });
+    if !tools.is_empty() {
+        payload["tools"] = json!(tools);
+        payload["tool_choice"] = json!("auto");
+    }
+    if let Some(temp) = options.temperature {
+        payload["temperature"] = json!(temp);
+    }
+    if let Some(max_tok) = options.max_tokens {
+        payload["max_tokens"] = json!(max_tok);
+    }
+
+    let mut req = client.post(&url).json(&payload);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+
+    let started = Instant::now();
+    let resp = send_cancellable(req, options.cancel_token.as_ref()).await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let detail = extract_error_message(&body).unwrap_or(body);
+        return Err(SymphonyError::Inference(format!(
+            "{} returned HTTP {}: {detail}",
+            provider.name,
+            status.as_u16()
+        )));
+    }
+
+    let mut content = String::new();
+    let mut in_reasoning = false;
+    let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut tokens_generated: u32 = 0;
+    let mut prompt_tokens: Option<u32> = None;
+    let mut first_token_ms: Option<u64> = None;
+    let mut truncated = false;
+
+    let mut line_buf = String::new();
+    let mut byte_stream = resp.bytes_stream();
+
+    while let Some(chunk_res) =
+        next_chunk_cancellable(&mut byte_stream, options.cancel_token.as_ref()).await?
+    {
+        let chunk =
+            chunk_res.map_err(|e| SymphonyError::Inference(format!("stream read error: {e}")))?;
+        line_buf.push_str(&String::from_utf8_lossy(&chunk));
+
+        while let Some(pos) = line_buf.find('\n') {
+            let line = line_buf[..pos].trim().to_string();
+            line_buf.drain(..=pos);
+            if line.is_empty() || line.starts_with(':') {
+                continue;
+            }
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data == "[DONE]" {
+                break;
+            }
+            if let Ok(evt) = serde_json::from_str::<Value>(data) {
+                parse_openai_sse_chunk(
+                    &evt,
+                    started,
+                    &mut first_token_ms,
+                    &mut content,
+                    &mut in_reasoning,
+                    &mut tool_acc,
+                    &mut tokens_generated,
+                    &mut prompt_tokens,
+                    &mut truncated,
+                    &mut on_delta,
+                );
+            }
+        }
+    }
+
+    if in_reasoning {
+        content.push_str("</think>");
+        on_delta("</think>");
+    }
+
+    let tool_calls = finalize_openai_tool_calls(tool_acc);
+    let elapsed_secs = started.elapsed().as_secs_f32().max(0.001);
+    if tokens_generated == 0 && !content.is_empty() {
+        tokens_generated = (content.len() as u32 / 4).max(1);
+    }
+
+    Ok(ToolChatCompletionOutput {
+        content,
+        tool_calls,
+        tokens_generated,
+        tok_per_sec: tokens_generated as f32 / elapsed_secs,
+        model_id: symphony_core::domain::format_external_model_id(&provider.id, upstream_model),
+        prompt_tokens,
+        prefill_ms: first_token_ms,
+        truncated,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_openai_sse_chunk<F: FnMut(&str)>(
+    evt: &Value,
+    started: Instant,
+    first_token_ms: &mut Option<u64>,
+    content: &mut String,
+    in_reasoning: &mut bool,
+    tool_acc: &mut BTreeMap<usize, (String, String, String)>,
+    tokens_generated: &mut u32,
+    prompt_tokens: &mut Option<u32>,
+    truncated: &mut bool,
+    on_delta: &mut F,
+) {
+    if let Some(usage) = evt.get("usage") {
+        if let Some(ct) = usage.get("completion_tokens").and_then(Value::as_u64) {
+            *tokens_generated = ct as u32;
+        }
+        if let Some(pt) = usage.get("prompt_tokens").and_then(Value::as_u64) {
+            *prompt_tokens = Some(pt as u32);
+        }
+    }
+
+    let Some(choice) = evt.get("choices").and_then(|c| c.get(0)) else {
+        return;
+    };
+    if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
+        *truncated = true;
+    }
+
+    let Some(delta) = choice.get("delta") else {
+        return;
+    };
+
+    if let Some(reasoning) = delta
+        .get("reasoning_content")
+        .or_else(|| delta.get("reasoning"))
+        .and_then(Value::as_str)
+    {
+        if !reasoning.is_empty() {
+            if first_token_ms.is_none() {
+                *first_token_ms = Some(started.elapsed().as_millis() as u64);
+            }
+            if !*in_reasoning {
+                *in_reasoning = true;
+                content.push_str("<think>");
+                on_delta("<think>");
+            }
+            content.push_str(reasoning);
+            on_delta(reasoning);
+        }
+    }
+
+    if let Some(text) = delta.get("content").and_then(Value::as_str) {
+        if !text.is_empty() {
+            if first_token_ms.is_none() {
+                *first_token_ms = Some(started.elapsed().as_millis() as u64);
+            }
+            if *in_reasoning {
+                *in_reasoning = false;
+                content.push_str("</think>");
+                on_delta("</think>");
+            }
+            content.push_str(text);
+            on_delta(text);
+        }
+    }
+
+    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+        for tc in tcs {
+            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let entry = tool_acc
+                .entry(idx)
+                .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
+            if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                if !id.is_empty() {
+                    entry.0 = id.to_string();
+                }
+            }
+            if let Some(func) = tc.get("function") {
+                if let Some(name) = func.get("name").and_then(Value::as_str) {
+                    entry.1.push_str(name);
+                }
+                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                    entry.2.push_str(args);
+                }
+            }
+        }
+    }
+}
+
+fn finalize_openai_tool_calls(
+    tool_acc: BTreeMap<usize, (String, String, String)>,
+) -> Vec<ToolCallRequest> {
+    tool_acc
+        .into_values()
+        .filter(|(_, name, _)| !name.trim().is_empty())
+        .map(|(id, name, raw_args)| {
+            let arguments = if raw_args.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&raw_args).unwrap_or_else(|e| {
+                    json!({
+                        crate::tool_parser::MALFORMED_TOOL_ARGS_ERROR_KEY: format!("invalid JSON arguments: {e}")
+                    })
+                })
+            };
+            ToolCallRequest {
+                id,
+                name,
+                arguments,
+            }
+        })
+        .collect()
+}
+
+async fn stream_anthropic_chat<F>(
+    provider: &ExternalProviderConfig,
+    api_key: Option<&str>,
+    upstream_model: &str,
+    messages: &[AgentChatMessage],
+    tools: &[Value],
+    options: &ChatCompletionOptions,
+    mut on_delta: F,
+) -> Result<ToolChatCompletionOutput>
+where
+    F: FnMut(&str),
+{
+    let base = normalize_base_url(&provider.base_url)?;
+    let url = if base.ends_with("/v1") {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    };
+    let client = build_http_client(None)?;
+
+    let (system_prompt, anthropic_msgs) = convert_messages_to_anthropic(messages);
+    let mut payload = json!({
+        "model": upstream_model,
+        "max_tokens": options.max_tokens.unwrap_or(4096),
+        "messages": anthropic_msgs,
+        "stream": true,
+    });
+    if !system_prompt.is_empty() {
+        payload["system"] = json!(system_prompt);
+    }
+    if let Some(temp) = options.temperature {
+        payload["temperature"] = json!(temp);
+    }
+    if !tools.is_empty() {
+        let converted_tools: Vec<Value> = tools
+            .iter()
+            .filter_map(|t| {
+                let func = t.get("function")?;
+                Some(json!({
+                    "name": func.get("name")?.as_str()?,
+                    "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
+                    "input_schema": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                }))
+            })
+            .collect();
+        if !converted_tools.is_empty() {
+            payload["tools"] = json!(converted_tools);
+        }
+    }
+
+    let mut req = client
+        .post(&url)
+        .header("anthropic-version", ANTHROPIC_API_VERSION)
+        .json(&payload);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.header("x-api-key", key);
+    }
+
+    let started = Instant::now();
+    let resp = send_cancellable(req, options.cancel_token.as_ref()).await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let detail = extract_error_message(&body).unwrap_or(body);
+        return Err(SymphonyError::Inference(format!(
+            "{} returned HTTP {}: {detail}",
+            provider.name,
+            status.as_u16()
+        )));
+    }
+
+    let mut content = String::new();
+    let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut tokens_generated: u32 = 0;
+    let mut prompt_tokens: Option<u32> = None;
+    let mut first_token_ms: Option<u64> = None;
+    let mut truncated = false;
+
+    let mut line_buf = String::new();
+    let mut byte_stream = resp.bytes_stream();
+
+    while let Some(chunk_res) =
+        next_chunk_cancellable(&mut byte_stream, options.cancel_token.as_ref()).await?
+    {
+        let chunk =
+            chunk_res.map_err(|e| SymphonyError::Inference(format!("stream read error: {e}")))?;
+        line_buf.push_str(&String::from_utf8_lossy(&chunk));
+
+        while let Some(pos) = line_buf.find('\n') {
+            let line = line_buf[..pos].trim().to_string();
+            line_buf.drain(..=pos);
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if let Ok(evt) = serde_json::from_str::<Value>(data) {
+                parse_anthropic_sse_chunk(
+                    &evt,
+                    started,
+                    &mut first_token_ms,
+                    &mut content,
+                    &mut tool_acc,
+                    &mut tokens_generated,
+                    &mut prompt_tokens,
+                    &mut truncated,
+                    &mut on_delta,
+                );
+            }
+        }
+    }
+
+    let tool_calls = finalize_openai_tool_calls(tool_acc);
+    let elapsed_secs = started.elapsed().as_secs_f32().max(0.001);
+    if tokens_generated == 0 && !content.is_empty() {
+        tokens_generated = (content.len() as u32 / 4).max(1);
+    }
+
+    Ok(ToolChatCompletionOutput {
+        content,
+        tool_calls,
+        tokens_generated,
+        tok_per_sec: tokens_generated as f32 / elapsed_secs,
+        model_id: symphony_core::domain::format_external_model_id(&provider.id, upstream_model),
+        prompt_tokens,
+        prefill_ms: first_token_ms,
+        truncated,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_anthropic_sse_chunk<F: FnMut(&str)>(
+    evt: &Value,
+    started: Instant,
+    first_token_ms: &mut Option<u64>,
+    content: &mut String,
+    tool_acc: &mut BTreeMap<usize, (String, String, String)>,
+    tokens_generated: &mut u32,
+    prompt_tokens: &mut Option<u32>,
+    truncated: &mut bool,
+    on_delta: &mut F,
+) {
+    let evt_type = evt.get("type").and_then(Value::as_str).unwrap_or("");
+    match evt_type {
+        "message_start" => {
+            if let Some(pt) = evt
+                .pointer("/message/usage/input_tokens")
+                .and_then(Value::as_u64)
+            {
+                *prompt_tokens = Some(pt as u32);
+            }
+        }
+        "content_block_start" => {
+            let idx = evt.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if let Some(block) = evt.get("content_block") {
+                if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                    let id = block
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("toolu_0")
+                        .to_string();
+                    let name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    tool_acc.insert(idx, (id, name, String::new()));
+                }
+            }
+        }
+        "content_block_delta" => {
+            let idx = evt.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if let Some(delta) = evt.get("delta") {
+                match delta.get("type").and_then(Value::as_str) {
+                    Some("text_delta") => {
+                        if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                if first_token_ms.is_none() {
+                                    *first_token_ms = Some(started.elapsed().as_millis() as u64);
+                                }
+                                content.push_str(text);
+                                on_delta(text);
+                            }
+                        }
+                    }
+                    Some("input_json_delta") => {
+                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                            if let Some(entry) = tool_acc.get_mut(&idx) {
+                                entry.2.push_str(partial);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "message_delta" => {
+            if evt.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+                *truncated = true;
+            }
+            if let Some(out) = evt.pointer("/usage/output_tokens").and_then(Value::as_u64) {
+                *tokens_generated = out as u32;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<Value>) {
+    let mut system_parts = Vec::new();
+    let mut out = Vec::new();
+
+    for msg in messages {
+        if msg.role == "system" {
+            if let Some(text) = msg.content.as_deref() {
+                if !text.trim().is_empty() {
+                    system_parts.push(text.trim().to_string());
+                }
+            }
+            continue;
+        }
+
+        if msg.role == "tool" {
+            let tool_use_id = msg.tool_call_id.as_deref().unwrap_or("toolu_0");
+            let text = msg.content.as_deref().unwrap_or("");
+            out.push(json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": text,
+                }]
+            }));
+            continue;
+        }
+
+        let role = if msg.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+
+        let mut blocks: Vec<Value> = Vec::new();
+        if let Some(parts) = &msg.content_parts {
+            for p in parts {
+                match p {
+                    ContentPart::Text { text } if !text.is_empty() => {
+                        blocks.push(json!({ "type": "text", "text": text }));
+                    }
+                    ContentPart::ImageUrl { image_url } => {
+                        if let Some((media_type, data)) = parse_data_url(&image_url.url) {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": media_type,
+                                    "data": data,
+                                }
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some(text) = msg.content.as_deref() {
+            if !text.is_empty() {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+        }
+
+        if let Some(tcs) = &msg.tool_calls {
+            for tc in tcs {
+                let id = tc.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+                let name = tc
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let input = tc
+                    .pointer("/function/arguments")
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .unwrap_or_else(|| json!({}));
+                blocks.push(json!({
+                    "type": "tool_use",
+                    "id": id,
+                    "name": name,
+                    "input": input,
+                }));
+            }
+        }
+
+        if !blocks.is_empty() {
+            out.push(json!({ "role": role, "content": blocks }));
+        }
+    }
+
+    (system_parts.join("\n\n"), out)
+}
+
+async fn stream_gemini_chat<F>(
+    provider: &ExternalProviderConfig,
+    api_key: Option<&str>,
+    upstream_model: &str,
+    messages: &[AgentChatMessage],
+    tools: &[Value],
+    options: &ChatCompletionOptions,
+    mut on_delta: F,
+) -> Result<ToolChatCompletionOutput>
+where
+    F: FnMut(&str),
+{
+    let base = normalize_base_url(&provider.base_url)?;
+    let url = format!("{base}/models/{upstream_model}:streamGenerateContent?alt=sse");
+    let client = build_http_client(None)?;
+
+    let (system_prompt, contents) = convert_messages_to_gemini(messages);
+    let mut payload = json!({ "contents": contents });
+    if !system_prompt.is_empty() {
+        payload["systemInstruction"] = json!({
+            "parts": [{ "text": system_prompt }]
+        });
+    }
+    let mut gen_cfg = serde_json::Map::new();
+    if let Some(temp) = options.temperature {
+        gen_cfg.insert("temperature".into(), json!(temp));
+    }
+    if let Some(max_tok) = options.max_tokens {
+        gen_cfg.insert("maxOutputTokens".into(), json!(max_tok));
+    }
+    if !gen_cfg.is_empty() {
+        payload["generationConfig"] = Value::Object(gen_cfg);
+    }
+    if !tools.is_empty() {
+        let decls: Vec<Value> = tools
+            .iter()
+            .filter_map(|t| {
+                let func = t.get("function")?;
+                Some(json!({
+                    "name": func.get("name")?.as_str()?,
+                    "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
+                    "parameters": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                }))
+            })
+            .collect();
+        if !decls.is_empty() {
+            payload["tools"] = json!([{ "functionDeclarations": decls }]);
+        }
+    }
+
+    let mut req = client.post(&url).json(&payload);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.header("x-goog-api-key", key);
+    }
+
+    let started = Instant::now();
+    let resp = send_cancellable(req, options.cancel_token.as_ref()).await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let detail = extract_error_message(&body).unwrap_or(body);
+        return Err(SymphonyError::Inference(format!(
+            "{} returned HTTP {}: {detail}",
+            provider.name,
+            status.as_u16()
+        )));
+    }
+
+    let mut content = String::new();
+    let mut tool_calls: Vec<ToolCallRequest> = Vec::new();
+    let mut tokens_generated: u32 = 0;
+    let mut prompt_tokens: Option<u32> = None;
+    let mut first_token_ms: Option<u64> = None;
+    let mut truncated = false;
+
+    let mut line_buf = String::new();
+    let mut byte_stream = resp.bytes_stream();
+
+    while let Some(chunk_res) =
+        next_chunk_cancellable(&mut byte_stream, options.cancel_token.as_ref()).await?
+    {
+        let chunk =
+            chunk_res.map_err(|e| SymphonyError::Inference(format!("stream read error: {e}")))?;
+        line_buf.push_str(&String::from_utf8_lossy(&chunk));
+
+        while let Some(pos) = line_buf.find('\n') {
+            let line = line_buf[..pos].trim().to_string();
+            line_buf.drain(..=pos);
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if let Ok(evt) = serde_json::from_str::<Value>(data) {
+                parse_gemini_sse_chunk(
+                    &evt,
+                    started,
+                    &mut first_token_ms,
+                    &mut content,
+                    &mut tool_calls,
+                    &mut tokens_generated,
+                    &mut prompt_tokens,
+                    &mut truncated,
+                    &mut on_delta,
+                );
+            }
+        }
+    }
+
+    let elapsed_secs = started.elapsed().as_secs_f32().max(0.001);
+    if tokens_generated == 0 && !content.is_empty() {
+        tokens_generated = (content.len() as u32 / 4).max(1);
+    }
+
+    Ok(ToolChatCompletionOutput {
+        content,
+        tool_calls,
+        tokens_generated,
+        tok_per_sec: tokens_generated as f32 / elapsed_secs,
+        model_id: symphony_core::domain::format_external_model_id(&provider.id, upstream_model),
+        prompt_tokens,
+        prefill_ms: first_token_ms,
+        truncated,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_gemini_sse_chunk<F: FnMut(&str)>(
+    evt: &Value,
+    started: Instant,
+    first_token_ms: &mut Option<u64>,
+    content: &mut String,
+    tool_calls: &mut Vec<ToolCallRequest>,
+    tokens_generated: &mut u32,
+    prompt_tokens: &mut Option<u32>,
+    truncated: &mut bool,
+    on_delta: &mut F,
+) {
+    if let Some(usage) = evt.get("usageMetadata") {
+        if let Some(ct) = usage.get("candidatesTokenCount").and_then(Value::as_u64) {
+            *tokens_generated = ct as u32;
+        }
+        if let Some(pt) = usage.get("promptTokenCount").and_then(Value::as_u64) {
+            *prompt_tokens = Some(pt as u32);
+        }
+    }
+
+    let Some(cand) = evt.get("candidates").and_then(|c| c.get(0)) else {
+        return;
+    };
+    if cand.get("finishReason").and_then(Value::as_str) == Some("MAX_TOKENS") {
+        *truncated = true;
+    }
+    if let Some(parts) = cand.pointer("/content/parts").and_then(Value::as_array) {
+        for part in parts {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                if !text.is_empty() {
+                    if first_token_ms.is_none() {
+                        *first_token_ms = Some(started.elapsed().as_millis() as u64);
+                    }
+                    content.push_str(text);
+                    on_delta(text);
+                }
+            }
+            if let Some(fc) = part.get("functionCall") {
+                if let Some(name) = fc.get("name").and_then(Value::as_str) {
+                    let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                    tool_calls.push(ToolCallRequest {
+                        id: format!("gemini_call_{}", tool_calls.len() + 1),
+                        name: name.to_string(),
+                        arguments: args,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn convert_messages_to_gemini(messages: &[AgentChatMessage]) -> (String, Vec<Value>) {
+    let mut system_parts = Vec::new();
+    let mut out = Vec::new();
+
+    for msg in messages {
+        if msg.role == "system" {
+            if let Some(text) = msg.content.as_deref() {
+                if !text.trim().is_empty() {
+                    system_parts.push(text.trim().to_string());
+                }
+            }
+            continue;
+        }
+
+        if msg.role == "tool" {
+            let name = msg.tool_call_id.as_deref().unwrap_or("tool");
+            let text = msg.content.as_deref().unwrap_or("");
+            out.push(json!({
+                "role": "user",
+                "parts": [{
+                    "functionResponse": {
+                        "name": name,
+                        "response": { "output": text }
+                    }
+                }]
+            }));
+            continue;
+        }
+
+        let role = if msg.role == "assistant" {
+            "model"
+        } else {
+            "user"
+        };
+        let mut parts: Vec<Value> = Vec::new();
+
+        if let Some(cparts) = &msg.content_parts {
+            for p in cparts {
+                match p {
+                    ContentPart::Text { text } if !text.is_empty() => {
+                        parts.push(json!({ "text": text }));
+                    }
+                    ContentPart::ImageUrl { image_url } => {
+                        if let Some((mime_type, data)) = parse_data_url(&image_url.url) {
+                            parts.push(json!({
+                                "inlineData": { "mimeType": mime_type, "data": data }
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some(text) = msg.content.as_deref() {
+            if !text.is_empty() {
+                parts.push(json!({ "text": text }));
+            }
+        }
+
+        if let Some(tcs) = &msg.tool_calls {
+            for tc in tcs {
+                let name = tc
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let args = tc
+                    .pointer("/function/arguments")
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .unwrap_or_else(|| json!({}));
+                parts.push(json!({
+                    "functionCall": { "name": name, "args": args }
+                }));
+            }
+        }
+
+        if !parts.is_empty() {
+            out.push(json!({ "role": role, "parts": parts }));
+        }
+    }
+
+    (system_parts.join("\n\n"), out)
+}
+
+fn parse_data_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let mime = meta.strip_suffix(";base64").unwrap_or(meta);
+    if mime.is_empty() || data.is_empty() {
+        return None;
+    }
+    Some((mime, data))
+}
+
+async fn send_cancellable(
+    req: reqwest::RequestBuilder,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<reqwest::Response> {
+    if let Some(token) = cancel {
+        tokio::select! {
+            _ = token.cancelled() => Err(SymphonyError::Inference("generation cancelled".into())),
+            res = req.send() => res.map_err(|e| SymphonyError::Inference(format!("provider request failed: {e}"))),
+        }
+    } else {
+        req.send()
+            .await
+            .map_err(|e| SymphonyError::Inference(format!("provider request failed: {e}")))
+    }
+}
+
+async fn next_chunk_cancellable<S, T>(
+    stream: &mut S,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Option<T>>
+where
+    S: futures_util::Stream<Item = T> + Unpin,
+{
+    if let Some(token) = cancel {
+        tokio::select! {
+            _ = token.cancelled() => Err(SymphonyError::Inference("generation cancelled".into())),
+            item = stream.next() => Ok(item),
+        }
+    } else {
+        Ok(stream.next().await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_openai_sse_text_and_tool_calls() {
+        let mut content = String::new();
+        let mut in_reasoning = false;
+        let mut tool_acc = BTreeMap::new();
+        let mut tokens = 0;
+        let mut prompt_tokens = None;
+        let mut first_ms = None;
+        let mut truncated = false;
+        let mut streamed = String::new();
+
+        let evt1 = json!({
+            "choices": [{ "delta": { "content": "Hello " }, "finish_reason": null }]
+        });
+        let evt2 = json!({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_abc",
+                        "function": { "name": "read_file", "arguments": "{\"path\":" }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        });
+        let evt3 = json!({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "function": { "arguments": "\"README.md\"}" }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        });
+
+        let started = Instant::now();
+        for evt in [&evt1, &evt2, &evt3] {
+            parse_openai_sse_chunk(
+                evt,
+                started,
+                &mut first_ms,
+                &mut content,
+                &mut in_reasoning,
+                &mut tool_acc,
+                &mut tokens,
+                &mut prompt_tokens,
+                &mut truncated,
+                &mut |d| streamed.push_str(d),
+            );
+        }
+
+        assert_eq!(content, "Hello ");
+        assert_eq!(streamed, "Hello ");
+        assert_eq!(tokens, 8);
+        assert_eq!(prompt_tokens, Some(12));
+        let calls = finalize_openai_tool_calls(tool_acc);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_abc");
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].arguments["path"], "README.md");
+    }
+
+    #[test]
+    fn parses_anthropic_sse_text_and_tool_use() {
+        let mut content = String::new();
+        let mut tool_acc = BTreeMap::new();
+        let mut tokens = 0;
+        let mut prompt_tokens = None;
+        let mut first_ms = None;
+        let mut truncated = false;
+        let mut streamed = String::new();
+        let started = Instant::now();
+
+        let events = [
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 42 } } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Checking file." } }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_1", "name": "list_dir" } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"dir\":\".\"}" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 19 } }),
+        ];
+
+        for evt in &events {
+            parse_anthropic_sse_chunk(
+                evt,
+                started,
+                &mut first_ms,
+                &mut content,
+                &mut tool_acc,
+                &mut tokens,
+                &mut prompt_tokens,
+                &mut truncated,
+                &mut |d| streamed.push_str(d),
+            );
+        }
+
+        assert_eq!(content, "Checking file.");
+        assert_eq!(prompt_tokens, Some(42));
+        assert_eq!(tokens, 19);
+        let calls = finalize_openai_tool_calls(tool_acc);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "list_dir");
+        assert_eq!(calls[0].arguments["dir"], ".");
+    }
+
+    #[test]
+    fn parses_gemini_sse_text_and_function_call() {
+        let mut content = String::new();
+        let mut tool_calls = Vec::new();
+        let mut tokens = 0;
+        let mut prompt_tokens = None;
+        let mut first_ms = None;
+        let mut truncated = false;
+        let mut streamed = String::new();
+        let started = Instant::now();
+
+        let evt = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "Done." },
+                        { "functionCall": { "name": "grep_search", "args": { "query": "foo" } } }
+                    ]
+                },
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 5 }
+        });
+
+        parse_gemini_sse_chunk(
+            &evt,
+            started,
+            &mut first_ms,
+            &mut content,
+            &mut tool_calls,
+            &mut tokens,
+            &mut prompt_tokens,
+            &mut truncated,
+            &mut |d| streamed.push_str(d),
+        );
+
+        assert_eq!(content, "Done.");
+        assert_eq!(tokens, 5);
+        assert_eq!(prompt_tokens, Some(10));
+        assert_eq!(tool_calls.len(), 1);
+        assert_eq!(tool_calls[0].name, "grep_search");
+        assert_eq!(tool_calls[0].arguments["query"], "foo");
+    }
+}

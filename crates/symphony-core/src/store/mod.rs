@@ -3,6 +3,7 @@ mod goals;
 mod migrations;
 mod models;
 mod peers;
+mod providers;
 mod skills;
 mod tasks;
 mod workspaces;

@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod downloader;
 pub mod jni_backend;
 pub mod profiler;
+pub mod providers;
 pub mod runtime;
 pub mod supervisor;
 pub mod tool_parser;

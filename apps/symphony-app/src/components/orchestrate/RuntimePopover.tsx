@@ -1,6 +1,8 @@
-import { Check, CheckCircle2, Loader2, Play } from "lucide-react";
+import { Check, CheckCircle2, Cloud, Loader2, Play } from "lucide-react";
+import { formatExternalModelId } from "../../api";
 import type {
   ElectedConductorView,
+  ExternalProviderConfig,
   FoundationStatus,
   InstalledModel,
   ModelsInventorySnapshot,
@@ -28,7 +30,9 @@ export interface RuntimePopoverProps {
   electedConductor: ElectedConductorView | null;
   onlineInferencePeers: PairedPeerStatusView[];
   targetNodeId: string;
+  selectedModelId: string;
   selectedLocalModel: InstalledModel | null;
+  externalProviders: ExternalProviderConfig[];
   showLocalModelControl: boolean;
   isLocalModelWarm: boolean;
   isModelBusy: string | null;
@@ -39,6 +43,7 @@ export interface RuntimePopoverProps {
   onSetRoutePopoverOpen: (open: boolean) => void;
   onLoadModel: (modelId: string) => void;
   onOpenModelsSection: () => void;
+  onOpenProvidersSection: () => void;
 }
 
 export function RuntimePopover({
@@ -49,7 +54,9 @@ export function RuntimePopover({
   electedConductor,
   onlineInferencePeers,
   targetNodeId,
+  selectedModelId,
   selectedLocalModel,
+  externalProviders,
   showLocalModelControl,
   isLocalModelWarm,
   isModelBusy,
@@ -60,8 +67,22 @@ export function RuntimePopover({
   onSetRoutePopoverOpen,
   onLoadModel,
   onOpenModelsSection,
+  onOpenProvidersSection,
 }: RuntimePopoverProps) {
   if (!open) return null;
+
+  const externalOptions = externalProviders
+    .filter((p) => p.enabled)
+    .flatMap((p) =>
+      p.models
+        .filter((m) => m.enabled)
+        .map((m) => ({
+          fullId: formatExternalModelId(p.id, m.id),
+          providerName: p.name,
+          modelLabel: m.label || m.id,
+          latencyMs: p.latency_ms,
+        })),
+    );
 
   return (
     <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
@@ -176,7 +197,7 @@ export function RuntimePopover({
           </div>
           <div className="max-h-40 overflow-y-auto space-y-0.5">
             {inventory.installed.map((m) => {
-              const isSelected = m.model_id === selectedLocalModel?.model_id;
+              const isSelected = selectedModelId === m.model_id;
               const isWarm =
                 sup.state === "ready" && sup.loaded_model_id === m.model_id;
               return (
@@ -228,6 +249,70 @@ export function RuntimePopover({
           )}
         </div>
       )}
+
+      {/* External Providers */}
+      <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            External Providers
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              onSetRoutePopoverOpen(false);
+              onOpenProvidersSection();
+            }}
+            className="text-[11px] text-violet-300 hover:text-violet-200"
+          >
+            Manage →
+          </button>
+        </div>
+        {externalOptions.length === 0 ? (
+          <div className="px-2 py-1 text-[11px] text-zinc-500">
+            No external models enabled.
+          </div>
+        ) : (
+          <div className="max-h-40 overflow-y-auto space-y-0.5">
+            {externalOptions.map((opt) => {
+              const isSelected = selectedModelId === opt.fullId;
+              return (
+                <button
+                  key={opt.fullId}
+                  type="button"
+                  onClick={() => {
+                    onSetSelectedModelId(opt.fullId);
+                    onSetRoutePopoverOpen(false);
+                  }}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                    isSelected
+                      ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                      : "hover:bg-zinc-800/80 text-zinc-200 border border-transparent"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate flex items-center gap-1.5">
+                      <Cloud className="h-3 w-3 text-violet-300 shrink-0" />
+                      <span className="truncate">{opt.modelLabel}</span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 font-mono truncate">
+                      {opt.providerName}
+                      {opt.latencyMs != null ? ` · ${opt.latencyMs} ms` : ""}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-violet-500/15 text-violet-300">
+                      API
+                    </span>
+                    {isSelected && (
+                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Thinking Budget */}
       <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">

@@ -41,11 +41,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { recordErrorLog } from "../api";
+import { parseExternalModelId, recordErrorLog } from "../api";
 import type {
   AgentMessage,
   ChatSession,
   ElectedConductorView,
+  ExternalProviderConfig,
   FleetOverviewSnapshot,
   FoundationStatus,
   LiveStreamBlock,
@@ -96,6 +97,7 @@ export interface OrchestrateViewProps {
   status: FoundationStatus;
   fleet: FleetOverviewSnapshot;
   inventory: ModelsInventorySnapshot;
+  externalProviders: ExternalProviderConfig[];
   sup: SupervisorStatus;
   electedConductor: ElectedConductorView | null;
   onlineInferencePeers: PairedPeerStatusView[];
@@ -152,6 +154,7 @@ export interface OrchestrateViewProps {
       | "orchestrate"
       | "skills"
       | "models"
+      | "providers"
       | "network"
       | "sharing"
       | "settings",
@@ -210,6 +213,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     status,
     fleet,
     inventory,
+    externalProviders,
     sup,
     electedConductor,
     onlineInferencePeers,
@@ -673,6 +677,23 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     return projectSessionsMap.get(projectFilter) ?? [];
   }, [projectFilter, sessions, projectSessionsMap]);
 
+  const parsedExternalModel = parseExternalModelId(selectedModelId);
+  const selectedExternalEntry = parsedExternalModel
+    ? (() => {
+        const prov = externalProviders.find(
+          (p) => p.id === parsedExternalModel.providerId && p.enabled,
+        );
+        if (!prov) return null;
+        const mod = prov.models.find(
+          (m) => m.id === parsedExternalModel.modelId,
+        );
+        return {
+          provider: prov,
+          modelLabel: mod?.label || parsedExternalModel.modelId,
+        };
+      })()
+    : null;
+
   const selectedPeer = onlineInferencePeers.find(
     (p) => p.node_id === targetNodeId,
   );
@@ -690,8 +711,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     inventory.installed.length > 0 &&
     (targetNodeId === "local" || targetNodeId === "auto");
 
-  const routeShortLabel =
-    targetNodeId === "auto"
+  const routeShortLabel = selectedExternalEntry
+    ? `${selectedExternalEntry.provider.name} · ${selectedExternalEntry.modelLabel}`
+    : targetNodeId === "auto"
       ? electedConductor
         ? electedConductor.display_name
         : "Auto"
@@ -701,8 +723,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           ? selectedPeer.display_name
           : "Auto";
 
-  const routeStatusDotClass =
-    targetNodeId === "local"
+  const routeStatusDotClass = selectedExternalEntry
+    ? "bg-violet-400"
+    : targetNodeId === "local"
       ? sup.state === "ready"
         ? "bg-emerald-400"
         : "bg-zinc-400"
@@ -1167,7 +1190,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       electedConductor={electedConductor}
       onlineInferencePeers={onlineInferencePeers}
       targetNodeId={targetNodeId}
+      selectedModelId={selectedModelId}
       selectedLocalModel={selectedLocalModel}
+      externalProviders={externalProviders}
       showLocalModelControl={showLocalModelControl}
       isLocalModelWarm={isLocalModelWarm}
       isModelBusy={isModelBusy}
@@ -1178,6 +1203,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       onSetRoutePopoverOpen={onSetRoutePopoverOpen}
       onLoadModel={onLoadModel}
       onOpenModelsSection={() => onSetSection("models")}
+      onOpenProvidersSection={() => onSetSection("providers")}
     />
   );
 

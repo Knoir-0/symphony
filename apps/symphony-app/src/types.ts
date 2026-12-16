@@ -952,3 +952,71 @@ export interface ErrorLogEntry {
   message: string;
   details?: string | null;
 }
+
+export type ExternalProviderProtocol =
+  | "anthropic"
+  | "open_ai"
+  | "gemini"
+  | "open_ai_compatible";
+
+export type ExternalProviderStatus =
+  | "untested"
+  | "connected"
+  | "error"
+  | "disabled";
+
+export interface ExternalProviderModel {
+  id: string;
+  label: string;
+  context_length?: number | null;
+  enabled: boolean;
+}
+
+export interface ExternalProviderConfig {
+  id: string;
+  name: string;
+  preset: string;
+  protocol: ExternalProviderProtocol;
+  base_url: string;
+  key_mask?: string | null;
+  has_api_key: boolean;
+  enabled: boolean;
+  status: ExternalProviderStatus;
+  last_error?: string | null;
+  latency_ms?: number | null;
+  models: ExternalProviderModel[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertExternalProviderRequest {
+  id?: string | null;
+  name: string;
+  preset: string;
+  protocol: ExternalProviderProtocol;
+  base_url: string;
+  api_key?: string | null;
+  clear_api_key?: boolean;
+  enabled: boolean;
+  models: ExternalProviderModel[];
+}
+
+export interface ExternalProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  discovered_models: ExternalProviderModel[];
+  error?: string | null;
+}
+
+export interface TestExternalProviderResponse {
+  result: ExternalProviderTestResult;
+  provider?: ExternalProviderConfig | null;
+}
+
+export type ExternalProviderRoutingMode = "explicit" | "fallback";
+
+export interface ExternalProviderPolicy {
+  routing_mode: ExternalProviderRoutingMode;
+  confirm_workspace_files: boolean;
+  share_with_lan: boolean;
+}

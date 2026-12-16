@@ -88,8 +88,16 @@ impl MeshManager {
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "auto");
 
-        let maybe_title = if clean_target == Some("local")
-            || clean_target == Some(local_cfg.node_id.as_str())
+        let maybe_title = if let Some((provider_id, upstream_model)) = model_id_hint
+            .as_deref()
+            .map(str::trim)
+            .and_then(symphony_core::domain::parse_external_model_id)
+        {
+            self.inner
+                .runtime
+                .summarize_chat_title_via_external_provider(provider_id, upstream_model, trimmed)
+                .await?
+        } else if clean_target == Some("local") || clean_target == Some(local_cfg.node_id.as_str())
         {
             self.inner
                 .runtime
@@ -525,6 +533,22 @@ impl MeshManager {
                 )
                 .await
             }
+            agent_chat::InferenceRoute::External {
+                provider_id,
+                model_id,
+            } => {
+                self.stream_chat_from_external_provider(
+                    goal_id,
+                    &trimmed,
+                    &attachments,
+                    &provider_id,
+                    &model_id,
+                    thinking_level,
+                    cancel_token,
+                    &mut forward_delta,
+                )
+                .await
+            }
         };
 
         match result {
@@ -542,6 +566,103 @@ impl MeshManager {
                 Err(err)
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_chat_from_external_provider<F>(
+        &self,
+        goal_id: Uuid,
+        trimmed_prompt: &str,
+        attachments: &[symphony_core::domain::ChatAttachmentInput],
+        provider_id: &str,
+        upstream_model: &str,
+        thinking_level: Option<symphony_core::domain::ThinkingLevel>,
+        cancel_token: CancellationToken,
+        on_delta: &mut F,
+    ) -> Result<ChatTurnResponse>
+    where
+        F: FnMut(&str),
+    {
+        let rt = &self.inner.runtime;
+        let cfg = rt.node_config()?;
+        let persisted_attachments =
+            symphony_inference::persist_chat_attachments(rt.paths(), attachments)?;
+        let user_message = rt.store().append_message_with_attachments(
+            goal_id,
+            None,
+            MessageRole::User,
+            Some(cfg.node_id.clone()),
+            trimmed_prompt.to_string(),
+            persisted_attachments,
+        )?;
+        let history = rt.store().list_messages_for_goal(goal_id)?;
+        let mut llm_messages = vec![symphony_inference::AgentChatMessage {
+            role: "system".into(),
+            content: Some(DEFAULT_SYSTEM_PROMPT.into()),
+            content_parts: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }];
+        for msg in &history {
+            let role = match msg.sender_role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                MessageRole::Conductor | MessageRole::Worker => "assistant",
+            };
+            let built = symphony_inference::build_message_content_with_attachments(
+                rt.paths(),
+                &msg.content,
+                &msg.attachments,
+                true,
+            )?;
+            let (content, content_parts) = match built {
+                symphony_inference::MessageContent::Text(t) => (Some(t), None),
+                symphony_inference::MessageContent::Parts(p) => (None, Some(p)),
+            };
+            llm_messages.push(symphony_inference::AgentChatMessage {
+                role: role.into(),
+                content,
+                content_parts,
+                tool_call_id: None,
+                tool_calls: None,
+            });
+        }
+
+        let out = rt
+            .stream_external_provider_chat(
+                provider_id,
+                upstream_model,
+                &llm_messages,
+                &[],
+                &ChatCompletionOptions::new()
+                    .with_thinking(thinking_level)
+                    .with_cancel(Some(cancel_token)),
+                on_delta,
+            )
+            .await?;
+
+        let provider_label = rt
+            .get_external_provider(provider_id)?
+            .map(|p| p.name)
+            .unwrap_or_else(|| provider_id.to_string());
+        let assistant_message = rt.store().append_message(
+            goal_id,
+            None,
+            MessageRole::Conductor,
+            Some(cfg.node_id),
+            out.content.clone(),
+        )?;
+
+        Ok(ChatTurnResponse {
+            goal_id,
+            user_message,
+            assistant_message,
+            model_id: out.model_id,
+            tokens_generated: out.tokens_generated,
+            tok_per_sec: out.tok_per_sec,
+            routed_node_id: Some(format!("provider:{provider_id}")),
+            routed_display_name: Some(provider_label),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -420,6 +420,30 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route("/v1/models/:model_id", delete(handle_delete_model))
         .route("/v1/models/load", post(handle_load_model))
         .route("/v1/models/unload", post(handle_unload_model))
+        .route(
+            "/v1/providers",
+            get(handle_list_external_providers).post(handle_upsert_external_provider),
+        )
+        .route(
+            "/v1/providers/policy",
+            get(handle_get_external_provider_policy).post(handle_set_external_provider_policy),
+        )
+        .route(
+            "/v1/providers/test-draft",
+            post(handle_test_external_provider_draft),
+        )
+        .route(
+            "/v1/providers/:provider_id",
+            delete(handle_delete_external_provider),
+        )
+        .route(
+            "/v1/providers/:provider_id/toggle",
+            post(handle_toggle_external_provider),
+        )
+        .route(
+            "/v1/providers/:provider_id/test",
+            post(handle_test_external_provider),
+        )
         .route("/v1/chat/abort", post(handle_abort_chat))
         .route("/v1/chat/live", get(handle_list_active_chat_streams))
         .route(
@@ -1253,4 +1277,128 @@ fn make_sse_stream(
         let json = serde_json::to_string(&evt).unwrap_or_default();
         Some((Ok(Event::default().data(json)), receiver))
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct ToggleExternalProviderHttpRequest {
+    enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct TestExternalProviderDraftHttpRequest {
+    protocol: symphony_core::domain::ExternalProviderProtocol,
+    base_url: String,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    existing_provider_id: Option<String>,
+}
+
+async fn handle_list_external_providers(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<
+    Json<Vec<symphony_core::domain::ExternalProviderConfig>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .list_external_providers()
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_upsert_external_provider(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<symphony_core::domain::UpsertExternalProviderRequest>,
+) -> std::result::Result<
+    Json<symphony_core::domain::ExternalProviderConfig>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .upsert_external_provider(req)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_delete_external_provider(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(provider_id): Path<String>,
+) -> std::result::Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let deleted = st
+        .runtime
+        .delete_external_provider(&provider_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "deleted": deleted })))
+}
+
+async fn handle_toggle_external_provider(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(provider_id): Path<String>,
+    Json(req): Json<ToggleExternalProviderHttpRequest>,
+) -> std::result::Result<
+    Json<Option<symphony_core::domain::ExternalProviderConfig>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .set_external_provider_enabled(&provider_id, req.enabled)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_test_external_provider(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(provider_id): Path<String>,
+) -> std::result::Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let (result, provider) = st
+        .runtime
+        .test_external_provider(&provider_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(serde_json::json!({
+        "result": result,
+        "provider": provider,
+    })))
+}
+
+async fn handle_test_external_provider_draft(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<TestExternalProviderDraftHttpRequest>,
+) -> std::result::Result<
+    Json<symphony_core::domain::ExternalProviderTestResult>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .test_external_provider_draft(
+            req.protocol,
+            &req.base_url,
+            req.api_key.as_deref(),
+            req.existing_provider_id.as_deref(),
+        )
+        .await
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_get_external_provider_policy(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<
+    Json<symphony_core::domain::ExternalProviderPolicy>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .get_external_provider_policy()
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_set_external_provider_policy(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(policy): Json<symphony_core::domain::ExternalProviderPolicy>,
+) -> std::result::Result<
+    Json<symphony_core::domain::ExternalProviderPolicy>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    st.runtime
+        .set_external_provider_policy(policy)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }

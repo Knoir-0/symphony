@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
+  Cloud,
   Cpu,
   HardDriveDownload,
   Menu,
@@ -19,13 +20,16 @@ import {
   abortChatGeneration,
   cancelModelDownload,
   createChatSession,
+  DEFAULT_EXTERNAL_PROVIDER_POLICY,
   deleteChatSession,
+  deleteExternalProvider,
   FALLBACK_FLEET,
   FALLBACK_INVENTORY,
   FALLBACK_STATUS,
   fetchFleetOverview,
   fetchFoundationStatus,
   fetchModelsInventory,
+  getExternalProviderPolicy,
   installGlobalErrorLogHandlers,
   isTauriRuntime,
   listActiveChatStreams,
@@ -33,20 +37,29 @@ import {
   listChatMessages,
   listChatSessions,
   listErrorLogs,
+  listExternalProviders,
   listGoalToolInvocations,
   listSkills,
   recordErrorLog,
   sendChatMessage,
+  setExternalProviderPolicy,
   subscribeAutomationEvents,
   subscribeChatDeltas,
   subscribeChatStateEvents,
   subscribeChatTitleUpdates,
   subscribeChatToolEvents,
   subscribeErrorLogUpdates,
+  testExternalProvider,
+  testExternalProviderDraft,
+  toggleExternalProvider,
+  upsertExternalProvider,
 } from "./api";
 import type {
   AgentMessage,
   ChatSession,
+  ExternalProviderConfig,
+  ExternalProviderPolicy,
+  ExternalProviderProtocol,
   FleetOverviewSnapshot,
   FoundationStatus,
   LiveStreamBlock,
@@ -55,6 +68,7 @@ import type {
   QueuedPrompt,
   ToolInvocationRecord,
   ThinkingLevel,
+  UpsertExternalProviderRequest,
 } from "./types";
 import {
   OrchestrateView,
@@ -66,6 +80,7 @@ import {
   replayLiveStreamEvents,
 } from "./orchestrateTimeline";
 import { ModelsView } from "./components/ModelsView";
+import { ProvidersView } from "./components/ProvidersView";
 import { AutomateView } from "./components/AutomateView";
 import { NetworkView } from "./components/NetworkView";
 import { SkillsView } from "./components/SkillsView";
@@ -89,6 +104,7 @@ type NavSection =
   | "orchestrate"
   | "automate"
   | "models"
+  | "providers"
   | "skills"
   | "sharing"
   | "network"
@@ -205,6 +221,144 @@ export default function App() {
     }
   }, []);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+
+  const [externalProviders, setExternalProviders] = useState<
+    ExternalProviderConfig[]
+  >([]);
+  const [externalProviderPolicy, setExternalProviderPolicyState] =
+    useState<ExternalProviderPolicy>(DEFAULT_EXTERNAL_PROVIDER_POLICY);
+  const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
+  const [isTestingAllProviders, setIsTestingAllProviders] =
+    useState<boolean>(false);
+
+  const refreshExternalProviders = useCallback(async () => {
+    try {
+      const [list, pol] = await Promise.all([
+        listExternalProviders(),
+        getExternalProviderPolicy(),
+      ]);
+      setExternalProviders(list);
+      setExternalProviderPolicyState(pol);
+    } catch {
+      // ignore initial load failures in non-Tauri preview
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshExternalProviders();
+  }, [refreshExternalProviders]);
+
+  const handleUpsertExternalProvider = useCallback(
+    async (
+      req: UpsertExternalProviderRequest,
+    ): Promise<ExternalProviderConfig | null> => {
+      setBannerError(null);
+      try {
+        const saved = await upsertExternalProvider(req);
+        await refreshExternalProviders();
+        setBannerSuccess(`Saved provider "${saved.name}".`);
+        return saved;
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [refreshExternalProviders, setBannerError],
+  );
+
+  const handleDeleteExternalProvider = useCallback(
+    async (providerId: string) => {
+      setBusyProviderId(providerId);
+      setBannerError(null);
+      try {
+        await deleteExternalProvider(providerId);
+        await refreshExternalProviders();
+        setBannerSuccess("Removed external provider and cleared its local key.");
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyProviderId(null);
+      }
+    },
+    [refreshExternalProviders, setBannerError],
+  );
+
+  const handleToggleExternalProvider = useCallback(
+    async (providerId: string, enabled: boolean) => {
+      setBusyProviderId(providerId);
+      setBannerError(null);
+      try {
+        await toggleExternalProvider(providerId, enabled);
+        await refreshExternalProviders();
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyProviderId(null);
+      }
+    },
+    [refreshExternalProviders, setBannerError],
+  );
+
+  const handleTestExternalProvider = useCallback(
+    async (providerId: string) => {
+      setBusyProviderId(providerId);
+      setBannerError(null);
+      try {
+        const res = await testExternalProvider(providerId);
+        await refreshExternalProviders();
+        if (res.result.ok) {
+          setBannerSuccess(
+            `Verified in ${res.result.latency_ms} ms (${res.result.discovered_models.length} models discovered).`,
+          );
+        } else {
+          setBannerError(res.result.error || "Provider connection test failed.");
+        }
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyProviderId(null);
+      }
+    },
+    [refreshExternalProviders, setBannerError],
+  );
+
+  const handleTestAllExternalProviders = useCallback(async () => {
+    setIsTestingAllProviders(true);
+    setBannerError(null);
+    try {
+      const enabled = externalProviders.filter((p) => p.enabled);
+      await Promise.all(enabled.map((p) => testExternalProvider(p.id)));
+      await refreshExternalProviders();
+      setBannerSuccess("Connection check complete for active providers.");
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsTestingAllProviders(false);
+    }
+  }, [externalProviders, refreshExternalProviders, setBannerError]);
+
+  const handleTestExternalProviderDraft = useCallback(
+    async (args: {
+      protocol: ExternalProviderProtocol;
+      baseUrl: string;
+      apiKey?: string | null;
+      existingProviderId?: string | null;
+    }) => testExternalProviderDraft(args),
+    [],
+  );
+
+  const handleUpdateExternalProviderPolicy = useCallback(
+    async (next: ExternalProviderPolicy) => {
+      setBannerError(null);
+      try {
+        const saved = await setExternalProviderPolicy(next);
+        setExternalProviderPolicyState(saved);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [setBannerError],
+  );
 
   useEffect(() => {
     installGlobalErrorLogHandlers();
@@ -1798,15 +1952,17 @@ export default function App() {
       ? "Automate"
       : section === "models"
         ? "Models"
-        : section === "skills"
-          ? "Intelligence"
-          : section === "sharing"
-            ? "Sharing"
-            : section === "network"
-              ? "Network"
-              : settingsSubView === "error-log"
-                ? "Error Log"
-                : "Settings";
+        : section === "providers"
+          ? "Providers"
+          : section === "skills"
+            ? "Intelligence"
+            : section === "sharing"
+              ? "Sharing"
+              : section === "network"
+                ? "Network"
+                : settingsSubView === "error-log"
+                  ? "Error Log"
+                  : "Settings";
   const mobileSectionSubtitle = electedConductor
     ? `Conductor: ${electedConductor.display_name}`
     : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
@@ -1912,6 +2068,18 @@ export default function App() {
                   : inventory.installed.length > 0
                     ? String(inventory.installed.length)
                     : undefined
+              }
+            />
+            <NavButton
+              active={section === "providers"}
+              onClick={() => setSection("providers")}
+              icon={<Cloud className="h-4 w-4 shrink-0" />}
+              label="Providers"
+              collapsed={effectiveSidebarCollapsed}
+              badge={
+                externalProviders.filter((p) => p.enabled).length > 0
+                  ? String(externalProviders.filter((p) => p.enabled).length)
+                  : undefined
               }
             />
             <NavButton
@@ -2172,6 +2340,7 @@ export default function App() {
               <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
                 {section === "automate" && "Automate"}
                 {section === "models" && "Models"}
+                {section === "providers" && "Providers"}
                 {section === "skills" && "Intelligence"}
                 {section === "sharing" && "Sharing"}
                 {section === "network" && "Network"}
@@ -2233,6 +2402,7 @@ export default function App() {
             status={status}
             fleet={fleet}
             inventory={inventory}
+            externalProviders={externalProviders}
             sup={sup}
             electedConductor={electedConductor}
             onlineInferencePeers={onlineInferencePeers}
@@ -2365,6 +2535,7 @@ export default function App() {
                   section === "sharing"
                     ? "mx-auto w-full max-w-4xl"
                     : section === "models" ||
+                        section === "providers" ||
                         section === "network" ||
                         section === "settings"
                       ? "mx-auto w-full max-w-3xl"
@@ -2382,6 +2553,7 @@ export default function App() {
                   section === "sharing"
                     ? "mx-auto w-full max-w-4xl"
                     : section === "models" ||
+                        section === "providers" ||
                         section === "network" ||
                         section === "settings"
                       ? "mx-auto w-full max-w-3xl"
@@ -2437,6 +2609,23 @@ export default function App() {
             onCustomDownload={handleCustomDownload}
             onImportLocal={handleImportLocal}
             onOpenChat={() => setSection("orchestrate")}
+          />
+        )}
+
+        {/* 2b. PROVIDERS VIEW (Quiet Card Stack + Centered Modal) */}
+        {section === "providers" && (
+          <ProvidersView
+            providers={externalProviders}
+            policy={externalProviderPolicy}
+            busyProviderId={busyProviderId}
+            isTestingAll={isTestingAllProviders}
+            onUpsertProvider={handleUpsertExternalProvider}
+            onDeleteProvider={handleDeleteExternalProvider}
+            onToggleProvider={handleToggleExternalProvider}
+            onTestProvider={handleTestExternalProvider}
+            onTestAllProviders={handleTestAllExternalProviders}
+            onTestDraft={handleTestExternalProviderDraft}
+            onUpdatePolicy={handleUpdateExternalProviderPolicy}
           />
         )}
 
@@ -2590,6 +2779,17 @@ export default function App() {
                       : inventory.installed.length > 0
                         ? String(inventory.installed.length)
                         : undefined
+                  }
+                />
+                <NavButton
+                  active={section === "providers"}
+                  onClick={() => navigateFromMobileDrawer("providers")}
+                  icon={<Cloud className="h-4 w-4 shrink-0" />}
+                  label="Providers"
+                  badge={
+                    externalProviders.filter((p) => p.enabled).length > 0
+                      ? String(externalProviders.filter((p) => p.enabled).length)
+                      : undefined
                   }
                 />
                 <NavButton

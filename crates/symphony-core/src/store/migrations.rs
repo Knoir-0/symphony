@@ -276,6 +276,33 @@ CREATE INDEX IF NOT EXISTS idx_peer_model_profiles_node
     ON peer_model_profiles (node_id, last_updated_at DESC);
 "#;
 
+const MIGRATION_0011_EXTERNAL_PROVIDERS: &str = r#"
+CREATE TABLE IF NOT EXISTS external_providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    preset TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    key_mask TEXT,
+    has_api_key INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'untested',
+    last_error TEXT,
+    latency_ms INTEGER,
+    models_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS external_provider_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    routing_mode TEXT NOT NULL DEFAULT 'explicit',
+    confirm_workspace_files INTEGER NOT NULL DEFAULT 1,
+    share_with_lan INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+"#;
+
 struct Migration {
     version: i64,
     sql: &'static str,
@@ -331,6 +358,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 10,
         sql: MIGRATION_0010_PEER_MODEL_PROFILES,
+        disable_foreign_keys: false,
+    },
+    Migration {
+        version: 11,
+        sql: MIGRATION_0011_EXTERNAL_PROVIDERS,
         disable_foreign_keys: false,
     },
 ];

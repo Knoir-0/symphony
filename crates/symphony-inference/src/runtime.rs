@@ -1435,4 +1435,291 @@ impl LocalInferenceRuntime {
             .await?;
         Ok(PreemptibleToolCompletionOutcome::Completed(out))
     }
+
+    // -------------------------------------------------------------------------
+    // External AI Providers (local-only credentials + opt-in inference routing)
+    // -------------------------------------------------------------------------
+
+    fn provider_secret_store(&self) -> Result<symphony_core::crypto::FileSecretStore> {
+        symphony_core::crypto::FileSecretStore::new(self.paths.config_dir.join("provider_keys"))
+    }
+
+    fn provider_secret_key(provider_id: &str) -> String {
+        format!("ext_provider_{provider_id}")
+    }
+
+    fn load_provider_api_key(&self, provider_id: &str) -> Result<Option<String>> {
+        use symphony_core::crypto::SecretStore;
+        let store = self.provider_secret_store()?;
+        let Some(bytes) = store.get_secret(&Self::provider_secret_key(provider_id))? else {
+            return Ok(None);
+        };
+        let key = String::from_utf8(bytes).map_err(|_| {
+            SymphonyError::Crypto("stored external provider API key is not valid UTF-8".into())
+        })?;
+        let trimmed = key.trim().to_string();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(trimmed))
+        }
+    }
+
+    pub fn list_external_providers(
+        &self,
+    ) -> Result<Vec<symphony_core::domain::ExternalProviderConfig>> {
+        self.store.list_external_providers()
+    }
+
+    pub fn get_external_provider(
+        &self,
+        id: &str,
+    ) -> Result<Option<symphony_core::domain::ExternalProviderConfig>> {
+        self.store.get_external_provider(id)
+    }
+
+    pub fn upsert_external_provider(
+        &self,
+        req: symphony_core::domain::UpsertExternalProviderRequest,
+    ) -> Result<symphony_core::domain::ExternalProviderConfig> {
+        use symphony_core::crypto::SecretStore;
+        use symphony_core::domain::{mask_api_key, ExternalProviderConfig, ExternalProviderStatus};
+
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err(SymphonyError::Validation(
+                "provider name must not be empty".into(),
+            ));
+        }
+        let base_url = crate::providers::normalize_base_url(&req.base_url)?;
+        let now = chrono::Utc::now();
+
+        let existing = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => self.store.get_external_provider(id)?,
+            None => None,
+        };
+
+        let id = if let Some(ref ex) = existing {
+            ex.id.clone()
+        } else if let Some(explicit) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::providers::slugify_provider_id(explicit)
+        } else {
+            let base_slug = crate::providers::slugify_provider_id(&name);
+            if self.store.get_external_provider(&base_slug)?.is_none() {
+                base_slug
+            } else {
+                format!("{base_slug}-{}", &Uuid::new_v4().simple().to_string()[..4])
+            }
+        };
+
+        let secrets = self.provider_secret_store()?;
+        let secret_key_name = Self::provider_secret_key(&id);
+        let (has_api_key, key_mask) = if req.clear_api_key {
+            secrets.delete_secret(&secret_key_name)?;
+            (false, None)
+        } else if let Some(raw_key) = req
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            secrets.put_secret(&secret_key_name, raw_key.as_bytes())?;
+            (true, Some(mask_api_key(raw_key)))
+        } else if let Some(ref ex) = existing {
+            (ex.has_api_key, ex.key_mask.clone())
+        } else {
+            (false, None)
+        };
+
+        let status = if !req.enabled {
+            ExternalProviderStatus::Disabled
+        } else if let Some(ref ex) = existing {
+            if ex.base_url != base_url || req.api_key.is_some() || req.clear_api_key {
+                ExternalProviderStatus::Untested
+            } else if ex.status == ExternalProviderStatus::Disabled {
+                ExternalProviderStatus::Untested
+            } else {
+                ex.status
+            }
+        } else {
+            ExternalProviderStatus::Untested
+        };
+
+        let config = ExternalProviderConfig {
+            id,
+            name,
+            preset: req.preset.trim().to_string(),
+            protocol: req.protocol,
+            base_url,
+            key_mask,
+            has_api_key,
+            enabled: req.enabled,
+            status,
+            last_error: if status == ExternalProviderStatus::Error {
+                existing.as_ref().and_then(|e| e.last_error.clone())
+            } else {
+                None
+            },
+            latency_ms: existing.as_ref().and_then(|e| e.latency_ms),
+            models: req.models,
+            created_at: existing.as_ref().map(|e| e.created_at).unwrap_or(now),
+            updated_at: now,
+        };
+
+        self.store.upsert_external_provider(&config)?;
+        Ok(config)
+    }
+
+    pub fn delete_external_provider(&self, id: &str) -> Result<bool> {
+        use symphony_core::crypto::SecretStore;
+        let secrets = self.provider_secret_store()?;
+        let _ = secrets.delete_secret(&Self::provider_secret_key(id));
+        self.store.delete_external_provider(id)
+    }
+
+    pub fn set_external_provider_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<Option<symphony_core::domain::ExternalProviderConfig>> {
+        self.store.set_external_provider_enabled(id, enabled)
+    }
+
+    pub async fn test_external_provider(
+        &self,
+        id: &str,
+    ) -> Result<(
+        symphony_core::domain::ExternalProviderTestResult,
+        Option<symphony_core::domain::ExternalProviderConfig>,
+    )> {
+        use symphony_core::domain::ExternalProviderStatus;
+
+        let Some(provider) = self.store.get_external_provider(id)? else {
+            return Err(SymphonyError::NotFound(format!("external provider {id}")));
+        };
+        let api_key = self.load_provider_api_key(id)?;
+        let result = crate::providers::test_provider_connection(
+            provider.protocol,
+            &provider.base_url,
+            api_key.as_deref(),
+        )
+        .await;
+
+        let updated = self.store.update_external_provider_health(
+            id,
+            if result.ok {
+                ExternalProviderStatus::Connected
+            } else {
+                ExternalProviderStatus::Error
+            },
+            Some(result.latency_ms),
+            result.error.clone(),
+            if result.ok && !result.discovered_models.is_empty() {
+                Some(result.discovered_models.clone())
+            } else {
+                None
+            },
+        )?;
+        Ok((result, updated))
+    }
+
+    pub async fn test_external_provider_draft(
+        &self,
+        protocol: symphony_core::domain::ExternalProviderProtocol,
+        base_url: &str,
+        api_key: Option<&str>,
+        existing_provider_id: Option<&str>,
+    ) -> Result<symphony_core::domain::ExternalProviderTestResult> {
+        let resolved_key = match api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => Some(k.to_string()),
+            None => match existing_provider_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(id) => self.load_provider_api_key(id)?,
+                None => None,
+            },
+        };
+        Ok(
+            crate::providers::test_provider_connection(protocol, base_url, resolved_key.as_deref())
+                .await,
+        )
+    }
+
+    pub fn get_external_provider_policy(
+        &self,
+    ) -> Result<symphony_core::domain::ExternalProviderPolicy> {
+        self.store.get_external_provider_policy()
+    }
+
+    pub fn set_external_provider_policy(
+        &self,
+        policy: symphony_core::domain::ExternalProviderPolicy,
+    ) -> Result<symphony_core::domain::ExternalProviderPolicy> {
+        self.store.set_external_provider_policy(&policy)?;
+        Ok(policy)
+    }
+
+    /// Streams a chat completion (with optional tool definitions) through a configured external provider.
+    pub async fn stream_external_provider_chat<F>(
+        &self,
+        provider_id: &str,
+        upstream_model: &str,
+        messages: &[AgentChatMessage],
+        tools: &[serde_json::Value],
+        opts: &ChatCompletionOptions,
+        on_delta: F,
+    ) -> Result<ToolChatCompletionOutput>
+    where
+        F: FnMut(&str),
+    {
+        let Some(provider) = self.store.get_external_provider(provider_id)? else {
+            return Err(SymphonyError::NotFound(format!(
+                "external provider '{provider_id}'"
+            )));
+        };
+        if !provider.enabled {
+            return Err(SymphonyError::Validation(format!(
+                "external provider '{}' is currently disabled",
+                provider.name
+            )));
+        }
+        let api_key = self.load_provider_api_key(provider_id)?;
+        crate::providers::stream_provider_chat(
+            &provider,
+            api_key.as_deref(),
+            upstream_model,
+            messages,
+            tools,
+            opts,
+            on_delta,
+        )
+        .await
+    }
+
+    /// Generates a concise chat session title using an external AI provider.
+    pub async fn summarize_chat_title_via_external_provider(
+        &self,
+        provider_id: &str,
+        upstream_model: &str,
+        user_prompt: &str,
+    ) -> Result<Option<String>> {
+        let msgs: Vec<AgentChatMessage> = build_chat_title_messages(user_prompt)
+            .into_iter()
+            .map(|m| AgentChatMessage {
+                role: m.role,
+                content: Some(m.content.as_text_lossy()),
+                content_parts: None,
+                tool_call_id: None,
+                tool_calls: None,
+            })
+            .collect();
+        let opts = ChatCompletionOptions::new()
+            .with_temperature(Some(0.2))
+            .with_max_tokens(Some(32));
+        let out = self
+            .stream_external_provider_chat(provider_id, upstream_model, &msgs, &[], &opts, |_| {})
+            .await?;
+        Ok(sanitize_chat_title(&out.content))
+    }
 }

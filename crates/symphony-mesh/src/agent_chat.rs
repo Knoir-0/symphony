@@ -189,6 +189,10 @@ pub(crate) fn sanitize_remote_model_hint(
 pub(crate) enum InferenceRoute {
     Local,
     Remote(NodeId),
+    External {
+        provider_id: String,
+        model_id: String,
+    },
 }
 
 pub(crate) fn local_node_can_run_inference(
@@ -253,6 +257,16 @@ pub(crate) async fn resolve_inference_route_for_modalities(
     needs_vision: bool,
     needs_audio: bool,
 ) -> Result<InferenceRoute> {
+    if let Some((provider_id, upstream_model)) = model_id_hint
+        .map(str::trim)
+        .and_then(symphony_core::domain::parse_external_model_id)
+    {
+        return Ok(InferenceRoute::External {
+            provider_id: provider_id.to_string(),
+            model_id: upstream_model.to_string(),
+        });
+    }
+
     let local_cfg = mesh.inner.runtime.node_config()?;
     let sup = mesh.inner.runtime.supervisor().status().await;
     let local_can_run = local_node_can_run_inference(&mesh.inner.runtime, sup.state);
@@ -489,6 +503,49 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                 InferenceRoute::Remote(peer_id) => {
                     self.complete_turn_remote(peer_id, messages, openai_tools)
                         .await
+                }
+                InferenceRoute::External {
+                    provider_id,
+                    model_id,
+                } => {
+                    let rt = &self.mesh.inner.runtime;
+                    let mesh_delta = self.mesh.clone();
+                    let goal_delta = self.goal_id;
+                    let tx_delta = self.tx.clone();
+                    let out = rt
+                        .stream_external_provider_chat(
+                            provider_id,
+                            model_id,
+                            &messages,
+                            &openai_tools,
+                            &ChatCompletionOptions::new()
+                                .with_thinking(self.thinking_level)
+                                .with_cancel(Some(self.cancel_token.clone())),
+                            move |delta| {
+                                if !delta.is_empty() {
+                                    emit_agent_event(
+                                        &mesh_delta,
+                                        goal_delta,
+                                        RemoteAgentChatSseEvent::Delta {
+                                            delta: delta.to_string(),
+                                        },
+                                        tx_delta.as_ref(),
+                                        true,
+                                    );
+                                }
+                            },
+                        )
+                        .await?;
+                    let provider_label = rt
+                        .get_external_provider(provider_id)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.name)
+                        .unwrap_or_else(|| provider_id.clone());
+                    if let Ok(mut guard) = self.last_responder.lock() {
+                        *guard = Some((format!("provider:{provider_id}"), provider_label));
+                    }
+                    Ok(out)
                 }
             }
         })
@@ -846,6 +903,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 .unwrap_or((false, false));
             peer_caps.0 || peer_caps.1 || needs_vision || needs_audio
         }
+        InferenceRoute::External { .. } => true,
     };
 
     let persisted_attachments = persist_chat_attachments(runtime.paths(), &attachments)?;
@@ -978,6 +1036,21 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             .and_then(|g| g.get(peer_id).map(|p| p.manifest.compute.context_length))
             .filter(|&c| c > 0)
             .unwrap_or(16_384),
+        InferenceRoute::External {
+            provider_id,
+            model_id,
+        } => runtime
+            .get_external_provider(provider_id)
+            .ok()
+            .flatten()
+            .and_then(|p| {
+                p.models
+                    .into_iter()
+                    .find(|m| m.id == *model_id)
+                    .and_then(|m| m.context_length)
+            })
+            .filter(|&c| c > 0)
+            .unwrap_or(128_000),
     };
 
     let loop_cfg = AgentLoopConfig {

@@ -1306,3 +1306,166 @@ fn default_automation_agent_mode() -> String {
 fn default_automation_enabled() -> bool {
     true
 }
+
+/// Prefix used in `model_id` strings to identify an external AI provider model:
+/// `provider:<provider_id>:<upstream_model_id>`.
+pub const EXTERNAL_MODEL_PREFIX: &str = "provider:";
+
+/// Formats a canonical external model identifier for Orchestrate/Automations routing.
+pub fn format_external_model_id(provider_id: &str, model_id: &str) -> String {
+    format!("{EXTERNAL_MODEL_PREFIX}{provider_id}:{model_id}")
+}
+
+/// Parses `provider:<provider_id>:<upstream_model_id>` into `(provider_id, upstream_model_id)`.
+pub fn parse_external_model_id(raw: &str) -> Option<(&str, &str)> {
+    let rest = raw.strip_prefix(EXTERNAL_MODEL_PREFIX)?;
+    let (provider_id, model_id) = rest.split_once(':')?;
+    if provider_id.is_empty() || model_id.is_empty() {
+        return None;
+    }
+    Some((provider_id, model_id))
+}
+
+/// Masks a raw API key for safe display in UI and logs without exposing secret material.
+pub fn mask_api_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "••••".to_string();
+    }
+    let prefix_len = if chars.len() >= 14 { 6 } else { 3 };
+    let prefix: String = chars[..prefix_len].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}•••{suffix}")
+}
+
+/// Wire protocol family spoken by an external AI provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalProviderProtocol {
+    Anthropic,
+    OpenAi,
+    Gemini,
+    OpenAiCompatible,
+}
+
+/// Last known connectivity status for an external AI provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalProviderStatus {
+    #[default]
+    Untested,
+    Connected,
+    Error,
+    Disabled,
+}
+
+/// Single model exposed by an external AI provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalProviderModel {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub context_length: Option<u32>,
+    #[serde(default = "default_provider_model_enabled")]
+    pub enabled: bool,
+}
+
+fn default_provider_model_enabled() -> bool {
+    true
+}
+
+/// Persisted external AI provider configuration (secrets are stored out-of-band in `SecretStore`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub preset: String,
+    pub protocol: ExternalProviderProtocol,
+    pub base_url: String,
+    #[serde(default)]
+    pub key_mask: Option<String>,
+    #[serde(default)]
+    pub has_api_key: bool,
+    pub enabled: bool,
+    pub status: ExternalProviderStatus,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    #[serde(default)]
+    pub models: Vec<ExternalProviderModel>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request payload to create or update an external AI provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertExternalProviderRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_provider_preset")]
+    pub preset: String,
+    pub protocol: ExternalProviderProtocol,
+    pub base_url: String,
+    /// When `Some(non-empty)`, writes/replaces the API key in the local secret store.
+    /// When `None`, preserves any existing stored key on update.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default = "default_provider_model_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub models: Vec<ExternalProviderModel>,
+}
+
+fn default_provider_preset() -> String {
+    "custom".into()
+}
+
+/// Live connectivity & model discovery result for an external AI provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalProviderTestResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub discovered_models: Vec<ExternalProviderModel>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Local-first routing policy for external AI providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalProviderRoutingMode {
+    #[default]
+    Explicit,
+    Fallback,
+}
+
+/// Guardrail preferences for external AI providers (persisted locally, never synced over LAN).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalProviderPolicy {
+    #[serde(default)]
+    pub routing_mode: ExternalProviderRoutingMode,
+    #[serde(default = "default_confirm_workspace_files")]
+    pub confirm_workspace_files: bool,
+    #[serde(default)]
+    pub share_with_lan: bool,
+}
+
+fn default_confirm_workspace_files() -> bool {
+    true
+}
+
+impl Default for ExternalProviderPolicy {
+    fn default() -> Self {
+        Self {
+            routing_mode: ExternalProviderRoutingMode::Explicit,
+            confirm_workspace_files: true,
+            share_with_lan: false,
+        }
+    }
+}
