@@ -420,7 +420,10 @@ impl LlamaServerSupervisor {
             .unwrap_or(model.recommended_context)
             .clamp(2048, 131_072);
         let gpu_layers = match backend {
-            InferenceBackend::Metal | InferenceBackend::Cuda | InferenceBackend::Vulkan => "999",
+            InferenceBackend::Metal
+            | InferenceBackend::Cuda
+            | InferenceBackend::Vulkan
+            | InferenceBackend::Npu => "999",
             InferenceBackend::CpuNeon => "0",
         };
 

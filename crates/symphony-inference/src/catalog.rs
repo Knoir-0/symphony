@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ModelShardSpec, ThinkingLevel};
+#[cfg(not(target_os = "android"))]
+use symphony_core::domain::ModelShardSpec;
+use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ThinkingLevel};
 
 fn binary_thinking_levels() -> Option<Vec<ThinkingLevel>> {
     Some(vec![ThinkingLevel::Off, ThinkingLevel::On])
@@ -15,9 +17,113 @@ pub struct CatalogModelView {
     pub lan_peers: Vec<String>,
 }
 
-/// Built-in curated GGUF catalog spanning Small (2B–4B), Medium (9B–12B), Large (26B–35B),
-/// and Workstation (80B MoE) tiers with verified Hugging Face LFS SHA-256 digests (`PLAN.md` §7).
+/// Built-in curated catalog for the active host platform:
+/// - On Android (`arm64-v8a`), serves verified `.litertlm` models from Hugging Face `litert-community`
+///   for Google LiteRT-LM (`NPU -> GPU -> CPU/XNNPACK` acceleration).
+/// - On desktop (`macOS` / `Linux`), serves verified GGUF models spanning Small (2B–4B), Medium
+///   (9B–12B), Large (26B–35B), and Workstation (80B MoE) tiers (`PLAN.md` §7).
 pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
+    #[cfg(target_os = "android")]
+    {
+        return curated_android_litert_catalog();
+    }
+    #[cfg(not(target_os = "android"))]
+    curated_desktop_gguf_catalog()
+}
+
+/// Curated `.litertlm` models for Android LiteRT-LM with verified Hugging Face LFS SHA-256 digests.
+pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
+    vec![
+        ModelCatalogEntry {
+            model_id: "qwen3-0.6b-litert".to_string(),
+            display_name: "Qwen 3 0.6B (LiteRT-LM)".to_string(),
+            quantization: "LiteRT-LM".to_string(),
+            param_billions: 1,
+            size_bytes: 613_722_264,
+            sha256: "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108".to_string(),
+            recommended_context: 4_096,
+            download_url: "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm".to_string(),
+            resident_size_bytes: None,
+            primary_filename: Some("qwen3-0.6b-litert.litertlm".to_string()),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
+            model_id: "qwen3-1.7b-litert".to_string(),
+            display_name: "Qwen 3 1.7B (LiteRT-LM)".to_string(),
+            quantization: "INT4-LiteRT".to_string(),
+            param_billions: 2,
+            size_bytes: 977_184_032,
+            sha256: "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8".to_string(),
+            recommended_context: 4_096,
+            download_url: "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm".to_string(),
+            resident_size_bytes: None,
+            primary_filename: Some("qwen3-1.7b-litert.litertlm".to_string()),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
+            model_id: "gemma-4-e2b-it-litert".to_string(),
+            display_name: "Gemma 4 E2B Instruct (LiteRT-LM)".to_string(),
+            quantization: "LiteRT-LM".to_string(),
+            param_billions: 2,
+            size_bytes: 2_481_831_936,
+            sha256: "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415".to_string(),
+            recommended_context: 8_192,
+            download_url: "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm".to_string(),
+            resident_size_bytes: Some(1_600_000_000),
+            primary_filename: Some("gemma-4-e2b-it-litert.litertlm".to_string()),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
+            model_id: "gemma-4-e4b-it-litert".to_string(),
+            display_name: "Gemma 4 E4B Instruct (LiteRT-LM)".to_string(),
+            quantization: "LiteRT-LM".to_string(),
+            param_billions: 4,
+            size_bytes: 3_486_040_064,
+            sha256: "5fe10535721076d52470ace26f54952b1648fbbaf5e56f707e5432a74dc5bd1d".to_string(),
+            recommended_context: 8_192,
+            download_url: "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm".to_string(),
+            resident_size_bytes: Some(2_500_000_000),
+            primary_filename: Some("gemma-4-e4b-it-litert.litertlm".to_string()),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
+            model_id: "phi-4-mini-instruct-litert".to_string(),
+            display_name: "Phi-4 Mini Instruct (LiteRT-LM)".to_string(),
+            quantization: "Q8-LiteRT".to_string(),
+            param_billions: 4,
+            size_bytes: 3_910_090_752,
+            sha256: "7764d4deb53800578307be33039476b38a6c370fff71bedb3c0552563e23ab02".to_string(),
+            recommended_context: 4_096,
+            download_url: "https://huggingface.co/litert-community/Phi-4-mini-instruct/resolve/main/Phi-4-mini-instruct_multi-prefill-seq_q8_ekv4096.litertlm".to_string(),
+            resident_size_bytes: Some(3_000_000_000),
+            primary_filename: Some("phi-4-mini-instruct-litert.litertlm".to_string()),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: None,
+        },
+    ]
+}
+
+#[cfg(not(target_os = "android"))]
+fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
     vec![
         ModelCatalogEntry {
             model_id: "qwen3.5-2b-ud-q4_k_xl".to_string(),
@@ -247,5 +353,6 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
 pub fn find_catalog_entry(model_id: &str) -> Option<ModelCatalogEntry> {
     curated_gguf_catalog()
         .into_iter()
+        .chain(curated_android_litert_catalog())
         .find(|m| m.model_id == model_id)
 }

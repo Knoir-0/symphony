@@ -185,6 +185,7 @@ pub enum InferenceBackend {
     Metal,
     Cuda,
     Vulkan,
+    Npu,
     CpuNeon,
 }
 

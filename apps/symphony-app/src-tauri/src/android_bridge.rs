@@ -2,18 +2,23 @@
 //! `BatteryManager`/`PowerManager` telemetry interrupts, `WakeLock`/`WifiLock` coordination,
 //! and hardware-backed `AndroidKeyStore` AES-256-GCM secret storage (`PLAN.md` §4.2, §5, Phase 5).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 use base64::Engine;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint};
+use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
+use serde::Deserialize;
 use symphony_core::config::set_platform_data_root;
 use symphony_core::crypto::{register_platform_secret_store, SecretStore};
 #[cfg(target_os = "android")]
 use symphony_core::domain::NodeLifecycleState;
-use symphony_core::domain::{IdlePolicyConfig, YieldReason};
+use symphony_core::domain::{
+    IdlePolicyConfig, InferenceBackend, InstalledModel, ThinkingLevel, YieldReason,
+};
 use symphony_core::{Result, SymphonyError};
 #[cfg(target_os = "android")]
 use symphony_idle::IdleTransitionEvent;
@@ -21,11 +26,16 @@ use symphony_idle::{
     get_android_bridge_state, push_android_bridge_state, update_android_bridge_state,
     AndroidForegroundServiceState,
 };
-use symphony_inference::LocalInferenceRuntime;
+use symphony_inference::{
+    register_embedded_driver, ChatCompletionOutput, ChatMessageInput, EmbeddedLlamaDriver,
+    LocalInferenceRuntime,
+};
+use tokio_util::sync::CancellationToken;
 
 struct JvmBridgeHandles {
     vm: JavaVM,
     bridge_class: GlobalRef,
+    litert_class: Option<GlobalRef>,
     keystore_obj: GlobalRef,
 }
 
@@ -270,12 +280,438 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeRegist
         env.new_global_ref(bridge_class),
         env.new_global_ref(keystore_store),
     ) {
+        let litert_class = env
+            .find_class("dev/knoir/symphony/LiteRtLmEngine")
+            .ok()
+            .and_then(|c| env.new_global_ref(c).ok());
+        let has_litert = litert_class.is_some();
         let _ = JVM_HANDLES.set(JvmBridgeHandles {
             vm,
             bridge_class: cls_ref,
+            litert_class,
             keystore_obj: ks_ref,
         });
         register_platform_secret_store(Arc::new(AndroidKeystoreSecretStore), "android_keystore");
+        if has_litert {
+            register_embedded_driver(Arc::new(AndroidLiteRtDriver));
+        }
+    }
+}
+
+// ============================================================================
+// Android LiteRT-LM Embedded Driver (`dev.knoir.symphony.LiteRtLmEngine`)
+// ============================================================================
+
+struct LiteRtCallbackSlot {
+    cancel: CancellationToken,
+    full_content: String,
+    /// Raw pointer to the caller's `on_delta` closure; only valid while this slot is registered
+    /// inside `ACTIVE_LITERT_CALLBACKS` (removed under the mutex before the caller returns).
+    on_delta_ptr: *mut (dyn FnMut(&str) + Send),
+}
+
+// SAFETY: `LiteRtCallbackSlot` is only accessed while holding `ACTIVE_LITERT_CALLBACKS` mutex,
+// and the pointed-to `on_delta` closure is `Send` and lives until the slot is removed.
+unsafe impl Send for LiteRtCallbackSlot {}
+
+static NEXT_CALLBACK_HANDLE: AtomicI64 = AtomicI64::new(1);
+static ACTIVE_LITERT_CALLBACKS: OnceLock<Mutex<HashMap<i64, LiteRtCallbackSlot>>> = OnceLock::new();
+
+fn callback_registry() -> &'static Mutex<HashMap<i64, LiteRtCallbackSlot>> {
+    ACTIVE_LITERT_CALLBACKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Debug, Deserialize)]
+struct LiteRtStreamResult {
+    ok: bool,
+    #[serde(default)]
+    tokens: u32,
+    #[serde(default)]
+    tok_per_sec: f32,
+    #[serde(default)]
+    aborted: bool,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+struct AndroidLiteRtDriver;
+
+impl AndroidLiteRtDriver {
+    fn litert_handles() -> Result<(&'static JavaVM, &'static GlobalRef)> {
+        let handles = JVM_HANDLES
+            .get()
+            .ok_or_else(|| SymphonyError::Inference("Android JVM bridge not attached".into()))?;
+        let litert = handles.litert_class.as_ref().ok_or_else(|| {
+            SymphonyError::Inference("LiteRtLmEngine Kotlin class not available".into())
+        })?;
+        Ok((&handles.vm, litert))
+    }
+
+    fn probe_tag_raw(&self) -> String {
+        let Ok((vm, cls_ref)) = Self::litert_handles() else {
+            return "npu:LiteRT-LM".into();
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return "npu:LiteRT-LM".into();
+        };
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let Ok(val) = env.call_static_method(cls, "probeBackendTag", "()Ljava/lang/String;", &[])
+        else {
+            return "npu:LiteRT-LM".into();
+        };
+        let Ok(obj) = val.l() else {
+            return "npu:LiteRT-LM".into();
+        };
+        if obj.is_null() {
+            return "npu:LiteRT-LM".into();
+        }
+        let jstr = JString::from(obj);
+        env.get_string(&jstr)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "npu:LiteRT-LM".into())
+    }
+}
+
+impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
+    fn backend_kind(&self) -> InferenceBackend {
+        let raw = self.probe_tag_raw();
+        let kind = raw.split(':').next().unwrap_or("npu");
+        if kind.eq_ignore_ascii_case("npu") {
+            InferenceBackend::Npu
+        } else if kind.eq_ignore_ascii_case("vulkan") || kind.eq_ignore_ascii_case("gpu") {
+            InferenceBackend::Vulkan
+        } else {
+            InferenceBackend::CpuNeon
+        }
+    }
+
+    fn backend_description(&self) -> String {
+        let raw = self.probe_tag_raw();
+        raw.splitn(2, ':')
+            .nth(1)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("LiteRT-LM")
+            .to_string()
+    }
+
+    fn load_model(
+        &self,
+        model: &InstalledModel,
+        context_length: u32,
+        _gpu_layers: u32,
+        cpu_threads: u32,
+    ) -> Result<()> {
+        let (vm, cls_ref) = Self::litert_handles()?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Inference(format!("JNI attach failed: {e}")))?;
+        let j_path = env
+            .new_string(&model.file_path)
+            .map_err(|e| SymphonyError::Inference(e.to_string()))?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let ret = env
+            .call_static_method(
+                cls,
+                "loadModel",
+                "(Ljava/lang/String;II)Ljava/lang/String;",
+                &[
+                    JValue::Object(&j_path),
+                    JValue::Int(context_length as jint),
+                    JValue::Int(cpu_threads as jint),
+                ],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                SymphonyError::Inference(format!("LiteRT-LM loadModel JNI failed: {e}"))
+            })?;
+        if !ret.is_null() {
+            let j_err = JString::from(ret);
+            let err_msg: String = env
+                .get_string(&j_err)
+                .map_err(|e| SymphonyError::Inference(e.to_string()))?
+                .into();
+            if !err_msg.trim().is_empty() {
+                return Err(SymphonyError::Inference(err_msg));
+            }
+        }
+        Ok(())
+    }
+
+    fn unload_model(&self) -> Result<()> {
+        let (vm, cls_ref) = Self::litert_handles()?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Inference(format!("JNI attach failed: {e}")))?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let _ = env.call_static_method(cls, "unloadModel", "()Z", &[]);
+        Ok(())
+    }
+
+    fn abort_active_decode(&self) {
+        if let Ok((vm, cls_ref)) = Self::litert_handles() {
+            if let Ok(mut env) = vm.attach_current_thread() {
+                let cls: &JClass<'_> = cls_ref.as_obj().into();
+                let _ = env.call_static_method(cls, "abortActiveDecode", "()V", &[]);
+            }
+        }
+    }
+
+    fn set_live_min_token_interval(&self, interval: Option<Duration>) {
+        if let Ok((vm, cls_ref)) = Self::litert_handles() {
+            if let Ok(mut env) = vm.attach_current_thread() {
+                let cls: &JClass<'_> = cls_ref.as_obj().into();
+                let ms = interval.map(|d| d.as_millis() as jlong).unwrap_or(0);
+                let _ = env.call_static_method(
+                    cls,
+                    "setLiveMinTokenIntervalMs",
+                    "(J)V",
+                    &[JValue::Long(ms)],
+                );
+            }
+        }
+    }
+
+    fn is_loaded(&self) -> bool {
+        let Ok((vm, cls_ref)) = Self::litert_handles() else {
+            return false;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return false;
+        };
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        env.call_static_method(cls, "isModelLoaded", "()Z", &[])
+            .and_then(|v| v.z())
+            .unwrap_or(false)
+    }
+
+    fn generate_streaming(
+        &self,
+        prompt: &str,
+        model_id: &str,
+        temperature: f32,
+        _max_tokens: u32,
+        min_token_interval: Option<Duration>,
+        cancel: CancellationToken,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<ChatCompletionOutput> {
+        let (vm, cls_ref) = Self::litert_handles()?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Inference(format!("JNI attach failed: {e}")))?;
+
+        let handle = NEXT_CALLBACK_HANDLE.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `on_delta` outlives the synchronous `call_static_method` below and the slot is
+        // removed from `callback_registry()` under its mutex before this function returns.
+        let on_delta_ptr: *mut (dyn FnMut(&str) + Send) = unsafe {
+            std::mem::transmute::<*mut (dyn FnMut(&str) + Send + '_), *mut (dyn FnMut(&str) + Send)>(
+                on_delta as *mut _,
+            )
+        };
+        if let Ok(mut reg) = callback_registry().lock() {
+            reg.insert(
+                handle,
+                LiteRtCallbackSlot {
+                    cancel,
+                    full_content: String::new(),
+                    on_delta_ptr,
+                },
+            );
+        }
+
+        let j_prompt = env
+            .new_string(prompt)
+            .map_err(|e| SymphonyError::Inference(e.to_string()))?;
+        let interval_ms = min_token_interval
+            .map(|d| d.as_millis() as jlong)
+            .unwrap_or(0);
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let call_res = env.call_static_method(
+            cls,
+            "generatePromptStreaming",
+            "(Ljava/lang/String;FJJ)Ljava/lang/String;",
+            &[
+                JValue::Object(&j_prompt),
+                JValue::Float(temperature),
+                JValue::Long(interval_ms),
+                JValue::Long(handle),
+            ],
+        );
+
+        let full_content = callback_registry()
+            .lock()
+            .ok()
+            .and_then(|mut reg| reg.remove(&handle))
+            .map(|slot| slot.full_content)
+            .unwrap_or_default();
+
+        parse_litert_stream_result(&mut env, call_res, full_content, model_id)
+    }
+
+    fn generate_chat_streaming(
+        &self,
+        messages: &[ChatMessageInput],
+        model_id: &str,
+        temperature: f32,
+        max_tokens: u32,
+        thinking_level: Option<ThinkingLevel>,
+        thought_budget_tokens: Option<u32>,
+        min_token_interval: Option<Duration>,
+        cancel: CancellationToken,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<ChatCompletionOutput> {
+        let (vm, cls_ref) = Self::litert_handles()?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Inference(format!("JNI attach failed: {e}")))?;
+
+        let serialized_messages: Vec<serde_json::Value> = messages
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "role": m.role,
+                    "content": m.content.as_text_lossy(),
+                })
+            })
+            .collect();
+        let messages_json = serde_json::to_string(&serialized_messages)
+            .map_err(|e| SymphonyError::Inference(format!("serialize messages failed: {e}")))?;
+
+        let thinking_mode: jint = match thinking_level {
+            None | Some(ThinkingLevel::Auto) => -1,
+            Some(ThinkingLevel::Off) => 0,
+            Some(_) => 1,
+        };
+        let budget: jint = thought_budget_tokens.unwrap_or(0) as jint;
+        let interval_ms = min_token_interval
+            .map(|d| d.as_millis() as jlong)
+            .unwrap_or(0);
+
+        let handle = NEXT_CALLBACK_HANDLE.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `on_delta` outlives the synchronous `call_static_method` below and the slot is
+        // removed from `callback_registry()` under its mutex before this function returns.
+        let on_delta_ptr: *mut (dyn FnMut(&str) + Send) = unsafe {
+            std::mem::transmute::<*mut (dyn FnMut(&str) + Send + '_), *mut (dyn FnMut(&str) + Send)>(
+                on_delta as *mut _,
+            )
+        };
+        if let Ok(mut reg) = callback_registry().lock() {
+            reg.insert(
+                handle,
+                LiteRtCallbackSlot {
+                    cancel,
+                    full_content: String::new(),
+                    on_delta_ptr,
+                },
+            );
+        }
+
+        let j_msgs = env
+            .new_string(&messages_json)
+            .map_err(|e| SymphonyError::Inference(e.to_string()))?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let call_res = env.call_static_method(
+            cls,
+            "generateChatStreaming",
+            "(Ljava/lang/String;FIIIJJ)Ljava/lang/String;",
+            &[
+                JValue::Object(&j_msgs),
+                JValue::Float(temperature),
+                JValue::Int(max_tokens as jint),
+                JValue::Int(thinking_mode),
+                JValue::Int(budget),
+                JValue::Long(interval_ms),
+                JValue::Long(handle),
+            ],
+        );
+
+        let full_content = callback_registry()
+            .lock()
+            .ok()
+            .and_then(|mut reg| reg.remove(&handle))
+            .map(|slot| slot.full_content)
+            .unwrap_or_default();
+
+        parse_litert_stream_result(&mut env, call_res, full_content, model_id)
+    }
+}
+
+fn parse_litert_stream_result(
+    env: &mut JNIEnv<'_>,
+    call_res: jni::errors::Result<jni::objects::JValueOwned<'_>>,
+    full_content: String,
+    model_id: &str,
+) -> Result<ChatCompletionOutput> {
+    let obj = call_res
+        .and_then(|v| v.l())
+        .map_err(|e| SymphonyError::Inference(format!("LiteRT-LM generate JNI failed: {e}")))?;
+    if obj.is_null() {
+        return Err(SymphonyError::Inference(
+            "LiteRT-LM returned null generation response".into(),
+        ));
+    }
+    let jstr = JString::from(obj);
+    let raw: String = env
+        .get_string(&jstr)
+        .map_err(|e| SymphonyError::Inference(e.to_string()))?
+        .into();
+    let parsed: LiteRtStreamResult = serde_json::from_str(&raw).map_err(|e| {
+        SymphonyError::Inference(format!("invalid LiteRT-LM result JSON: {e} ({raw})"))
+    })?;
+    if !parsed.ok && !parsed.aborted {
+        return Err(SymphonyError::Inference(
+            parsed
+                .error
+                .unwrap_or_else(|| "LiteRT-LM generation failed".into()),
+        ));
+    }
+    let tps = if parsed.tok_per_sec.is_finite() && parsed.tok_per_sec > 0.0 {
+        parsed.tok_per_sec
+    } else {
+        0.0
+    };
+    Ok(ChatCompletionOutput {
+        content: full_content,
+        tokens_generated: parsed.tokens,
+        tok_per_sec: tps,
+        model_id: model_id.to_string(),
+        prompt_tokens: None,
+        prefill_ms: None,
+        truncated: false,
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeOnLiteRtToken(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    callback_handle: jlong,
+    token_delta: JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&token_delta) else {
+        return;
+    };
+    let delta: String = raw.into();
+    if delta.is_empty() {
+        return;
+    }
+    let mut should_abort = false;
+    if let Ok(mut reg) = callback_registry().lock() {
+        if let Some(slot) = reg.get_mut(&callback_handle) {
+            if slot.cancel.is_cancelled() {
+                should_abort = true;
+            } else {
+                slot.full_content.push_str(&delta);
+                // SAFETY: `slot` is held under `callback_registry()` mutex, guaranteeing the
+                // caller frame owning `on_delta_ptr` cannot return while this callback runs.
+                unsafe {
+                    (*slot.on_delta_ptr)(&delta);
+                }
+            }
+        }
+    }
+    if should_abort {
+        AndroidLiteRtDriver.abort_active_decode();
     }
 }
 

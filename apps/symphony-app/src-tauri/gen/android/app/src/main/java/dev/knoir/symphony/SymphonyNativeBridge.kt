@@ -36,12 +36,14 @@ object SymphonyNativeBridge {
     @JvmStatic
     private external fun nativeTriggerEmergencyYield()
 
+    @JvmStatic
+    external fun nativeOnLiteRtToken(callbackHandle: Long, tokenDelta: String)
+
     @Synchronized
     fun initialize(context: Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
-        // Ensure NDK llama.cpp library is resident before `symphony_app_lib` probes `RTLD_DEFAULT`.
-        val _probe = LlamaJniBridge.probeBackendTag()
+        LiteRtLmEngine.initialize(appCtx)
 
         if (!rustAttached) {
             try {
@@ -81,7 +83,7 @@ object SymphonyNativeBridge {
                 Log.w(TAG, "notifyEmergencyYield failed: ${err.message}")
             }
         }
-        LlamaJniBridge.emergencyAbortAndUnload()
+        LiteRtLmEngine.emergencyAbortAndUnload()
     }
 
     @JvmStatic

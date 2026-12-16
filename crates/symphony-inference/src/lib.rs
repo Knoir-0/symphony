@@ -32,8 +32,8 @@ pub use downloader::{
     LanBlobCandidate, LanBlobSource,
 };
 pub use jni_backend::{
-    format_chatml_prompt, DynamicNdkLlamaDriver, EmbeddedLlamaDriver, FallbackEmbeddedLlamaDriver,
-    InProcessLlamaEngine, IN_PROCESS_JNI_SENTINEL_PATH,
+    format_chatml_prompt, register_embedded_driver, EmbeddedLlamaDriver,
+    FallbackEmbeddedLlamaDriver, InProcessLlamaEngine, IN_PROCESS_JNI_SENTINEL_PATH,
 };
 pub use profiler::{
     parse_linux_cpu_brand_text, profile_local_hardware, size_linux_arm64_usable_mem_mb,
@@ -707,51 +707,17 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
-    async fn android_ndk_jni_shared_lib_driver_validates_gguf_throttles_and_aborts_under_500ms() {
-        use std::process::Command;
+    async fn android_embedded_driver_enforces_ram_ceiling_throttles_and_aborts_under_500ms() {
         use std::time::{Duration, Instant};
         use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
         use tokio_util::sync::CancellationToken;
 
-        let cpp_src = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../apps/symphony-app/src-tauri/gen/android/app/src/main/cpp/symphony_llama_jni.cpp",
-        );
-        assert!(
-            cpp_src.is_file(),
-            "C++ JNI source exists at {}",
-            cpp_src.display()
-        );
-
         let tmp = tempfile::tempdir().unwrap();
-        let lib_ext = if cfg!(target_os = "macos") {
-            "dylib"
-        } else {
-            "so"
-        };
-        let lib_out = tmp.path().join(format!("libsymphony_llama_jni.{lib_ext}"));
-
-        let compile_status = Command::new("c++")
-            .args([
-                "-std=c++17",
-                "-O2",
-                "-shared",
-                "-fPIC",
-                cpp_src.to_str().unwrap(),
-                "-o",
-                lib_out.to_str().unwrap(),
-            ])
-            .status()
-            .expect("host C++17 compiler available");
-        assert!(
-            compile_status.success(),
-            "symphony_llama_jni.cpp compiled cleanly"
-        );
-
-        let driver = Arc::new(
-            DynamicNdkLlamaDriver::open(Some(&lib_out)).expect("dlopen libsymphony_llama_jni"),
-        );
+        let driver = Arc::new(FallbackEmbeddedLlamaDriver::new(
+            InferenceBackend::Npu,
+            Duration::from_millis(8),
+        ));
         let android_hw = HardwareProfile {
             os: OsFamily::Android,
             arch: CpuArch::Arm64,
@@ -767,23 +733,14 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         };
         let engine = InProcessLlamaEngine::new(driver, &android_hw);
 
-        // 1. Write a real 24-byte GGUF v3 binary header + a corrupt file
-        let valid_gguf = tmp.path().join("qwen2.5-coder-1.5b-q4_k_m.gguf");
-        let mut gguf_bytes = Vec::new();
-        gguf_bytes.extend_from_slice(b"GGUF");
-        gguf_bytes.extend_from_slice(&3u32.to_le_bytes()); // version 3
-        gguf_bytes.extend_from_slice(&196u64.to_le_bytes()); // tensor_count
-        gguf_bytes.extend_from_slice(&24u64.to_le_bytes()); // kv_count
-        std::fs::write(&valid_gguf, &gguf_bytes).unwrap();
+        let valid_litert = tmp.path().join("gemma-4-e2b-it-litert.litertlm");
+        std::fs::write(&valid_litert, b"LITERTLM_TEST_PAYLOAD").unwrap();
 
-        let corrupt_file = tmp.path().join("corrupt.gguf");
-        std::fs::write(&corrupt_file, b"NOT_A_GGUF_HEADER_AT_ALL_12345678").unwrap();
-
-        // 2. Verify oversized 32B model is rejected by Android RAM safety guard
+        // 1. Verify oversized 32B model is rejected by Android RAM safety guard
         let oversized_32b = InstalledModel {
             model_id: "qwen-32b".into(),
             display_name: "Qwen 32B".into(),
-            file_path: valid_gguf.display().to_string(),
+            file_path: valid_litert.display().to_string(),
             size_bytes: 19_851_335_872,
             sha256: "00".repeat(32),
             quantization: "Q4_K_M".into(),
@@ -799,14 +756,18 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         };
         assert!(engine.load_model(&oversized_32b, None).await.is_err());
 
-        // 3. Verify corrupt GGUF header is rejected by C++ validator
-        let bad_small = InstalledModel {
-            model_id: "bad-1.5b".into(),
-            display_name: "Corrupt 1.5B".into(),
-            file_path: corrupt_file.display().to_string(),
-            size_bytes: 33,
+        // 2. Verify missing model file is rejected
+        let missing_small = InstalledModel {
+            model_id: "missing-litert".into(),
+            display_name: "Missing Model".into(),
+            file_path: tmp
+                .path()
+                .join("does-not-exist.litertlm")
+                .display()
+                .to_string(),
+            size_bytes: 1024,
             sha256: "11".repeat(32),
-            quantization: "Q4_K_M".into(),
+            quantization: "LiteRT-LM".into(),
             param_billions: 2,
             recommended_context: 8_192,
             source_url: None,
@@ -817,18 +778,18 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             thinking_levels: None,
             installed_at: chrono::Utc::now(),
         };
-        assert!(engine.load_model(&bad_small, None).await.is_err());
+        assert!(engine.load_model(&missing_small, None).await.is_err());
 
-        // 4. Load valid Small-tier 1.5B GGUF and stream Researcher completion
-        let small_1_5b = InstalledModel {
-            model_id: "qwen2.5-coder-1.5b-instruct-q4_k_m".into(),
-            display_name: "Qwen 2.5 Coder 1.5B".into(),
-            file_path: valid_gguf.display().to_string(),
-            size_bytes: 1_117_320_768,
+        // 3. Load valid Small-tier LiteRT-LM model and stream completion
+        let small_litert = InstalledModel {
+            model_id: "gemma-4-e2b-it-litert".into(),
+            display_name: "Gemma 4 E2B Instruct (LiteRT-LM)".into(),
+            file_path: valid_litert.display().to_string(),
+            size_bytes: 2_481_831_936,
             sha256: "22".repeat(32),
-            quantization: "Q4_K_M".into(),
+            quantization: "LiteRT-LM".into(),
             param_billions: 2,
-            recommended_context: 16_384, // clamped to 8192 on AndroidPhone
+            recommended_context: 16_384, // clamped to 8192 on Android
             source_url: None,
             bench_tok_per_sec: None,
             mmproj_path: None,
@@ -838,10 +799,11 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             installed_at: chrono::Utc::now(),
         };
         let loaded = engine
-            .load_model(&small_1_5b, None)
+            .load_model(&small_litert, None)
             .await
-            .expect("load 1.5B GGUF");
+            .expect("load LiteRT-LM model");
         assert_eq!(loaded.state, SupervisorState::Ready);
+        assert_eq!(loaded.backend, InferenceBackend::Npu);
         assert_eq!(loaded.context_length, Some(8_192));
 
         let mut pieces = Vec::new();
@@ -857,11 +819,11 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 |d| pieces.push(d.to_string()),
             )
             .await
-            .expect("JNI stream succeeds");
-        assert!(out.content.contains("Android NDK/JNI Researcher Brief"));
-        assert!(pieces.len() >= 5);
+            .expect("embedded stream succeeds");
+        assert!(!out.content.is_empty());
+        assert!(pieces.len() >= 3);
 
-        // 5. Verify <500ms cooperative atomic abort even under slow 8 tok/s thermal throttle!
+        // 4. Verify <500ms cooperative atomic abort even under slow 8 tok/s thermal throttle!
         let cancel = CancellationToken::new();
         let cancel_trigger = cancel.clone();
         let abort_t0 = Instant::now();
@@ -877,7 +839,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     content: "Role: Researcher\nSummarize logs".into(),
                 }],
                 Some(0.2),
-                Some(8.0), // 125ms per token thermal throttle, yet 5ms slice abort exits in <60ms!
+                Some(8.0),
                 Some(cancel),
                 |_| {},
             )
@@ -885,10 +847,10 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             .expect("cooperative abort returns partial output cleanly");
         assert!(
             abort_t0.elapsed() < Duration::from_millis(350),
-            "JNI atomic decode abort + thread join must complete well under 500ms"
+            "embedded atomic decode abort must complete well under 500ms"
         );
 
-        // 6. Verify mid-turn dynamic thermal throttling engages live inside C++ decode loop.
+        // 5. Verify mid-turn dynamic thermal throttling engages live inside decode loop.
         let engine_throttle = engine.clone();
         let throttle_t0 = Instant::now();
         let mut throttled_pieces = 0usize;
@@ -899,28 +861,57 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     content: "Role: Researcher\nSummarize auth module".into(),
                 }],
                 Some(0.2),
-                None, // starts unthrottled (8ms/tok stub)
+                None,
                 None,
                 |_| {
                     throttled_pieces += 1;
                     if throttled_pieces == 2 {
-                        // Engage 16 tok/s (~62.5ms/tok) mid-turn while decode is running.
                         engine_throttle.set_thermal_throttle_tps(Some(16.0));
                     }
                 },
             )
             .await
-            .expect("mid-turn throttled JNI stream succeeds");
+            .expect("mid-turn throttled stream succeeds");
         engine.set_thermal_throttle_tps(None);
         assert!(throttled_out.tokens_generated >= 6);
         assert!(
             throttle_t0.elapsed() >= Duration::from_millis(200),
-            "expected mid-turn dynamic JNI throttle to slow remaining tokens (elapsed {:?})",
+            "expected mid-turn dynamic throttle to slow remaining tokens (elapsed {:?})",
             throttle_t0.elapsed()
         );
 
         let unloaded = engine.unload_model().await.expect("unload weights");
         assert_eq!(unloaded.state, SupervisorState::Stopped);
+    }
+
+    #[test]
+    fn android_litert_catalog_and_url_inference_are_valid() {
+        let entries = catalog::curated_android_litert_catalog();
+        assert!(!entries.is_empty());
+        for entry in &entries {
+            assert!(
+                is_valid_sha256_hex(&entry.sha256),
+                "invalid sha256 for {}",
+                entry.model_id
+            );
+            assert!(
+                entry.download_url.ends_with(".litertlm"),
+                "expected .litertlm URL for {}",
+                entry.model_id
+            );
+            assert!(
+                find_catalog_entry(&entry.model_id).is_some(),
+                "find_catalog_entry must locate {}",
+                entry.model_id
+            );
+        }
+
+        let (id, _name, quant, params) = infer_model_details_from_url(
+            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+        );
+        assert_eq!(id, "gemma-4-e2b-it");
+        assert_eq!(quant, "LiteRT-LM");
+        assert!(params > 0);
     }
 
     #[tokio::test]

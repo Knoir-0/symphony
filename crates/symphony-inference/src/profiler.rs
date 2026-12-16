@@ -57,6 +57,7 @@ pub fn profile_local_hardware() -> HardwareProfile {
     if let Ok(override_backend) = std::env::var("SYMPHONY_LLAMA_BACKEND") {
         match override_backend.trim().to_ascii_lowercase().as_str() {
             "cpu_neon" | "neon" | "cpu" => hw.recommended_backend = InferenceBackend::CpuNeon,
+            "npu" => hw.recommended_backend = InferenceBackend::Npu,
             "vulkan" => hw.recommended_backend = InferenceBackend::Vulkan,
             "cuda" => hw.recommended_backend = InferenceBackend::Cuda,
             "metal" => hw.recommended_backend = InferenceBackend::Metal,
@@ -187,11 +188,11 @@ fn profile_android(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
         platform: PlatformTarget::Android,
         cpu_brand: "ARM64 Mobile SoC".to_string(),
         cpu_cores,
-        gpu_name: "Mobile Vulkan / NEON".to_string(),
+        gpu_name: "LiteRT-LM (NPU / GPU / CPU)".to_string(),
         total_ram_mb,
         usable_mem_mb,
         discrete_vram_mb: None,
-        recommended_backend: InferenceBackend::Vulkan,
+        recommended_backend: InferenceBackend::Npu,
         recommended_tier: ModelTier::Small,
     }
 }

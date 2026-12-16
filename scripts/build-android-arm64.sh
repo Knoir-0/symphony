@@ -8,7 +8,7 @@ set -euo pipefail
 # Builds:
 #   1. Tauri v2 responsive mobile frontend (React 19 + TypeScript + Tailwind v4)
 #   2. Rust core/mesh/idle/inference/orchestrator shared library (`libsymphony_app_lib.so`, arm64-v8a)
-#   3. C++17 NDK/JNI llama.cpp shared library (`libsymphony_llama_jni.so`, arm64-v8a via CMake)
+#   3. Bundled Google LiteRT-LM on-device NPU/GPU/CPU runtime (`com.google.ai.edge.litertlm:litertlm-android`)
 #   4. Kotlin Foreground Service + AndroidKeyStore + IdleLockController APK (`arm64-v8a`, minSdk 31)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -105,14 +105,6 @@ echo "==> Building Tauri v2 Android APK (arm64-v8a, mode=${BUILD_MODE})..."
 echo "    ANDROID_HOME=${ANDROID_HOME}"
 echo "    NDK_HOME=${NDK_HOME}"
 echo "    JAVA_HOME=${JAVA_HOME:-system}"
-
-LLAMA_CPP_TAG="${SYMPHONY_LLAMA_CPP_TAG:-v1.1.1}"
-LLAMA_CPP_CHECKOUT="${ROOT_DIR}/third_party/llama.cpp"
-if [[ -z "${LLAMA_CPP_DIR:-}" && ! -f "${LLAMA_CPP_CHECKOUT}/CMakeLists.txt" ]]; then
-  echo "==> Fetching upstream llama.cpp (${LLAMA_CPP_TAG}) into third_party/llama.cpp..."
-  mkdir -p "${ROOT_DIR}/third_party"
-  git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp.git "${LLAMA_CPP_CHECKOUT}"
-fi
 
 TAURI_DEBUG_FLAG="--debug"
 if [[ "${BUILD_MODE}" == "release" ]]; then

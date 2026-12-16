@@ -667,7 +667,6 @@ async fn four_device_overnight_soak_verifies_android_jni_worker_thermal_safety_c
 ) {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
-    use std::sync::Arc;
     use std::time::Duration;
 
     use symphony_core::domain::{
@@ -675,38 +674,13 @@ async fn four_device_overnight_soak_verifies_android_jni_worker_thermal_safety_c
         ThermalStatus, YieldReason,
     };
     use symphony_idle::HostActivitySnapshot;
-    use symphony_inference::{DynamicNdkLlamaDriver, InProcessLlamaEngine};
     use symphony_orchestrator::SubmitCodingGoalRequest;
 
     use crate::http_api::{RegisterWorkspaceRequest, SetCodeExecRequest};
 
     let tmp = tempfile::tempdir().unwrap();
 
-    // 1. Compile the real C++17 NDK/JNI shared library (`symphony_llama_jni.cpp`) for the Android Phone node!
-    let cpp_src = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "../../apps/symphony-app/src-tauri/gen/android/app/src/main/cpp/symphony_llama_jni.cpp",
-    );
-    let lib_ext = if cfg!(target_os = "macos") {
-        "dylib"
-    } else {
-        "so"
-    };
-    let jni_lib_path = tmp.path().join(format!("libsymphony_llama_jni.{lib_ext}"));
-    assert!(Command::new("c++")
-        .args([
-            "-std=c++17",
-            "-O2",
-            "-shared",
-            "-fPIC",
-            cpp_src.to_str().unwrap(),
-            "-o",
-            jni_lib_path.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap()
-        .success());
-
-    // 2. Mock llama-server for MacBook Conductor (32B) & Steam Deck Worker (14B)
+    // 1. Mock llama-server for MacBook Conductor (32B) & Steam Deck Worker (14B)
     let mock_bin = tmp.path().join("mock-soak-llama");
     let script = r#"#!/usr/bin/env python3
 import http.server, json, sys
@@ -853,37 +827,18 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
     )
     .await;
 
-    // Spawn Node 4 (Android Phone) explicitly wired with the compiled C++ `libsymphony_llama_jni` engine!
+    // Spawn Node 4 (Android Phone) wired with the in-process embedded engine (mocked on desktop CI).
     let android_paths = SymphonyPaths::from_root(tmp.path().join("node_android"));
     android_paths.ensure_dirs().unwrap();
     let android_store = SymphonyStore::open(&android_paths.db_path).unwrap();
     let android_cfg = NodeConfig::default_for_local_host("Android Worker", PlatformTarget::Android);
     android_cfg.save(&android_paths).unwrap();
-    let mut android_hw = symphony_inference::profile_local_hardware();
-    android_hw.platform = PlatformTarget::Android;
-    android_hw.usable_mem_mb = 3_584;
-    let jni_driver = Arc::new(DynamicNdkLlamaDriver::open(Some(&jni_lib_path)).unwrap());
-    let jni_engine = InProcessLlamaEngine::new(jni_driver, &android_hw);
-    let rt_android_base = LocalInferenceRuntime::new(
-        android_paths.clone(),
-        android_store.clone(),
-        android_cfg.clone(),
-    )
-    .unwrap();
-    // Attach the in-process JNI supervisor onto a fresh runtime sharing the same store & paths:
-    let sup_jni = symphony_inference::LlamaServerSupervisor::new(
-        jni_engine.resolved_binary_descriptor().recommended_backend,
-    )
-    .unwrap()
-    .with_embedded_jni(jni_engine);
-    let _ = rt_android_base;
-    std::env::set_var("SYMPHONY_ANDROID_JNI_LIB", &jni_lib_path);
+    std::env::set_var("SYMPHONY_ANDROID_JNI_MOCK", "1");
     let rt_android = LocalInferenceRuntime::new(android_paths, android_store, android_cfg).unwrap();
-    std::env::remove_var("SYMPHONY_ANDROID_JNI_LIB");
-    let _ = sup_jni;
+    std::env::remove_var("SYMPHONY_ANDROID_JNI_MOCK");
     assert!(
         rt_android.supervisor().embedded_jni().is_some(),
-        "Android node uses in-process C++ NDK/JNI llama.cpp engine"
+        "Android node uses in-process embedded inference engine"
     );
     rt_android
         .ensure_idle_engine()

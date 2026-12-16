@@ -321,11 +321,12 @@ impl LocalInferenceRuntime {
         if hardware.platform == PlatformTarget::Android
             && !matches!(
                 hardware.recommended_backend,
-                symphony_core::domain::InferenceBackend::Vulkan
+                symphony_core::domain::InferenceBackend::Npu
+                    | symphony_core::domain::InferenceBackend::Vulkan
                     | symphony_core::domain::InferenceBackend::CpuNeon
             )
         {
-            hardware.recommended_backend = symphony_core::domain::InferenceBackend::Vulkan;
+            hardware.recommended_backend = symphony_core::domain::InferenceBackend::Npu;
         }
         if hardware.platform == PlatformTarget::LinuxArm64
             && !matches!(

@@ -35,7 +35,7 @@ import java.util.Locale
  *   `onTrimMemory`.
  * - Enforces strict lock discipline: holds `WakeLock` + `WifiLock` + `MulticastLock` ONLY while
  *   `shareEnabled && onAcCharging && !screenInteractive && batteryTempC <= 40.0°C`.
- * - Fires sub-500ms preemption interrupts (`LlamaJniBridge.emergencyAbortAndUnload()` + JNI push)
+ * - Fires sub-500ms preemption interrupts (`LiteRtLmEngine.emergencyAbortAndUnload()` + JNI push)
  *   the instant the user wakes the screen, unplugs the charger, or battery crosses `40.0°C`.
  */
 class SymphonyMeshForegroundService : Service() {
@@ -195,7 +195,7 @@ class SymphonyMeshForegroundService : Service() {
                 if (!shareEnabled) {
                     isComputing = false
                     SymphonyNativeBridge.notifyShareToggleFromNotification(false)
-                    LlamaJniBridge.emergencyAbortAndUnload()
+                    LiteRtLmEngine.emergencyAbortAndUnload()
                 }
             }
             ACTION_TOGGLE_SHARE -> {
@@ -206,7 +206,7 @@ class SymphonyMeshForegroundService : Service() {
                 persistPolicy()
                 SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
                 if (!shareEnabled) {
-                    LlamaJniBridge.emergencyAbortAndUnload()
+                    LiteRtLmEngine.emergencyAbortAndUnload()
                 }
             }
             ACTION_YIELD_NOW -> {
@@ -252,7 +252,7 @@ class SymphonyMeshForegroundService : Service() {
         } catch (_: Throwable) {
         }
         publishBridgeSnapshot()
-        LlamaJniBridge.emergencyAbortAndUnload()
+        LiteRtLmEngine.emergencyAbortAndUnload()
         lockController.releaseAll()
         super.onDestroy()
     }
@@ -345,8 +345,8 @@ class SymphonyMeshForegroundService : Service() {
         // 2. Enforce `<500ms` mobile RAM reclamation as a hard safety net now that Rust has
         //    recorded preemption on the active lease.
         if (emergencyWake || !shouldHold) {
-            if (LlamaJniBridge.isModelLoaded()) {
-                LlamaJniBridge.emergencyAbortAndUnload()
+            if (LiteRtLmEngine.isModelLoaded()) {
+                LiteRtLmEngine.emergencyAbortAndUnload()
             }
         }
 
@@ -404,7 +404,7 @@ class SymphonyMeshForegroundService : Service() {
             put("os_thermal_status", osThermalStatus)
             put("free_mem_mb", freeMemMb)
             put("memory_pressure", memoryPressure)
-            put("jni_llama_backend", LlamaJniBridge.probeBackendTag())
+            put("jni_llama_backend", LiteRtLmEngine.probeBackendTag())
             put("updated_at_epoch_ms", System.currentTimeMillis())
         }
         SymphonyNativeBridge.pushTelemetryJson(payload.toString())

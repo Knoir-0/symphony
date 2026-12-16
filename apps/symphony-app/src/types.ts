@@ -1,4 +1,4 @@
-export type InferenceBackend = "metal" | "cuda" | "vulkan" | "cpu_neon";
+export type InferenceBackend = "metal" | "cuda" | "vulkan" | "npu" | "cpu_neon";
 export type OsFamily = "macos" | "linux" | "android";
 export type CpuArch = "arm64" | "x86_64";
 export type PlatformTarget =

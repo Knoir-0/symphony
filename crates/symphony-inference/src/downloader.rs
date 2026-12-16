@@ -107,9 +107,15 @@ pub fn infer_model_details_from_url(url: &str) -> (String, String, String, u16) 
         .rsplit('/')
         .next()
         .unwrap_or("custom-model.gguf");
+    let lower_filename = filename.to_ascii_lowercase();
+    let is_litert = lower_filename.ends_with(".litertlm") || lower_filename.ends_with(".task");
     let stem = filename
         .strip_suffix(".gguf")
         .or_else(|| filename.strip_suffix(".GGUF"))
+        .or_else(|| filename.strip_suffix(".litertlm"))
+        .or_else(|| filename.strip_suffix(".LITERTLM"))
+        .or_else(|| filename.strip_suffix(".task"))
+        .or_else(|| filename.strip_suffix(".TASK"))
         .unwrap_or(filename);
 
     let model_id: String = stem
@@ -136,7 +142,7 @@ pub fn infer_model_details_from_url(url: &str) -> (String, String, String, u16) 
     ]
     .into_iter()
     .find(|q| upper.contains(q))
-    .unwrap_or("GGUF")
+    .unwrap_or(if is_litert { "LiteRT-LM" } else { "GGUF" })
     .to_string();
 
     let param_billions = extract_param_billions(&upper).unwrap_or(7);
@@ -650,11 +656,26 @@ impl GgufDownloadManager {
     ) -> Result<InstalledModel> {
         tokio::fs::create_dir_all(&self.paths.models_dir).await?;
 
+        let default_ext = {
+            let clean_url = entry
+                .download_url
+                .split('?')
+                .next()
+                .unwrap_or(&entry.download_url)
+                .to_ascii_lowercase();
+            if clean_url.ends_with(".litertlm") {
+                "litertlm"
+            } else if clean_url.ends_with(".task") {
+                "task"
+            } else {
+                "gguf"
+            }
+        };
         let primary_filename = entry
             .primary_filename
             .clone()
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| format!("{}.gguf", entry.model_id));
+            .unwrap_or_else(|| format!("{}.{}", entry.model_id, default_ext));
 
         let mmproj_index = if entry.mmproj.is_some() {
             Some(1 + entry.extra_shards.len())
