@@ -75,7 +75,7 @@ export function RuntimePopover({
     .filter((p) => p.enabled)
     .flatMap((p) =>
       p.models
-        .filter((m) => m.enabled)
+        .filter((m) => m.enabled && m.available !== false)
         .map((m) => ({
           fullId: formatExternalModelId(p.id, m.id),
           providerName: p.name,

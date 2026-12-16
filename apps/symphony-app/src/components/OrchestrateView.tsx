@@ -690,6 +690,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         return {
           provider: prov,
           modelLabel: mod?.label || parsedExternalModel.modelId,
+          isUnavailable: mod?.available === false,
         };
       })()
     : null;
@@ -724,7 +725,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           : "Auto";
 
   const routeStatusDotClass = selectedExternalEntry
-    ? "bg-violet-400"
+    ? selectedExternalEntry.isUnavailable
+      ? "bg-amber-400"
+      : "bg-violet-400"
     : targetNodeId === "local"
       ? sup.state === "ready"
         ? "bg-emerald-400"
@@ -1920,6 +1923,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
                     />
                     <span className="truncate">{routeShortLabel}</span>
+                    {selectedExternalEntry?.isUnavailable && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-medium shrink-0">
+                        Unavailable
+                      </span>
+                    )}
                     {showLocalModelControl && selectedLocalModel && (
                       <span className="text-zinc-400 font-mono truncate max-w-[85px] shrink-0">
                         · {selectedLocalModel.display_name}
@@ -2086,6 +2094,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             ? ` · ${selectedLocalModel.display_name}`
                             : ""}
                         </span>
+                        {selectedExternalEntry?.isUnavailable && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-medium shrink-0">
+                            Unavailable
+                          </span>
+                        )}
                         {showLocalModelControl &&
                           selectedLocalModel &&
                           !isLocalModelWarm && (

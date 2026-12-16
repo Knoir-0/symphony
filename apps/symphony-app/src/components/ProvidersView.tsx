@@ -33,7 +33,6 @@ interface ProviderPreset {
   protocol: ExternalProviderProtocol;
   baseUrl: string;
   description: string;
-  models: ExternalProviderModel[];
 }
 
 const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -42,35 +41,14 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     name: "Anthropic",
     protocol: "anthropic",
     baseUrl: "https://api.anthropic.com",
-    description: "Claude Sonnet, Opus & Haiku",
-    models: [
-      { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4", context_length: 200000, enabled: true },
-      { id: "claude-opus-4-20250514", label: "Claude Opus 4", context_length: 200000, enabled: true },
-      { id: "claude-3-5-haiku-20241022", label: "Claude 3.5 Haiku", context_length: 200000, enabled: false },
-    ],
-  },
-  {
-    id: "openai",
-    name: "OpenAI",
-    protocol: "open_ai",
-    baseUrl: "https://api.openai.com/v1",
-    description: "GPT-4.1, o3-mini & GPT-4o",
-    models: [
-      { id: "gpt-4.1", label: "GPT-4.1", context_length: 1000000, enabled: true },
-      { id: "o3-mini", label: "o3-mini", context_length: 200000, enabled: true },
-      { id: "gpt-4o", label: "GPT-4o", context_length: 128000, enabled: false },
-    ],
+    description: "Claude Messages API",
   },
   {
     id: "gemini",
     name: "Google Gemini",
     protocol: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    description: "Gemini 2.5 Pro & Flash",
-    models: [
-      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", context_length: 1000000, enabled: true },
-      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", context_length: 1000000, enabled: true },
-    ],
+    description: "Gemini API",
   },
   {
     id: "openrouter",
@@ -78,10 +56,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     protocol: "open_ai_compatible",
     baseUrl: "https://openrouter.ai/api/v1",
     description: "Multi-provider gateway",
-    models: [
-      { id: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", context_length: 200000, enabled: true },
-      { id: "deepseek/deepseek-r1", label: "DeepSeek R1", context_length: 128000, enabled: true },
-    ],
   },
   {
     id: "groq",
@@ -89,10 +63,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     protocol: "open_ai_compatible",
     baseUrl: "https://api.groq.com/openai/v1",
     description: "Low-latency LPU inference",
-    models: [
-      { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B", context_length: 128000, enabled: true },
-      { id: "qwen-qwq-32b", label: "Qwen QwQ 32B", context_length: 128000, enabled: false },
-    ],
   },
   {
     id: "custom",
@@ -100,9 +70,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     protocol: "open_ai_compatible",
     baseUrl: "http://localhost:11434/v1",
     description: "Ollama, vLLM, LM Studio, LiteLLM",
-    models: [
-      { id: "llama3.3:latest", label: "llama3.3:latest", context_length: 128000, enabled: true },
-    ],
   },
 ];
 
@@ -110,8 +77,6 @@ function protocolLabel(protocol: ExternalProviderProtocol): string {
   switch (protocol) {
     case "anthropic":
       return "Anthropic";
-    case "open_ai":
-      return "OpenAI";
     case "gemini":
       return "Gemini";
     case "open_ai_compatible":
@@ -214,6 +179,7 @@ export function ProvidersView({
   const [formShowKey, setFormShowKey] = useState<boolean>(false);
   const [formEnabled, setFormEnabled] = useState<boolean>(true);
   const [formModels, setFormModels] = useState<ExternalProviderModel[]>([]);
+  const [modelSearch, setModelSearch] = useState<string>("");
   const [customModelId, setCustomModelId] = useState<string>("");
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isTestingDraft, setIsTestingDraft] = useState<boolean>(false);
@@ -236,7 +202,11 @@ export function ProvidersView({
     (p) => p.enabled && p.status === "error",
   ).length;
   const enabledModelsCount = providers.reduce(
-    (sum, p) => sum + (p.enabled ? p.models.filter((m) => m.enabled).length : 0),
+    (sum, p) =>
+      sum +
+      (p.enabled
+        ? p.models.filter((m) => m.enabled && m.available !== false).length
+        : 0),
     0,
   );
 
@@ -259,7 +229,8 @@ export function ProvidersView({
     setFormClearKey(false);
     setFormShowKey(false);
     setFormEnabled(true);
-    setFormModels(preset.models.map((m) => ({ ...m })));
+    setFormModels([]);
+    setModelSearch("");
     setCustomModelId("");
     setDraftTestResult(null);
     setModalOpen(true);
@@ -277,6 +248,7 @@ export function ProvidersView({
     setFormShowKey(false);
     setFormEnabled(provider.enabled);
     setFormModels(provider.models.map((m) => ({ ...m })));
+    setModelSearch("");
     setCustomModelId("");
     setDraftTestResult(null);
     setModalOpen(true);
@@ -289,7 +261,8 @@ export function ProvidersView({
     setFormProtocol(preset.protocol);
     setFormName(preset.id === "custom" ? "Custom Endpoint" : preset.name);
     setFormBaseUrl(preset.baseUrl);
-    setFormModels(preset.models.map((m) => ({ ...m })));
+    setFormModels([]);
+    setModelSearch("");
     setDraftTestResult(null);
   };
 
@@ -302,7 +275,16 @@ export function ProvidersView({
     }
     setFormModels((prev) => [
       ...prev,
-      { id: trimmed, label: trimmed, context_length: null, enabled: true },
+      {
+        id: trimmed,
+        label: trimmed,
+        context_length: null,
+        enabled: true,
+        supports_vision: false,
+        supports_tools: true,
+        supports_reasoning: false,
+        available: true,
+      },
     ]);
     setCustomModelId("");
   };
@@ -320,14 +302,30 @@ export function ProvidersView({
       setDraftTestResult(res);
       if (res.ok && res.discovered_models.length > 0) {
         setFormModels((prev) => {
-          const existingById = new Map(prev.map((m) => [m.id, m]));
-          const merged: ExternalProviderModel[] = [...prev];
-          for (const discovered of res.discovered_models) {
-            if (!existingById.has(discovered.id)) {
-              merged.push({ ...discovered, enabled: prev.length === 0 && discovered.enabled });
+          const prevById = new Map(prev.map((m) => [m.id, m]));
+          const discoveredById = new Map(
+            res.discovered_models.map((m) => [m.id, m]),
+          );
+          const next: ExternalProviderModel[] = [];
+
+          // Keep previously selected models that disappeared from the server, flagged unavailable.
+          for (const existing of prev) {
+            if (!discoveredById.has(existing.id) && existing.enabled) {
+              next.push({ ...existing, available: false });
             }
           }
-          return merged;
+
+          // Populate fresh live models, preserving checked state for already-known IDs.
+          for (const discovered of res.discovered_models) {
+            const existing = prevById.get(discovered.id);
+            next.push({
+              ...discovered,
+              enabled: existing ? existing.enabled : false,
+              available: true,
+            });
+          }
+
+          return next;
         });
       }
     } finally {
@@ -379,6 +377,35 @@ export function ProvidersView({
       models: nextModels,
     });
   };
+
+  const handleRemoveUnavailableModels = async (
+    provider: ExternalProviderConfig,
+  ) => {
+    const nextModels = provider.models.filter((m) => m.available !== false);
+    await onUpsertProvider({
+      id: provider.id,
+      name: provider.name,
+      preset: provider.preset,
+      protocol: provider.protocol,
+      base_url: provider.base_url,
+      api_key: null,
+      clear_api_key: false,
+      enabled: provider.enabled,
+      models: nextModels,
+    });
+  };
+
+  const unavailableFormModelsCount = formModels.filter(
+    (m) => m.available === false,
+  ).length;
+  const trimmedModelSearch = modelSearch.trim().toLowerCase();
+  const visibleFormModels = trimmedModelSearch
+    ? formModels.filter(
+        (m) =>
+          m.id.toLowerCase().includes(trimmedModelSearch) ||
+          m.label.toLowerCase().includes(trimmedModelSearch),
+      )
+    : formModels;
 
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
@@ -822,47 +849,96 @@ export function ProvidersView({
                     {provider.models.length === 0 ? (
                       <p className="text-xs text-zinc-500">
                         No models listed yet. Click Test Connection or Edit to
-                        add models.
+                        fetch models.
                       </p>
                     ) : (
-                      <div className="space-y-1.5">
-                        {provider.models.map((model) => {
-                          const ctxLabel = formatCtx(model.context_length);
-                          return (
-                            <label
-                              key={model.id}
-                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition ${
-                                model.enabled
-                                  ? "border-violet-500/35 bg-zinc-900"
-                                  : "border-zinc-800 bg-zinc-900/60"
-                              }`}
+                      <div className="space-y-2">
+                        {provider.models.some((m) => m.available === false) && (
+                          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                            <span className="inline-flex items-center gap-1.5">
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                {
+                                  provider.models.filter(
+                                    (m) => m.available === false,
+                                  ).length
+                                }{" "}
+                                model(s) no longer listed by this provider
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleRemoveUnavailableModels(provider)
+                              }
+                              className="underline font-medium hover:text-amber-100 disabled:opacity-50"
                             >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={model.enabled}
-                                  disabled={isBusy}
-                                  onChange={() =>
-                                    void handleToggleSingleModel(
-                                      provider,
-                                      model.id,
-                                    )
-                                  }
-                                  className="accent-violet-500 rounded"
-                                />
-                                <span className="text-xs font-medium text-zinc-100 truncate">
-                                  {model.label}
-                                </span>
-                                {model.label !== model.id && (
-                                  <span className="text-[11px] font-mono text-zinc-500 truncate hidden sm:inline">
-                                    {model.id}
+                              Remove unavailable
+                            </button>
+                          </div>
+                        )}
+                        <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
+                          {provider.models.map((model) => {
+                            const ctxLabel = formatCtx(model.context_length);
+                            const isUnavailable = model.available === false;
+                            return (
+                              <label
+                                key={model.id}
+                                className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition ${
+                                  isUnavailable
+                                    ? "border-amber-500/35 bg-amber-500/5"
+                                    : model.enabled
+                                      ? "border-violet-500/35 bg-zinc-900"
+                                      : "border-zinc-800 bg-zinc-900/60"
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={model.enabled}
+                                    disabled={isBusy || isUnavailable}
+                                    onChange={() =>
+                                      void handleToggleSingleModel(
+                                        provider,
+                                        model.id,
+                                      )
+                                    }
+                                    className="accent-violet-500 rounded"
+                                  />
+                                  <span
+                                    className={`text-xs font-medium truncate ${
+                                      isUnavailable
+                                        ? "text-zinc-400 line-through"
+                                        : "text-zinc-100"
+                                    }`}
+                                  >
+                                    {model.label}
                                   </span>
-                                )}
-                              </div>
-                              {ctxLabel && <MetaTag mono>{ctxLabel}</MetaTag>}
-                            </label>
-                          );
-                        })}
+                                  {model.label !== model.id && (
+                                    <span className="text-[11px] font-mono text-zinc-500 truncate hidden sm:inline">
+                                      {model.id}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                  {isUnavailable && (
+                                    <MetaTag tone="amber">Unavailable</MetaTag>
+                                  )}
+                                  {ctxLabel && (
+                                    <MetaTag mono>{ctxLabel}</MetaTag>
+                                  )}
+                                  {model.supports_vision && (
+                                    <MetaTag tone="violet">Vision</MetaTag>
+                                  )}
+                                  {model.supports_reasoning && (
+                                    <MetaTag tone="emerald">Reasoning</MetaTag>
+                                  )}
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 
@@ -1060,7 +1136,6 @@ export function ProvidersView({
                     className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                   >
                     <option value="anthropic">Anthropic</option>
-                    <option value="open_ai">OpenAI</option>
                     <option value="gemini">Google Gemini</option>
                     <option value="open_ai_compatible">OpenAI-Compatible</option>
                   </select>
@@ -1080,7 +1155,7 @@ export function ProvidersView({
                   required
                   value={formBaseUrl}
                   onChange={(e) => setFormBaseUrl(e.target.value)}
-                  placeholder="https://api.openai.com/v1"
+                  placeholder="https://api.anthropic.com"
                   className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
               </div>
@@ -1143,16 +1218,19 @@ export function ProvidersView({
                 )}
               </div>
 
-              {/* Test Connection Bar */}
+              {/* Test & Fetch Bar */}
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[11px] text-zinc-400 min-w-0 flex-1">
                   {isTestingDraft ? (
-                    <span>Verifying endpoint &amp; discovering models…</span>
+                    <span>Verifying endpoint &amp; fetching models…</span>
                   ) : draftTestResult ? (
                     draftTestResult.ok ? (
                       <span className="text-emerald-300 font-medium">
                         Verified in {draftTestResult.latency_ms} ms ·{" "}
-                        {draftTestResult.discovered_models.length} models found
+                        {draftTestResult.discovered_models.length} tool-calling{" "}
+                        {draftTestResult.discovered_models.length === 1
+                          ? "model"
+                          : "models"}
                       </span>
                     ) : (
                       <span className="text-rose-300">
@@ -1160,7 +1238,9 @@ export function ProvidersView({
                       </span>
                     )
                   ) : (
-                    <span>Test credentials and discover models before saving.</span>
+                    <span>
+                      Verify credentials and fetch available tool-calling models.
+                    </span>
                   )}
                 </div>
                 <button
@@ -1174,22 +1254,153 @@ export function ProvidersView({
                       isTestingDraft ? "animate-spin" : ""
                     }`}
                   />
-                  Test
+                  Test &amp; Fetch
                 </button>
               </div>
 
               {/* Models Selection */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-zinc-300">
-                    Models to Expose
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-medium text-zinc-300">
+                      Models to Expose
+                    </span>
+                    <span className="text-[10px] text-zinc-500">
+                      Tool-calling models only
+                    </span>
+                  </div>
                   <span className="text-[10px] font-mono text-zinc-500">
-                    {formModels.filter((m) => m.enabled).length} selected
+                    {
+                      formModels.filter(
+                        (m) => m.enabled && m.available !== false,
+                      ).length
+                    }{" "}
+                    selected
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                {unavailableFormModelsCount > 0 && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {unavailableFormModelsCount} model(s) no longer listed
+                        by this provider
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormModels((prev) =>
+                          prev.filter((m) => m.available !== false),
+                        )
+                      }
+                      className="underline font-medium hover:text-amber-100"
+                    >
+                      Remove unavailable
+                    </button>
+                  </div>
+                )}
+
+                {formModels.length > 6 && (
+                  <input
+                    type="text"
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                    placeholder="Filter fetched models…"
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                  />
+                )}
+
+                {formModels.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/50 px-3 py-4 text-center text-[11px] text-zinc-400">
+                    Click <strong className="text-zinc-200">Test &amp; Fetch</strong>{" "}
+                    after entering your API key to load available tool-calling
+                    models.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                    {visibleFormModels.map((model) => {
+                      const ctxLabel = formatCtx(model.context_length);
+                      const isUnavailable = model.available === false;
+                      return (
+                        <div
+                          key={model.id}
+                          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border ${
+                            isUnavailable
+                              ? "border-amber-500/35 bg-amber-500/5"
+                              : "border-zinc-800 bg-zinc-950"
+                          }`}
+                        >
+                          <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={model.enabled}
+                              disabled={isUnavailable}
+                              onChange={() =>
+                                setFormModels((prev) =>
+                                  prev.map((m) =>
+                                    m.id === model.id
+                                      ? { ...m, enabled: !m.enabled }
+                                      : m,
+                                  ),
+                                )
+                              }
+                              className="accent-violet-500 rounded"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className={`text-xs font-medium truncate ${
+                                  isUnavailable
+                                    ? "text-zinc-400 line-through"
+                                    : "text-zinc-200"
+                                }`}
+                              >
+                                {model.label}
+                              </div>
+                              {model.label !== model.id && (
+                                <div className="text-[10px] font-mono text-zinc-500 truncate">
+                                  {model.id}
+                                </div>
+                              )}
+                            </div>
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1 shrink-0">
+                            {isUnavailable && (
+                              <MetaTag tone="amber">Unavailable</MetaTag>
+                            )}
+                            {ctxLabel && <MetaTag mono>{ctxLabel}</MetaTag>}
+                            {model.supports_vision && (
+                              <MetaTag tone="violet">Vision</MetaTag>
+                            )}
+                            {model.supports_reasoning && (
+                              <MetaTag tone="emerald">Reasoning</MetaTag>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormModels((prev) =>
+                                  prev.filter((m) => m.id !== model.id),
+                                )
+                              }
+                              aria-label={`Remove ${model.id}`}
+                              className="text-zinc-500 hover:text-rose-300 p-0.5 ml-0.5"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {visibleFormModels.length === 0 && (
+                      <p className="text-center text-[11px] text-zinc-500 py-2">
+                        No models match "{modelSearch}".
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
                   <input
                     type="text"
                     value={customModelId}
@@ -1200,7 +1411,7 @@ export function ProvidersView({
                         handleAddCustomModel();
                       }
                     }}
-                    placeholder="Add model ID (e.g. claude-sonnet-4-20250514)"
+                    placeholder="Add custom model ID…"
                     className="flex-1 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                   />
                   <button
@@ -1210,47 +1421,6 @@ export function ProvidersView({
                   >
                     Add
                   </button>
-                </div>
-
-                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
-                  {formModels.map((model) => (
-                    <div
-                      key={model.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-950"
-                    >
-                      <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={model.enabled}
-                          onChange={() =>
-                            setFormModels((prev) =>
-                              prev.map((m) =>
-                                m.id === model.id
-                                  ? { ...m, enabled: !m.enabled }
-                                  : m,
-                              ),
-                            )
-                          }
-                          className="accent-violet-500 rounded"
-                        />
-                        <span className="text-xs font-mono text-zinc-200 truncate">
-                          {model.id}
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFormModels((prev) =>
-                            prev.filter((m) => m.id !== model.id),
-                          )
-                        }
-                        aria-label={`Remove ${model.id}`}
-                        className="text-zinc-500 hover:text-rose-300 p-0.5"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
                 </div>
               </div>
             </div>

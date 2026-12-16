@@ -1685,7 +1685,7 @@ impl LocalInferenceRuntime {
             )));
         }
         let api_key = self.load_provider_api_key(provider_id)?;
-        crate::providers::stream_provider_chat(
+        let res = crate::providers::stream_provider_chat(
             &provider,
             api_key.as_deref(),
             upstream_model,
@@ -1694,7 +1694,37 @@ impl LocalInferenceRuntime {
             opts,
             on_delta,
         )
-        .await
+        .await;
+        if let Err(ref err) = res {
+            if crate::providers::is_model_unavailable_error(err) {
+                let _ = self
+                    .store
+                    .mark_external_provider_model_unavailable(provider_id, upstream_model);
+                let store = self.store.clone();
+                let pid = provider_id.to_string();
+                let proto = provider.protocol;
+                let base_url = provider.base_url.clone();
+                let key = api_key;
+                tokio::spawn(async move {
+                    let result = crate::providers::test_provider_connection(
+                        proto,
+                        &base_url,
+                        key.as_deref(),
+                    )
+                    .await;
+                    if result.ok && !result.discovered_models.is_empty() {
+                        let _ = store.update_external_provider_health(
+                            &pid,
+                            symphony_core::domain::ExternalProviderStatus::Connected,
+                            Some(result.latency_ms),
+                            None,
+                            Some(result.discovered_models),
+                        );
+                    }
+                });
+            }
+        }
+        res
     }
 
     /// Generates a concise chat session title using an external AI provider.

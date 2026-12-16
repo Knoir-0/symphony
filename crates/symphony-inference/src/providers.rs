@@ -107,9 +107,9 @@ pub async fn test_provider_connection(
     let res = match protocol {
         ExternalProviderProtocol::Anthropic => {
             let url = if normalized.ends_with("/v1") {
-                format!("{normalized}/models")
+                format!("{normalized}/models?limit=100")
             } else {
-                format!("{normalized}/v1/models")
+                format!("{normalized}/v1/models?limit=100")
             };
             let mut req = client
                 .get(&url)
@@ -120,14 +120,14 @@ pub async fn test_provider_connection(
             req.send().await
         }
         ExternalProviderProtocol::Gemini => {
-            let url = format!("{normalized}/models");
+            let url = format!("{normalized}/models?pageSize=200");
             let mut req = client.get(&url);
             if let Some(key) = clean_key {
                 req = req.header("x-goog-api-key", key);
             }
             req.send().await
         }
-        ExternalProviderProtocol::OpenAi | ExternalProviderProtocol::OpenAiCompatible => {
+        ExternalProviderProtocol::OpenAiCompatible => {
             let url = format!("{normalized}/models");
             let mut req = client.get(&url);
             if let Some(key) = clean_key {
@@ -184,6 +184,20 @@ fn extract_error_message(body: &str) -> Option<String> {
         .map(|s| s.trim().chars().take(180).collect())
 }
 
+fn cap_supported(caps: &Value, keys: &[&str]) -> Option<bool> {
+    for key in keys {
+        if let Some(val) = caps.get(*key) {
+            if let Some(b) = val.as_bool() {
+                return Some(b);
+            }
+            if let Some(b) = val.get("supported").and_then(Value::as_bool) {
+                return Some(b);
+            }
+        }
+    }
+    None
+}
+
 fn parse_discovered_models(
     protocol: ExternalProviderProtocol,
     body: &str,
@@ -209,24 +223,48 @@ fn parse_discovered_models(
                         continue;
                     };
                     let id = raw_name.strip_prefix("models/").unwrap_or(raw_name);
+                    let lower = id.to_ascii_lowercase();
+                    // Only expose tool-calling chat models; skip embedding, media, and non-tool families.
+                    if lower.contains("embedding")
+                        || lower.contains("aqa")
+                        || lower.contains("imagen")
+                        || lower.contains("veo")
+                        || lower.contains("lyria")
+                        || lower.contains("tts")
+                        || lower.contains("gemma")
+                        || lower.contains("robotics")
+                    {
+                        continue;
+                    }
                     let label = item
                         .get("displayName")
                         .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
                         .unwrap_or(id)
                         .to_string();
                     let ctx = item
                         .get("inputTokenLimit")
                         .and_then(Value::as_u64)
                         .map(|n| n.min(u32::MAX as u64) as u32);
+                    let supports_vision = lower.starts_with("gemini-");
+                    let supports_reasoning = item
+                        .get("thinking")
+                        .and_then(Value::as_bool)
+                        .unwrap_or_else(|| {
+                            lower.contains("thinking")
+                                || lower.contains("2.5")
+                                || lower.contains("gemini-3")
+                        });
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
                         label,
                         context_length: ctx,
-                        enabled: out.len() < 3,
+                        enabled: false,
+                        supports_vision,
+                        supports_tools: true,
+                        supports_reasoning,
+                        available: true,
                     });
-                    if out.len() >= 30 {
-                        break;
-                    }
                 }
             }
         }
@@ -236,58 +274,201 @@ fn parse_discovered_models(
                     let Some(id) = item.get("id").and_then(Value::as_str) else {
                         continue;
                     };
+                    if let Some(lifecycle) = item.get("lifecycle").and_then(Value::as_str) {
+                        if !lifecycle.eq_ignore_ascii_case("active") {
+                            continue;
+                        }
+                    }
+                    let caps = item.get("capabilities");
+                    let supports_tools = caps
+                        .and_then(|c| cap_supported(c, &["tool_use", "tools"]))
+                        .unwrap_or(true);
+                    if !supports_tools {
+                        continue;
+                    }
+                    let supports_vision = caps
+                        .and_then(|c| cap_supported(c, &["image_input", "vision"]))
+                        .unwrap_or(true);
+                    let supports_reasoning = caps
+                        .and_then(|c| cap_supported(c, &["thinking", "reasoning"]))
+                        .unwrap_or(false);
                     let label = item
                         .get("display_name")
                         .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
                         .unwrap_or(id)
                         .to_string();
+                    let ctx = item
+                        .get("max_input_tokens")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.min(u32::MAX as u64) as u32);
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
                         label,
-                        context_length: Some(200_000),
-                        enabled: out.len() < 3,
+                        context_length: ctx,
+                        enabled: false,
+                        supports_vision,
+                        supports_tools: true,
+                        supports_reasoning,
+                        available: true,
                     });
-                    if out.len() >= 30 {
-                        break;
-                    }
                 }
             }
         }
-        ExternalProviderProtocol::OpenAi | ExternalProviderProtocol::OpenAiCompatible => {
+        ExternalProviderProtocol::OpenAiCompatible => {
             if let Some(arr) = val.get("data").and_then(Value::as_array) {
                 for item in arr {
                     let Some(id) = item.get("id").and_then(Value::as_str) else {
                         continue;
                     };
                     let lower = id.to_ascii_lowercase();
-                    // Skip obvious non-chat embedding/audio/moderation models for cleaner UX.
+                    // Skip obvious non-chat / non-tool models.
                     if lower.contains("embedding")
                         || lower.contains("whisper")
                         || lower.contains("tts-")
+                        || lower.contains("tts/")
                         || lower.contains("dall-e")
                         || lower.contains("moderation")
+                        || lower.contains("guard")
+                        || lower.contains("shield")
+                        || lower.contains("rerank")
+                        || lower.contains("playai")
+                        || lower.contains("orpheus")
                     {
                         continue;
                     }
+
+                    let supported_params =
+                        item.get("supported_parameters").and_then(Value::as_array);
+                    let caps = item.get("capabilities");
+
+                    let supports_tools = if let Some(params) = supported_params {
+                        params.iter().any(|p| {
+                            matches!(p.as_str(), Some("tools" | "tool_choice" | "functions"))
+                        })
+                    } else if let Some(c) = caps {
+                        cap_supported(c, &["tools", "tool_use", "function_calling"]).unwrap_or(true)
+                    } else {
+                        true
+                    };
+                    if !supports_tools {
+                        continue;
+                    }
+
+                    let supports_reasoning = if let Some(params) = supported_params {
+                        params
+                            .iter()
+                            .any(|p| matches!(p.as_str(), Some("reasoning" | "include_reasoning")))
+                    } else if let Some(c) = caps {
+                        cap_supported(c, &["reasoning", "thinking"]).unwrap_or(false)
+                    } else {
+                        lower.contains("r1")
+                            || lower.contains("qwq")
+                            || lower.contains("thinking")
+                            || lower.contains("reasoning")
+                    };
+
+                    let supports_vision = item
+                        .get("architecture")
+                        .and_then(|arch| {
+                            arch.get("input_modalities")
+                                .and_then(Value::as_array)
+                                .map(|mods| mods.iter().any(|m| m.as_str() == Some("image")))
+                                .or_else(|| {
+                                    arch.get("modality")
+                                        .and_then(Value::as_str)
+                                        .map(|m| m.to_ascii_lowercase().contains("image"))
+                                })
+                        })
+                        .or_else(|| caps.and_then(|c| cap_supported(c, &["vision", "image_input"])))
+                        .unwrap_or(false);
+
                     let ctx = item
                         .get("context_length")
                         .and_then(Value::as_u64)
+                        .or_else(|| {
+                            item.get("top_provider")
+                                .and_then(|tp| tp.get("context_length"))
+                                .and_then(Value::as_u64)
+                        })
+                        .or_else(|| item.get("context_window").and_then(Value::as_u64))
+                        .or_else(|| item.get("max_model_len").and_then(Value::as_u64))
                         .map(|n| n.min(u32::MAX as u64) as u32);
+
+                    let label = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(id)
+                        .to_string();
+
                     out.push(ExternalProviderModel {
                         id: id.to_string(),
-                        label: id.to_string(),
+                        label,
                         context_length: ctx,
-                        enabled: out.len() < 3,
+                        enabled: false,
+                        supports_vision,
+                        supports_tools: true,
+                        supports_reasoning,
+                        available: true,
                     });
-                    if out.len() >= 40 {
-                        break;
-                    }
                 }
             }
         }
     }
 
     out
+}
+
+const MODEL_UNAVAILABLE_MARKER: &str = "is no longer available on";
+
+fn is_model_unavailable_http_error(status: reqwest::StatusCode, body: &str, detail: &str) -> bool {
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+        return true;
+    }
+    if status == reqwest::StatusCode::BAD_REQUEST {
+        let combined = format!(
+            "{} {}",
+            body.to_ascii_lowercase(),
+            detail.to_ascii_lowercase()
+        );
+        return combined.contains("model_not_found")
+            || combined.contains("not_found_error")
+            || combined.contains("model not found")
+            || combined.contains("is not found")
+            || combined.contains("does not exist")
+            || combined.contains("no longer available")
+            || combined.contains("no longer supported")
+            || combined.contains("has been deprecated")
+            || combined.contains("decommissioned")
+            || combined.contains("unknown model");
+    }
+    false
+}
+
+fn format_provider_http_error(
+    provider_name: &str,
+    upstream_model: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+    detail: &str,
+) -> SymphonyError {
+    if is_model_unavailable_http_error(status, body, detail) {
+        SymphonyError::Inference(format!(
+            "Model '{upstream_model}' {MODEL_UNAVAILABLE_MARKER} {provider_name} (HTTP {}: {detail}). Choose a replacement model.",
+            status.as_u16()
+        ))
+    } else {
+        SymphonyError::Inference(format!(
+            "{provider_name} returned HTTP {}: {detail}",
+            status.as_u16()
+        ))
+    }
+}
+
+/// Returns true when an inference error indicates the upstream provider removed or retired the requested model.
+pub fn is_model_unavailable_error(err: &SymphonyError) -> bool {
+    err.to_string().contains(MODEL_UNAVAILABLE_MARKER)
 }
 
 /// Streams a chat completion (with optional tool calling) from an external AI provider.
@@ -304,7 +485,7 @@ where
     F: FnMut(&str),
 {
     match provider.protocol {
-        ExternalProviderProtocol::OpenAi | ExternalProviderProtocol::OpenAiCompatible => {
+        ExternalProviderProtocol::OpenAiCompatible => {
             stream_openai_chat(
                 provider,
                 api_key,
@@ -385,12 +566,14 @@ where
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        let detail = extract_error_message(&body).unwrap_or(body);
-        return Err(SymphonyError::Inference(format!(
-            "{} returned HTTP {}: {detail}",
-            provider.name,
-            status.as_u16()
-        )));
+        let detail = extract_error_message(&body).unwrap_or_else(|| body.clone());
+        return Err(format_provider_http_error(
+            &provider.name,
+            upstream_model,
+            status,
+            &body,
+            &detail,
+        ));
     }
 
     let mut content = String::new();
@@ -642,12 +825,14 @@ where
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        let detail = extract_error_message(&body).unwrap_or(body);
-        return Err(SymphonyError::Inference(format!(
-            "{} returned HTTP {}: {detail}",
-            provider.name,
-            status.as_u16()
-        )));
+        let detail = extract_error_message(&body).unwrap_or_else(|| body.clone());
+        return Err(format_provider_http_error(
+            &provider.name,
+            upstream_model,
+            status,
+            &body,
+            &detail,
+        ));
     }
 
     let mut content = String::new();
@@ -940,12 +1125,14 @@ where
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        let detail = extract_error_message(&body).unwrap_or(body);
-        return Err(SymphonyError::Inference(format!(
-            "{} returned HTTP {}: {detail}",
-            provider.name,
-            status.as_u16()
-        )));
+        let detail = extract_error_message(&body).unwrap_or_else(|| body.clone());
+        return Err(format_provider_http_error(
+            &provider.name,
+            upstream_model,
+            status,
+            &body,
+            &detail,
+        ));
     }
 
     let mut content = String::new();
@@ -1340,5 +1527,112 @@ mod tests {
         assert_eq!(tool_calls.len(), 1);
         assert_eq!(tool_calls[0].name, "grep_search");
         assert_eq!(tool_calls[0].arguments["query"], "foo");
+    }
+
+    #[test]
+    fn parses_openrouter_capabilities_and_filters_non_tool_models() {
+        let body = json!({
+            "data": [
+                {
+                    "id": "anthropic/claude-sonnet-4.5",
+                    "name": "Anthropic: Claude Sonnet 4.5",
+                    "context_length": 200000,
+                    "architecture": {
+                        "modality": "text+image->text",
+                        "input_modalities": ["text", "image"]
+                    },
+                    "supported_parameters": ["temperature", "tools", "reasoning"]
+                },
+                {
+                    "id": "some/text-only-no-tools",
+                    "name": "No Tools Model",
+                    "context_length": 32000,
+                    "architecture": { "input_modalities": ["text"] },
+                    "supported_parameters": ["temperature", "max_tokens"]
+                }
+            ]
+        })
+        .to_string();
+
+        let models = parse_discovered_models(ExternalProviderProtocol::OpenAiCompatible, &body);
+        assert_eq!(models.len(), 1);
+        let m = &models[0];
+        assert_eq!(m.id, "anthropic/claude-sonnet-4.5");
+        assert_eq!(m.label, "Anthropic: Claude Sonnet 4.5");
+        assert_eq!(m.context_length, Some(200_000));
+        assert!(m.supports_tools);
+        assert!(m.supports_vision);
+        assert!(m.supports_reasoning);
+        assert!(m.available);
+        assert!(!m.enabled);
+    }
+
+    #[test]
+    fn parses_anthropic_capabilities_and_skips_inactive() {
+        let body = json!({
+            "data": [
+                {
+                    "id": "claude-sonnet-4-5",
+                    "display_name": "Claude Sonnet 4.5",
+                    "lifecycle": "active",
+                    "max_input_tokens": 1000000,
+                    "capabilities": {
+                        "image_input": { "supported": true },
+                        "thinking": { "supported": true }
+                    }
+                },
+                {
+                    "id": "claude-old-retired",
+                    "display_name": "Claude Old",
+                    "lifecycle": "retired",
+                    "max_input_tokens": 100000
+                }
+            ]
+        })
+        .to_string();
+
+        let models = parse_discovered_models(ExternalProviderProtocol::Anthropic, &body);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "claude-sonnet-4-5");
+        assert_eq!(models[0].context_length, Some(1_000_000));
+        assert!(models[0].supports_vision);
+        assert!(models[0].supports_reasoning);
+        assert!(models[0].supports_tools);
+    }
+
+    #[test]
+    fn parses_gemini_capabilities_and_filters_non_tool_models() {
+        let body = json!({
+            "models": [
+                {
+                    "name": "models/gemini-2.5-pro",
+                    "displayName": "Gemini 2.5 Pro",
+                    "inputTokenLimit": 1048576,
+                    "thinking": true,
+                    "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                    "name": "models/gemma-3-27b-it",
+                    "displayName": "Gemma 3 27B",
+                    "inputTokenLimit": 131072,
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/text-embedding-004",
+                    "displayName": "Text Embedding",
+                    "inputTokenLimit": 2048,
+                    "supportedGenerationMethods": ["embedContent"]
+                }
+            ]
+        })
+        .to_string();
+
+        let models = parse_discovered_models(ExternalProviderProtocol::Gemini, &body);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gemini-2.5-pro");
+        assert_eq!(models[0].context_length, Some(1_048_576));
+        assert!(models[0].supports_vision);
+        assert!(models[0].supports_reasoning);
+        assert!(models[0].supports_tools);
     }
 }

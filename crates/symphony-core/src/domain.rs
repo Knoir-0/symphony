@@ -1344,7 +1344,6 @@ pub fn mask_api_key(raw: &str) -> String {
 #[serde(rename_all = "snake_case")]
 pub enum ExternalProviderProtocol {
     Anthropic,
-    OpenAi,
     Gemini,
     OpenAiCompatible,
 }
@@ -1369,9 +1368,25 @@ pub struct ExternalProviderModel {
     pub context_length: Option<u32>,
     #[serde(default = "default_provider_model_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub supports_vision: bool,
+    #[serde(default = "default_provider_model_supports_tools")]
+    pub supports_tools: bool,
+    #[serde(default)]
+    pub supports_reasoning: bool,
+    #[serde(default = "default_provider_model_available")]
+    pub available: bool,
 }
 
 fn default_provider_model_enabled() -> bool {
+    true
+}
+
+fn default_provider_model_supports_tools() -> bool {
+    true
+}
+
+fn default_provider_model_available() -> bool {
     true
 }
 

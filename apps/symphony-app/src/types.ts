@@ -955,7 +955,6 @@ export interface ErrorLogEntry {
 
 export type ExternalProviderProtocol =
   | "anthropic"
-  | "open_ai"
   | "gemini"
   | "open_ai_compatible";
 
@@ -970,6 +969,10 @@ export interface ExternalProviderModel {
   label: string;
   context_length?: number | null;
   enabled: boolean;
+  supports_vision?: boolean;
+  supports_tools?: boolean;
+  supports_reasoning?: boolean;
+  available?: boolean;
 }
 
 export interface ExternalProviderConfig {

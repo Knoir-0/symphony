@@ -1761,6 +1761,10 @@ export default function App() {
       } else if (targetGoalId) {
         const errText = String(err);
         setChatErrorByGoal((prev) => ({ ...prev, [targetGoalId!]: errText }));
+        if (errText.includes("is no longer available on")) {
+          void refreshExternalProviders();
+          window.setTimeout(() => void refreshExternalProviders(), 1500);
+        }
         void recordErrorLog({
           level: "error",
           source: "chat",

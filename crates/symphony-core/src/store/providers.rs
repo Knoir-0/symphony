@@ -190,12 +190,65 @@ impl SymphonyStore {
         existing.latency_ms = latency_ms;
         existing.last_error = last_error;
         if let Some(new_models) = discovered_models {
-            if !new_models.is_empty() && existing.models.is_empty() {
-                existing.models = new_models;
+            if !new_models.is_empty() {
+                if existing.models.is_empty() {
+                    existing.models = new_models;
+                } else {
+                    let discovered_by_id: std::collections::HashMap<
+                        String,
+                        &ExternalProviderModel,
+                    > = new_models.iter().map(|m| (m.id.clone(), m)).collect();
+
+                    let mut existing_ids = std::collections::HashSet::new();
+                    for model in &mut existing.models {
+                        existing_ids.insert(model.id.clone());
+                        if let Some(live) = discovered_by_id.get(&model.id) {
+                            model.label = live.label.clone();
+                            model.context_length = live.context_length;
+                            model.supports_vision = live.supports_vision;
+                            model.supports_tools = live.supports_tools;
+                            model.supports_reasoning = live.supports_reasoning;
+                            model.available = true;
+                        } else {
+                            model.available = false;
+                        }
+                    }
+
+                    for live in new_models {
+                        if !existing_ids.contains(&live.id) {
+                            existing.models.push(ExternalProviderModel {
+                                enabled: false,
+                                ..live
+                            });
+                        }
+                    }
+                }
             }
         }
         existing.updated_at = Utc::now();
         self.upsert_external_provider(&existing)?;
+        Ok(Some(existing))
+    }
+
+    pub fn mark_external_provider_model_unavailable(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<Option<ExternalProviderConfig>> {
+        let Some(mut existing) = self.get_external_provider(provider_id)? else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        for model in &mut existing.models {
+            if model.id == model_id && model.available {
+                model.available = false;
+                changed = true;
+            }
+        }
+        if changed {
+            existing.updated_at = Utc::now();
+            self.upsert_external_provider(&existing)?;
+        }
         Ok(Some(existing))
     }
 
@@ -274,6 +327,10 @@ mod tests {
                 label: "Claude Sonnet 4".into(),
                 context_length: Some(200_000),
                 enabled: true,
+                supports_vision: true,
+                supports_tools: true,
+                supports_reasoning: true,
+                available: true,
             }],
             created_at: now,
             updated_at: now,
