@@ -32,3 +32,5 @@ Thumbs.db
 
 # Vendored / fetched native build dependencies
 third_party/llama.cpp/
+native/symphony-mlx-server/.build/
+apps/symphony-app/src-tauri/resources/macos/

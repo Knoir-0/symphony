@@ -178,10 +178,11 @@ impl PlatformTarget {
     }
 }
 
-/// Local inference backend used by `llama-server` (or Android JNI `llama.cpp`).
+/// Local inference backend used by `llama-server`, macOS `symphony-mlx-server`, or Android LiteRT-LM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InferenceBackend {
+    Mlx,
     Metal,
     Cuda,
     Vulkan,
@@ -1222,6 +1223,11 @@ pub struct ModelCatalogEntry {
     /// Natively supported non-`Auto` thinking levels (`Some([])` = non-thinking, `None` = unknown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_levels: Option<Vec<ThinkingLevel>>,
+    /// When `true`, all files (`primary_filename` + `extra_shards`) are downloaded into a
+    /// dedicated directory (`models_dir/<model_id>/`) and `InstalledModel.file_path` points to
+    /// that directory (used by macOS MLX `safetensors` bundles).
+    #[serde(default)]
+    pub is_directory_bundle: bool,
 }
 
 impl ModelCatalogEntry {

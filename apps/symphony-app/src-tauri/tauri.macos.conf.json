@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/macos/symphony-mlx-server": "symphony-mlx-server",
+      "resources/macos/mlx.metallib": "mlx.metallib"
+    }
+  }
+}

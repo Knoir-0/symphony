@@ -43,7 +43,10 @@ pub fn profile_local_hardware() -> HardwareProfile {
             }
             "linux_arm64" | "linux-arm64" | "linux_aarch64" => {
                 hw.platform = PlatformTarget::LinuxArm64;
-                if matches!(hw.recommended_backend, InferenceBackend::Metal) {
+                if matches!(
+                    hw.recommended_backend,
+                    InferenceBackend::Mlx | InferenceBackend::Metal
+                ) {
                     hw.recommended_backend = InferenceBackend::CpuNeon;
                 }
             }
@@ -61,6 +64,7 @@ pub fn profile_local_hardware() -> HardwareProfile {
             "vulkan" => hw.recommended_backend = InferenceBackend::Vulkan,
             "cuda" => hw.recommended_backend = InferenceBackend::Cuda,
             "metal" => hw.recommended_backend = InferenceBackend::Metal,
+            "mlx" => hw.recommended_backend = InferenceBackend::Mlx,
             _ => {}
         }
     }
@@ -81,12 +85,15 @@ fn profile_macos(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
             CpuArch::X86_64 => "Intel Mac".to_string(),
         });
 
-    // Apple Silicon unified memory allows Metal to address ~75% of physical RAM safely.
+    // Apple Silicon unified memory allows MLX/Metal to address ~75% of physical RAM safely.
     let usable_mem_mb = ((total_ram_mb * 75) / 100).max(2048);
-    let gpu_name = if arch == CpuArch::Arm64 {
-        format!("{cpu_brand} Unified GPU (Metal)")
+    let (gpu_name, recommended_backend) = if arch == CpuArch::Arm64 {
+        (
+            format!("{cpu_brand} Unified GPU (MLX)"),
+            InferenceBackend::Mlx,
+        )
     } else {
-        "macOS Metal GPU".to_string()
+        ("macOS Metal GPU".to_string(), InferenceBackend::Metal)
     };
 
     HardwareProfile {
@@ -99,7 +106,7 @@ fn profile_macos(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
         total_ram_mb,
         usable_mem_mb,
         discrete_vram_mb: None,
-        recommended_backend: InferenceBackend::Metal,
+        recommended_backend,
         recommended_tier: tier_for_usable_mem(usable_mem_mb),
     }
 }

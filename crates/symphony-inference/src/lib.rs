@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod catalog;
 pub mod downloader;
 pub mod jni_backend;
+pub mod mlx_catalog;
 pub mod profiler;
 mod provider_quirks;
 pub mod providers;
@@ -24,7 +25,10 @@ pub use attachments::{
     required_modalities_for_attachments, required_modalities_for_inputs,
     MAX_TEXT_ATTACHMENT_PROMPT_CHARS, MAX_TOTAL_TEXT_ATTACHMENT_PROMPT_CHARS,
 };
-pub use catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
+pub use catalog::{
+    curated_desktop_gguf_catalog, curated_gguf_catalog, curated_macos_mlx_catalog,
+    find_catalog_entry, CatalogModelView,
+};
 pub use downloader::{
     compute_file_sha256_streaming, infer_model_details_from_url, is_valid_sha256_hex,
     normalize_gguf_url, resolve_remote_gguf_metadata, verify_file_sha256,
@@ -68,19 +72,37 @@ pub fn detect_default_backend() -> InferenceBackend {
     profile_local_hardware().recommended_backend
 }
 
-/// Resolves the `llama-server` executable according to the node's `LlamaServerSource` policy,
-/// supporting both system `PATH` installations (e.g. Homebrew `llama.cpp`) and
-/// Symphony-managed binaries stored under `SymphonyPaths::bin_dir`.
+/// Resolves the local inference server executable:
+/// - On macOS (`arm64`), resolves the native `symphony-mlx-server` (`mlx-swift-lm`) sidecar
+///   from `SYMPHONY_MLX_BIN`, app bundle/sibling paths, `SymphonyPaths::bin_dir`, or `PATH`.
+/// - On Linux / other desktop targets, resolves `llama-server` according to `LlamaServerSource`.
 pub fn resolve_llama_server_binary(
     source: &LlamaServerSource,
     paths: &SymphonyPaths,
 ) -> Option<ResolvedLlamaBinary> {
     let recommended_backend = detect_default_backend();
-    let binary_name = if cfg!(windows) {
+    let binary_name = if cfg!(target_os = "macos") {
+        "symphony-mlx-server"
+    } else if cfg!(windows) {
         "llama-server.exe"
     } else {
         "llama-server"
     };
+
+    #[cfg(target_os = "macos")]
+    if let Ok(env_bin) = env::var("SYMPHONY_MLX_BIN") {
+        let trimmed = env_bin.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(ResolvedLlamaBinary {
+                    path: p,
+                    is_managed: true,
+                    recommended_backend,
+                });
+            }
+        }
+    }
 
     if let Ok(env_bin) = env::var("SYMPHONY_LLAMA_BIN") {
         let trimmed = env_bin.trim();
@@ -106,6 +128,14 @@ pub fn resolve_llama_server_binary(
                         recommended_backend,
                     });
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(bundled) = find_bundled_mlx_server(binary_name) {
+                return Some(ResolvedLlamaBinary {
+                    path: bundled,
+                    is_managed: true,
+                    recommended_backend,
+                });
             }
             if let Some(sys_bin) = find_in_system_path(binary_name) {
                 return Some(ResolvedLlamaBinary {
@@ -133,10 +163,69 @@ pub fn resolve_llama_server_binary(
                     recommended_backend,
                 })
             } else {
+                #[cfg(target_os = "macos")]
+                {
+                    let legacy_versioned = paths.bin_dir.join(version_tag).join("llama-server");
+                    if legacy_versioned.is_file() {
+                        return Some(ResolvedLlamaBinary {
+                            path: legacy_versioned,
+                            is_managed: true,
+                            recommended_backend,
+                        });
+                    }
+                }
                 None
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn find_bundled_mlx_server(binary_name: &str) -> Option<PathBuf> {
+    if let Ok(exe) = env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            // 1. Sibling inside `.app/Contents/MacOS/` or `target/<profile>/`
+            let sibling = exe_dir.join(binary_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            // 2. Tauri `.app/Contents/Resources/`
+            let resources = exe_dir.join("../Resources").join(binary_name);
+            if resources.is_file() {
+                return Some(resources);
+            }
+            // 3. Tauri dev staged resources alongside the debug binary
+            let dev_res = exe_dir.join("resources/macos").join(binary_name);
+            if dev_res.is_file() {
+                return Some(dev_res);
+            }
+        }
+    }
+    // 4. Local workspace dev builds (works even when `tauri dev` runs with cwd inside `apps/symphony-app/src-tauri`)
+    let manifest_workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in [
+        "native/symphony-mlx-server/.build/release",
+        "apps/symphony-app/src-tauri/resources/macos",
+    ] {
+        let candidate = manifest_workspace_root.join(rel).join(binary_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            for rel in [
+                "native/symphony-mlx-server/.build/release",
+                "apps/symphony-app/src-tauri/resources/macos",
+            ] {
+                let candidate = ancestor.join(rel).join(binary_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn find_in_system_path(binary_name: &str) -> Option<PathBuf> {
@@ -250,7 +339,7 @@ CPU revision\t: 1
         assert_eq!(usable_8gb, 6_012);
         assert_eq!(tier_for_usable_mem(usable_8gb), ModelTier::Small);
 
-        let catalog = curated_gguf_catalog();
+        let catalog = curated_desktop_gguf_catalog();
         let fit_for = |id: &str| {
             catalog
                 .iter()
@@ -343,7 +432,7 @@ CPU revision\t: 1
         assert_eq!(size_nvidia_usable_vram_mb(6_144), 5_632);
         assert_eq!(size_nvidia_usable_vram_mb(8_192), 7_424);
 
-        let catalog = curated_gguf_catalog();
+        let catalog = curated_desktop_gguf_catalog();
         let fit_for = |id: &str| {
             catalog
                 .iter()
@@ -517,6 +606,7 @@ CPU revision\t: 1
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
+            is_directory_bundle: false,
         };
 
         let installed = mgr
@@ -544,6 +634,7 @@ CPU revision\t: 1
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
+            is_directory_bundle: false,
         };
         assert!(mgr.download_blocking(bad_entry).await.is_err());
         assert!(!paths.models_dir.join("tampered-model.gguf").exists());
@@ -572,6 +663,7 @@ CPU revision\t: 1
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
+            is_directory_bundle: false,
         };
         let split_installed = mgr
             .download_blocking(split_entry)
@@ -1449,7 +1541,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             )),
             &hw,
         );
-        let e4b = curated_gguf_catalog()
+        let e4b = curated_desktop_gguf_catalog()
             .into_iter()
             .find(|m| m.model_id == "gemma-4-e4b-it-qat-ud-q4_k_xl")
             .expect("Gemma 4 E4B in catalog");
@@ -1978,5 +2070,95 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             .await
             .unwrap();
         assert_eq!(driver.last_thought_budget.load(Ordering::SeqCst), 512);
+    }
+
+    #[tokio::test]
+    async fn macos_mlx_catalog_and_directory_bundle_download_work() {
+        let catalog = curated_macos_mlx_catalog();
+        assert!(catalog.len() >= 8);
+        for item in &catalog {
+            assert!(item.is_directory_bundle);
+            assert!(is_valid_sha256_hex(&item.sha256));
+            assert!(!item.extra_shards.is_empty());
+            for shard in &item.extra_shards {
+                assert!(is_valid_sha256_hex(&shard.sha256));
+            }
+        }
+
+        let payload_a = b"{\"model_type\":\"qwen3\"}".to_vec();
+        let payload_b = b"fake-safetensors-weights".to_vec();
+        let sha_a = symphony_core::crypto::sha256_hex(&payload_a);
+        let sha_b = symphony_core::crypto::sha256_hex(&payload_b);
+
+        let app = Router::new()
+            .route(
+                "/config.json",
+                get({
+                    let body = payload_a.clone();
+                    move || {
+                        let body = body.clone();
+                        async move { (StatusCode::OK, Body::from(body)) }
+                    }
+                }),
+            )
+            .route(
+                "/model.safetensors",
+                get({
+                    let body = payload_b.clone();
+                    move || {
+                        let body = body.clone();
+                        async move { (StatusCode::OK, Body::from(body)) }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SymphonyPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let store = SymphonyStore::open(&paths.db_path).unwrap();
+        let mgr = GgufDownloadManager::new(paths.clone(), store).unwrap();
+
+        let entry = ModelCatalogEntry {
+            model_id: "test-mlx-bundle".into(),
+            display_name: "Test MLX Bundle".into(),
+            quantization: "MLX-4bit".into(),
+            param_billions: 2,
+            size_bytes: (payload_a.len() + payload_b.len()) as u64,
+            sha256: sha_b.clone(),
+            recommended_context: 32_768,
+            download_url: format!("http://{addr}/model.safetensors"),
+            resident_size_bytes: None,
+            primary_filename: Some("model.safetensors".into()),
+            extra_shards: vec![symphony_core::domain::ModelShardSpec {
+                filename: "config.json".into(),
+                size_bytes: payload_a.len() as u64,
+                sha256: sha_a,
+                download_url: format!("http://{addr}/config.json"),
+            }],
+            mmproj: None,
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: Some(vec![
+                symphony_core::domain::ThinkingLevel::Off,
+                symphony_core::domain::ThinkingLevel::On,
+            ]),
+            is_directory_bundle: true,
+        };
+
+        let installed = mgr.download_blocking(entry).await.unwrap();
+        let bundle_dir = Path::new(&installed.file_path);
+        assert!(bundle_dir.is_dir());
+        assert!(bundle_dir.join("model.safetensors").is_file());
+        assert!(bundle_dir.join("config.json").is_file());
+        assert!(installed.supports_vision);
+        assert_eq!(
+            installed.size_bytes,
+            (payload_a.len() + payload_b.len()) as u64
+        );
     }
 }

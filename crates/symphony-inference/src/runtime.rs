@@ -565,7 +565,8 @@ impl LocalInferenceRuntime {
         let raw_installed = self.store.list_installed_models()?;
         let mut installed = Vec::with_capacity(raw_installed.len());
         for mut m in raw_installed {
-            if Path::new(&m.file_path).is_file() {
+            let p = Path::new(&m.file_path);
+            if p.is_file() || p.is_dir() {
                 if m.thinking_levels.is_none() {
                     if let Some(cat) = find_catalog_entry(&m.model_id) {
                         m.thinking_levels = cat.thinking_levels;
@@ -648,8 +649,12 @@ impl LocalInferenceRuntime {
         let file_path = Path::new(&removed.file_path);
         if let Ok(canon_models_dir) = self.paths.models_dir.canonicalize() {
             if let Ok(canon_file) = file_path.canonicalize() {
-                if canon_file.starts_with(&canon_models_dir) {
-                    let _ = tokio::fs::remove_file(&canon_file).await;
+                if canon_file.starts_with(&canon_models_dir) && canon_file != canon_models_dir {
+                    if canon_file.is_dir() {
+                        let _ = tokio::fs::remove_dir_all(&canon_file).await;
+                    } else {
+                        let _ = tokio::fs::remove_file(&canon_file).await;
+                    }
                 }
             }
             if let Some(ref mmproj_str) = removed.mmproj_path {
@@ -686,11 +691,15 @@ impl LocalInferenceRuntime {
         let llama_bin = self.resolve_llama_binary().ok_or_else(|| {
             if self.hardware.platform == PlatformTarget::Android {
                 SymphonyError::NotFound(
-                    "Local on-device Android llama.cpp inference is not bundled in this build. Route execution to Auto or a paired desktop host instead.".into(),
+                    "Local on-device Android LiteRT-LM inference is not bundled in this build. Route execution to Auto or a paired desktop host instead.".into(),
+                )
+            } else if self.hardware.platform == PlatformTarget::Macos {
+                SymphonyError::NotFound(
+                    "symphony-mlx-server executable not found in app bundle, Symphony bin directory, or PATH. Run `./scripts/build-macos-arm64.sh` to build the MLX sidecar.".into(),
                 )
             } else {
                 SymphonyError::NotFound(
-                    "llama-server executable not found in PATH or Symphony bin directory. Install llama.cpp (e.g. `brew install llama.cpp` on macOS or build/install `llama-server` on Linux).".into(),
+                    "llama-server executable not found in PATH or Symphony bin directory. Install or build `llama-server` on Linux.".into(),
                 )
             }
         })?;
