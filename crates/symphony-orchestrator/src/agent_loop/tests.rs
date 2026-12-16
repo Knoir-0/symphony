@@ -6100,7 +6100,8 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
         AgentChatMessage::tool_result("call_edit_3", "Applied latest edit."),
     ];
 
-    let compacted = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 1_048_576, false);
+    let compacted =
+        compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 1_048_576, false, None);
     assert_eq!(
         compacted, 2,
         "expected turn 1 write_file + turn 2 edit_file compacted"
@@ -6176,4 +6177,200 @@ fn small_context_tool_output_limit_and_tool_aware_capping() {
     let capped_read = cap_tool_output_for_context_named("read_file", true, &big_file, Some(4_096));
     assert!(capped_read.contains("call `read_file` with `start_line="));
     assert!(capped_read.contains("of 200"));
+}
+
+#[test]
+fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_reads() {
+    use super::context::{
+        compact_older_tool_outputs, estimate_messages_tokens, CompactedOutputArchive,
+    };
+
+    let make_file_output = |path: &str, start: usize, end: usize, body: &str| {
+        let mut lines = vec![format!("File: {path} (lines {start}-{end} of 200)")];
+        for i in start..=end {
+            lines.push(format!("{i:4} | {body}_{i:03} // padding padding padding"));
+        }
+        lines.join("\n")
+    };
+
+    let fresh_a = make_file_output("src/a.rs", 1, 60, "fn keep_a");
+    let stale_b = make_file_output("src/b.rs", 1, 60, "fn stale_b");
+    let old_tests = "FAILED test_one\n".repeat(60);
+    let new_tests = "PASSED test_one\n".repeat(60);
+
+    let mut messages = vec![
+        AgentChatMessage::system("System prompt"),
+        AgentChatMessage::user("Fix b.rs using a.rs"),
+        // Turn 1 (oldest, still valid): read_file src/a.rs
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_read_a".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "src/a.rs", "start_line": 1, "end_line": 60 }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_read_a", fresh_a),
+        // Turn 2 (newer, will be superseded by edit_file in Turn 4): read_file src/b.rs
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_read_b".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "src/b.rs", "start_line": 1, "end_line": 60 }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_read_b", stale_b),
+        // Turn 3 (will be superseded by Turn 5 run_tests): run_tests
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_test_1".into(),
+                name: "run_tests".into(),
+                arguments: json!({ "command": "cargo test" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_test_1", old_tests),
+        // Turn 4: edit_file src/b.rs (invalidates Turn 2's read of src/b.rs)
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_edit_b".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "src/b.rs",
+                    "old_string": "old",
+                    "new_string": "new",
+                }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_edit_b", "Applied edit."),
+        // Turn 5 (latest): run_tests (supersedes Turn 3's run_tests)
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_test_2".into(),
+                name: "run_tests".into(),
+                arguments: json!({ "command": "cargo test" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_test_2", new_tests),
+    ];
+
+    // Pick a target budget that is met once the two superseded outputs (stale_b + old_tests)
+    // are stubbed, without needing to touch Turn 1's still-valid read of src/a.rs.
+    let total_before = estimate_messages_tokens(&messages, &[]);
+    let target = total_before.saturating_sub(600);
+    let mut archive = CompactedOutputArchive::default();
+
+    let compacted = compact_older_tool_outputs(
+        &mut messages,
+        target,
+        1.0,
+        &[],
+        16_384,
+        false,
+        Some(&mut archive),
+    );
+    assert!(compacted >= 1);
+
+    // Turn 1's still-valid read of src/a.rs must remain intact!
+    let a_content = messages[3].content.as_deref().unwrap();
+    assert!(
+        !a_content.contains("compacted to free"),
+        "still-valid read of src/a.rs should be preserved when superseded items free enough space"
+    );
+
+    // Turn 2's stale read of src/b.rs must be compacted first with supersession + archive handle.
+    let b_content = messages[5].content.as_deref().unwrap();
+    assert!(b_content.contains("superseded by later edit to `src/b.rs`"));
+    assert!(b_content.contains("archived as ref=\"o1\""));
+
+    // Verify archived content can be paged back via `recall`.
+    let recalled_query = archive
+        .recall(Some("o1"), Some("stale_b_042"), None, None, Some(16_384))
+        .expect("recall by query");
+    assert!(recalled_query.contains("stale_b_042"));
+
+    let recalled_slice = archive
+        .recall(Some("o1"), None, Some(1), Some(3), Some(16_384))
+        .expect("recall by line range");
+    assert!(recalled_slice.contains("File: src/b.rs"));
+    assert!(recalled_slice.contains("more lines available"));
+
+    let listed = archive
+        .recall(None, None, None, None, Some(16_384))
+        .expect("list archive");
+    assert!(listed.contains("o1: read_file (src/b.rs)"));
+}
+
+#[test]
+fn compact_conversation_messages_archives_uncompacted_tool_outputs() {
+    use super::context::{compact_conversation_messages, CompactedOutputArchive};
+
+    let big_grep = (1..=80)
+        .map(|i| format!("src/mod_{i}.rs:{i}: fn auth_check_{i}()"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut messages = vec![
+        AgentChatMessage::system("System prompt"),
+        AgentChatMessage::user("Audit auth"),
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_grep_1".into(),
+                name: "grep_search".into(),
+                arguments: json!({ "query": "auth_check", "path": "src" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_grep_1", big_grep),
+    ];
+
+    let mut archive = CompactedOutputArchive::default();
+    compact_conversation_messages(
+        &mut messages,
+        "Audit auth",
+        "Found 80 auth_check definitions.",
+        0,
+        &[],
+        &[],
+        &[],
+        2_000,
+        &[],
+        Some(&mut archive),
+    );
+
+    let compacted_msg = messages[1].content.as_deref().unwrap();
+    assert!(compacted_msg.contains("Archived tool outputs available via `recall_context"));
+    assert!(compacted_msg.contains("o1 (grep_search:"));
+
+    let recalled = archive
+        .recall(Some("o1"), Some("auth_check_55"), None, None, Some(16_384))
+        .expect("recall archived grep");
+    assert!(recalled.contains("src/mod_55.rs:55: fn auth_check_55()"));
+}
+
+#[test]
+fn recall_context_tool_is_registered_and_always_kept() {
+    let reg = ToolRegistry::with_builtins();
+    assert!(reg.get("recall_context").is_some());
+    let filtered = reg.tools_for_filter(&ToolFilter {
+        role: Some(AgentRole::Researcher),
+        read_only: true,
+        allow_web_tools: false,
+        allow_git_push: false,
+        allow_delegation: false,
+        preferred_tools: Some(vec!["read_file".into()]),
+    });
+    assert!(
+        filtered.iter().any(|t| t.name == "recall_context"),
+        "recall_context must stay in ALWAYS_KEEP for read-only small-model filters"
+    );
 }

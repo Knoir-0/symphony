@@ -155,6 +155,7 @@ impl ToolRegistry {
                     "write_file",
                     "load_skill",
                     "compact_context",
+                    "recall_context",
                     "manage_job",
                 ];
                 selected.retain(|t| {
@@ -721,6 +722,36 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "keep_recent_messages": {
                         "type": "integer",
                         "description": "Optional number of recent non-tool text messages to preserve verbatim (default 0, max 4)."
+                    }
+                }
+            }),
+            allowed_roles: all_roles(),
+            read_only: true,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "recall_context".into(),
+            description: "Inspect a previously compacted tool output archived earlier in this session. Omit `ref_id` to list available archived refs; pass `ref_id` with optional `query` or `start_line`/`end_line` to read targeted excerpts without re-running expensive commands or searches.".into(),
+            category: ToolCategory::Memory,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ref_id": {
+                        "type": "string",
+                        "description": "Archive handle from a compacted stub (e.g. 'o1'). Omit to list available archived outputs."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring filter returning matching lines with line numbers."
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based start line to read from the archived output."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based inclusive end line to read from the archived output."
                     }
                 }
             }),

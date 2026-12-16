@@ -578,7 +578,7 @@ pub(super) async fn build_orchestration_guidance(
         match (ready_remote_count, online_remote_count) {
             (Some(0), Some(0)) => {
                 lines.push(
-                    "- Parallel Subagents (`delegate_subtasks`): Because no remote peers are online right now, handle small reads locally and avoid unnecessary `delegate_subtasks` fan-out unless you specifically need isolated subagent synthesis."
+                    "- Isolated Subagents (`delegate_subtasks`): Because no remote peers are online right now, handle small reads locally and avoid unnecessary `delegate_subtasks` fan-out. For noisy multi-file exploration, codebase audits, or log triage that would bloat your main context window, you can still run a focused local `role: \"researcher\"` subtask via `delegate_subtasks` to isolate the raw reads and return only a distilled brief."
                         .to_string(),
                 );
             }

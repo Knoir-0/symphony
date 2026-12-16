@@ -39,6 +39,7 @@ use context::{
     context_warn_trigger_tokens, mechanical_compact_target_tokens,
     mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
     strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
+    CompactedOutputArchive,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
@@ -589,6 +590,8 @@ where
     let mut token_scale: f64 = 1.0;
     let mut overflow_recoveries = 0usize;
     let mut truncated_empty_recoveries = 0usize;
+    let can_recall_context = allowed_tool_names.contains("recall_context");
+    let mut output_archive = CompactedOutputArchive::default();
     let final_content;
 
     loop {
@@ -651,6 +654,7 @@ where
                             &openai_tools,
                             eff_ctx,
                             true,
+                            can_recall_context.then_some(&mut output_archive),
                         );
                         let after_tools_est =
                             calibrated_messages_tokens(&messages, &openai_tools, token_scale);
@@ -670,6 +674,7 @@ where
                                 &running_jobs,
                                 raw_msg_budget,
                                 "The previous request exceeded the model's context window.",
+                                can_recall_context.then_some(&mut output_archive),
                             );
                         }
                         context_warned = false;
@@ -754,6 +759,7 @@ where
                             &openai_tools,
                             eff_ctx,
                             true,
+                            can_recall_context.then_some(&mut output_archive),
                         );
                         let after_tools_est =
                             calibrated_messages_tokens(&messages, &openai_tools, token_scale);
@@ -774,6 +780,7 @@ where
                                 &running_jobs,
                                 raw_msg_budget,
                                 "Your previous response was truncated by the model's context/output limit before producing a visible answer or tool call.",
+                                can_recall_context.then_some(&mut output_archive),
                             );
                             true
                         } else {
@@ -1228,6 +1235,47 @@ where
                             }
                         };
                         BatchCallOutcome::Finished(out)
+                    } else if call.name == "recall_context" {
+                        let started = Instant::now();
+                        let out = if !can_recall_context {
+                            ToolExecutionOutput::err(
+                                "recall_context",
+                                "tool 'recall_context' is not permitted in this session",
+                                0,
+                            )
+                        } else {
+                            let ref_id = call.arguments.get("ref_id").and_then(Value::as_str);
+                            let query = call.arguments.get("query").and_then(Value::as_str);
+                            let start_line = call
+                                .arguments
+                                .get("start_line")
+                                .and_then(Value::as_u64)
+                                .and_then(|n| usize::try_from(n).ok());
+                            let end_line = call
+                                .arguments
+                                .get("end_line")
+                                .and_then(Value::as_u64)
+                                .and_then(|n| usize::try_from(n).ok());
+                            match output_archive.recall(
+                                ref_id,
+                                query,
+                                start_line,
+                                end_line,
+                                config.context_length,
+                            ) {
+                                Ok(text) => ToolExecutionOutput::ok(
+                                    "recall_context",
+                                    text,
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                                Err(err) => ToolExecutionOutput::err(
+                                    "recall_context",
+                                    err,
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                            }
+                        };
+                        BatchCallOutcome::Finished(out)
                     } else if is_manage_job {
                         let out = if !allowed_tool_names.contains("manage_job") {
                             ToolExecutionOutput::err(
@@ -1387,7 +1435,10 @@ where
                             && ((!is_concurrent_safe_tool(&call.name)
                                 && !matches!(
                                     call.name.as_str(),
-                                    "manage_job" | "compact_context" | "load_skill"
+                                    "manage_job"
+                                        | "compact_context"
+                                        | "recall_context"
+                                        | "load_skill"
                                 ))
                                 || !exec_out.modified_files.is_empty());
                         if is_mutating_success {
@@ -1441,6 +1492,7 @@ where
                 &same_turn_tool_summaries,
                 before_tokens,
                 &openai_tools,
+                can_recall_context.then_some(&mut output_archive),
             );
             recent_call_signatures.clear();
             consecutive_duplicate_turns = 0;
@@ -1465,6 +1517,7 @@ where
                 &openai_tools,
                 eff_ctx,
                 true,
+                can_recall_context.then_some(&mut output_archive),
             );
             let after_tools_est = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
             let trimmed_history = if after_tools_est > ((eff_ctx as f64) * 0.68) as usize
@@ -1481,6 +1534,7 @@ where
                     &running_jobs,
                     raw_msg_budget,
                     "Your `compact_context` call was truncated by the model's context limit.",
+                    can_recall_context.then_some(&mut output_archive),
                 );
                 true
             } else {
@@ -1514,6 +1568,7 @@ where
                     &openai_tools,
                     ctx_len,
                     false,
+                    can_recall_context.then_some(&mut output_archive),
                 );
             }
         }
@@ -1555,6 +1610,7 @@ where
                     &openai_tools,
                     ctx_len,
                     false,
+                    can_recall_context.then_some(&mut output_archive),
                 );
                 if compacted_tools > 0 {
                     est_tokens = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
