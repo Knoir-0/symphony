@@ -257,6 +257,40 @@ pub fn launch_android_battery_exemption_prompt() -> bool {
         .unwrap_or(false)
 }
 
+/// Opens Android's Storage Access Framework document picker for a `.litertlm` / `.task` file,
+/// copies the selected file into app-private `models/` storage, and returns its local path.
+/// Returns `Ok(None)` when the user cancels the picker.
+pub fn pick_android_local_model_file() -> Result<Option<String>> {
+    let handles = JVM_HANDLES
+        .get()
+        .ok_or_else(|| SymphonyError::Inference("Android JVM bridge not attached".into()))?;
+    let mut env = handles
+        .vm
+        .attach_current_thread()
+        .map_err(|e| SymphonyError::Inference(format!("JNI attach failed: {e}")))?;
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let ret = env
+        .call_static_method(cls, "pickLocalModelFile", "()Ljava/lang/String;", &[])
+        .and_then(|v| v.l())
+        .map_err(|e| SymphonyError::Inference(format!("pickLocalModelFile JNI failed: {e}")))?;
+    if ret.is_null() {
+        return Ok(None);
+    }
+    let jstr = JString::from(ret);
+    let raw: String = env
+        .get_string(&jstr)
+        .map_err(|e| SymphonyError::Inference(e.to_string()))?
+        .into();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(err_msg) = trimmed.strip_prefix("ERR:") {
+        return Err(SymphonyError::Validation(err_msg.trim().to_string()));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 // ============================================================================
 // Exported JNI Entrypoints (`dev.knoir.symphony.SymphonyNativeBridge`)
 // ============================================================================

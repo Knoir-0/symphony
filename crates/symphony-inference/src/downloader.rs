@@ -88,6 +88,46 @@ pub fn is_valid_sha256_hex(candidate: &str) -> bool {
     trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Validates that a model file path or URL has a supported extension for the given target platform:
+/// - Android (`is_android = true`): `.litertlm` or `.task` (Google LiteRT-LM)
+/// - Desktop (`is_android = false`): `.gguf` (`llama.cpp`)
+pub fn validate_model_file_extension_for_target(path_or_url: &str, is_android: bool) -> Result<()> {
+    let trimmed = path_or_url.trim();
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+    let filename = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(without_query)
+        .to_ascii_lowercase();
+
+    if is_android {
+        if filename.ends_with(".litertlm") || filename.ends_with(".task") {
+            return Ok(());
+        }
+        return Err(SymphonyError::Validation(
+            "Unsupported model format for Android LiteRT-LM: expected a .litertlm or .task file (GGUF files cannot be loaded on Android)."
+                .into(),
+        ));
+    }
+
+    if filename.ends_with(".gguf") {
+        return Ok(());
+    }
+    Err(SymphonyError::Validation(
+        "Unsupported model format for desktop llama.cpp: expected a .gguf file (.litertlm and .task files are only supported on Android)."
+            .into(),
+    ))
+}
+
+/// Validates that a model file path or URL has a supported extension for the active host platform.
+pub fn validate_model_file_extension(path_or_url: &str) -> Result<()> {
+    validate_model_file_extension_for_target(path_or_url, cfg!(target_os = "android"))
+}
+
 /// Normalizes Hugging Face `/blob/` web URLs into direct `/resolve/` download URLs.
 pub fn normalize_gguf_url(raw_url: &str) -> String {
     let trimmed = raw_url.trim();
@@ -534,6 +574,7 @@ impl GgufDownloadManager {
         &self,
         req: CustomModelDownloadRequest,
     ) -> Result<DownloadProgress> {
+        validate_model_file_extension(&req.url)?;
         let meta = resolve_remote_gguf_metadata(&req.url, req.expected_sha256.as_deref()).await?;
         let (inferred_id, inferred_name, inferred_quant, inferred_params) =
             infer_model_details_from_url(&meta.normalized_url);
@@ -603,7 +644,8 @@ impl GgufDownloadManager {
         self.run_download_pipeline(entry, token).await
     }
 
-    /// Imports an existing `.gguf` file on disk by computing its SHA-256 and registering it in SQLite.
+    /// Imports an existing local model file on disk by validating its extension for this platform,
+    /// computing its SHA-256, and registering it in SQLite.
     pub async fn import_local_gguf(
         &self,
         source_path: PathBuf,
@@ -611,11 +653,12 @@ impl GgufDownloadManager {
     ) -> Result<InstalledModel> {
         if !source_path.is_file() {
             return Err(SymphonyError::NotFound(format!(
-                "GGUF file not found: {}",
+                "Model file not found: {}",
                 source_path.display()
             )));
         }
         let path_str = source_path.to_string_lossy().to_string();
+        validate_model_file_extension(&path_str)?;
         let (model_id, inferred_name, quantization, param_billions) =
             infer_model_details_from_url(&path_str);
         let size_bytes = tokio::fs::metadata(&source_path).await?.len();

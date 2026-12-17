@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 
 /**
  * Bidirectional JNI bridge between Kotlin (`MainActivity` & `SymphonyMeshForegroundService`)
@@ -17,6 +18,9 @@ object SymphonyNativeBridge {
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var activityRef: WeakReference<MainActivity>? = null
 
     @Volatile
     private var rustAttached: Boolean = false
@@ -123,6 +127,24 @@ object SymphonyNativeBridge {
         } else {
             ctx.stopService(Intent(ctx, SymphonyMeshForegroundService::class.java))
         }
+    }
+
+    fun attachActivity(activity: MainActivity) {
+        activityRef = WeakReference(activity)
+    }
+
+    fun detachActivity(activity: MainActivity) {
+        if (activityRef?.get() === activity) {
+            activityRef = null
+        }
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`pick_android_local_model_file`)
+    fun pickLocalModelFile(): String {
+        val activity = activityRef?.get()
+            ?: return "ERR:Android activity is not active to open the file picker"
+        return activity.pickAndStageLocalModelFile()
     }
 
     @JvmStatic

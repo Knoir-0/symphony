@@ -1681,6 +1681,28 @@ pub fn sampling_preset_for_model(
         };
     }
 
+    if id.contains("gpt-oss") {
+        return SamplingPreset {
+            temperature: 1.0,
+            top_p: Some(1.0),
+            top_k: Some(0),
+            min_p: None,
+            presence_penalty: None,
+            repeat_penalty: None,
+        };
+    }
+
+    if id.contains("devstral") {
+        return SamplingPreset {
+            temperature: 0.15,
+            top_p: None,
+            top_k: None,
+            min_p: None,
+            presence_penalty: None,
+            repeat_penalty: None,
+        };
+    }
+
     SamplingPreset {
         temperature: if is_tool_call { 0.2 } else { 0.3 },
         top_p: None,

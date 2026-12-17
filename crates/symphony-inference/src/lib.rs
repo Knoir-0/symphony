@@ -27,9 +27,9 @@ pub use attachments::{
 pub use catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
 pub use downloader::{
     compute_file_sha256_streaming, infer_model_details_from_url, is_valid_sha256_hex,
-    normalize_gguf_url, resolve_remote_gguf_metadata, verify_file_sha256,
-    CustomModelDownloadRequest, DownloadProgress, DownloadState, GgufDownloadManager,
-    LanBlobCandidate, LanBlobSource,
+    normalize_gguf_url, resolve_remote_gguf_metadata, validate_model_file_extension,
+    validate_model_file_extension_for_target, verify_file_sha256, CustomModelDownloadRequest,
+    DownloadProgress, DownloadState, GgufDownloadManager, LanBlobCandidate, LanBlobSource,
 };
 pub use jni_backend::{
     format_chatml_prompt, register_embedded_driver, EmbeddedLlamaDriver,
@@ -214,16 +214,63 @@ mod tests {
         assert!(profile.cpu_cores >= 1);
 
         let catalog = curated_gguf_catalog();
-        assert!(catalog.len() >= 5);
+        assert!(catalog.len() >= 14);
         for item in &catalog {
             assert!(is_valid_sha256_hex(&item.sha256));
             assert!(item.size_bytes > 500_000_000);
+            for shard in &item.extra_shards {
+                assert!(is_valid_sha256_hex(&shard.sha256));
+                assert!(shard.size_bytes > 0);
+            }
+            if let Some(ref mmproj) = item.mmproj {
+                assert!(is_valid_sha256_hex(&mmproj.sha256));
+                assert!(mmproj.size_bytes > 0);
+            }
         }
 
         assert_eq!(
             normalize_gguf_url("https://huggingface.co/Qwen/Test/blob/main/qwen-7b-q4_k_m.gguf"),
             "https://huggingface.co/Qwen/Test/resolve/main/qwen-7b-q4_k_m.gguf"
         );
+    }
+
+    #[test]
+    fn model_file_extension_validation_enforces_platform_rules() {
+        // Desktop: accepts .gguf (including query strings & uppercase), rejects .litertlm / .task / others
+        assert!(validate_model_file_extension_for_target(
+            "https://huggingface.co/org/repo/resolve/main/model.gguf?download=true",
+            false
+        )
+        .is_ok());
+        assert!(
+            validate_model_file_extension_for_target("/Users/me/Models/MODEL.GGUF", false).is_ok()
+        );
+        assert!(validate_model_file_extension_for_target(
+            "https://huggingface.co/litert-community/Qwen3/resolve/main/qwen.litertlm",
+            false
+        )
+        .is_err());
+        assert!(validate_model_file_extension_for_target("/tmp/gemma.task", false).is_err());
+        assert!(validate_model_file_extension_for_target("/tmp/model.safetensors", false).is_err());
+
+        // Android: accepts .litertlm and .task, rejects .gguf and others
+        assert!(validate_model_file_extension_for_target(
+            "https://huggingface.co/litert-community/Qwen3/resolve/main/qwen.litertlm?download=1",
+            true
+        )
+        .is_ok());
+        assert!(validate_model_file_extension_for_target(
+            "/data/user/0/app/files/models/m.TASK",
+            true
+        )
+        .is_ok());
+        assert!(validate_model_file_extension_for_target(
+            "https://huggingface.co/org/repo/resolve/main/model.gguf",
+            true
+        )
+        .is_err());
+        assert!(validate_model_file_extension_for_target("/sdcard/model.gguf", true).is_err());
+        assert!(validate_model_file_extension_for_target("/sdcard/model.bin", true).is_err());
     }
 
     #[test]
@@ -274,7 +321,19 @@ CPU revision\t: 1
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
+            fit_for("gpt-oss-20b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
             fit_for("gemma-4-26b-a4b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("devstral-small-2-24b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("gemma-4-31b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
@@ -287,6 +346,10 @@ CPU revision\t: 1
         );
         assert_eq!(
             fit_for("qwen3-coder-next-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("gpt-oss-120b-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
         );
 
@@ -322,13 +385,42 @@ CPU revision\t: 1
             "/models/Qwen3.5-4B-UD-Q4_K_XL.gguf"
         ));
 
-        // On a 96 GB workstation (~72 GB usable RAM), Qwen 3 Coder Next (~49.6 GB) fits as Balanced.
+        // On a 96 GB workstation (~72 GB usable RAM), Qwen 3 Coder Next (~49.6 GB) and
+        // gpt-oss 120B (~63.0 GB across 2 shards) fit as Balanced.
         let coder_next = catalog
             .iter()
             .find(|m| m.model_id == "qwen3-coder-next-ud-q4_k_xl")
             .expect("Qwen3-Coder-Next catalog entry present");
         assert_eq!(coder_next.evaluate_fit(48_000), HardwareFitBadge::TooLarge);
         assert_eq!(coder_next.evaluate_fit(72_000), HardwareFitBadge::Balanced);
+
+        let gpt_oss_120b = catalog
+            .iter()
+            .find(|m| m.model_id == "gpt-oss-120b-ud-q4_k_xl")
+            .expect("gpt-oss-120b catalog entry present");
+        assert_eq!(gpt_oss_120b.extra_shards.len(), 1);
+        assert_eq!(
+            gpt_oss_120b.evaluate_fit(48_000),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            gpt_oss_120b.evaluate_fit(72_000),
+            HardwareFitBadge::Balanced
+        );
+
+        // On a 24 GB machine (~18 GB usable RAM), gpt-oss 20B (~11.9 GB) and
+        // Devstral Small 2 24B (~14.5 GB) fit as Balanced.
+        let gpt_oss_20b = catalog
+            .iter()
+            .find(|m| m.model_id == "gpt-oss-20b-ud-q4_k_xl")
+            .expect("gpt-oss-20b catalog entry present");
+        assert_eq!(gpt_oss_20b.evaluate_fit(18_000), HardwareFitBadge::Balanced);
+        let devstral = catalog
+            .iter()
+            .find(|m| m.model_id == "devstral-small-2-24b-ud-q4_k_xl")
+            .expect("devstral-small-2-24b catalog entry present");
+        assert_eq!(devstral.evaluate_fit(18_000), HardwareFitBadge::Balanced);
+        assert!(devstral.supports_vision && devstral.mmproj.is_some());
     }
 
     #[test]
@@ -887,7 +979,12 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
     #[test]
     fn android_litert_catalog_and_url_inference_are_valid() {
         let entries = catalog::curated_android_litert_catalog();
-        assert!(!entries.is_empty());
+        assert_eq!(entries.len(), 5);
+        assert!(entries.iter().any(|e| e.model_id == "qwen3.5-0.8b-litert"));
+        assert!(entries.iter().any(|e| e.model_id == "qwen3.5-4b-litert"));
+        assert!(!entries
+            .iter()
+            .any(|e| e.model_id == "phi-4-mini-instruct-litert"));
         for entry in &entries {
             assert!(
                 is_valid_sha256_hex(&entry.sha256),

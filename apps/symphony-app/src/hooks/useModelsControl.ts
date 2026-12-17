@@ -3,6 +3,7 @@ import {
   deleteInstalledModel,
   importLocalGguf,
   loadLocalModel,
+  pickLocalModelFile,
   startCatalogDownload,
   startCustomDownload,
   unloadLocalModel,
@@ -107,6 +108,26 @@ export function useModelsControl({
     }
   }
 
+  async function handlePickAndImportLocal(): Promise<boolean> {
+    setBannerError(null);
+    setIsModelBusy("__import__");
+    try {
+      const pickedPath = await pickLocalModelFile();
+      if (!pickedPath || !pickedPath.trim()) {
+        return false;
+      }
+      const imported = await importLocalGguf(pickedPath.trim());
+      setSelectedModelId(imported.model_id);
+      await refreshAll();
+      return true;
+    } catch (err) {
+      setBannerError(String(err));
+      return false;
+    } finally {
+      setIsModelBusy(null);
+    }
+  }
+
   async function handleDeleteModel(modelId: string) {
     setBannerError(null);
     setIsModelBusy(`__delete__:${modelId}`);
@@ -138,6 +159,7 @@ export function useModelsControl({
     handleCatalogDownload,
     handleCustomDownload,
     handleImportLocal,
+    handlePickAndImportLocal,
     handleDeleteModel,
   };
 }

@@ -442,6 +442,7 @@ pub fn run() {
             commands::models::start_custom_model_download,
             commands::models::cancel_model_download,
             commands::models::import_local_gguf,
+            commands::models::pick_local_model_file,
             commands::models::delete_installed_model,
             commands::models::load_local_model,
             commands::models::unload_local_model,

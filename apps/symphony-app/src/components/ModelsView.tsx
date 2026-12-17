@@ -46,6 +46,7 @@ export interface ModelsViewProps {
   onCancelDownload: (modelId: string) => void;
   onCustomDownload: (e: FormEvent) => Promise<boolean>;
   onImportLocal: (e: FormEvent) => Promise<boolean>;
+  onPickAndImportLocal: () => Promise<boolean>;
   onOpenChat: () => void;
 }
 
@@ -70,6 +71,7 @@ export function ModelsView({
   onCancelDownload,
   onCustomDownload,
   onImportLocal,
+  onPickAndImportLocal,
   onOpenChat,
 }: ModelsViewProps) {
   const [modelsRuntimeOpen, setModelsRuntimeOpen] = useState(false);
@@ -86,6 +88,8 @@ export function ModelsView({
   const [importLocalOpen, setImportLocalOpen] = useState(false);
 
   const hw = inventory.hardware;
+  const isAndroid = hw.platform === "android";
+  const runtimeName = isAndroid ? "LiteRT-LM" : "llama-server";
   const totalDiskBytes = inventory.installed.reduce(
     (acc, m) => acc + m.size_bytes,
     0,
@@ -182,7 +186,9 @@ export function ModelsView({
                 tier
               </span>
               {!inventory.llama_server && (
-                <MetaTag tone="amber">llama-server missing</MetaTag>
+                <MetaTag tone="amber">
+                  {isAndroid ? "LiteRT-LM unavailable" : "llama-server missing"}
+                </MetaTag>
               )}
             </div>
             <h3 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100">
@@ -215,7 +221,7 @@ export function ModelsView({
                 disabled={isModelBusy === "__unload__"}
                 onClick={onUnloadModel}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
-                title="Stop llama-server and free RAM/VRAM"
+                title={isAndroid ? "Stop LiteRT-LM and free RAM" : "Stop llama-server and free RAM/VRAM"}
               >
                 <Power className="h-3.5 w-3.5 text-rose-400" />
                 Unload
@@ -240,8 +246,10 @@ export function ModelsView({
                 }`}
               />
               {inventory.llama_server
-                ? `llama-server ready (${inventory.llama_server.is_managed ? "Managed" : "System"}) · ${sup.context_length ? `${Math.round(sup.context_length / 1024)}k ctx` : `${hw.recommended_tier} tier`}${sup.pid ? ` · PID ${sup.pid}` : ""}`
-                : "llama-server binary not found — install llama.cpp to run local models"}
+                ? `${runtimeName} ready (${isAndroid ? "In-process" : inventory.llama_server.is_managed ? "Managed" : "System"}) · ${sup.context_length ? `${Math.round(sup.context_length / 1024)}k ctx` : `${hw.recommended_tier} tier`}${sup.pid ? ` · PID ${sup.pid}` : ""}`
+                : isAndroid
+                  ? "LiteRT-LM runtime unavailable on this device"
+                  : "llama-server binary not found — install llama.cpp to run local models"}
             </span>
             <span className="inline-flex items-center gap-1 text-zinc-400 shrink-0">
               {modelsRuntimeOpen ? "Hide" : "Inspect"}
@@ -289,20 +297,20 @@ export function ModelsView({
 
               {inventory.llama_server ? (
                 <CopyableField
-                  label="llama-server"
+                  label={runtimeName}
                   value={inventory.llama_server.path}
                   copied={copiedDeviceField === "llama_bin"}
                   onCopy={() =>
                     onCopyDeviceField("llama_bin", inventory.llama_server!.path)
                   }
-                  title="Copy binary path"
+                  title={isAndroid ? "Copy runtime identifier" : "Copy binary path"}
                   className="bg-zinc-900/70"
                 />
               ) : (
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-3 py-2">
-                  <span className="text-zinc-400 shrink-0">llama-server</span>
+                  <span className="text-zinc-400 shrink-0">{runtimeName}</span>
                   <span className="font-mono text-amber-300">
-                    Not found (install llama.cpp)
+                    {isAndroid ? "Unavailable" : "Not found (install llama.cpp)"}
                   </span>
                 </div>
               )}
@@ -423,12 +431,17 @@ export function ModelsView({
               <HardDriveDownload className="h-4 w-4" />
             </div>
             <div className="text-xs font-medium text-zinc-200">
-              No GGUF models installed on this device
+              {isAndroid
+                ? "No LiteRT-LM models installed on this device"
+                : "No GGUF models installed on this device"}
             </div>
             <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
               Pull from a paired LAN peer or download from the curated catalog
               below, or import an existing local{" "}
-              <span className="font-mono">.gguf</span> file.
+              <span className="font-mono">
+                {isAndroid ? ".litertlm / .task" : ".gguf"}
+              </span>{" "}
+              file.
             </p>
           </div>
         ) : (
@@ -460,7 +473,7 @@ export function ModelsView({
                         disabled={isModelBusy === "__unload__" || isDeleting}
                         onClick={onUnloadModel}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition shrink-0"
-                        title="Stop llama-server and free RAM/VRAM"
+                        title={isAndroid ? "Stop LiteRT-LM and free RAM" : "Stop llama-server and free RAM/VRAM"}
                       >
                         <Power className="h-3.5 w-3.5 text-rose-400" />
                         Unload
@@ -695,7 +708,7 @@ export function ModelsView({
                             m.file_path,
                           )
                         }
-                        title="Copy local GGUF path"
+                        title="Copy local model path"
                         className="sm:col-span-2"
                       />
                     </div>
@@ -831,7 +844,7 @@ export function ModelsView({
 
       {/* 5. Unified Custom URL & Local File Import Card */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
-        {/* Collapsible Custom Hugging Face GGUF URL */}
+        {/* Collapsible Custom Hugging Face URL */}
         <div>
           <button
             type="button"
@@ -840,11 +853,14 @@ export function ModelsView({
           >
             <div className="min-w-0">
               <div className="text-xs font-medium text-zinc-100">
-                Download Custom Hugging Face GGUF
+                {isAndroid
+                  ? "Download Custom Hugging Face LiteRT-LM"
+                  : "Download Custom Hugging Face GGUF"}
               </div>
               <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                Paste any .gguf link · Automatically checks paired LAN peers by
-                SHA-256 first
+                {isAndroid
+                  ? "Paste any .litertlm or .task link · Automatically checks paired LAN peers by SHA-256 first"
+                  : "Paste any .gguf link · Automatically checks paired LAN peers by SHA-256 first"}
               </div>
             </div>
             <span className="inline-flex items-center gap-1 text-xs text-zinc-400 shrink-0">
@@ -871,7 +887,11 @@ export function ModelsView({
                 required
                 value={customUrl}
                 onChange={(e) => onSetCustomUrl(e.target.value)}
-                placeholder="https://huggingface.co/.../resolve/main/model.gguf"
+                placeholder={
+                  isAndroid
+                    ? "https://huggingface.co/litert-community/.../resolve/main/model.litertlm"
+                    : "https://huggingface.co/.../resolve/main/model.gguf"
+                }
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
               />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -900,13 +920,15 @@ export function ModelsView({
                 ) : (
                   <Download className="h-3.5 w-3.5" />
                 )}
-                Verify &amp; Download Custom GGUF
+                {isAndroid
+                  ? "Verify & Download Custom Model"
+                  : "Verify & Download Custom GGUF"}
               </button>
             </form>
           )}
         </div>
 
-        {/* Collapsible Import Local GGUF File */}
+        {/* Collapsible Import Local Model File */}
         <div>
           <button
             type="button"
@@ -915,11 +937,14 @@ export function ModelsView({
           >
             <div className="min-w-0">
               <div className="text-xs font-medium text-zinc-100">
-                Import Local GGUF File
+                {isAndroid
+                  ? "Import Local LiteRT-LM File"
+                  : "Import Local GGUF File"}
               </div>
               <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                Register an existing .gguf file on disk and share its SHA-256
-                with your LAN mesh
+                {isAndroid
+                  ? "Pick a .litertlm or .task file from device storage"
+                  : "Register an existing .gguf file on disk and share its SHA-256 with your LAN mesh"}
               </div>
             </div>
             <span className="inline-flex items-center gap-1 text-xs text-zinc-400 shrink-0">
@@ -932,37 +957,64 @@ export function ModelsView({
             </span>
           </button>
 
-          {importLocalOpen && (
-            <form
-              onSubmit={(e) => {
-                void onImportLocal(e).then((ok) => {
-                  if (ok) setImportLocalOpen(false);
-                });
-              }}
-              className="px-4 pb-4 pt-3 border-t border-zinc-800/80 flex flex-wrap sm:flex-nowrap gap-2"
-            >
-              <input
-                type="text"
-                required
-                value={localGgufPath}
-                onChange={(e) => onSetLocalGgufPath(e.target.value)}
-                placeholder="/Users/you/Models/qwen2.5-coder-7b-q4_k_m.gguf"
-                className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-              />
-              <button
-                type="submit"
-                disabled={isModelBusy === "__import__"}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition shrink-0"
+          {importLocalOpen &&
+            (isAndroid ? (
+              <div className="px-4 pb-4 pt-3 border-t border-zinc-800/80 space-y-2">
+                <button
+                  type="button"
+                  disabled={isModelBusy === "__import__"}
+                  onClick={() => {
+                    void onPickAndImportLocal().then((ok) => {
+                      if (ok) setImportLocalOpen(false);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
+                >
+                  {isModelBusy === "__import__" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  )}
+                  {isModelBusy === "__import__"
+                    ? "Copying & Hashing…"
+                    : "Choose .litertlm / .task File"}
+                </button>
+                <p className="text-[11px] text-zinc-400">
+                  Selected files are copied into app storage and verified by
+                  SHA-256.
+                </p>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  void onImportLocal(e).then((ok) => {
+                    if (ok) setImportLocalOpen(false);
+                  });
+                }}
+                className="px-4 pb-4 pt-3 border-t border-zinc-800/80 flex flex-wrap sm:flex-nowrap gap-2"
               >
-                {isModelBusy === "__import__" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FolderOpen className="h-3.5 w-3.5" />
-                )}
-                Hash &amp; Register
-              </button>
-            </form>
-          )}
+                <input
+                  type="text"
+                  required
+                  value={localGgufPath}
+                  onChange={(e) => onSetLocalGgufPath(e.target.value)}
+                  placeholder="/Users/you/Models/qwen2.5-coder-7b-q4_k_m.gguf"
+                  className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                />
+                <button
+                  type="submit"
+                  disabled={isModelBusy === "__import__"}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition shrink-0"
+                >
+                  {isModelBusy === "__import__" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  )}
+                  Hash &amp; Register
+                </button>
+              </form>
+            ))}
         </div>
       </div>
     </section>

@@ -7,6 +7,15 @@ fn binary_thinking_levels() -> Option<Vec<ThinkingLevel>> {
     Some(vec![ThinkingLevel::Off, ThinkingLevel::On])
 }
 
+#[cfg(not(target_os = "android"))]
+fn effort_thinking_levels() -> Option<Vec<ThinkingLevel>> {
+    Some(vec![
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+    ])
+}
+
 /// Enriched catalog entry with host-specific hardware compatibility and installation state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogModelView {
@@ -21,7 +30,7 @@ pub struct CatalogModelView {
 /// - On Android (`arm64-v8a`), serves verified `.litertlm` models from Hugging Face `litert-community`
 ///   for Google LiteRT-LM (`NPU -> GPU -> CPU/XNNPACK` acceleration).
 /// - On desktop (`macOS` / `Linux`), serves verified GGUF models spanning Small (2B–4B), Medium
-///   (9B–12B), Large (26B–35B), and Workstation (80B MoE) tiers (`PLAN.md` §7).
+///   (9B–21B), Large (24B–35B), and Workstation (80B–120B MoE) tiers (`PLAN.md` §7).
 pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
     #[cfg(target_os = "android")]
     {
@@ -35,16 +44,16 @@ pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
 pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
     vec![
         ModelCatalogEntry {
-            model_id: "qwen3-0.6b-litert".to_string(),
-            display_name: "Qwen 3 0.6B (LiteRT-LM)".to_string(),
-            quantization: "LiteRT-LM".to_string(),
+            model_id: "qwen3.5-0.8b-litert".to_string(),
+            display_name: "Qwen 3.5 0.8B (LiteRT-LM)".to_string(),
+            quantization: "INT8-LiteRT".to_string(),
             param_billions: 1,
-            size_bytes: 613_722_264,
-            sha256: "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108".to_string(),
+            size_bytes: 964_657_152,
+            sha256: "d6702088983b3a997db5299558a37d2fd924a94daf2b09bd42c4e618c6f694a4".to_string(),
             recommended_context: 4_096,
-            download_url: "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm".to_string(),
+            download_url: "https://huggingface.co/litert-community/Qwen3.5-0.8B/resolve/main/Qwen3.5-0.8B_int8.litertlm".to_string(),
             resident_size_bytes: None,
-            primary_filename: Some("qwen3-0.6b-litert.litertlm".to_string()),
+            primary_filename: Some("qwen3.5-0.8b-litert.litertlm".to_string()),
             extra_shards: Vec::new(),
             mmproj: None,
             supports_vision: false,
@@ -86,6 +95,23 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
+            model_id: "qwen3.5-4b-litert".to_string(),
+            display_name: "Qwen 3.5 4B (LiteRT-LM)".to_string(),
+            quantization: "INT4-LiteRT".to_string(),
+            param_billions: 4,
+            size_bytes: 2_754_166_784,
+            sha256: "878e5d1926ecc4930e24c62de43a7038edeeb0c57446231086b139892984a5fd".to_string(),
+            recommended_context: 4_096,
+            download_url: "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_mixed_int4.litertlm".to_string(),
+            resident_size_bytes: None,
+            primary_filename: Some("qwen3.5-4b-litert.litertlm".to_string()),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
             model_id: "gemma-4-e4b-it-litert".to_string(),
             display_name: "Gemma 4 E4B Instruct (LiteRT-LM)".to_string(),
             quantization: "LiteRT-LM".to_string(),
@@ -101,23 +127,6 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-        },
-        ModelCatalogEntry {
-            model_id: "phi-4-mini-instruct-litert".to_string(),
-            display_name: "Phi-4 Mini Instruct (LiteRT-LM)".to_string(),
-            quantization: "Q8-LiteRT".to_string(),
-            param_billions: 4,
-            size_bytes: 3_910_090_752,
-            sha256: "7764d4deb53800578307be33039476b38a6c370fff71bedb3c0552563e23ab02".to_string(),
-            recommended_context: 4_096,
-            download_url: "https://huggingface.co/litert-community/Phi-4-mini-instruct/resolve/main/Phi-4-mini-instruct_multi-prefill-seq_q8_ekv4096.litertlm".to_string(),
-            resident_size_bytes: Some(3_000_000_000),
-            primary_filename: Some("phi-4-mini-instruct-litert.litertlm".to_string()),
-            extra_shards: Vec::new(),
-            mmproj: None,
-            supports_vision: false,
-            supports_audio: false,
-            thinking_levels: None,
         },
     ]
 }
@@ -260,6 +269,23 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
+            model_id: "gpt-oss-20b-ud-q4_k_xl".to_string(),
+            display_name: "gpt-oss 20B (MoE)".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 21,
+            size_bytes: 11_872_347_328,
+            sha256: "10fe673de12c20b74b8d670a9fdf0fd36b43b0a86ffc04daeb175c0a2b98c4f9".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-UD-Q4_K_XL.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: effort_thinking_levels(),
+        },
+        ModelCatalogEntry {
             model_id: "gemma-4-26b-a4b-it-qat-ud-q4_k_xl".to_string(),
             display_name: "Gemma 4 26B-A4B Instruct (QAT)".to_string(),
             quantization: "UD-Q4_K_XL".to_string(),
@@ -276,6 +302,50 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
                 size_bytes: 1_193_058_784,
                 sha256: "d00f211a7d4f7fb19bd9b75d8e9342eccffb5920b08fd9562167560fdfcc5dd1".to_string(),
                 download_url: "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
+            model_id: "devstral-small-2-24b-ud-q4_k_xl".to_string(),
+            display_name: "Devstral Small 2 24B".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 24,
+            size_bytes: 14_506_151_072,
+            sha256: "b44e34b78180fc3ab1abbe1edad9f1f3926fdca10eed3bfae168b065e683f6cd".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-UD-Q4_K_XL.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "devstral-small-2-24b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 878_054_048,
+                sha256: "236bb4f0500620164917f26749cd402485b7d749034ea817c6a2d65253b126b9".to_string(),
+                download_url: "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: Some(Vec::new()),
+        },
+        ModelCatalogEntry {
+            model_id: "gemma-4-31b-it-qat-ud-q4_k_xl".to_string(),
+            display_name: "Gemma 4 31B Instruct (QAT)".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 31,
+            size_bytes: 17_287_670_048,
+            sha256: "00b5a7c497f0c8934033088c10a7fa9a4c015e46ee6d89e9c6890650ba5d0e71".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/gemma-4-31B-it-qat-GGUF/resolve/main/gemma-4-31B-it-qat-UD-Q4_K_XL.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "gemma-4-31b-it-qat-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 1_198_957_024,
+                sha256: "4775e1bf6ef6f8df94caed2d672c74432f0722565e5225a170c72949ebe4cf23".to_string(),
+                download_url: "https://huggingface.co/unsloth/gemma-4-31B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
             }),
             supports_vision: true,
             supports_audio: false,
@@ -346,6 +416,28 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: Some(Vec::new()),
+        },
+        ModelCatalogEntry {
+            model_id: "gpt-oss-120b-ud-q4_k_xl".to_string(),
+            display_name: "gpt-oss 120B (MoE)".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 117,
+            size_bytes: 49_866_326_912 + 13_149_984_480,
+            sha256: "c7b59d68c889ada280736d9b82685baeb6152f4d7423a169a369bb3492b3056e".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/gpt-oss-120b-GGUF/resolve/main/UD-Q4_K_XL/gpt-oss-120b-UD-Q4_K_XL-00001-of-00002.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: Some("gpt-oss-120b-UD-Q4_K_XL-00001-of-00002.gguf".to_string()),
+            extra_shards: vec![ModelShardSpec {
+                filename: "gpt-oss-120b-UD-Q4_K_XL-00002-of-00002.gguf".to_string(),
+                size_bytes: 13_149_984_480,
+                sha256: "7c77ca781792a28565c311ace40620ef7fb1cf67d123db347aa34f30ff48ad16".to_string(),
+                download_url: "https://huggingface.co/unsloth/gpt-oss-120b-GGUF/resolve/main/UD-Q4_K_XL/gpt-oss-120b-UD-Q4_K_XL-00002-of-00002.gguf".to_string(),
+            }],
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: effort_thinking_levels(),
         },
     ]
 }

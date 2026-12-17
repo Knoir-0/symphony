@@ -68,6 +68,26 @@ pub async fn import_local_gguf(
 }
 
 #[tauri::command]
+pub async fn pick_local_model_file() -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        tokio::task::spawn_blocking(crate::android_bridge::pick_android_local_model_file)
+            .await
+            .map_err(|e| {
+                log_cmd_err(
+                    "symphony_app::models",
+                    format!("file picker join error: {e}"),
+                )
+            })?
+            .map_err(|e| log_cmd_err("symphony_app::models", e))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("Native model file picker is only available on Android; enter a local .gguf path directly.".to_string())
+    }
+}
+
+#[tauri::command]
 pub async fn delete_installed_model(
     model_id: String,
     state: State<'_, AppCoreState>,

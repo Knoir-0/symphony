@@ -42,6 +42,11 @@ export async function importLocalGguf(
   });
 }
 
+export async function pickLocalModelFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("pick_local_model_file");
+}
+
 export async function deleteInstalledModel(modelId: string): Promise<boolean> {
   return invoke<boolean>("delete_installed_model", { modelId });
 }

@@ -723,6 +723,7 @@ export default function App() {
     handleCatalogDownload,
     handleCustomDownload,
     handleImportLocal,
+    handlePickAndImportLocal,
     handleDeleteModel,
   } = useModelsControl({
     selectedModelId,
@@ -2616,6 +2617,7 @@ export default function App() {
             onCancelDownload={(mid) => void cancelModelDownload(mid)}
             onCustomDownload={handleCustomDownload}
             onImportLocal={handleImportLocal}
+            onPickAndImportLocal={handlePickAndImportLocal}
             onOpenChat={() => setSection("orchestrate")}
           />
         )}

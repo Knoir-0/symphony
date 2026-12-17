@@ -3,20 +3,37 @@ package dev.knoir.symphony
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : TauriActivity() {
     companion object {
+        private const val TAG = "SymphonyMainActivity"
         private const val REQ_POST_NOTIFICATIONS = 4701
     }
 
+    private val pendingModelPick = AtomicReference<CompletableFuture<String>?>(null)
+
+    private val openModelDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            handlePickedModelUri(uri)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         SymphonyNativeBridge.initialize(applicationContext)
+        SymphonyNativeBridge.attachActivity(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
@@ -26,7 +43,14 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
+        SymphonyNativeBridge.attachActivity(this)
         startMeshForegroundService()
+    }
+
+    override fun onDestroy() {
+        pendingModelPick.getAndSet(null)?.complete("")
+        SymphonyNativeBridge.detachActivity(this)
+        super.onDestroy()
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -34,6 +58,133 @@ class MainActivity : TauriActivity() {
         webView.settings.setSupportZoom(false)
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false
+    }
+
+    /**
+     * Launches Android's Storage Access Framework document picker for a `.litertlm` / `.task`
+     * model file, copies the selected file into `<filesDir>/models/`, and returns its local path.
+     * Returns `""` if cancelled or `"ERR:<reason>"` on failure. Must be called off the UI thread.
+     */
+    fun pickAndStageLocalModelFile(): String {
+        val future = CompletableFuture<String>()
+        pendingModelPick.getAndSet(future)?.complete("")
+
+        runOnUiThread {
+            try {
+                openModelDocumentLauncher.launch(arrayOf("*/*"))
+            } catch (err: Throwable) {
+                Log.w(TAG, "Failed to launch SAF document picker: ${err.message}")
+                if (pendingModelPick.compareAndSet(future, null)) {
+                    future.complete("ERR:Unable to open Android file picker: ${err.message ?: err.javaClass.simpleName}")
+                }
+            }
+        }
+
+        return try {
+            future.get()
+        } catch (err: Throwable) {
+            pendingModelPick.compareAndSet(future, null)
+            "ERR:Model file selection interrupted: ${err.message ?: err.javaClass.simpleName}"
+        }
+    }
+
+    private fun handlePickedModelUri(uri: Uri?) {
+        val future = pendingModelPick.getAndSet(null) ?: return
+        if (uri == null) {
+            future.complete("")
+            return
+        }
+
+        val appCtx = applicationContext
+        Thread({
+            var partFile: File? = null
+            try {
+                val rawName = resolveDocumentDisplayName(uri)
+                    ?.substringAfterLast('/')
+                    ?.substringAfterLast('\\')
+                    ?.trim()
+                    .orEmpty()
+                val lowerName = rawName.lowercase()
+                if (!lowerName.endsWith(".litertlm") && !lowerName.endsWith(".task")) {
+                    future.complete(
+                        "ERR:Unsupported model format for Android LiteRT-LM: expected a .litertlm or .task file (GGUF files cannot be loaded on Android)."
+                    )
+                    return@Thread
+                }
+
+                val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val modelsDir = File(appCtx.filesDir, "models")
+                if (!modelsDir.exists() && !modelsDir.mkdirs()) {
+                    future.complete("ERR:Failed to create app models directory")
+                    return@Thread
+                }
+
+                val targetFile = File(modelsDir, safeName)
+                val tempPart = File(modelsDir, "$safeName.part")
+                partFile = tempPart
+                if (tempPart.exists()) {
+                    tempPart.delete()
+                }
+
+                val input = appCtx.contentResolver.openInputStream(uri)
+                if (input == null) {
+                    future.complete("ERR:Unable to read selected file from Android storage")
+                    return@Thread
+                }
+
+                input.use { src ->
+                    FileOutputStream(tempPart).use { dst ->
+                        val buffer = ByteArray(1024 * 1024)
+                        while (true) {
+                            val n = src.read(buffer)
+                            if (n <= 0) break
+                            dst.write(buffer, 0, n)
+                        }
+                        dst.flush()
+                    }
+                }
+
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!tempPart.renameTo(targetFile)) {
+                    tempPart.delete()
+                    future.complete("ERR:Failed to finalize copied model file in app storage")
+                    return@Thread
+                }
+                partFile = null
+
+                Log.i(TAG, "Staged Android model via SAF: ${targetFile.absolutePath}")
+                future.complete(targetFile.absolutePath)
+            } catch (err: Throwable) {
+                try {
+                    partFile?.delete()
+                } catch (_: Throwable) {
+                }
+                Log.w(TAG, "Failed to copy picked model file: ${err.message}", err)
+                future.complete("ERR:Failed to import selected model file: ${err.message ?: err.javaClass.simpleName}")
+            }
+        }, "symphony-saf-model-import").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun resolveDocumentDisplayName(uri: Uri): String? {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        } catch (err: Throwable) {
+            Log.w(TAG, "OpenableColumns query failed: ${err.message}")
+        }
+        return uri.lastPathSegment
     }
 
     private fun requestNotificationPermissionIfNeeded() {
