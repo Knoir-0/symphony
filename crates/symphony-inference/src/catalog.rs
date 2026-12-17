@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ModelShardSpec, ThinkingLevel};
-
-pub use crate::mlx_catalog::curated_macos_mlx_catalog;
+#[cfg(not(target_os = "android"))]
+use symphony_core::domain::ModelShardSpec;
+use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ThinkingLevel};
 
 fn binary_thinking_levels() -> Option<Vec<ThinkingLevel>> {
     Some(vec![ThinkingLevel::Off, ThinkingLevel::On])
@@ -20,23 +20,14 @@ pub struct CatalogModelView {
 /// Built-in curated catalog for the active host platform:
 /// - On Android (`arm64-v8a`), serves verified `.litertlm` models from Hugging Face `litert-community`
 ///   for Google LiteRT-LM (`NPU -> GPU -> CPU/XNNPACK` acceleration).
-/// - On macOS (`arm64`), serves verified MLX 4-bit bundles from `mlx-community` for the native
-///   `symphony-mlx-server` (`mlx-swift-lm`) sidecar.
-/// - On Linux / other desktop targets, serves verified GGUF models spanning Small (2B–4B), Medium
+/// - On desktop (`macOS` / `Linux`), serves verified GGUF models spanning Small (2B–4B), Medium
 ///   (9B–12B), Large (26B–35B), and Workstation (80B MoE) tiers (`PLAN.md` §7).
 pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
     #[cfg(target_os = "android")]
     {
-        curated_android_litert_catalog()
+        return curated_android_litert_catalog();
     }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        curated_macos_mlx_catalog()
-    }
-    #[cfg(not(any(
-        target_os = "android",
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
+    #[cfg(not(target_os = "android"))]
     curated_desktop_gguf_catalog()
 }
 
@@ -59,7 +50,6 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3-1.7b-litert".to_string(),
@@ -77,7 +67,6 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e2b-it-litert".to_string(),
@@ -95,7 +84,6 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e4b-it-litert".to_string(),
@@ -113,7 +101,6 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "phi-4-mini-instruct-litert".to_string(),
@@ -131,12 +118,12 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
-            is_directory_bundle: false,
         },
     ]
 }
 
-pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
+#[cfg(not(target_os = "android"))]
+fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
     vec![
         ModelCatalogEntry {
             model_id: "qwen3.5-2b-ud-q4_k_xl".to_string(),
@@ -159,7 +146,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e2b-it-qat-ud-q4_k_xl".to_string(),
@@ -183,7 +169,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: true,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3.5-4b-ud-q4_k_xl".to_string(),
@@ -206,7 +191,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-e4b-it-qat-ud-q4_k_xl".to_string(),
@@ -230,7 +214,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: true,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3.5-9b-ud-q4_k_xl".to_string(),
@@ -253,7 +236,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-12b-it-qat-ud-q4_k_xl".to_string(),
@@ -276,7 +258,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "gemma-4-26b-a4b-it-qat-ud-q4_k_xl".to_string(),
@@ -299,7 +280,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3.8-27b-ud-q4_k_xl".to_string(),
@@ -322,7 +302,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "qwen4-35b-a3b-ud-q4_k_xl".to_string(),
@@ -350,7 +329,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
-            is_directory_bundle: false,
         },
         ModelCatalogEntry {
             model_id: "qwen3-coder-next-ud-q4_k_xl".to_string(),
@@ -368,7 +346,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: Some(Vec::new()),
-            is_directory_bundle: false,
         },
     ]
 }
@@ -376,8 +353,6 @@ pub fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
 pub fn find_catalog_entry(model_id: &str) -> Option<ModelCatalogEntry> {
     curated_gguf_catalog()
         .into_iter()
-        .chain(curated_macos_mlx_catalog())
-        .chain(curated_desktop_gguf_catalog())
         .chain(curated_android_litert_catalog())
         .find(|m| m.model_id == model_id)
 }

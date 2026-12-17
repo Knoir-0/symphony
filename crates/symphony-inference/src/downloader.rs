@@ -562,7 +562,6 @@ impl GgufDownloadManager {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
-            is_directory_bundle: false,
         };
 
         let mut entry = entry;
@@ -657,14 +656,6 @@ impl GgufDownloadManager {
     ) -> Result<InstalledModel> {
         tokio::fs::create_dir_all(&self.paths.models_dir).await?;
 
-        let target_dir = if entry.is_directory_bundle {
-            let dir = self.paths.models_dir.join(&entry.model_id);
-            tokio::fs::create_dir_all(&dir).await?;
-            dir
-        } else {
-            self.paths.models_dir.clone()
-        };
-
         let default_ext = {
             let clean_url = entry
                 .download_url
@@ -734,11 +725,8 @@ impl GgufDownloadManager {
         for (idx, (filename, download_url, expected_sha, shard_expected_bytes)) in
             shard_plan.into_iter().enumerate()
         {
-            let final_path = target_dir.join(&filename);
-            if let Some(parent) = final_path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            let part_path = target_dir.join(format!("{filename}.part"));
+            let final_path = self.paths.models_dir.join(&filename);
+            let part_path = self.paths.models_dir.join(format!("{filename}.part"));
 
             // If this shard already exists and passes SHA-256 verification (e.g. retrying a
             // partially completed multi-shard download), reuse it without re-downloading.
@@ -923,16 +911,9 @@ impl GgufDownloadManager {
             }
         }
 
-        let final_path = if entry.is_directory_bundle {
-            target_dir
-        } else {
-            primary_final_path.ok_or_else(|| {
-                SymphonyError::Inference(format!(
-                    "no primary shard resolved for {}",
-                    entry.model_id
-                ))
-            })?
-        };
+        let final_path = primary_final_path.ok_or_else(|| {
+            SymphonyError::Inference(format!("no primary shard resolved for {}", entry.model_id))
+        })?;
         let final_size = completed_bytes;
         let has_mmproj = mmproj_final_path.is_some();
 
@@ -948,8 +929,8 @@ impl GgufDownloadManager {
             source_url: Some(used_source_url),
             bench_tok_per_sec: None,
             mmproj_path: mmproj_final_path.map(|p| p.display().to_string()),
-            supports_vision: (entry.is_directory_bundle || has_mmproj) && entry.supports_vision,
-            supports_audio: (entry.is_directory_bundle || has_mmproj) && entry.supports_audio,
+            supports_vision: has_mmproj && entry.supports_vision,
+            supports_audio: has_mmproj && entry.supports_audio,
             thinking_levels: entry.thinking_levels.clone(),
             installed_at: Utc::now(),
         };

@@ -388,7 +388,6 @@ mod tests {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
-            is_directory_bundle: false,
         };
         assert_eq!(entry.evaluate_fit(36_000), HardwareFitBadge::Fast);
         assert_eq!(entry.evaluate_fit(12_000), HardwareFitBadge::Balanced);

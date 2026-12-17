@@ -240,9 +240,7 @@ impl LlamaServerSupervisor {
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
-                .is_some_and(|cmd| {
-                    cmd.contains("llama-server") || cmd.contains("symphony-mlx-server")
-                });
+                .is_some_and(|cmd| cmd.contains("llama-server"));
             if !is_llama {
                 return;
             }
@@ -387,14 +385,14 @@ impl LlamaServerSupervisor {
         }
         if !llama_server_bin.is_file() {
             return Err(SymphonyError::NotFound(format!(
-                "local inference server executable not found at {}",
+                "llama-server executable not found at {}",
                 llama_server_bin.display()
             )));
         }
         let model_path = Path::new(&model.file_path);
-        if !model_path.is_file() && !model_path.is_dir() {
+        if !model_path.is_file() {
             return Err(SymphonyError::NotFound(format!(
-                "model weights missing on disk: {}",
+                "GGUF model file missing on disk: {}",
                 model.file_path
             )));
         }
@@ -421,16 +419,8 @@ impl LlamaServerSupervisor {
         let ctx_len = context_override
             .unwrap_or(model.recommended_context)
             .clamp(2048, 131_072);
-        let is_mlx = backend == InferenceBackend::Mlx
-            || llama_server_bin
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains("symphony-mlx-server"))
-            || model_path.is_dir();
-
         let gpu_layers = match backend {
-            InferenceBackend::Mlx
-            | InferenceBackend::Metal
+            InferenceBackend::Metal
             | InferenceBackend::Cuda
             | InferenceBackend::Vulkan
             | InferenceBackend::Npu => "999",
@@ -443,8 +433,8 @@ impl LlamaServerSupervisor {
             .map(Path::new)
             .filter(|p| p.is_file())
             .map(Path::to_path_buf);
-        let active_vision = (is_mlx || active_mmproj.is_some()) && model.supports_vision;
-        let active_audio = (is_mlx || active_mmproj.is_some()) && model.supports_audio;
+        let active_vision = active_mmproj.is_some() && model.supports_vision;
+        let active_audio = active_mmproj.is_some() && model.supports_audio;
 
         self.mutate_status(|s| {
             s.state = SupervisorState::Starting;
@@ -460,78 +450,59 @@ impl LlamaServerSupervisor {
         });
 
         let mut cmd = Command::new(llama_server_bin);
-        if is_mlx {
-            let hw = crate::profiler::profile_local_hardware();
-            let gpu_cache_mb = (hw.usable_mem_mb / 4).clamp(512, 8192);
-            cmd.arg("--model-dir")
-                .arg(&model.file_path)
-                .arg("--model-id")
-                .arg(&model.model_id)
-                .arg("--host")
-                .arg("127.0.0.1")
-                .arg("--port")
-                .arg(port.to_string())
-                .arg("--ctx-size")
-                .arg(ctx_len.to_string())
-                .arg("--kv-bits")
-                .arg("8")
-                .arg("--gpu-cache-mb")
-                .arg(gpu_cache_mb.to_string());
-        } else {
-            cmd.arg("--model")
-                .arg(&model.file_path)
-                .arg("--host")
-                .arg("127.0.0.1")
-                .arg("--port")
-                .arg(port.to_string())
-                .arg("--ctx-size")
-                .arg(ctx_len.to_string())
-                .arg("-ngl")
-                .arg(gpu_layers)
-                .arg("--flash-attn")
-                .arg("auto")
-                .arg("--cache-type-k")
-                .arg("q8_0")
-                .arg("--cache-type-v")
-                .arg("q8_0")
-                .arg("--jinja");
+        cmd.arg("--model")
+            .arg(&model.file_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--ctx-size")
+            .arg(ctx_len.to_string())
+            .arg("-ngl")
+            .arg(gpu_layers)
+            .arg("--flash-attn")
+            .arg("auto")
+            .arg("--cache-type-k")
+            .arg("q8_0")
+            .arg("--cache-type-v")
+            .arg("q8_0")
+            .arg("--jinja");
 
-            if let Some(ref mmproj) = active_mmproj {
-                cmd.arg("--mmproj").arg(mmproj);
-            }
+        if let Some(ref mmproj) = active_mmproj {
+            cmd.arg("--mmproj").arg(mmproj);
+        }
 
-            // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
-            // (Qwen4 MoE ~20.5B engram shard; Gemma 4 E2B/E4B ~1.3–1.6 GB PLE table) keep
-            // `per_layer_token_embd` CPU/mmap-mapped and lazy-streamed from SSD so
-            // memory-constrained GPUs, Macs, and laptops don't pin lookup tables in VRAM/RAM.
-            if supports_ssd_ple_offload(&model.model_id, &model.file_path) {
-                cmd.arg("--load-mode")
-                    .arg("mmap")
-                    .arg("--lazy-mode")
-                    .arg("on")
-                    .arg("-ot")
-                    .arg("per_layer_token_embd=CPU");
-            }
+        // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
+        // (Qwen4 MoE ~20.5B engram shard; Gemma 4 E2B/E4B ~1.3–1.6 GB PLE table) keep
+        // `per_layer_token_embd` CPU/mmap-mapped and lazy-streamed from SSD so
+        // memory-constrained GPUs, Macs, and laptops don't pin lookup tables in VRAM/RAM.
+        if supports_ssd_ple_offload(&model.model_id, &model.file_path) {
+            cmd.arg("--load-mode")
+                .arg("mmap")
+                .arg("--lazy-mode")
+                .arg("on")
+                .arg("-ot")
+                .arg("per_layer_token_embd=CPU");
+        }
 
-            // Models with an embedded Multi-Token Prediction (MTP) head (e.g. Qwen4-35B-A3B)
-            // gain ~1.4x–2x decode throughput via `llama-server --spec-type draft-mtp` with zero
-            // extra downloads. Skip on CPU-only NEON hosts where verification overhead outweighs gain.
-            if backend != InferenceBackend::CpuNeon
-                && supports_bundled_mtp(&model.model_id, &model.file_path)
-            {
-                cmd.arg("--spec-type")
-                    .arg("draft-mtp")
-                    .arg("--spec-draft-n-max")
-                    .arg("2");
-            }
+        // Models with an embedded Multi-Token Prediction (MTP) head (e.g. Qwen4-35B-A3B)
+        // gain ~1.4x–2x decode throughput via `llama-server --spec-type draft-mtp` with zero
+        // extra downloads. Skip on CPU-only NEON hosts where verification overhead outweighs gain.
+        if backend != InferenceBackend::CpuNeon
+            && supports_bundled_mtp(&model.model_id, &model.file_path)
+        {
+            cmd.arg("--spec-type")
+                .arg("draft-mtp")
+                .arg("--spec-draft-n-max")
+                .arg("2");
+        }
 
-            if backend == InferenceBackend::CpuNeon {
-                let neon_threads = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4)
-                    .clamp(1, 16);
-                cmd.arg("--threads").arg(neon_threads.to_string());
-            }
+        if backend == InferenceBackend::CpuNeon {
+            let neon_threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 16);
+            cmd.arg("--threads").arg(neon_threads.to_string());
         }
 
         cmd.stdin(Stdio::null())

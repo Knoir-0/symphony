@@ -276,7 +276,6 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         supports_vision: false,
         supports_audio: false,
         thinking_levels: None,
-        is_directory_bundle: false,
     };
 
     assert_eq!(
