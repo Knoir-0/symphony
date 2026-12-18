@@ -21,7 +21,7 @@ use super::context::{
     tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
 };
 use super::{
-    AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus, SubagentAttachedFile,
+    AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus, MeshStatusReport, SubagentAttachedFile,
     SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
 };
 
@@ -585,8 +585,8 @@ pub(super) fn execute_recall_memory(
 
 /// Builds an always-on, fleet-aware Mesh Orchestration directive injected into the system prompt
 /// whenever delegation/orchestration tools are enabled for the active agent loop.
-pub(super) async fn build_orchestration_guidance(
-    port: &dyn SubagentDelegationPort,
+pub(super) fn build_orchestration_guidance(
+    mesh_report: Option<&MeshStatusReport>,
     allowed_tool_names: &HashSet<String>,
     read_only: bool,
     mesh_playbook_loaded: bool,
@@ -601,7 +601,7 @@ pub(super) async fn build_orchestration_guidance(
     let mut ready_remote_count: Option<usize> = None;
     let mut online_remote_count: Option<usize> = None;
 
-    if let Ok(report) = port.mesh_status().await {
+    if let Some(report) = mesh_report {
         let remote_online: Vec<&MeshDeviceStatus> = report
             .devices
             .iter()

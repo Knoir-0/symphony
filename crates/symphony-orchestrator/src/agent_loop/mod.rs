@@ -433,22 +433,47 @@ where
         cancel_token,
     } = ctx;
     let cancel_token = cancel_token.unwrap_or_default();
+    // Query live mesh status once upfront so we can gate `mesh-delegation` on having at least
+    // one online remote peer with available compute and a free slot, and reuse the same report
+    // for `build_orchestration_guidance`.
+    let mesh_report = match delegation_port.as_deref() {
+        Some(port) => port.mesh_status().await.ok(),
+        None => None,
+    };
+    let has_ready_remote_peer = mesh_report.as_ref().is_some_and(|report| {
+        report.devices.iter().any(|d| {
+            d.node_id != report.local_node_id
+                && d.online
+                && d.available_for_work
+                && d.in_flight_slots < d.max_slots.max(1)
+        })
+    });
+    let excluded_skills: &[&str] = if has_ready_remote_peer {
+        &[]
+    } else {
+        &["mesh-delegation"]
+    };
+
     // Progressive disclosure: compact skill index + auto-matched skills + recalled workspace memories.
     let mut enriched_system = base_system_prompt.to_string();
 
-    let skill_index =
-        skill_catalog.format_skill_index_for_role_and_tier(config.role, config.model_tier);
+    let skill_index = skill_catalog.format_skill_index_for_role_and_tier_excluding(
+        config.role,
+        config.model_tier,
+        excluded_skills,
+    );
     if !skill_index.is_empty() {
         enriched_system.push_str("\n\n");
         enriched_system.push_str(&skill_index);
     }
 
-    let auto_skills = skill_catalog.auto_match_with_stack(
+    let auto_skills = skill_catalog.auto_match_with_stack_excluding(
         initial_user_prompt,
         config.role,
         2,
         2,
         config.model_tier,
+        excluded_skills,
     );
     let mut loaded_skills = Vec::new();
     let mut preferred_tools: Vec<String> = Vec::new();
@@ -522,17 +547,16 @@ where
         );
     }
 
-    if let Some(port) = delegation_port.as_deref() {
-        let skip_mesh_playbook_hint = loaded_skills.iter().any(|s| s == "mesh-delegation")
+    if delegation_port.is_some() {
+        let skip_mesh_playbook_hint = !has_ready_remote_peer
+            || loaded_skills.iter().any(|s| s == "mesh-delegation")
             || skill_catalog.get_enabled("mesh-delegation").is_none();
         if let Some(orch_guidance) = build_orchestration_guidance(
-            port,
+            mesh_report.as_ref(),
             &allowed_tool_names,
             config.read_only,
             skip_mesh_playbook_hint,
-        )
-        .await
-        {
+        ) {
             enriched_system.push_str("\n\n");
             enriched_system.push_str(&orch_guidance);
         }

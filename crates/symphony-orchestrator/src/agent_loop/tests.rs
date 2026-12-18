@@ -7106,3 +7106,181 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
         "SkillLoaded event must not fire for a disabled skill"
     );
 }
+
+#[tokio::test]
+async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("mesh-gate-ws", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Mesh Gate", "Test", None)
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    struct CaptureSystemLlm {
+        captured: Arc<std::sync::Mutex<String>>,
+    }
+    impl AgentLlmPort for CaptureSystemLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let captured = Arc::clone(&self.captured);
+            Box::pin(async move {
+                if let Some(sys) = messages
+                    .iter()
+                    .find(|m| m.role == "system")
+                    .and_then(|m| m.content.as_deref())
+                {
+                    *captured.lock().unwrap() = sys.to_string();
+                }
+                Ok(ToolChatCompletionOutput {
+                    content: "ok".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    struct StatusPort {
+        devices: Vec<MeshDeviceStatus>,
+    }
+    impl SubagentDelegationPort for StatusPort {
+        fn delegate_subtasks(
+            &self,
+            _subtasks: Vec<SubagentTaskSpec>,
+        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn escalate_to_coding_goal(
+            &self,
+            _req: SubmitCodingGoalRequest,
+        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
+            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
+        }
+        fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
+            let devices = self.devices.clone();
+            Box::pin(async move {
+                Ok(MeshStatusReport {
+                    local_node_id: "local_node".into(),
+                    local_display_name: "Local".into(),
+                    devices,
+                    active_delegations: vec![],
+                })
+            })
+        }
+    }
+
+    let make_peer =
+        |available_for_work: bool, in_flight_slots: usize, max_slots: usize| MeshDeviceStatus {
+            node_id: "remote_gpu".into(),
+            display_name: "Remote GPU".into(),
+            online: true,
+            platform: Some(PlatformTarget::LinuxX86_64),
+            state: Some(NodeLifecycleState::ModelWarm),
+            share_enabled: available_for_work,
+            available_for_work,
+            capabilities: vec![NodeCapability::Inference],
+            loaded_model: Some("qwen2.5-coder-32b".into()),
+            has_cached_models: true,
+            param_billions: 32,
+            context_length: 32_768,
+            bench_tok_per_sec: 50.0,
+            free_mem_mb: 24_000,
+            on_ac: Some(true),
+            battery_pct: Some(100),
+            thermal: Some(ThermalStatus::Nominal),
+            peak_silicon_temp_c: Some(55.0),
+            battery_temp_c: None,
+            in_flight_slots,
+            max_slots,
+            peer_profile: None,
+        };
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(1),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+    };
+
+    let run_with_devices = |devices: Vec<MeshDeviceStatus>| {
+        let cfg = cfg.clone();
+        let store = &store;
+        let exec_port = &exec_port;
+        let registry = &registry;
+        let catalog = &catalog;
+        async move {
+            let captured = Arc::new(std::sync::Mutex::new(String::new()));
+            let llm = CaptureSystemLlm {
+                captured: Arc::clone(&captured),
+            };
+            let port: Arc<dyn SubagentDelegationPort> = Arc::new(StatusPort { devices });
+            run_agent_loop(
+                &cfg,
+                "Base prompt.",
+                "Delegate this audit in parallel across the mesh fleet.",
+                vec![],
+                AgentLoopContext {
+                    store,
+                    exec_port,
+                    llm_port: &llm,
+                    tool_registry: registry,
+                    skill_catalog: catalog,
+                    mcp_manager: None,
+                    delegation_port: Some(port),
+                    cancel_token: None,
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+            let result = captured.lock().unwrap().clone();
+            result
+        }
+    };
+
+    // 1. No remote peers -> hidden from index, auto-match, and playbook hint.
+    let sys_empty = run_with_devices(vec![]).await;
+    assert!(!sys_empty.contains("- `mesh-delegation`:"));
+    assert!(!sys_empty.contains("### Active Skill: `mesh-delegation`"));
+    assert!(!sys_empty.contains("call `load_skill` with `mesh-delegation`"));
+
+    // 2. Remote peer online & sharing, but 0 free slots -> hidden.
+    let sys_busy = run_with_devices(vec![make_peer(true, 1, 1)]).await;
+    assert!(!sys_busy.contains("- `mesh-delegation`:"));
+    assert!(!sys_busy.contains("### Active Skill: `mesh-delegation`"));
+    assert!(!sys_busy.contains("call `load_skill` with `mesh-delegation`"));
+
+    // 3. Remote peer online, free slot, but not sharing compute -> hidden.
+    let sys_not_sharing = run_with_devices(vec![make_peer(false, 0, 1)]).await;
+    assert!(!sys_not_sharing.contains("- `mesh-delegation`:"));
+    assert!(!sys_not_sharing.contains("### Active Skill: `mesh-delegation`"));
+    assert!(!sys_not_sharing.contains("call `load_skill` with `mesh-delegation`"));
+
+    // 4. Remote peer online, sharing compute, and has a free slot -> shown & auto-matched.
+    let sys_ready = run_with_devices(vec![make_peer(true, 0, 1)]).await;
+    assert!(sys_ready.contains("- `mesh-delegation`:"));
+    assert!(sys_ready.contains("### Active Skill: `mesh-delegation`"));
+}

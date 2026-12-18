@@ -256,10 +256,34 @@ impl SkillCatalog {
         max_stack: usize,
         model_tier: Option<ModelTier>,
     ) -> Vec<SkillDocument> {
+        self.auto_match_with_stack_excluding(
+            goal_text,
+            role,
+            max_workflow,
+            max_stack,
+            model_tier,
+            &[],
+        )
+    }
+
+    /// Like [`Self::auto_match_with_stack`], but excludes skills listed in `excluded_names`
+    /// before filling the `max_workflow` / `max_stack` slots.
+    pub fn auto_match_with_stack_excluding(
+        &self,
+        goal_text: &str,
+        role: AgentRole,
+        max_workflow: usize,
+        max_stack: usize,
+        model_tier: Option<ModelTier>,
+        excluded_names: &[&str],
+    ) -> Vec<SkillDocument> {
         let mut selected = Vec::with_capacity(max_workflow + max_stack);
         let mut workflow_count = 0usize;
         let mut stack_count = 0usize;
         for doc in self.score_auto_match(goal_text, role, model_tier) {
+            if excluded_names.contains(&doc.name.as_str()) {
+                continue;
+            }
             if doc.domain == "language_stack" {
                 if stack_count < max_stack {
                     selected.push(doc.clone());
@@ -351,9 +375,21 @@ impl SkillCatalog {
         role: AgentRole,
         model_tier: Option<ModelTier>,
     ) -> String {
+        self.format_skill_index_for_role_and_tier_excluding(role, model_tier, &[])
+    }
+
+    /// Like [`Self::format_skill_index_for_role_and_tier`], omitting any skill whose name appears
+    /// in `excluded_names`.
+    pub fn format_skill_index_for_role_and_tier_excluding(
+        &self,
+        role: AgentRole,
+        model_tier: Option<ModelTier>,
+        excluded_names: &[&str],
+    ) -> String {
         let mut lines = Vec::new();
         for s in self.skills.values() {
             if s.enabled
+                && !excluded_names.contains(&s.name.as_str())
                 && (s.roles.is_empty() || s.roles.contains(&role))
                 && self.matches_workspace(s)
                 && Self::matches_model_tier(s, model_tier)
