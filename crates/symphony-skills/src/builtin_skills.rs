@@ -57,33 +57,18 @@ min_model_tier: small
 ---
 # Mesh Orchestration Playbook
 
-Default to parallelizing and escalating multi-part work instead of grinding through everything serially on one device.
-
-## 1. Pick the Right Execution Mode
-- **Handle Locally**: Single-file questions, quick targeted edits, or when no remote peers are online.
-- **Fan Out (`delegate_subtasks`)**: Any exploration, audit, review, comparison, or research spanning 2+ independent files, crates, or angles whenever idle peers are available.
-- **Escalate (`escalate_to_coding_goal`)**: Substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval. In read-only/Plan mode, mutating goal tools are hidden — use `delegate_subtasks` and read-only inspection (`get_mesh_status`, `get_goal_status`, `get_workspace_context`), and recommend escalating to a Coding Goal in your plan.
-- **Iterate (`revise_coding_goal`)**: Follow-up fixes or review feedback on an existing goal — never spawn a duplicate goal for the same work.
-
-## 2. Check Live Fleet Capacity
-- Call `get_mesh_status` if you need fresh capacity details (online/idle peers, loaded models, context length, thermal status, and free slots).
-- You can fan out up to 24 independent subtasks in a single `delegate_subtasks` call; Symphony automatically paces execution across available idle peers and budgets output to fit your context window.
-
-## 3. Fan Out High-Signal Subtasks
-- Make every subtask self-contained: state the exact question, scope, and expected output format.
-- Always attach relevant `target_files` so remote peers receive the exact source context without guessing.
-- For **uncalibrated** remote peers (0 completed turns in `get_mesh_status`), send **1 small canary subtask** first (<=200 lines, concise structured output) to measure real prefill/decode speed before fanning out a large batch.
-- For **small/edge peers** (`<= 12K` ctx or `< 15 tok/s`): chunk files >200 lines into line-ranged `target_files` with ~15-line overlap across chunk boundaries (`file.js:1-200`, `file.js:186-399`), cap output length, and ask for **specific invariant/checklist verification** (1-line proof per checked function/invariant) rather than open-ended "find bugs or say NO BUGS" prompts. Self-contained read-only chunks automatically skip tool schemas (`single_shot`) to save mobile prefill time.
-- When delegating file creation or edits to a `role: "coder"` subagent (outside read-only/Plan mode), set `"allow_writes": true` and list every file it should create or edit in disjoint `target_files` so it can write directly to disk with `write_file`/`edit_file` instead of returning code in chat.
-- Pass `"background": true` on `delegate_subtasks` when you can run local inspection (`grep_search`, `read_file`, `git_log`) in parallel, then collect results automatically or via `manage_job`.
-
-## 4. Manage Autonomous Coding Goals Cleanly
-- Before escalating, run a fast `find_files` / `grep_search` (or a `delegate_subtasks` scout) if needed so the goal prompt cites exact file paths, symbols, and acceptance criteria.
-- Pass `test_command_override` when a targeted test command is faster/clearer than the workspace default.
-- Use `get_goal_status` to inspect Task DAG states or diagnose failures, `revise_coding_goal` to iterate in the existing worktree, and `run_queued_goals` to kick off queued work.
-
-## 5. Synthesize Cleanly
-- Merge subagent outputs into one concise, deduplicated answer with exact `file:line` references rather than dumping raw boilerplate.
+1. **Execution Mode**:
+   - **Local**: Single-file questions, quick edits, or no remote peers online.
+   - **Fan Out (`delegate_subtasks`)**: Audits, reviews, or research across 2+ files/crates when idle peers exist (up to 24/call, auto-paced).
+   - **Escalate (`escalate_to_coding_goal`)**: Multi-file features/refactors needing a worktree, Task DAG, tests, and Review Queue. In Plan mode, use `delegate_subtasks` + read-only status tools and recommend escalation.
+   - **Iterate (`revise_coding_goal`)**: Follow-up fixes on an existing goal; never duplicate.
+2. **Subtask Sizing & Execution**:
+   - Call `get_mesh_status` for capacity, models, context, and thermals; attach exact `target_files` and output format.
+   - **Uncalibrated peers** (0 turns): send 1 canary (`<=200` lines) first.
+   - **Edge peers** (`<=12K` ctx / `<15 tok/s`): chunk >200-line files with ~15-line overlap (`file.js:1-200`, `file.js:186-399`), cap output, and ask for 1-line invariant checks (avoid "find bugs or say NO BUGS").
+   - **Writes & Async**: For `role: "coder"` (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` + `manage_job` to work locally in parallel.
+3. **Goals & Synthesis**:
+   - Scout paths/symbols first, pass `test_command_override` if faster, manage via `get_goal_status`/`run_queued_goals`, and merge into one deduplicated answer with `file:line` refs.
 "#,
         ),
         (
