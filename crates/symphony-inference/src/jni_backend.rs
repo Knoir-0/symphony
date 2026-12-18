@@ -293,6 +293,7 @@ impl EmbeddedLlamaDriver for FallbackEmbeddedLlamaDriver {
             tok_per_sec: tps,
             model_id: model_id.to_string(),
             prompt_tokens: Some(est_prompt_tokens),
+            cached_prompt_tokens: None,
             prefill_ms: Some(1),
             truncated,
         })

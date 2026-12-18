@@ -264,3 +264,15 @@ pub async fn clear_error_logs() -> Result<bool, String> {
     clear_global_error_logs();
     Ok(true)
 }
+
+#[tauri::command]
+pub fn open_devtools(window: tauri::WebviewWindow) {
+    #[cfg(all(desktop, debug_assertions))]
+    {
+        window.open_devtools();
+    }
+    #[cfg(not(all(desktop, debug_assertions)))]
+    {
+        let _ = window;
+    }
+}

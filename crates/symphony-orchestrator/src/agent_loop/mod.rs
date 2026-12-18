@@ -48,9 +48,9 @@ pub(crate) use context::{
     suggested_read_chunk_lines_for_ctx,
 };
 use tool_dispatch::{
-    await_with_subagent_progress, build_orchestration_guidance, dispatch_single_tool,
-    execute_delegate_subtasks, execute_get_goal_status, execute_get_mesh_status,
-    execute_get_workspace_context, execute_recall_memory,
+    await_with_subagent_progress, build_live_mesh_snapshot, build_static_orchestration_guidance,
+    dispatch_single_tool, execute_delegate_subtasks, execute_get_goal_status,
+    execute_get_mesh_status, execute_get_workspace_context, execute_recall_memory,
 };
 
 /// Live lifecycle & read-only tool activity update for an individual subagent inside a
@@ -454,13 +454,17 @@ where
         &["mesh-delegation"]
     };
 
-    // Progressive disclosure: compact skill index + auto-matched skills + recalled workspace memories.
+    // Keep `messages[0]` strictly cache-stable across user turns: static skill index (excluding
+    // peer-dependent `mesh-delegation`), static tool/compaction/background/orchestration rules.
+    // Volatile per-turn context (auto-matched skills, workspace/conversation memories, live mesh
+    // telemetry, and conditional `mesh-delegation` availability) is attached transiently to the
+    // current tail user turn (`<turn_context>`) so the prompt prefix stays byte-identical.
     let mut enriched_system = base_system_prompt.to_string();
 
     let skill_index = skill_catalog.format_skill_index_for_role_and_tier_excluding(
         config.role,
         config.model_tier,
-        excluded_skills,
+        &["mesh-delegation"],
     );
     if !skill_index.is_empty() {
         enriched_system.push_str("\n\n");
@@ -477,6 +481,17 @@ where
     );
     let mut loaded_skills = Vec::new();
     let mut preferred_tools: Vec<String> = Vec::new();
+    let mut turn_context_sections: Vec<String> = Vec::new();
+
+    if has_ready_remote_peer {
+        if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
+            turn_context_sections.push(format!(
+                "Mesh Skill Available:\n- `{}`: {}",
+                mesh_skill.name, mesh_skill.description
+            ));
+        }
+    }
+
     for sk in &auto_skills {
         loaded_skills.push(sk.name.clone());
         for t in &sk.recommended_tools {
@@ -488,43 +503,52 @@ where
             skill_name: sk.name.clone(),
             scope: format!("{:?}", sk.scope).to_lowercase(),
         });
-        enriched_system.push_str(&format!(
-            "\n\n### Active Skill: `{}`\n{}\n",
+        turn_context_sections.push(format!(
+            "### Active Skill: `{}`\n{}",
             sk.name, sk.instructions
         ));
     }
 
-    let role_tools = tool_registry.tools_for_filter(&ToolFilter {
+    // Only trim/expand `openai_tools` dynamically on small-context models (<= 16K) where every
+    // few hundred tokens matter. On >16K contexts, keep the full role tool schema fixed for the
+    // session so `load_skill` never mutates `tools` and invalidates the KV cache from token 0.
+    let allow_dynamic_tool_trim =
+        config.trim_tools_to_skills && config.context_length.is_some_and(|c| c > 0 && c <= 16_384);
+
+    let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         role: Some(config.role),
         read_only: config.read_only,
         allow_web_tools: config.allow_web_tools,
         allow_git_push: config.allow_git_push,
         allow_delegation: delegation_port.is_some(),
-        preferred_tools: if config.trim_tools_to_skills && !preferred_tools.is_empty() {
+        preferred_tools: if allow_dynamic_tool_trim && !preferred_tools.is_empty() {
             Some(preferred_tools.clone())
         } else {
             None
         },
     });
+    role_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let mut openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
     let mut allowed_tool_names: HashSet<String> =
         role_tools.iter().map(|t| t.name.clone()).collect();
 
     if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
         if !memories.is_empty() {
-            enriched_system.push_str("\n\nWorkspace Memory Notes:\n");
+            let mut block = String::from("Workspace Memory Notes:\n");
             for m in memories.iter().take(6) {
-                enriched_system.push_str(&format!("- `{}`: {}\n", m.key, m.content));
+                block.push_str(&format!("- `{}`: {}\n", m.key, m.content));
             }
+            turn_context_sections.push(block.trim_end().to_string());
         }
     }
 
     if let Ok(working_memories) = store.list_conversation_memories(config.goal_id, None) {
         if !working_memories.is_empty() {
-            enriched_system.push_str("\n\nConversation Working Memory Notes:\n");
+            let mut block = String::from("Conversation Working Memory Notes:\n");
             for m in working_memories.iter().take(8) {
-                enriched_system.push_str(&format!("- `{}`: {}\n", m.key, m.content));
+                block.push_str(&format!("- `{}`: {}\n", m.key, m.content));
             }
+            turn_context_sections.push(block.trim_end().to_string());
         }
     }
 
@@ -548,17 +572,22 @@ where
     }
 
     if delegation_port.is_some() {
+        if let Some(static_orch) =
+            build_static_orchestration_guidance(&allowed_tool_names, config.read_only)
+        {
+            enriched_system.push_str("\n\n");
+            enriched_system.push_str(&static_orch);
+        }
         let skip_mesh_playbook_hint = !has_ready_remote_peer
             || loaded_skills.iter().any(|s| s == "mesh-delegation")
             || skill_catalog.get_enabled("mesh-delegation").is_none();
-        if let Some(orch_guidance) = build_orchestration_guidance(
+        if let Some(live_mesh) = build_live_mesh_snapshot(
             mesh_report.as_ref(),
             &allowed_tool_names,
             config.read_only,
             skip_mesh_playbook_hint,
         ) {
-            enriched_system.push_str("\n\n");
-            enriched_system.push_str(&orch_guidance);
+            turn_context_sections.push(live_mesh);
         }
     }
 
@@ -604,10 +633,24 @@ where
             messages.push(h);
         }
     }
-    if !initial_user_prompt.trim().is_empty()
-        || !matches!(messages.last(), Some(last) if last.role == "user" && last.content_parts.is_some())
-    {
-        push_user_notice(&mut messages, initial_user_prompt.to_string());
+    let turn_context_block = if turn_context_sections.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<turn_context>\n{}\n</turn_context>",
+            turn_context_sections.join("\n\n")
+        ))
+    };
+    let tail_is_multimodal_user = matches!(messages.last(), Some(last) if last.role == "user" && last.content_parts.is_some());
+    if !initial_user_prompt.trim().is_empty() || !tail_is_multimodal_user {
+        let user_body = match turn_context_block {
+            Some(ctx) if initial_user_prompt.trim().is_empty() => ctx,
+            Some(ctx) => format!("{ctx}\n\n{initial_user_prompt}"),
+            None => initial_user_prompt.to_string(),
+        };
+        push_user_notice(&mut messages, user_body);
+    } else if let Some(ctx) = turn_context_block {
+        push_user_notice(&mut messages, ctx);
     }
 
     // Pre-turn-1 context guard: if long chat history already exceeds the active model's context
@@ -1496,7 +1539,7 @@ where
                         }
                         if call.name == "load_skill"
                             && exec_out.success
-                            && config.trim_tools_to_skills
+                            && allow_dynamic_tool_trim
                             && !preferred_tools.is_empty()
                         {
                             let loaded_name = call
@@ -1514,7 +1557,7 @@ where
                                     }
                                 }
                                 if added_pref {
-                                    let updated_tools =
+                                    let mut updated_tools =
                                         tool_registry.tools_for_filter(&ToolFilter {
                                             role: Some(config.role),
                                             read_only: config.read_only,
@@ -1523,6 +1566,7 @@ where
                                             allow_delegation: delegation_port.is_some(),
                                             preferred_tools: Some(preferred_tools.clone()),
                                         });
+                                    updated_tools.sort_by(|a, b| a.name.cmp(&b.name));
                                     let newly_unlocked: Vec<_> = updated_tools
                                         .iter()
                                         .filter(|t| !allowed_tool_names.contains(&t.name))

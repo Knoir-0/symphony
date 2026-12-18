@@ -164,6 +164,28 @@ pub fn effective_context_for_hardware(
     None
 }
 
+/// Computes a conservative `--cache-ram` ceiling (in MiB) for `llama-server`'s in-RAM prompt
+/// cache based on available host memory after reserving model weights and OS/KV headroom.
+/// Returns `0` on memory-constrained hosts (`LinuxArm64` or `< 2 GiB` headroom) to avoid swap
+/// thrashing, and caps at `4096 MiB` on high-RAM desktops.
+pub fn effective_cache_ram_mib(hardware: &HardwareProfile, model: &InstalledModel) -> u32 {
+    if hardware.platform == PlatformTarget::LinuxArm64 {
+        return 0;
+    }
+    let resident_bytes = crate::catalog::find_catalog_entry(&model.model_id)
+        .map(|entry| entry.effective_resident_bytes())
+        .unwrap_or(model.size_bytes);
+    let model_mb = resident_bytes / (1024 * 1024);
+    let headroom_mb = hardware
+        .total_ram_mb
+        .saturating_sub(model_mb)
+        .saturating_sub(4_096);
+    if headroom_mb < 2_048 {
+        return 0;
+    }
+    ((headroom_mb / 4).clamp(512, 4_096)) as u32
+}
+
 /// Combined snapshot of hardware sizing, curated GGUF catalog, installed models, and active downloads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelsInventorySnapshot {
@@ -697,14 +719,16 @@ impl LocalInferenceRuntime {
 
         let effective_ctx =
             effective_context_for_hardware(&self.hardware, &model, context_override);
+        let cache_ram_mib = effective_cache_ram_mib(&self.hardware, &model);
 
         let status = self
             .supervisor
-            .load_model(
+            .load_model_with_cache_ram(
                 &llama_bin.path,
                 llama_bin.recommended_backend,
                 &model,
                 effective_ctx,
+                Some(cache_ram_mib),
             )
             .await?;
 
@@ -980,7 +1004,8 @@ impl LocalInferenceRuntime {
                 ChatCompletionOptions::new()
                     .with_temperature(Some(0.2))
                     .with_max_tokens(Some(64))
-                    .with_thinking(Some(ThinkingLevel::Off)),
+                    .with_thinking(Some(ThinkingLevel::Off))
+                    .with_cache_prompt(false),
                 |_| {},
             )
             .await?;

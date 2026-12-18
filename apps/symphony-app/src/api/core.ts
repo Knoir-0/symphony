@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+
 export const CHAT_DELTA_EVENT = "symphony://chat-delta";
 export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
 export const CHAT_TOOL_EVENT = "symphony://chat-tool";
@@ -19,6 +21,11 @@ export function setApiErrorReporter(reporter: ApiErrorReporter): void {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function openDevtools(): Promise<void> {
+  if (!import.meta.env.DEV || !isTauriRuntime()) return;
+  await invoke("open_devtools");
 }
 
 export function formatBytes(bytes: number): string {

@@ -2561,6 +2561,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
 
     struct CaptureSystemPromptLlm {
         captured_system: Arc<std::sync::Mutex<String>>,
+        captured_user: Arc<std::sync::Mutex<String>>,
     }
 
     impl AgentLlmPort for CaptureSystemPromptLlm {
@@ -2570,6 +2571,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             _openai_tools: Vec<Value>,
         ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
             let captured = Arc::clone(&self.captured_system);
+            let captured_user = Arc::clone(&self.captured_user);
             Box::pin(async move {
                 if let Some(sys) = messages
                     .iter()
@@ -2577,6 +2579,14 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
                     .and_then(|m| m.content.clone())
                 {
                     *captured.lock().unwrap() = sys;
+                }
+                if let Some(user) = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user")
+                    .and_then(|m| m.content.clone())
+                {
+                    *captured_user.lock().unwrap() = user;
                 }
                 Ok(ToolChatCompletionOutput {
                     content: "done".into(),
@@ -2594,10 +2604,12 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     let registry = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(&repo));
 
-    // 1. Agent mode with an idle remote peer online -> announces live peer + pushes delegate & escalate.
+    // 1. Agent mode with an idle remote peer online -> static rules in system, live peer in turn_context.
     let captured_agent = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_agent_user = Arc::new(std::sync::Mutex::new(String::new()));
     let llm_agent = CaptureSystemPromptLlm {
         captured_system: Arc::clone(&captured_agent),
+        captured_user: Arc::clone(&captured_agent_user),
     };
     let port_ready: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort {
         devices: vec![MeshDeviceStatus {
@@ -2661,19 +2673,23 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     .await
     .unwrap();
     let sys_agent = captured_agent.lock().unwrap().clone();
+    let user_agent = captured_agent_user.lock().unwrap().clone();
     assert!(sys_agent.contains("Mesh Orchestration:"));
-    assert!(sys_agent.contains(
+    assert!(!sys_agent.contains("Live Mesh Fleet:"));
+    assert!(user_agent.contains(
         "1 remote peer(s) idle and ready right now (Linux GPU Rig (qwen2.5-coder-32b, 32768 ctx, 55.0 tok/s, uncalibrated))"
     ));
-    assert!(sys_agent.contains("Uncalibrated Peer Probing:"));
-    assert!(!sys_agent.contains("Edge/Mobile Peer Sizing"));
-    assert!(sys_agent.contains("Be proactive about parallelizing work"));
+    assert!(user_agent.contains("Uncalibrated Peer Probing:"));
+    assert!(!user_agent.contains("Edge/Mobile Peer Sizing"));
+    assert!(sys_agent.contains("proactively fan out self-contained subagents in parallel"));
     assert!(sys_agent.contains("escalate_to_coding_goal"));
 
     // 2. Plan mode (read_only=true) -> keeps proactive delegate_subtasks, omits escalate_to_coding_goal.
     let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_plan_user = Arc::new(std::sync::Mutex::new(String::new()));
     let llm_plan = CaptureSystemPromptLlm {
         captured_system: Arc::clone(&captured_plan),
+        captured_user: Arc::clone(&captured_plan_user),
     };
     let cfg_plan = AgentLoopConfig {
         role: AgentRole::Researcher,
@@ -2701,13 +2717,15 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     .unwrap();
     let sys_plan = captured_plan.lock().unwrap().clone();
     assert!(sys_plan.contains("Mesh Orchestration:"));
-    assert!(sys_plan.contains("Be proactive about parallelizing work"));
+    assert!(sys_plan.contains("proactively fan out self-contained subagents in parallel"));
     assert!(!sys_plan.contains("- Autonomous Coding Goals ("));
 
-    // 3. No remote peers online -> warns local-only and avoids needless fan-out.
+    // 3. No remote peers online -> warns local-only in turn_context while keeping messages[0] identical!
     let captured_local = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_local_user = Arc::new(std::sync::Mutex::new(String::new()));
     let llm_local = CaptureSystemPromptLlm {
         captured_system: Arc::clone(&captured_local),
+        captured_user: Arc::clone(&captured_local_user),
     };
     let port_empty: Arc<dyn SubagentDelegationPort> = Arc::new(FleetMockPort { devices: vec![] });
     run_agent_loop(
@@ -2730,8 +2748,13 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     .await
     .unwrap();
     let sys_local = captured_local.lock().unwrap().clone();
-    assert!(sys_local.contains("No remote peers are currently online (local node only)"));
-    assert!(sys_local.contains("avoid unnecessary `delegate_subtasks` fan-out"));
+    let user_local = captured_local_user.lock().unwrap().clone();
+    assert_eq!(
+        sys_agent, sys_local,
+        "messages[0] must remain byte-identical regardless of live mesh peer availability"
+    );
+    assert!(user_local.contains("No remote peers are currently online (local node only)"));
+    assert!(user_local.contains("Local node only"));
 }
 
 #[tokio::test]
@@ -4445,13 +4468,15 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
             Box::pin(async move {
                 let t = self.turn.fetch_add(1, Ordering::SeqCst);
                 if t == 0 {
-                    let sys = messages
-                        .first()
+                    let tail_user = messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == "user")
                         .and_then(|m| m.content.as_deref())
                         .unwrap_or("");
-                    if sys.contains("8192 ctx")
-                        && sys.contains("7.8 tok/s")
-                        && sys.contains("Edge/Mobile Peer Sizing")
+                    if tail_user.contains("8192 ctx")
+                        && tail_user.contains("7.8 tok/s")
+                        && tail_user.contains("Edge/Mobile Peer Sizing")
                     {
                         self.saw_guidance_specs.store(true, Ordering::SeqCst);
                     }
@@ -5101,6 +5126,7 @@ async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
                         tok_per_sec: 40.0,
                         model_id: "mock".into(),
                         prompt_tokens: Some(6_800),
+                        cached_prompt_tokens: None,
                         prefill_ms: Some(120),
                         truncated: false,
                     })
@@ -5414,6 +5440,7 @@ async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
                         tok_per_sec: 40.0,
                         model_id: "mock".into(),
                         prompt_tokens: Some(6_200),
+                        cached_prompt_tokens: None,
                         prefill_ms: Some(100),
                         truncated: true,
                     }),
@@ -5711,6 +5738,7 @@ async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
                         tok_per_sec: 30.0,
                         model_id: "mock".into(),
                         prompt_tokens: Some(6_992),
+                        cached_prompt_tokens: None,
                         prefill_ms: Some(250),
                         truncated: true,
                     }),
@@ -5823,6 +5851,7 @@ async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
                     tok_per_sec: 30.0,
                     model_id: "mock".into(),
                     prompt_tokens: Some(7_680),
+                    cached_prompt_tokens: None,
                     prefill_ms: Some(100),
                     truncated: true,
                 })
@@ -5935,6 +5964,7 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
                         model_id: "mock".into(),
                         // Cold turn reports true full prompt (~2x the char heuristic).
                         prompt_tokens: Some(6_200),
+                        cached_prompt_tokens: None,
                         prefill_ms: Some(150),
                         truncated: false,
                     }),
@@ -5952,6 +5982,7 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
                         // Older server reports only uncached KV delta (350 tokens) on turn 1;
                         // must NOT wipe out the calibrated token_scale from turn 0.
                         prompt_tokens: Some(350),
+                        cached_prompt_tokens: None,
                         prefill_ms: Some(20),
                         truncated: false,
                     }),
@@ -6666,9 +6697,14 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
             Box::pin(async move {
                 let n = self.turn.fetch_add(1, Ordering::SeqCst);
-                if let Some(sys) = messages.first().and_then(|m| m.content.as_deref()) {
-                    if sys.contains("Conversation Working Memory Notes:")
-                        && sys.contains("`active-hypothesis`: race in worker loop")
+                if let Some(user_turn) = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user")
+                    .and_then(|m| m.content.as_deref())
+                {
+                    if user_turn.contains("Conversation Working Memory Notes:")
+                        && user_turn.contains("`active-hypothesis`: race in worker loop")
                     {
                         self.saw_working_memory_in_system
                             .store(true, Ordering::SeqCst);
@@ -7134,13 +7170,13 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
         ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
             let captured = Arc::clone(&self.captured);
             Box::pin(async move {
-                if let Some(sys) = messages
+                let combined = messages
                     .iter()
-                    .find(|m| m.role == "system")
-                    .and_then(|m| m.content.as_deref())
-                {
-                    *captured.lock().unwrap() = sys.to_string();
-                }
+                    .filter(|m| m.role == "system" || m.role == "user")
+                    .filter_map(|m| m.content.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                *captured.lock().unwrap() = combined;
                 Ok(ToolChatCompletionOutput {
                     content: "ok".into(),
                     tool_calls: vec![],
@@ -7283,4 +7319,180 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
     let sys_ready = run_with_devices(vec![make_peer(true, 0, 1)]).await;
     assert!(sys_ready.contains("- `mesh-delegation`:"));
     assert!(sys_ready.contains("### Active Skill: `mesh-delegation`"));
+}
+
+#[tokio::test]
+async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("cache-test", &repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Cache stability",
+            "Verify prefix stability",
+            None,
+        )
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    struct CaptureTurnLlm {
+        systems: Arc<std::sync::Mutex<Vec<String>>>,
+        tool_lists: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        call_load_skill_once: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for CaptureTurnLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let systems = Arc::clone(&self.systems);
+            let tool_lists = Arc::clone(&self.tool_lists);
+            let should_load = self.call_load_skill_once.swap(false, Ordering::SeqCst);
+            Box::pin(async move {
+                if let Some(sys) = messages
+                    .iter()
+                    .find(|m| m.role == "system")
+                    .and_then(|m| m.content.clone())
+                {
+                    systems.lock().unwrap().push(sys);
+                }
+                let names: Vec<String> = openai_tools
+                    .iter()
+                    .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect();
+                tool_lists.lock().unwrap().push(names);
+                if should_load {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "sk-1".into(),
+                            name: "load_skill".into(),
+                            arguments: json!({ "name": "git-pr-author" }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "test".into(),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "ok".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 4,
+                        tok_per_sec: 40.0,
+                        model_id: "test".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        // Even with trim_tools_to_skills=true, >16K context keeps openai_tools fixed for KV cache reuse.
+        trim_tools_to_skills: true,
+        model_tier: None,
+        background_tool_grace_ms: None,
+    };
+
+    let systems = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tool_lists = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let llm1 = CaptureTurnLlm {
+        systems: Arc::clone(&systems),
+        tool_lists: Arc::clone(&tool_lists),
+        call_load_skill_once: std::sync::atomic::AtomicBool::new(true),
+    };
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "explore codebase layout",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm1,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    // Mutate memory and send a different follow-up user prompt that matches a different skill.
+    store
+        .upsert_conversation_memory(goal.id, "finding", "checked layout", vec![])
+        .unwrap();
+    let llm2 = CaptureTurnLlm {
+        systems: Arc::clone(&systems),
+        tool_lists: Arc::clone(&tool_lists),
+        call_load_skill_once: std::sync::atomic::AtomicBool::new(false),
+    };
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "commit changes and open a git PR",
+        vec![
+            AgentChatMessage::user("explore codebase layout"),
+            AgentChatMessage::assistant("ok"),
+        ],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm2,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let captured_systems = systems.lock().unwrap();
+    assert!(captured_systems.len() >= 3);
+    for s in captured_systems.iter().skip(1) {
+        assert_eq!(
+            &captured_systems[0], s,
+            "system prompt must stay byte-identical across turns and memory/skill changes"
+        );
+    }
+
+    let captured_tools = tool_lists.lock().unwrap();
+    assert!(captured_tools.len() >= 3);
+    let mut sorted = captured_tools[0].clone();
+    sorted.sort();
+    assert_eq!(captured_tools[0], sorted, "openai_tools must be sorted");
+    for t in captured_tools.iter().skip(1) {
+        assert_eq!(
+            &captured_tools[0], t,
+            "openai_tools must stay invariant across load_skill on >16K context"
+        );
+    }
 }

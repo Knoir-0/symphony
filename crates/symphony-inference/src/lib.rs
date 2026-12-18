@@ -789,6 +789,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(deltas, vec!["Hello ", "from ", "Symphony!"]);
         assert!((out.tok_per_sec - 48.5).abs() < 0.1);
         assert_eq!(out.prompt_tokens, Some(4_250));
+        assert_eq!(out.cached_prompt_tokens, Some(4_000));
 
         let unload_started = std::time::Instant::now();
         let stopped = sup.unload_model().await.expect("unload");
@@ -797,6 +798,198 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             unload_started.elapsed().as_millis() < 500,
             "eviction must satisfy <500ms contract"
         );
+    }
+
+    #[test]
+    fn effective_cache_ram_mib_scales_safely_with_hardware_headroom() {
+        use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
+
+        let model_6gb = InstalledModel {
+            model_id: "qwen2.5-coder-7b-q4".into(),
+            display_name: "Qwen 7B".into(),
+            file_path: "/tmp/model.gguf".into(),
+            size_bytes: 6 * 1024 * 1024 * 1024,
+            sha256: "00".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 7,
+            recommended_context: 32_768,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        let make_hw = |platform: PlatformTarget, total_ram_mb: u64| HardwareProfile {
+            os: OsFamily::Linux,
+            arch: CpuArch::X86_64,
+            platform,
+            cpu_brand: "Test CPU".into(),
+            cpu_cores: 8,
+            gpu_name: "Test GPU".into(),
+            total_ram_mb,
+            usable_mem_mb: total_ram_mb / 2,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Metal,
+            recommended_tier: ModelTier::Medium,
+        };
+
+        // LinuxArm64 or tight RAM (< 2 GiB headroom after model + 4 GiB OS reserve) -> 0 MiB.
+        assert_eq!(
+            runtime::effective_cache_ram_mib(
+                &make_hw(PlatformTarget::LinuxArm64, 16_384),
+                &model_6gb
+            ),
+            0
+        );
+        assert_eq!(
+            runtime::effective_cache_ram_mib(
+                &make_hw(PlatformTarget::LinuxX86_64, 10_240),
+                &model_6gb
+            ),
+            0
+        );
+        // 16 GiB desktop running a 6 GiB model -> ~6 GiB headroom -> ~1536 MiB RAM cache.
+        let mid = runtime::effective_cache_ram_mib(
+            &make_hw(PlatformTarget::LinuxX86_64, 16_384),
+            &model_6gb,
+        );
+        assert!(
+            (1024..=2048).contains(&mid),
+            "unexpected mid cache_ram: {mid}"
+        );
+        // 64 GiB workstation -> capped at 4096 MiB.
+        assert_eq!(
+            runtime::effective_cache_ram_mib(
+                &make_hw(PlatformTarget::LinuxX86_64, 65_536),
+                &model_6gb
+            ),
+            4_096
+        );
+    }
+
+    #[tokio::test]
+    async fn supervisor_passes_cache_reuse_cache_ram_and_cache_prompt_override() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_gguf = tmp.path().join("tiny.gguf");
+        std::fs::write(&fake_gguf, b"GGUF_MOCK").unwrap();
+        let args_log = tmp.path().join("args.txt");
+        let req_log = tmp.path().join("req.json");
+        let fake_server_script = tmp.path().join("mock-llama-cache.sh");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import sys, json, http.server, socketserver
+
+with open({args_log:?}, "w") as f:
+    f.write(" ".join(sys.argv[1:]))
+
+port = 0
+for i, a in enumerate(sys.argv):
+    if a == "--port" and i + 1 < len(sys.argv):
+        port = int(sys.argv[i+1])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{{"status":"ok"}}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def do_POST(self):
+        if self.path == "/v1/chat/completions":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            with open({req_log:?}, "w") as f:
+                f.write(raw)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            chunks = [
+                {{"choices": [{{"delta": {{"content": "Title"}}}}], "timings": {{"cache_n": 0, "prompt_n": 40, "predicted_n": 1, "predicted_per_second": 50.0}}}},
+                {{"choices": [], "usage": {{"prompt_tokens": 40, "completion_tokens": 1}}}},
+            ]
+            for c in chunks:
+                self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
+    httpd.serve_forever()
+"#,
+            args_log = args_log.display().to_string(),
+            req_log = req_log.display().to_string(),
+        );
+        std::fs::write(&fake_server_script, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_server_script)
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_server_script, perms).unwrap();
+
+        let sup = LlamaServerSupervisor::new(InferenceBackend::Metal).unwrap();
+        let model = InstalledModel {
+            model_id: "mock-cache-model".into(),
+            display_name: "Mock Cache Model".into(),
+            file_path: fake_gguf.display().to_string(),
+            size_bytes: 16,
+            sha256: "00".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 7,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        sup.load_model_with_cache_ram(
+            &fake_server_script,
+            InferenceBackend::Metal,
+            &model,
+            None,
+            Some(1_536),
+        )
+        .await
+        .expect("start mock server");
+
+        let out = sup
+            .stream_chat_completion(
+                &[ChatMessageInput::text("user", "Summarize title")],
+                ChatCompletionOptions::new().with_cache_prompt(false),
+                |_| {},
+            )
+            .await
+            .expect("chat completion");
+        assert_eq!(out.content, "Title");
+        assert_eq!(out.cached_prompt_tokens, Some(0));
+
+        let args = std::fs::read_to_string(&args_log).unwrap();
+        assert!(
+            args.contains("--cache-reuse 256"),
+            "expected --cache-reuse 256 in llama-server args: {args}"
+        );
+        assert!(
+            args.contains("--cache-ram 1536"),
+            "expected --cache-ram 1536 in llama-server args: {args}"
+        );
+
+        let req_body: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&req_log).unwrap()).unwrap();
+        assert_eq!(req_body["cache_prompt"], serde_json::json!(false));
+
+        sup.unload_model().await.unwrap();
     }
 
     #[tokio::test]
@@ -1984,6 +2177,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     tok_per_sec: 5.5,
                     model_id: model_id.to_string(),
                     prompt_tokens: Some(1_234),
+                    cached_prompt_tokens: None,
                     prefill_ms: Some(14_500),
                     truncated: true,
                 })

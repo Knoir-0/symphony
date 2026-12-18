@@ -710,6 +710,7 @@ fn parse_litert_stream_result(
         tok_per_sec: tps,
         model_id: model_id.to_string(),
         prompt_tokens: None,
+        cached_prompt_tokens: None,
         prefill_ms: None,
         truncated: false,
     })

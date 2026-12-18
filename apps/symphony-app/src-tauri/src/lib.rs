@@ -482,6 +482,7 @@ pub fn run() {
             commands::system::list_error_logs,
             commands::system::record_error_log,
             commands::system::clear_error_logs,
+            commands::system::open_devtools,
             commands::skills::list_skills,
             commands::skills::get_skill,
             commands::skills::save_custom_skill,

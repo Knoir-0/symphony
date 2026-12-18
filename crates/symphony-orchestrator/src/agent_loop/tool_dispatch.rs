@@ -583,13 +583,53 @@ pub(super) fn execute_recall_memory(
     )
 }
 
-/// Builds an always-on, fleet-aware Mesh Orchestration directive injected into the system prompt
-/// whenever delegation/orchestration tools are enabled for the active agent loop.
-pub(super) fn build_orchestration_guidance(
+/// Builds the static, cache-stable Mesh Orchestration rules injected into `messages[0]` whenever
+/// delegation/orchestration tools are enabled. Contains zero live peer telemetry so the system
+/// prompt prefix stays byte-identical across turns.
+pub(super) fn build_static_orchestration_guidance(
+    allowed_tool_names: &HashSet<String>,
+    read_only: bool,
+) -> Option<String> {
+    let can_delegate = allowed_tool_names.contains("delegate_subtasks");
+    let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
+    if !can_delegate && !can_escalate {
+        return None;
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    if allowed_tool_names.contains("get_mesh_status") {
+        lines.push(
+            "- Live Fleet Checks: Call `get_mesh_status` when checking live LAN peer availability before fanning out parallel work."
+                .to_string(),
+        );
+    }
+    if can_delegate {
+        let write_hint = if read_only {
+            ""
+        } else {
+            " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
+        };
+        lines.push(format!(
+            "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local `role: \"researcher\"` subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
+        ));
+    }
+    if can_escalate {
+        lines.push(
+            "- Autonomous Coding Goals (`escalate_to_coding_goal` / `revise_coding_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `escalate_to_coding_goal` rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `get_goal_status` and iterate via `revise_coding_goal`."
+                .to_string(),
+        );
+    }
+
+    Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
+}
+
+/// Builds the volatile per-turn live mesh fleet snapshot injected into the current tail user turn
+/// (`<turn_context>`) rather than `messages[0]`, preserving KV cache prefix reuse across turns.
+pub(super) fn build_live_mesh_snapshot(
     mesh_report: Option<&MeshStatusReport>,
     allowed_tool_names: &HashSet<String>,
     read_only: bool,
-    mesh_playbook_loaded: bool,
+    skip_mesh_playbook_hint: bool,
 ) -> Option<String> {
     let can_delegate = allowed_tool_names.contains("delegate_subtasks");
     let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
@@ -702,49 +742,30 @@ pub(super) fn build_orchestration_guidance(
                     .to_string(),
             );
         }
-    } else if allowed_tool_names.contains("get_mesh_status") {
+    }
+
+    if can_delegate
+        && matches!(
+            (ready_remote_count, online_remote_count),
+            (Some(0), Some(0))
+        )
+    {
         lines.push(
-            "Call `get_mesh_status` when checking live LAN peer availability before fanning out parallel work."
-                .to_string(),
+            "- Current Mode: Local node only — handle small reads locally and reserve `delegate_subtasks` for isolated `role: \"researcher\"` exploration.".to_string(),
         );
     }
 
-    if can_delegate {
-        match (ready_remote_count, online_remote_count) {
-            (Some(0), Some(0)) => {
-                lines.push(
-                    "- Isolated Subagents (`delegate_subtasks`): Because no remote peers are online right now, handle small reads locally and avoid unnecessary `delegate_subtasks` fan-out. For noisy multi-file exploration, codebase audits, or log triage that would bloat your main context window, you can still run a focused local `role: \"researcher\"` subtask via `delegate_subtasks` to isolate the raw reads and return only a distilled brief."
-                        .to_string(),
-                );
-            }
-            _ => {
-                let write_hint = if read_only {
-                    ""
-                } else {
-                    " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
-                };
-                lines.push(format!(
-                    "- Parallel Subagents (`delegate_subtasks`): Be proactive about parallelizing work. Whenever a task spans 2+ independent files, crates, modules, or analysis angles (codebase audits, reviews, comparisons, architecture mapping, multi-area research), fan out self-contained subagents in parallel with `delegate_subtasks` (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` if you want to keep inspecting locally in parallel) instead of reading everything serially yourself.{write_hint}"
-                ));
-            }
-        }
-    }
-
-    if can_escalate {
-        lines.push(
-            "- Autonomous Coding Goals (`escalate_to_coding_goal` / `revise_coding_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `escalate_to_coding_goal` rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `get_goal_status` and iterate via `revise_coding_goal`."
-                .to_string(),
-        );
-    }
-
-    if !mesh_playbook_loaded {
+    if !skip_mesh_playbook_hint {
         lines.push(
             "- Playbook: For complex multi-step coordination, call `load_skill` with `mesh-delegation` to load the full Mesh Orchestration Playbook."
                 .to_string(),
         );
     }
 
-    Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
+    if lines.is_empty() {
+        return None;
+    }
+    Some(lines.join("\n"))
 }
 
 /// Executes the `get_mesh_status` tool, formatting connected/paired LAN devices, telemetry,

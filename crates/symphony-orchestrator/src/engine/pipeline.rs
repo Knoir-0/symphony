@@ -639,6 +639,7 @@ impl OrchestratorEngine {
                         tok_per_sec: payload.tok_per_sec,
                         model_id: payload.model_id,
                         prompt_tokens: payload.prompt_tokens,
+                        cached_prompt_tokens: None,
                         prefill_ms: payload.prefill_ms,
                         truncated: payload.truncated,
                     })

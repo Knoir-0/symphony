@@ -674,6 +674,7 @@ where
         tok_per_sec: tokens_generated as f32 / elapsed_secs,
         model_id: symphony_core::domain::format_external_model_id(&provider.id, upstream_model),
         prompt_tokens,
+        cached_prompt_tokens: None,
         prefill_ms: first_token_ms,
         truncated,
     })
@@ -997,6 +998,7 @@ where
         tok_per_sec: tokens_generated as f32 / elapsed_secs,
         model_id: symphony_core::domain::format_external_model_id(&provider.id, upstream_model),
         prompt_tokens,
+        cached_prompt_tokens: None,
         prefill_ms: first_token_ms,
         truncated,
     })
@@ -1651,6 +1653,7 @@ where
         tok_per_sec: tokens_generated as f32 / elapsed_secs,
         model_id: symphony_core::domain::format_external_model_id(&provider.id, upstream_model),
         prompt_tokens,
+        cached_prompt_tokens: None,
         prefill_ms: first_token_ms,
         truncated,
     })

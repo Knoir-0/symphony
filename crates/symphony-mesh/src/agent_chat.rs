@@ -806,6 +806,7 @@ impl RoutedChatLlmAdapter {
             tok_per_sec: done.tok_per_sec,
             model_id: done.model_id,
             prompt_tokens: done.prompt_tokens,
+            cached_prompt_tokens: None,
             prefill_ms: done.prefill_ms,
             truncated: done.truncated,
         })

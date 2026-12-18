@@ -12,7 +12,7 @@ use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::jni_backend::InProcessLlamaEngine;
 use crate::tool_parser::{
@@ -96,6 +96,10 @@ pub struct ChatCompletionOptions {
     /// Optional cap on reasoning/thought tokens before forcing a transition to the visible answer
     /// (applied natively on Android NDK/JNI and via `reasoning_budget` on `llama-server`).
     pub thought_budget_tokens: Option<u32>,
+    /// Explicit `cache_prompt` override for `llama-server` (`/v1/chat/completions`).
+    /// Set `Some(false)` for one-shot auxiliary prompts (e.g. title summarization) so they never
+    /// evict the active conversation's KV cache.
+    pub cache_prompt: Option<bool>,
     pub cancel_token: Option<CancellationToken>,
 }
 
@@ -129,6 +133,11 @@ impl ChatCompletionOptions {
         self
     }
 
+    pub fn with_cache_prompt(mut self, cache_prompt: bool) -> Self {
+        self.cache_prompt = Some(cache_prompt);
+        self
+    }
+
     pub fn with_cancel(mut self, cancel_token: Option<CancellationToken>) -> Self {
         self.cancel_token = cancel_token;
         self
@@ -144,6 +153,8 @@ pub struct ChatCompletionOutput {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefill_ms: Option<u64>,
     #[serde(default)]
@@ -161,6 +172,8 @@ pub struct ToolChatCompletionOutput {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefill_ms: Option<u64>,
     #[serde(default)]
@@ -380,6 +393,20 @@ impl LlamaServerSupervisor {
         model: &InstalledModel,
         context_override: Option<u32>,
     ) -> Result<SupervisorStatus> {
+        self.load_model_with_cache_ram(llama_server_bin, backend, model, context_override, None)
+            .await
+    }
+
+    /// Spawns (or hot-swaps) `llama-server` (or loads via NDK/JNI on Android) for `model` with an
+    /// optional hardware-sized `--cache-ram` ceiling (in MiB).
+    pub async fn load_model_with_cache_ram(
+        &self,
+        llama_server_bin: &Path,
+        backend: InferenceBackend,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+        cache_ram_mib: Option<u32>,
+    ) -> Result<SupervisorStatus> {
         if let Some(ref jni) = self.embedded_jni {
             return jni.load_model(model, context_override).await;
         }
@@ -470,6 +497,15 @@ impl LlamaServerSupervisor {
 
         if let Some(ref mmproj) = active_mmproj {
             cmd.arg("--mmproj").arg(mmproj);
+        } else {
+            // Enable KV-shift chunk reuse for text-only models so mechanical compaction or minor
+            // mid-prompt edits can salvage matching KV suffixes (`llama-server` auto-disables this
+            // cleanly on architectures whose memory cannot shift, e.g. SWA/recurrent layers).
+            cmd.arg("--cache-reuse").arg("256");
+        }
+
+        if let Some(cache_ram) = cache_ram_mib {
+            cmd.arg("--cache-ram").arg(cache_ram.to_string());
         }
 
         // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
@@ -724,6 +760,7 @@ impl LlamaServerSupervisor {
             opts.max_tokens,
             opts.thinking_level,
             opts.thought_budget_tokens,
+            opts.cache_prompt,
             opts.cancel_token,
             on_delta,
         )
@@ -738,6 +775,7 @@ impl LlamaServerSupervisor {
         max_tokens: Option<u32>,
         thinking_level: Option<ThinkingLevel>,
         thought_budget_tokens: Option<u32>,
+        cache_prompt: Option<bool>,
         external_cancel: Option<CancellationToken>,
         mut on_delta: F,
     ) -> Result<ChatCompletionOutput>
@@ -807,6 +845,11 @@ impl LlamaServerSupervisor {
                 obj.insert("max_tokens".to_string(), serde_json::json!(limit));
             }
         }
+        if let Some(cache) = cache_prompt {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("cache_prompt".to_string(), serde_json::json!(cache));
+            }
+        }
         let supported_thinking = current.thinking_levels.as_deref();
         apply_thinking_level_for_model(&mut body, thinking_level, supported_thinking);
         apply_thought_budget_override(&mut body, thought_budget_tokens);
@@ -852,6 +895,7 @@ impl LlamaServerSupervisor {
         let mut token_pieces: u32 = 0;
         let mut server_reported_tps: Option<f32> = None;
         let mut prompt_tokens: Option<u32> = None;
+        let mut cached_prompt_tokens: Option<u32> = None;
         let mut prefill_ms: Option<u64> = None;
         let mut truncated = false;
         let mut sse_buffer = String::new();
@@ -936,6 +980,15 @@ impl LlamaServerSupervisor {
                                                 token_pieces = predicted_n as u32;
                                             }
                                         }
+                                        if let Some(cache_n) = json_val
+                                            .pointer("/timings/cache_n")
+                                            .and_then(|v| v.as_u64())
+                                        {
+                                            let c = cache_n.min(u32::MAX as u64) as u32;
+                                            cached_prompt_tokens = Some(
+                                                cached_prompt_tokens.map_or(c, |prev| prev.max(c)),
+                                            );
+                                        }
                                         if let Some(total_prompt) =
                                             extract_total_prompt_tokens(&json_val)
                                         {
@@ -999,12 +1052,26 @@ impl LlamaServerSupervisor {
             });
         }
 
+        if let Some(pt) = prompt_tokens.filter(|&p| p > 0) {
+            let cached = cached_prompt_tokens.unwrap_or(0);
+            let hit_pct = (cached as f64 / pt as f64) * 100.0;
+            debug!(
+                model_id = %model_id,
+                prompt_tokens = pt,
+                cached_prompt_tokens = cached,
+                cache_hit_pct = format_args!("{hit_pct:.1}%"),
+                prefill_ms = ?prefill_ms,
+                "llama-server KV cache telemetry"
+            );
+        }
+
         Ok(ChatCompletionOutput {
             content: full_content,
             tokens_generated: estimated_tokens,
             tok_per_sec,
             model_id,
             prompt_tokens,
+            cached_prompt_tokens,
             prefill_ms,
             truncated,
         })
@@ -1027,6 +1094,7 @@ impl LlamaServerSupervisor {
         let max_tokens = opts.max_tokens;
         let thinking_level = opts.thinking_level;
         let thought_budget_tokens = opts.thought_budget_tokens;
+        let cache_prompt = opts.cache_prompt;
         let external_cancel = opts.cancel_token;
         let throttle_tps = self.current_thermal_throttle_tps();
         if let Some(ref jni) = self.embedded_jni {
@@ -1051,6 +1119,7 @@ impl LlamaServerSupervisor {
                 tok_per_sec: out.tok_per_sec,
                 model_id: out.model_id,
                 prompt_tokens: out.prompt_tokens,
+                cached_prompt_tokens: out.cached_prompt_tokens,
                 prefill_ms: out.prefill_ms,
                 truncated: out.truncated,
             });
@@ -1104,6 +1173,9 @@ impl LlamaServerSupervisor {
                 "max_tokens".to_string(),
                 serde_json::json!(effective_max_tokens),
             );
+            if let Some(cache) = cache_prompt {
+                obj.insert("cache_prompt".to_string(), serde_json::json!(cache));
+            }
         }
         if let Some(tool_defs) = tools {
             if !tool_defs.is_empty() {
@@ -1156,6 +1228,7 @@ impl LlamaServerSupervisor {
         let mut token_pieces: u32 = 0;
         let mut server_reported_tps: Option<f32> = None;
         let mut prompt_tokens: Option<u32> = None;
+        let mut cached_prompt_tokens: Option<u32> = None;
         let mut prefill_ms: Option<u64> = None;
         let mut truncated = false;
         let mut sse_buffer = String::new();
@@ -1327,6 +1400,15 @@ impl LlamaServerSupervisor {
                                                 token_pieces = predicted_n as u32;
                                             }
                                         }
+                                        if let Some(cache_n) = json_val
+                                            .pointer("/timings/cache_n")
+                                            .and_then(|v| v.as_u64())
+                                        {
+                                            let c = cache_n.min(u32::MAX as u64) as u32;
+                                            cached_prompt_tokens = Some(
+                                                cached_prompt_tokens.map_or(c, |prev| prev.max(c)),
+                                            );
+                                        }
                                         if let Some(total_prompt) =
                                             extract_total_prompt_tokens(&json_val)
                                         {
@@ -1408,6 +1490,19 @@ impl LlamaServerSupervisor {
             });
         }
 
+        if let Some(pt) = prompt_tokens.filter(|&p| p > 0) {
+            let cached = cached_prompt_tokens.unwrap_or(0);
+            let hit_pct = (cached as f64 / pt as f64) * 100.0;
+            debug!(
+                model_id = %model_id,
+                prompt_tokens = pt,
+                cached_prompt_tokens = cached,
+                cache_hit_pct = format_args!("{hit_pct:.1}%"),
+                prefill_ms = ?prefill_ms,
+                "llama-server tool-turn KV cache telemetry"
+            );
+        }
+
         Ok(ToolChatCompletionOutput {
             content: full_content,
             tool_calls,
@@ -1415,6 +1510,7 @@ impl LlamaServerSupervisor {
             tok_per_sec,
             model_id,
             prompt_tokens,
+            cached_prompt_tokens,
             prefill_ms,
             truncated,
         })

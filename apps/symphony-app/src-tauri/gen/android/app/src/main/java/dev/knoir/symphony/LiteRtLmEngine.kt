@@ -20,6 +20,8 @@ import com.google.ai.edge.litertlm.ThinkingConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -55,6 +57,15 @@ object LiteRtLmEngine {
 
     @Volatile
     private var activeBackendTag: String = "npu:LiteRT-LM (NPU/GPU/CPU)"
+
+    private data class CachedConversation(
+        val conversation: Conversation,
+        val systemHash: String,
+        val configKey: String,
+        val committedTurns: List<Pair<String, String>>,
+    )
+
+    private var cachedConversation: CachedConversation? = null
 
     private val abortRequested = AtomicBoolean(false)
     private val liveMinTokenIntervalMs = AtomicLong(0L)
@@ -151,6 +162,13 @@ object LiteRtLmEngine {
         }
     }
 
+    @JvmStatic
+    fun clearConversationCache() {
+        synchronized(engineLock) {
+            closeCachedConversationLocked()
+        }
+    }
+
     /**
      * Non-blocking emergency abort + async weight eviction safe to call from the Android main
      * thread (`ACTION_SCREEN_ON`, `onTrimMemory`, thermal yield) without risking ANR.
@@ -182,8 +200,12 @@ object LiteRtLmEngine {
         minTokenIntervalMs: Long,
         callbackHandle: Long,
     ): String {
-        val activeEngine = synchronized(engineLock) { engine }
-            ?: return errorJson("no LiteRT-LM model loaded", aborted = false)
+        val (activeEngine, activeModelPath) = synchronized(engineLock) {
+            engine to loadedModelPath
+        }
+        if (activeEngine == null || activeModelPath == null) {
+            return errorJson("no LiteRT-LM model loaded", aborted = false)
+        }
 
         val parsed = try {
             JSONArray(messagesJson)
@@ -193,6 +215,7 @@ object LiteRtLmEngine {
 
         val systemParts = mutableListOf<String>()
         val historyMessages = mutableListOf<Message>()
+        val historyPairs = mutableListOf<Pair<String, String>>()
         var lastUserPrompt: String? = null
 
         for (i in 0 until parsed.length()) {
@@ -204,13 +227,16 @@ object LiteRtLmEngine {
                 "assistant", "model" -> {
                     if (lastUserPrompt != null) {
                         historyMessages.add(Message.user(lastUserPrompt))
+                        historyPairs.add("user" to lastUserPrompt)
                         lastUserPrompt = null
                     }
                     historyMessages.add(Message.model(content))
+                    historyPairs.add("model" to content)
                 }
                 else -> {
                     if (lastUserPrompt != null) {
                         historyMessages.add(Message.user(lastUserPrompt))
+                        historyPairs.add("user" to lastUserPrompt)
                     }
                     lastUserPrompt = content
                 }
@@ -218,16 +244,20 @@ object LiteRtLmEngine {
         }
 
         val finalPrompt = lastUserPrompt ?: "Continue."
-        val systemInstruction = if (systemParts.isNotEmpty()) {
-            Contents.of(systemParts.joinToString("\n\n"))
+        val systemText = systemParts.joinToString("\n\n")
+        val systemInstruction = if (systemText.isNotEmpty()) {
+            Contents.of(systemText)
         } else {
             null
         }
+        val systemHash = sha256Hex(systemText)
 
+        val clampedTemp = temperature.toDouble().coerceIn(0.0, 2.0)
+        val configKey = "$activeModelPath|t=${"%.3f".format(Locale.US, clampedTemp)}|topK=40|topP=0.95"
         val sampler = SamplerConfig(
             topK = 40,
             topP = 0.95,
-            temperature = temperature.toDouble().coerceIn(0.0, 2.0),
+            temperature = clampedTemp,
         )
         val convConfig = ConversationConfig(
             systemInstruction = systemInstruction,
@@ -247,12 +277,33 @@ object LiteRtLmEngine {
 
         val startNanos = System.nanoTime()
         val tokenChunks = AtomicInteger(0)
+        val assistantReply = StringBuffer()
         val streamError = AtomicReference<String?>(null)
         val latch = CountDownLatch(1)
 
         var conversation: Conversation? = null
         try {
-            conversation = activeEngine.createConversation(convConfig)
+            val reused = synchronized(engineLock) {
+                val cached = cachedConversation
+                if (cached != null &&
+                    cached.conversation.isAlive &&
+                    cached.systemHash == systemHash &&
+                    cached.configKey == configKey &&
+                    cached.committedTurns == historyPairs
+                ) {
+                    cachedConversation = null
+                    cached.conversation
+                } else {
+                    closeCachedConversationLocked()
+                    null
+                }
+            }
+            conversation = if (reused != null) {
+                Log.d(TAG, "Reusing warm LiteRT-LM Conversation (${historyPairs.size} cached history turns)")
+                reused
+            } else {
+                activeEngine.createConversation(convConfig)
+            }
             val convRef = conversation
             activeCancelRef.set {
                 try {
@@ -278,6 +329,7 @@ object LiteRtLmEngine {
                     }
                     val delta = extractText(message)
                     if (delta.isNotEmpty()) {
+                        assistantReply.append(delta)
                         tokenChunks.incrementAndGet()
                         if (callbackHandle != 0L) {
                             SymphonyNativeBridge.nativeOnLiteRtToken(callbackHandle, delta)
@@ -308,11 +360,43 @@ object LiteRtLmEngine {
             streamError.set(err.message ?: err.javaClass.simpleName)
         } finally {
             activeCancelRef.set(null)
-            try {
-                if (conversation != null && conversation.isAlive) {
-                    conversation.close()
+            val convToHandle = conversation
+            val canKeepWarm = !abortRequested.get() &&
+                streamError.get() == null &&
+                convToHandle != null &&
+                convToHandle.isAlive
+            if (canKeepWarm && convToHandle != null) {
+                val nextTurns = historyPairs + listOf(
+                    "user" to finalPrompt,
+                    "model" to assistantReply.toString(),
+                )
+                var closeOrphan = false
+                synchronized(engineLock) {
+                    if (engine === activeEngine && loadedModelPath == activeModelPath) {
+                        closeCachedConversationLocked()
+                        cachedConversation = CachedConversation(
+                            conversation = convToHandle,
+                            systemHash = systemHash,
+                            configKey = configKey,
+                            committedTurns = nextTurns,
+                        )
+                    } else {
+                        closeOrphan = true
+                    }
                 }
-            } catch (_: Throwable) {
+                if (closeOrphan) {
+                    try {
+                        convToHandle.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } else if (convToHandle != null) {
+                try {
+                    if (convToHandle.isAlive) {
+                        convToHandle.close()
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }
 
@@ -351,7 +435,10 @@ object LiteRtLmEngine {
         minTokenIntervalMs: Long,
         callbackHandle: Long,
     ): String {
-        val activeEngine = synchronized(engineLock) { engine }
+        val activeEngine = synchronized(engineLock) {
+            closeCachedConversationLocked()
+            engine
+        }
             ?: return errorJson("no LiteRT-LM model loaded", aborted = false)
 
         val sampler = SamplerConfig(
@@ -461,7 +548,22 @@ object LiteRtLmEngine {
         return list
     }
 
+    private fun closeCachedConversationLocked() {
+        val cached = cachedConversation
+        cachedConversation = null
+        if (cached != null) {
+            try {
+                if (cached.conversation.isAlive) {
+                    cached.conversation.close()
+                }
+            } catch (err: Throwable) {
+                Log.w(TAG, "LiteRT-LM conversation close warning: ${err.message}")
+            }
+        }
+    }
+
     private fun closeEngineLocked() {
+        closeCachedConversationLocked()
         val current = engine
         engine = null
         loadedModelPath = null
@@ -472,6 +574,15 @@ object LiteRtLmEngine {
                 Log.w(TAG, "LiteRT-LM engine close warning: ${err.message}")
             }
         }
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format(Locale.US, "%02x", b))
+        }
+        return sb.toString()
     }
 
     private fun extractText(message: Message): String {
