@@ -1,7 +1,7 @@
-/// Returns all 23 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
+/// Returns all 24 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
 pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
     vec![
-        // --- Core Engineering & Planning (8) ---
+        // --- Core Engineering & Planning (9) ---
         (
             "codebase-explorer",
             r#"---
@@ -28,7 +28,7 @@ min_model_tier: small
 name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
-roles: [researcher, conductor]
+roles: [researcher, conductor, coder]
 tools: [list_dir, find_files, grep_search, symbol_outline, read_file, git_log, git_diff, git_show]
 auto_match: [plan, design, architect, proposal, spec, breakdown, implementation plan, architecture plan]
 min_model_tier: small
@@ -108,22 +108,22 @@ min_model_tier: small
 "#,
         ),
         (
-            "tdd-feature-builder",
+            "tdd-and-testing",
             r#"---
-name: tdd-feature-builder
-description: Implement new features cleanly using test-driven development, incremental edits, and full verification.
+name: tdd-and-testing
+description: Implement features with TDD and expand deterministic test coverage for edge cases and error paths.
 domain: core_engineering
-roles: [conductor, coder]
-tools: [find_files, grep_search, read_file, edit_file, write_file, run_tests, run_linter, run_shell]
-auto_match: [implement, add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd]
+roles: [conductor, coder, researcher, verifier]
+tools: [find_files, grep_search, symbol_outline, read_file, edit_file, write_file, run_tests, run_linter]
+auto_match: [implement, add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
 ---
-# TDD Feature Builder Playbook
+# TDD & Testing Playbook
 
-1. **Study Existing Patterns**: Locate a comparable feature with `grep_search` and `read_file` to match naming, error types, IPC/API contracts, and module boundaries.
-2. **Design Minimal Interfaces**: Keep public types small, strictly typed, and backwards-compatible; avoid speculative abstractions.
-3. **Write Failing Tests First**: Add focused unit/integration tests covering the happy path and key edge cases, and confirm they fail for the expected reason before implementing.
-4. **Implement Incrementally**: Use `edit_file` or `write_file` in small, focused changes rather than whole-file rewrites.
+1. **Study Existing Patterns & Test Conventions**: Use `find_files`, `symbol_outline`, `grep_search`, and `read_file` to match repo naming, error types, contracts, and test/fixture organization.
+2. **Design Minimal Interfaces**: For new features, keep public types small, strictly typed, and backwards-compatible; avoid speculative abstractions.
+3. **Target High-Value Deterministic Tests**: Cover happy paths, untested branches, boundary/empty inputs, error propagation, and concurrency/state transitions using tempdirs or mocks rather than sleeps or external network calls. For new features, write failing tests first.
+4. **Implement Incrementally (or Propose in Plan Mode)**: Use `edit_file` or `write_file` in focused changes rather than whole-file rewrites. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
 5. **Iterate Until Green**: Run `run_tests` and `run_linter`; inspect full compiler/test diagnostics and fix every warning before finishing.
 "#,
         ),
@@ -147,25 +147,6 @@ min_model_tier: small
 "#,
         ),
         (
-            "test-coverage-expander",
-            r#"---
-name: test-coverage-expander
-description: Identify untested branches, edge cases, and error paths and add fast, deterministic tests.
-domain: core_engineering
-roles: [conductor, researcher, coder, verifier]
-tools: [find_files, read_file, symbol_outline, edit_file, write_file, run_tests]
-auto_match: [add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
-min_model_tier: small
----
-# Test Coverage Expander Playbook
-
-1. **Locate Existing Test Conventions**: Use `find_files`, `symbol_outline`, and `read_file` to inspect how unit/integration tests, helpers, and fixtures are organized.
-2. **Enumerate High-Value Gaps**: Target untested branches, boundary inputs, empty/null values, error propagation, and concurrency/state transitions — skip trivial getter tests.
-3. **Write Deterministic Tests (or Propose in Plan Mode)**: Use tempdirs, in-memory fixtures, or mocks rather than sleeps or external network calls. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
-4. **Run & Confirm**: Execute `run_tests` and confirm all new and existing tests pass cleanly and quickly.
-"#,
-        ),
-        (
             "ui-mockup-designer",
             r#"---
 name: ui-mockup-designer
@@ -185,7 +166,45 @@ min_model_tier: small
 5. **Respect Sandbox Isolation**: The preview runs in an opaque-origin sandbox (`allow-scripts allow-forms`, no `allow-same-origin`). Keep interactive state in memory and never depend on `localStorage`, cookies, or `window.__TAURI__`.
 "#,
         ),
-        // --- Language & Stack Specialists (9) ---
+        (
+            "api-contract-engineer",
+            r#"---
+name: api-contract-engineer
+description: Evolve REST, RPC, GraphQL, and IPC contracts safely with boundary validation and synced client/server types.
+domain: core_engineering
+roles: [conductor, coder, researcher, verifier]
+tools: [find_files, grep_search, symbol_outline, read_file, edit_file, run_tests, run_linter]
+auto_match: [api contract, ipc, endpoint, rest api, graphql, rpc, breaking change, request schema, response schema, payload, webhook, openapi]
+min_model_tier: small
+---
+# API & Contract Engineer Playbook
+
+1. **Trace Both Sides of the Boundary**: Use `grep_search` and `read_file` to inspect server handlers/commands, shared DTOs/schemas, client callers, and mocks before modifying any contract.
+2. **Evolve Backwards-Compatibly**: Prefer additive optional fields with defaults (`#[serde(default)]`, optional client properties) over renaming or removing fields unless a breaking change is explicitly requested.
+3. **Validate at Boundaries**: Validate external inputs explicitly, return structured status codes or typed errors, and avoid silent fallbacks.
+4. **Update All Layers in Sync**: Keep backend schemas, serialization, frontend/client types, and tests aligned; verify with `run_tests` and `run_linter`. (In read-only/Plan mode, list every affected file and schema diff instead of editing.)
+"#,
+        ),
+        (
+            "database-sql-engineer",
+            r#"---
+name: database-sql-engineer
+description: Design safe SQLite/Postgres/MySQL schemas, additive migrations, indexed queries, and transactional data access.
+domain: core_engineering
+roles: [conductor, coder, researcher, verifier]
+tools: [find_files, grep_search, read_file, edit_file, write_file, run_tests, run_shell]
+auto_match: [sql, sqlite, postgres, postgresql, mysql, database, migration, schema migration, query plan, sqlx, diesel, rusqlite, prisma, drizzle, alembic, orm]
+min_model_tier: small
+---
+# Database & SQL Engineer Playbook
+
+1. **Inspect Existing Schema & Migrations**: Use `find_files`, `grep_search`, and `read_file` to read current table definitions, indexes, foreign keys, and migration conventions before changing anything.
+2. **Write Safe, Additive Migrations**: Prefer additive changes (`ADD COLUMN` with defaults, new tables/indexes) and idempotent guards (`IF NOT EXISTS`); avoid destructive `DROP`/`ALTER` rewrites without an explicit data-backfill and rollback plan.
+3. **Guard Performance & Integrity**: Always use parameterized queries (never string-interpolate values), verify indexes on filter/join keys (`EXPLAIN QUERY PLAN` / `EXPLAIN`), and wrap multi-step writes in atomic transactions.
+4. **Verify Against Real Data Paths**: Test migrations on both a fresh database and an existing populated schema via `run_tests`. (In read-only/Plan mode, specify the exact DDL, backfill steps, and rollback plan without executing.)
+"#,
+        ),
+        // --- Language & Stack Specialists (8) ---
         (
             "rust-systems-engineer",
             r#"---
@@ -351,24 +370,6 @@ min_model_tier: small
 3. **Verify**: Run `dotnet test` via `run_tests` and `dotnet build --nologo` (or `dotnet format --verify-no-changes`) via `run_linter`. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
-        (
-            "shell-devops-engineer",
-            r#"---
-name: shell-devops-engineer
-description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
-domain: language_stack
-roles: [conductor, coder, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
-auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
-min_model_tier: small
----
-# Shell & DevOps Engineer Playbook
-
-1. **Defensive Shell Scripts**: Start bash scripts with `set -euo pipefail`, quote all variable expansions (`"$var"`), and check required tools upfront.
-2. **Idempotency**: Ensure install/build scripts can be safely re-run without corrupting state.
-3. **Lint & Dry-Run**: Validate scripts with `bash -n <script>` (or `shellcheck` if installed) via `run_shell`.
-"#,
-        ),
         // --- Quality, Security & Review (3) ---
         (
             "pr-code-reviewer",
@@ -426,7 +427,26 @@ min_model_tier: small
 3. **Optimize Surgically**: Apply the highest-leverage fix with `edit_file` and re-measure to prove improvement without breaking correctness.
 "#,
         ),
-        // --- Git, Docs & Maintenance (3) ---
+        // --- Git, Docs & Maintenance (4) ---
+        (
+            "shell-devops-engineer",
+            r#"---
+name: shell-devops-engineer
+description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
+domain: git_docs_ops
+roles: [conductor, coder, verifier]
+tools: [read_file, grep_search, edit_file, write_file, run_shell]
+detect_files: [Dockerfile, docker-compose.yml, compose.yml, Makefile, Justfile, .github, .gitlab-ci.yml, mise.toml, scripts, packaging]
+auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
+min_model_tier: small
+---
+# Shell & DevOps Engineer Playbook
+
+1. **Defensive Shell Scripts**: Start bash scripts with `set -euo pipefail`, quote all variable expansions (`"$var"`), and check required tools upfront.
+2. **Idempotency**: Ensure install/build scripts can be safely re-run without corrupting state.
+3. **Lint & Dry-Run**: Validate scripts with `bash -n <script>` (or `shellcheck` if installed) via `run_shell`.
+"#,
+        ),
         (
             "git-pr-author",
             r#"---

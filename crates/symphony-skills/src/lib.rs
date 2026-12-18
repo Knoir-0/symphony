@@ -1,5 +1,5 @@
 //! `symphony-skills` — Unified agent Tool Registry, 3-tier `SKILL.md` playbook loader,
-//! 23 built-in engineering playbooks, and persistent MCP client integration.
+//! 24 built-in engineering playbooks, and persistent MCP client integration.
 
 pub mod builtin_skills;
 pub mod loader;
@@ -20,7 +20,7 @@ mod tests {
     use symphony_core::domain::AgentRole;
 
     #[test]
-    fn discovers_all_23_builtin_skills_and_respects_workspace_override_and_manifests() {
+    fn discovers_all_24_builtin_skills_and_respects_workspace_override_and_manifests() {
         let tmp = tempfile::tempdir().unwrap();
         let global_dir = tmp.path().join("global_skills");
         let ws_root = tmp.path().join("workspace");
@@ -34,20 +34,37 @@ mod tests {
         .unwrap();
 
         let catalog = SkillCatalog::discover(Some(&global_dir), Some(&ws_root));
-        assert_eq!(catalog.list().len(), 23);
+        assert_eq!(catalog.list().len(), 24);
+        assert!(catalog.get("tdd-and-testing").is_some());
+        assert!(catalog.get("tdd-feature-builder").is_none());
+        assert!(catalog.get("test-coverage-expander").is_none());
         assert!(catalog.get("ui-mockup-designer").is_some());
+        assert!(catalog.get("api-contract-engineer").is_some());
+        assert!(catalog.get("database-sql-engineer").is_some());
         assert!(catalog.get("cpp-systems-engineer").is_some());
         assert!(catalog.get("jvm-kotlin-java-engineer").is_some());
         assert!(catalog.get("swift-apple-engineer").is_some());
         assert!(catalog.get("csharp-dotnet-engineer").is_some());
+        assert_eq!(
+            catalog.get("shell-devops-engineer").unwrap().domain,
+            "git_docs_ops"
+        );
+        assert!(catalog
+            .get("implementation-planner")
+            .unwrap()
+            .roles
+            .contains(&AgentRole::Coder));
 
         let overridden = catalog.get("bug-hunter-debugger").unwrap();
         assert_eq!(overridden.scope, SkillScope::Workspace);
         assert_eq!(overridden.description, "Custom repo debugger");
 
-        // Manifest detection: Rust skill active, other language skills hidden for this Cargo-only workspace.
+        // Manifest detection: Rust skill active, other language skills and shell-devops-engineer
+        // (no ops/CI manifests present) hidden for this Cargo-only workspace.
         let index = catalog.format_skill_index_for_role(AgentRole::Coder);
         assert!(index.contains("rust-systems-engineer"));
+        assert!(index.contains("implementation-planner"));
+        assert!(!index.contains("shell-devops-engineer"));
         assert!(!index.contains("python-backend-engineer"));
         assert!(!index.contains("go-backend-engineer"));
         assert!(!index.contains("cpp-systems-engineer"));
@@ -196,8 +213,8 @@ mod tests {
         // Noisy prompts should not pull in unrelated playbooks.
         let build_fail = catalog.auto_match("why did the build fail?", AgentRole::Coder, 2);
         assert!(
-            !build_fail.iter().any(|s| s.name == "tdd-feature-builder"),
-            "unexpected tdd-feature-builder match: {:?}",
+            !build_fail.iter().any(|s| s.name == "tdd-and-testing"),
+            "unexpected tdd-and-testing match: {:?}",
             build_fail.iter().map(|s| &s.name).collect::<Vec<_>>()
         );
 
@@ -205,7 +222,7 @@ mod tests {
         let names: Vec<&str> = failing_test.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"bug-hunter-debugger"));
         assert!(names.contains(&"rust-systems-engineer"));
-        assert!(!names.contains(&"test-coverage-expander"));
+        assert!(!names.contains(&"tdd-and-testing"));
 
         let which_commit = catalog.auto_match("which commit broke this?", AgentRole::Coder, 2);
         assert!(!which_commit.iter().any(|s| s.name == "git-pr-author"));
@@ -232,7 +249,7 @@ mod tests {
 
         // Multi-word phrase outranks a single-word match.
         let add_unit = catalog.auto_match("write unit tests for parser", AgentRole::Coder, 2);
-        assert_eq!(add_unit[0].name, "test-coverage-expander");
+        assert_eq!(add_unit[0].name, "tdd-and-testing");
     }
 
     #[test]
@@ -325,6 +342,42 @@ mod tests {
             1,
         );
         assert!(go_match.iter().any(|s| s.name == "go-backend-engineer"));
+
+        // Database & API contract playbooks auto-match cleanly alongside language stack.
+        let db_match = catalog.auto_match_with_stack(
+            "fix the rust sqlite migration bug",
+            AgentRole::Coder,
+            2,
+            1,
+        );
+        let db_names: Vec<&str> = db_match.iter().map(|s| s.name.as_str()).collect();
+        assert!(
+            db_names.contains(&"database-sql-engineer"),
+            "db_names: {db_names:?}"
+        );
+        assert!(
+            db_names.contains(&"bug-hunter-debugger"),
+            "db_names: {db_names:?}"
+        );
+        assert!(
+            db_names.contains(&"rust-systems-engineer"),
+            "db_names: {db_names:?}"
+        );
+
+        let api_match = catalog.auto_match_with_stack(
+            "update the ipc request schema and endpoint payload",
+            AgentRole::Coder,
+            2,
+            1,
+        );
+        assert!(api_match.iter().any(|s| s.name == "api-contract-engineer"));
+
+        // shell-devops-engineer activates when an ops manifest (e.g. Dockerfile or scripts/) exists.
+        std::fs::create_dir_all(tmp.path().join("scripts")).unwrap();
+        let ops_catalog = SkillCatalog::discover(None, Some(tmp.path()));
+        assert!(ops_catalog
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("shell-devops-engineer"));
 
         // Memory tools survive preferred_tools trimming for writers, while read-only still excludes writes.
         let reg = ToolRegistry::with_builtins();
