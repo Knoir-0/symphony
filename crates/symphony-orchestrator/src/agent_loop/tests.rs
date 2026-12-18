@@ -227,6 +227,7 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -377,6 +378,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -491,6 +493,7 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -597,6 +600,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -807,6 +811,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(0),
     };
 
@@ -1056,6 +1061,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(30),
     };
 
@@ -1327,6 +1333,7 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         // Even with auto-grace disabled (`Some(0)`), explicit `background: true` detaches!
         background_tool_grace_ms: Some(0),
     };
@@ -1497,6 +1504,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -1662,6 +1670,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(0),
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -1930,6 +1939,7 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(0),
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(TwoJobExecPort);
@@ -2130,6 +2140,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2446,6 +2457,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2626,6 +2638,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
     run_agent_loop(
@@ -3344,6 +3357,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(0),
     };
 
@@ -3478,6 +3492,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(100),
     };
 
@@ -3747,6 +3762,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(40),
     };
 
@@ -4132,6 +4148,7 @@ async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(50),
     };
 
@@ -4253,6 +4270,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(0),
     };
 
@@ -4546,6 +4564,7 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: Some(50),
     };
 
@@ -4947,6 +4966,7 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5111,6 +5131,7 @@ async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5243,6 +5264,7 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5421,6 +5443,7 @@ async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5563,6 +5586,7 @@ async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5717,6 +5741,7 @@ async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5818,6 +5843,7 @@ async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -5955,6 +5981,7 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -6728,6 +6755,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: false,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 
@@ -6895,6 +6923,7 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
         allow_web_tools: false,
         allow_git_push: false,
         trim_tools_to_skills: true,
+        model_tier: None,
         background_tool_grace_ms: None,
     };
 

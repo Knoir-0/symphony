@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::Value;
 use symphony_core::domain::{
-    AgentRole, ChatAttachmentInput, GoalDetailBundle, MessageRole, NodeCapability, NodeId,
-    RegisteredWorkspace, ThinkingLevel,
+    AgentRole, ChatAttachmentInput, GoalDetailBundle, MessageRole, ModelTier, NodeCapability,
+    NodeId, RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
@@ -1021,36 +1021,57 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         is_local_ws.then(|| std::path::Path::new(&workspace.root_path)),
     );
 
-    let active_context_length = match &route {
-        InferenceRoute::Local => runtime
-            .supervisor()
-            .status()
-            .await
-            .context_length
-            .unwrap_or(8_192),
+    let (active_context_length, active_model_tier) = match &route {
+        InferenceRoute::Local => {
+            let sup = runtime.supervisor().status().await;
+            let ctx = sup.context_length.unwrap_or(8_192);
+            let tier = sup.loaded_model_id.as_deref().and_then(|id| {
+                runtime
+                    .store()
+                    .list_installed_models()
+                    .ok()
+                    .and_then(|ms| ms.into_iter().find(|m| m.model_id == id))
+                    .filter(|m| m.param_billions > 0)
+                    .map(|m| ModelTier::from_param_billions(m.param_billions))
+            });
+            (ctx, tier)
+        }
         InferenceRoute::Remote(peer_id) => mesh
             .inner
             .live_peers
             .read()
             .ok()
-            .and_then(|g| g.get(peer_id).map(|p| p.manifest.compute.context_length))
-            .filter(|&c| c > 0)
-            .unwrap_or(16_384),
+            .and_then(|g| {
+                g.get(peer_id).map(|p| {
+                    let ctx = if p.manifest.compute.context_length > 0 {
+                        p.manifest.compute.context_length
+                    } else {
+                        16_384
+                    };
+                    let tier = (p.manifest.compute.param_billions > 0)
+                        .then(|| ModelTier::from_param_billions(p.manifest.compute.param_billions));
+                    (ctx, tier)
+                })
+            })
+            .unwrap_or((16_384, None)),
         InferenceRoute::External {
             provider_id,
             model_id,
-        } => runtime
-            .get_external_provider(provider_id)
-            .ok()
-            .flatten()
-            .and_then(|p| {
-                p.models
-                    .into_iter()
-                    .find(|m| m.id == *model_id)
-                    .and_then(|m| m.context_length)
-            })
-            .filter(|&c| c > 0)
-            .unwrap_or(128_000),
+        } => {
+            let ctx = runtime
+                .get_external_provider(provider_id)
+                .ok()
+                .flatten()
+                .and_then(|p| {
+                    p.models
+                        .into_iter()
+                        .find(|m| m.id == *model_id)
+                        .and_then(|m| m.context_length)
+                })
+                .filter(|&c| c > 0)
+                .unwrap_or(128_000);
+            (ctx, Some(ModelTier::Large))
+        }
     };
 
     let loop_cfg = AgentLoopConfig {
@@ -1061,6 +1082,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         },
         max_turns: None,
         context_length: Some(active_context_length),
+        model_tier: active_model_tier,
         read_only,
         goal_id,
         task_id: None,

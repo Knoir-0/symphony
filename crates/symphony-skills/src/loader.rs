@@ -193,6 +193,15 @@ impl SkillCatalog {
         })
     }
 
+    /// Returns `true` if `skill`'s `min_model_tier` requirement is satisfied by `model_tier`.
+    /// When either `skill.min_model_tier` or `model_tier` is `None`, returns `true`.
+    pub fn matches_model_tier(skill: &SkillDocument, model_tier: Option<ModelTier>) -> bool {
+        match (skill.min_model_tier, model_tier) {
+            (Some(min_tier), Some(active_tier)) => active_tier >= min_tier,
+            _ => true,
+        }
+    }
+
     /// Automatically selects up to `limit` high-confidence skills whose `auto_match` keywords
     /// appear at word boundaries in `goal_text` and match `role` + workspace manifests.
     ///
@@ -201,7 +210,7 @@ impl SkillCatalog {
     /// (multi-word match count, longest matched keyword), scope precedence (`Workspace > Global > Builtin`),
     /// and finally skill name.
     pub fn auto_match(&self, goal_text: &str, role: AgentRole, limit: usize) -> Vec<SkillDocument> {
-        self.score_auto_match(goal_text, role)
+        self.score_auto_match(goal_text, role, None)
             .into_iter()
             .take(limit)
             .cloned()
@@ -210,18 +219,19 @@ impl SkillCatalog {
 
     /// Selects up to `max_workflow` non-stack skills plus up to `max_stack` `language_stack` skills,
     /// preserving overall relevance order so multi-intent prompts do not drop the workspace's
-    /// matching language specialist.
+    /// matching language specialist, and filtering out skills whose `min_model_tier` exceeds `model_tier`.
     pub fn auto_match_with_stack(
         &self,
         goal_text: &str,
         role: AgentRole,
         max_workflow: usize,
         max_stack: usize,
+        model_tier: Option<ModelTier>,
     ) -> Vec<SkillDocument> {
         let mut selected = Vec::with_capacity(max_workflow + max_stack);
         let mut workflow_count = 0usize;
         let mut stack_count = 0usize;
-        for doc in self.score_auto_match(goal_text, role) {
+        for doc in self.score_auto_match(goal_text, role, model_tier) {
             if doc.domain == "language_stack" {
                 if stack_count < max_stack {
                     selected.push(doc.clone());
@@ -238,13 +248,19 @@ impl SkillCatalog {
         selected
     }
 
-    fn score_auto_match(&self, goal_text: &str, role: AgentRole) -> Vec<&SkillDocument> {
+    fn score_auto_match(
+        &self,
+        goal_text: &str,
+        role: AgentRole,
+        model_tier: Option<ModelTier>,
+    ) -> Vec<&SkillDocument> {
         let lower = goal_text.to_ascii_lowercase();
         let mut scored: Vec<(&SkillDocument, usize, usize, usize)> = self
             .skills
             .values()
             .filter(|s| s.roles.is_empty() || s.roles.contains(&role))
             .filter(|s| self.matches_workspace(s))
+            .filter(|s| Self::matches_model_tier(s, model_tier))
             .filter_map(|s| {
                 let matched_kws: Vec<String> = s
                     .auto_match
@@ -296,9 +312,22 @@ impl SkillCatalog {
     /// Formats a compact, progressive-disclosure skill index for an agent's system prompt,
     /// filtering out language/stack skills that do not match the workspace's detected manifests.
     pub fn format_skill_index_for_role(&self, role: AgentRole) -> String {
+        self.format_skill_index_for_role_and_tier(role, None)
+    }
+
+    /// Formats a compact, progressive-disclosure skill index for an agent's system prompt,
+    /// filtering by role, workspace manifests, and optional active `model_tier`.
+    pub fn format_skill_index_for_role_and_tier(
+        &self,
+        role: AgentRole,
+        model_tier: Option<ModelTier>,
+    ) -> String {
         let mut lines = Vec::new();
         for s in self.skills.values() {
-            if (s.roles.is_empty() || s.roles.contains(&role)) && self.matches_workspace(s) {
+            if (s.roles.is_empty() || s.roles.contains(&role))
+                && self.matches_workspace(s)
+                && Self::matches_model_tier(s, model_tier)
+            {
                 lines.push(format!("- `{}`: {}", s.name, s.description));
             }
         }

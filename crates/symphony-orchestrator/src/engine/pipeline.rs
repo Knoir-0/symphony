@@ -654,12 +654,12 @@ impl OrchestratorEngine {
         if let Some(ref mcp) = self.mcp_manager {
             mcp.sync_into_registry(&mut registry);
         }
-        let active_context_length = self
+        let (active_context_length, active_model_tier) = self
             .mesh_port
             .list_worker_candidates()
             .await
             .ok()
-            .and_then(|candidates| {
+            .map(|candidates| {
                 let empty_slots = HashMap::new();
                 let ranked = rank_workers_for_role_with_load(
                     task.role,
@@ -670,32 +670,49 @@ impl OrchestratorEngine {
                     None,
                 );
                 if let Some(best_id) = ranked.first() {
-                    if let Some(ctx) = candidates
-                        .iter()
-                        .find(|c| &c.manifest.node_id == best_id)
-                        .map(|c| c.manifest.compute.context_length)
-                        .filter(|&ctx| ctx > 0)
-                    {
-                        return Some(ctx);
+                    if let Some(best) = candidates.iter().find(|c| &c.manifest.node_id == best_id) {
+                        let ctx = if best.manifest.compute.context_length > 0 {
+                            best.manifest.compute.context_length
+                        } else {
+                            8_192
+                        };
+                        let tier = (best.manifest.compute.param_billions > 0).then(|| {
+                            symphony_core::domain::ModelTier::from_param_billions(
+                                best.manifest.compute.param_billions,
+                            )
+                        });
+                        return (ctx, tier);
                     }
                 }
-                candidates
+                let eligible: Vec<_> = candidates
                     .into_iter()
                     .filter(|c| {
                         c.manifest.compute.share_enabled
                             && c.manifest
                                 .has_capability(symphony_core::domain::NodeCapability::Inference)
                     })
+                    .collect();
+                let ctx = eligible
+                    .iter()
                     .map(|c| c.manifest.compute.context_length)
                     .filter(|&ctx| ctx > 0)
                     .max()
+                    .unwrap_or(8_192);
+                let tier = eligible
+                    .iter()
+                    .map(|c| c.manifest.compute.param_billions)
+                    .filter(|&b| b > 0)
+                    .max()
+                    .map(symphony_core::domain::ModelTier::from_param_billions);
+                (ctx, tier)
             })
-            .unwrap_or(8_192);
+            .unwrap_or((8_192, None));
 
         let cfg = AgentLoopConfig {
             role: task.role,
             max_turns,
             context_length: Some(active_context_length),
+            model_tier: active_model_tier,
             read_only,
             goal_id: goal.id,
             task_id: Some(task.id),

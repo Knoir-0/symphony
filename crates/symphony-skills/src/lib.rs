@@ -17,7 +17,7 @@ pub use registry::{ToolCategory, ToolDefinition, ToolFilter, ToolRegistry};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symphony_core::domain::AgentRole;
+    use symphony_core::domain::{AgentRole, ModelTier};
 
     #[test]
     fn discovers_all_24_builtin_skills_and_respects_workspace_override_and_manifests() {
@@ -322,12 +322,13 @@ mod tests {
         assert!(!idx.contains("python-backend-engineer"));
 
         // Multi-intent prompt hits 2 workflow skills (bug-hunter-debugger + performance-profiler)
-        // plus rust-systems-engineer; auto_match_with_stack(2, 1) keeps all three.
+        // plus rust-systems-engineer; auto_match_with_stack(2, 1, None) keeps all three.
         let matched = catalog.auto_match_with_stack(
             "fix the slow rust performance bug",
             AgentRole::Coder,
             2,
             1,
+            None,
         );
         let names: Vec<&str> = matched.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"bug-hunter-debugger"), "names: {names:?}");
@@ -340,6 +341,7 @@ mod tests {
             AgentRole::Coder,
             2,
             1,
+            None,
         );
         assert!(go_match.iter().any(|s| s.name == "go-backend-engineer"));
 
@@ -349,6 +351,7 @@ mod tests {
             AgentRole::Coder,
             2,
             1,
+            None,
         );
         let db_names: Vec<&str> = db_match.iter().map(|s| s.name.as_str()).collect();
         assert!(
@@ -369,6 +372,7 @@ mod tests {
             AgentRole::Coder,
             2,
             1,
+            None,
         );
         assert!(api_match.iter().any(|s| s.name == "api-contract-engineer"));
 
@@ -424,5 +428,43 @@ mod tests {
         assert!(trimmed_ro.iter().any(|t| t.name == "recall_memory"));
         assert!(!trimmed_ro.iter().any(|t| t.name == "save_memory"));
         assert!(!trimmed_ro.iter().any(|t| t.name == "delete_memory"));
+    }
+
+    #[test]
+    fn min_model_tier_gates_skill_index_and_auto_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".symphony/skills/deep-architecture-audit"))
+            .unwrap();
+        std::fs::write(
+            tmp.path()
+                .join(".symphony/skills/deep-architecture-audit/SKILL.md"),
+            "---\nname: deep-architecture-audit\ndescription: Large-model deep audit\nroles: [coder, researcher]\nauto_match: [deep audit]\nmin_model_tier: large\n---\nDeep audit steps",
+        )
+        .unwrap();
+
+        let catalog = SkillCatalog::discover(None, Some(tmp.path()));
+
+        // Small and Medium models do not see or auto-match a `large` skill.
+        for tier in [ModelTier::Small, ModelTier::Medium] {
+            let idx = catalog.format_skill_index_for_role_and_tier(AgentRole::Coder, Some(tier));
+            assert!(!idx.contains("deep-architecture-audit"));
+            let matched = catalog.auto_match_with_stack(
+                "run a deep audit",
+                AgentRole::Coder,
+                2,
+                1,
+                Some(tier),
+            );
+            assert!(!matched.iter().any(|s| s.name == "deep-architecture-audit"));
+        }
+
+        // Large models (and unknown `None` tier) see and auto-match it.
+        for tier in [Some(ModelTier::Large), None] {
+            let idx = catalog.format_skill_index_for_role_and_tier(AgentRole::Coder, tier);
+            assert!(idx.contains("deep-architecture-audit"));
+            let matched =
+                catalog.auto_match_with_stack("run a deep audit", AgentRole::Coder, 2, 1, tier);
+            assert!(matched.iter().any(|s| s.name == "deep-architecture-audit"));
+        }
     }
 }

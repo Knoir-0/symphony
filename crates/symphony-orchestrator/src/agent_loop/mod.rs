@@ -14,7 +14,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::domain::{
-    AgentRole, GoalDetailBundle, NodeCapability, NodeLifecycleState, PlatformTarget,
+    AgentRole, GoalDetailBundle, ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget,
     RegisteredWorkspace, ThermalStatus,
 };
 use symphony_core::{Result, SymphonyError, SymphonyStore};
@@ -147,6 +147,9 @@ pub struct AgentLoopConfig {
     /// usage, nudges the model to call `compact_context` when context fills up, and runs a
     /// graceful wrap-up summary turn before overflowing the window.
     pub context_length: Option<u32>,
+    /// Active model's capability tier (`Small`, `Medium`, `Large`). When set, skills whose
+    /// `min_model_tier` exceeds this tier are omitted from the skill index and auto-matching.
+    pub model_tier: Option<ModelTier>,
     pub read_only: bool,
     pub goal_id: Uuid,
     pub task_id: Option<Uuid>,
@@ -433,13 +436,20 @@ where
     // Progressive disclosure: compact skill index + auto-matched skills + recalled workspace memories.
     let mut enriched_system = base_system_prompt.to_string();
 
-    let skill_index = skill_catalog.format_skill_index_for_role(config.role);
+    let skill_index =
+        skill_catalog.format_skill_index_for_role_and_tier(config.role, config.model_tier);
     if !skill_index.is_empty() {
         enriched_system.push_str("\n\n");
         enriched_system.push_str(&skill_index);
     }
 
-    let auto_skills = skill_catalog.auto_match_with_stack(initial_user_prompt, config.role, 2, 1);
+    let auto_skills = skill_catalog.auto_match_with_stack(
+        initial_user_prompt,
+        config.role,
+        2,
+        1,
+        config.model_tier,
+    );
     let mut loaded_skills = Vec::new();
     let mut preferred_tools: Vec<String> = Vec::new();
     for sk in &auto_skills {
