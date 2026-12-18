@@ -6142,6 +6142,240 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
 }
 
 #[test]
+fn precompact_succeeded_tool_call_arguments_strips_only_succeeded_edit_old_strings() {
+    use super::context::precompact_succeeded_tool_call_arguments;
+
+    let big_old = "const oldLine = 1;\n".repeat(20);
+    let big_new = "const newLine = 2;\n".repeat(20);
+    let big_content = "function keepMe() { return 7; }\n".repeat(30);
+
+    let mut msg = AgentChatMessage::assistant_with_tool_calls(
+        None,
+        &[
+            ToolCallRequest {
+                id: "call_edit_ok".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "src/app.ts",
+                    "old_string": big_old,
+                    "new_string": big_new,
+                }),
+                thought_signature: Some("sig_edit_ok".into()),
+            },
+            ToolCallRequest {
+                id: "call_edit_batch_ok".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "src/util.ts",
+                    "edits": [{
+                        "old_string": big_old,
+                        "new_string": big_new,
+                    }],
+                }),
+                thought_signature: None,
+            },
+            ToolCallRequest {
+                id: "call_edit_failed".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "src/broken.ts",
+                    "old_string": big_old,
+                    "new_string": big_new,
+                }),
+                thought_signature: None,
+            },
+            ToolCallRequest {
+                id: "call_write_ok".into(),
+                name: "write_file".into(),
+                arguments: json!({
+                    "path": "src/new_file.ts",
+                    "content": big_content,
+                }),
+                thought_signature: Some("sig_write_ok".into()),
+            },
+        ],
+    );
+
+    let succeeded: HashSet<String> = [
+        "call_edit_ok".to_string(),
+        "call_edit_batch_ok".to_string(),
+        "call_write_ok".to_string(),
+    ]
+    .into_iter()
+    .collect();
+
+    let count = precompact_succeeded_tool_call_arguments(&mut msg, &succeeded);
+    assert_eq!(
+        count, 2,
+        "only the two succeeded edit_file calls should compact"
+    );
+
+    let calls = msg.tool_calls.as_ref().unwrap();
+
+    // 1. Succeeded edit_file: old_string compacted, new_string + thought_signature preserved.
+    assert_eq!(calls[0]["thought_signature"], "sig_edit_ok");
+    let args0: Value =
+        serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert!(args0["old_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+    assert_eq!(args0["new_string"].as_str().unwrap(), big_new);
+
+    // 2. Succeeded batched edit_file: edits[0].old_string compacted, edits[0].new_string preserved.
+    let args1: Value =
+        serde_json::from_str(calls[1]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert!(args1["edits"][0]["old_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+    assert_eq!(args1["edits"][0]["new_string"].as_str().unwrap(), big_new);
+
+    // 3. Failed edit_file: both old_string and new_string untouched.
+    let args2: Value =
+        serde_json::from_str(calls[2]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args2["old_string"].as_str().unwrap(), big_old);
+    assert_eq!(args2["new_string"].as_str().unwrap(), big_new);
+
+    // 4. Succeeded write_file: content preserved verbatim.
+    assert_eq!(calls[3]["thought_signature"], "sig_write_ok");
+    let args3: Value =
+        serde_json::from_str(calls[3]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args3["content"].as_str().unwrap(), big_content);
+}
+
+#[test]
+fn compact_older_tool_outputs_preserves_unsuperseded_writes_until_after_reads() {
+    use super::context::{compact_older_tool_outputs, estimate_messages_tokens};
+
+    let big_content = "pub fn authored_write() -> usize { 42 }\n".repeat(40);
+    let big_old = "pub fn stale_old_impl() -> usize { 0 }\n".repeat(40);
+    let big_new = "pub fn fresh_new_impl() -> usize { 1 }\n".repeat(40);
+    let big_read = format!(
+        "File: src/readonly.rs (lines 1-120 of 120)\n{}",
+        (1..=120)
+            .map(|i| format!("{i:>4} | let line_{i} = \"padding_for_read_file_output\";"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    let mut messages = vec![
+        AgentChatMessage::system("System prompt"),
+        AgentChatMessage::user("Refactor modules"),
+        // Turn 1: un-superseded write_file on src/a.rs
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_write_a".into(),
+                name: "write_file".into(),
+                arguments: json!({
+                    "path": "src/a.rs",
+                    "content": big_content,
+                }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_write_a", "Wrote src/a.rs."),
+        // Turn 2: un-superseded large read_file on src/readonly.rs
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_read_b".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "src/readonly.rs" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_read_b", big_read),
+        // Turn 3: un-superseded edit_file on src/c.rs
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_edit_c".into(),
+                name: "edit_file".into(),
+                arguments: json!({
+                    "path": "src/c.rs",
+                    "old_string": big_old,
+                    "new_string": big_new,
+                }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_edit_c", "Edited src/c.rs."),
+        // Turn 4 (latest): preserved verbatim
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "call_read_d".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "src/d.rs" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("call_read_d", "File: src/d.rs (lines 1-5 of 5)\n   1 | ok"),
+    ];
+
+    let initial_tokens = estimate_messages_tokens(&messages, &[]);
+    // Pick a target that requires evicting old_string (Pass 1) + the large read_file (Pass 2),
+    // but leaves enough room to keep un-superseded write_file.content and edit_file.new_string.
+    let mid_target = initial_tokens.saturating_sub(1_200);
+    let compacted =
+        compact_older_tool_outputs(&mut messages, mid_target, 1.0, &[], 16_384, false, None);
+    assert!(compacted >= 2);
+
+    // Read output (Pass 2) and edit_file.old_string (Pass 1) should be compacted.
+    assert!(messages[5]
+        .content
+        .as_deref()
+        .unwrap()
+        .contains("compacted to free"));
+    let edit_args: Value = serde_json::from_str(
+        messages[6].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(edit_args["old_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+    // Un-superseded write payloads must still be preserved!
+    assert_eq!(edit_args["new_string"].as_str().unwrap(), big_new);
+    let write_args: Value = serde_json::from_str(
+        messages[2].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(write_args["content"].as_str().unwrap(), big_content);
+
+    // Under extreme pressure (Pass 3), un-superseded write payloads DO compact — including
+    // edit_file.new_string even though edit_file.old_string was already compacted earlier.
+    let pass3 = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 16_384, false, None);
+    assert_eq!(pass3, 2);
+    let edit_args_after: Value = serde_json::from_str(
+        messages[6].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(edit_args_after["new_string"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+    let write_args_after: Value = serde_json::from_str(
+        messages[2].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(write_args_after["content"]
+        .as_str()
+        .unwrap()
+        .contains("[compacted:"));
+}
+
+#[test]
 fn small_context_tool_output_limit_and_tool_aware_capping() {
     use super::context::{cap_tool_output_for_context_named, tool_output_context_char_limit};
 

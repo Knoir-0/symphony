@@ -43,8 +43,9 @@ use context::{
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
-    normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
-    strip_think_blocks, suggested_read_chunk_lines_for_ctx,
+    normalize_rel_path, parse_read_file_delivered_range, precompact_succeeded_tool_call_arguments,
+    render_subagent_user_prompt_with_summary, strip_think_blocks,
+    suggested_read_chunk_lines_for_ctx,
 };
 use tool_dispatch::{
     await_with_subagent_progress, build_orchestration_guidance, dispatch_single_tool,
@@ -927,6 +928,7 @@ where
         let mut all_duplicates = true;
         let mut pending_compaction: Option<(String, usize)> = None;
         let mut same_turn_tool_summaries: Vec<String> = Vec::new();
+        let mut succeeded_call_ids: HashSet<String> = HashSet::new();
 
         // Partition tool calls into consecutive concurrent-safe batches and serial steps.
         let batches = partition_tool_batches(&out.tool_calls);
@@ -1157,6 +1159,9 @@ where
                 };
                 for (call, outcome) in batch.calls.iter().zip(outcomes) {
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {
+                        if exec_out.success {
+                            succeeded_call_ids.insert(call.id.clone());
+                        }
                         let status = if exec_out.success { "ok" } else { "error" };
                         let preview: String = exec_out.output.chars().take(600).collect();
                         same_turn_tool_summaries
@@ -1444,6 +1449,9 @@ where
                     // not misclassified as duplicate loops. Keep this call's own signature so
                     // repeating the exact same mutating call back-to-back is still caught.
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {
+                        if exec_out.success {
+                            succeeded_call_ids.insert(call.id.clone());
+                        }
                         let is_mutating_success = exec_out.success
                             && ((!is_concurrent_safe_tool(&call.name)
                                 && !matches!(
@@ -1488,6 +1496,12 @@ where
         if cancelled_in_tools || cancel_token.is_cancelled() {
             final_content = String::new();
             break;
+        }
+
+        // Cache-safe append-boundary pre-compaction: strip dead `edit_file.old_string` payloads
+        // for succeeded calls before Turn N+1 is sent so the prompt prefix stays immutable.
+        if let Some(assistant_msg) = messages.get_mut(messages_len_before_turn) {
+            precompact_succeeded_tool_call_arguments(assistant_msg, &succeeded_call_ids);
         }
 
         let mut compacted_this_turn = if let Some((summary, keep_recent)) =

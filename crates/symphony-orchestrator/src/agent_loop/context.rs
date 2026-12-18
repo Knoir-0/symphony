@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 use symphony_inference::AgentChatMessage;
@@ -434,24 +434,35 @@ pub(super) fn context_warn_trigger_tokens(ctx_len: u32) -> usize {
     }
 }
 
-/// Compacts large `edit_file` / `write_file` argument payloads in a single historical
-/// OpenAI-format tool-call object while preserving `id`, `name`, `path`, and any
-/// provider metadata such as Gemini `thought_signature`.
-fn compact_tool_call_arguments(tc: &mut Value) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolArgCompactMode {
+    /// Compacts only `edit_file.old_string` (and `edits[].old_string`), which is dead text once
+    /// the edit succeeds, while keeping `new_string` and `write_file.content` verbatim.
+    OldStringsOnly,
+    /// Compacts all large `write_file.content` and `edit_file.{old_string,new_string}` payloads.
+    AllWritePayloads,
+}
+
+/// Compacts large `edit_file` / `write_file` argument payloads in a single OpenAI-format
+/// tool-call object while preserving `id`, `name`, `path`, and any provider metadata such as
+/// Gemini `thought_signature`.
+fn compact_tool_call_arguments(tc: &mut Value, mode: ToolArgCompactMode) -> bool {
     let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut) else {
         return false;
     };
     let Some(name) = func.get("name").and_then(Value::as_str) else {
         return false;
     };
-    if !matches!(name, "edit_file" | "write_file") {
-        return false;
+    match (mode, name) {
+        (ToolArgCompactMode::OldStringsOnly, "edit_file")
+        | (ToolArgCompactMode::AllWritePayloads, "edit_file" | "write_file") => {}
+        _ => return false,
     }
     let Some(raw_args) = func.get("arguments").and_then(Value::as_str) else {
         return false;
     };
     let raw_len = raw_args.chars().count();
-    if raw_len <= 500 || raw_args.contains("[compacted:") {
+    if raw_len <= 200 {
         return false;
     }
     let Ok(mut args_map) = serde_json::from_str::<serde_json::Map<String, Value>>(raw_args) else {
@@ -481,16 +492,22 @@ fn compact_tool_call_arguments(tc: &mut Value) -> bool {
 
     match name {
         "write_file" => {
-            changed |= stub_field(&mut args_map, "content", "written to");
+            if mode == ToolArgCompactMode::AllWritePayloads {
+                changed |= stub_field(&mut args_map, "content", "written to");
+            }
         }
         "edit_file" => {
             changed |= stub_field(&mut args_map, "old_string", "matched in");
-            changed |= stub_field(&mut args_map, "new_string", "written to");
+            if mode == ToolArgCompactMode::AllWritePayloads {
+                changed |= stub_field(&mut args_map, "new_string", "written to");
+            }
             if let Some(edits) = args_map.get_mut("edits").and_then(Value::as_array_mut) {
                 for item in edits.iter_mut() {
                     if let Some(obj) = item.as_object_mut() {
                         changed |= stub_field(obj, "old_string", "matched in");
-                        changed |= stub_field(obj, "new_string", "written to");
+                        if mode == ToolArgCompactMode::AllWritePayloads {
+                            changed |= stub_field(obj, "new_string", "written to");
+                        }
                     }
                 }
             }
@@ -512,23 +529,60 @@ fn compact_tool_call_arguments(tc: &mut Value) -> bool {
     }
 }
 
-/// Mechanically compacts large `role == "tool"` outputs and superseded `edit_file` /
-/// `write_file` assistant tool-call arguments down to compact stubs so long multi-turn runs free
-/// context space without waiting on an LLM `compact_context` turn.
+/// Cache-safe append-boundary pre-compaction for the current turn's assistant tool calls.
 ///
-/// Uses a two-pass supersession-aware strategy:
-/// - **Pass 1 (provably superseded items first):** compacts historical `edit_file`/`write_file`
-///   payloads, `read_file` outputs invalidated by a later edit/write or covering read of the same
-///   file, and earlier duplicate repeatable checks/searches (`run_tests`, `run_linter`,
+/// Called immediately after tool execution finishes and **before** the next LLM turn is sent,
+/// so the compacted assistant message is cached in its final form without invalidating any
+/// previously cached prompt prefix.
+///
+/// Only compacts `edit_file.old_string` (including `edits[].old_string`) for tool calls whose
+/// execution succeeded; failed calls, `edit_file.new_string`, and `write_file.content` are
+/// preserved verbatim so the model can still inspect failures or adjust what it just wrote.
+pub(crate) fn precompact_succeeded_tool_call_arguments(
+    msg: &mut AgentChatMessage,
+    succeeded_call_ids: &HashSet<String>,
+) -> usize {
+    if msg.role != "assistant" || succeeded_call_ids.is_empty() {
+        return 0;
+    }
+    let Some(ref mut calls) = msg.tool_calls else {
+        return 0;
+    };
+    let mut compacted = 0usize;
+    for tc in calls.iter_mut() {
+        let Some(call_id) = tc.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !succeeded_call_ids.contains(call_id) {
+            continue;
+        }
+        if compact_tool_call_arguments(tc, ToolArgCompactMode::OldStringsOnly) {
+            compacted += 1;
+        }
+    }
+    compacted
+}
+
+/// Mechanically compacts large `role == "tool"` outputs and `edit_file` / `write_file` assistant
+/// tool-call arguments down to compact stubs so long multi-turn runs free context space without
+/// waiting on an LLM `compact_context` turn.
+///
+/// Uses a three-pass supersession- and write-aware strategy:
+/// - **Pass 1 (provably superseded items first):** compacts remaining `edit_file.old_string`
+///   payloads, `write_file.content` / `edit_file.new_string` payloads superseded by a later write
+///   to the same file, `read_file` outputs invalidated by a later edit/write or covering read of
+///   the same file, and earlier duplicate repeatable checks/searches (`run_tests`, `run_linter`,
 ///   `grep_search`, `list_dir`, `find_files`).
-/// - **Pass 2 (oldest-first fallback):** if still above `target_tokens`, stubs remaining large
-///   tool outputs oldest-first.
+/// - **Pass 2 (oldest-first read/tool fallback):** if still above `target_tokens`, stubs
+///   remaining large `role == "tool"` outputs oldest-first while preserving un-superseded writes.
+/// - **Pass 3 (last-resort write fallback):** if still above `target_tokens`, compacts remaining
+///   un-superseded `write_file.content` / `edit_file.new_string` payloads oldest-first.
 ///
 /// When `archive` is `Some`, compacted tool outputs are stored in the run-scoped archive and the
 /// stub includes a `recall_context(ref_id=...)` pointer.
 /// When `include_latest` is `false`, tool calls and results belonging to the most recent
 /// assistant tool-call turn are preserved verbatim so the model can still act on its fresh reads.
-/// Returns the number of tool messages / tool-call argument payloads compacted.
+/// Returns the number of distinct tool messages / tool-call argument payloads compacted.
 pub(super) fn compact_older_tool_outputs(
     messages: &mut [AgentChatMessage],
     target_tokens: usize,
@@ -651,15 +705,31 @@ pub(super) fn compact_older_tool_outputs(
     };
 
     let mut compacted_count = 0usize;
+    let mut compacted_calls: HashSet<(usize, usize)> = HashSet::new();
 
-    // Pass 1: evict superseded write/edit argument payloads and provably stale tool outputs first.
+    // Pass 1: evict remaining edit_file.old_string, superseded write/edit payloads, and provably
+    // stale tool outputs first.
     for idx in 1..cutoff_idx {
         if messages[idx].role == "assistant" {
             let mut any_arg_compacted = false;
             if let Some(ref mut calls) = messages[idx].tool_calls {
-                for tc in calls.iter_mut() {
-                    if compact_tool_call_arguments(tc) {
-                        compacted_count += 1;
+                for (tc_idx, tc) in calls.iter_mut().enumerate() {
+                    let write_superseded = parse_tool_call_meta(tc).is_some_and(|(_, meta)| {
+                        matches!(meta.name.as_str(), "edit_file" | "write_file")
+                            && meta
+                                .path
+                                .as_deref()
+                                .is_some_and(|p| last_write_idx.get(p).copied().unwrap_or(0) > idx)
+                    });
+                    let mode = if write_superseded {
+                        ToolArgCompactMode::AllWritePayloads
+                    } else {
+                        ToolArgCompactMode::OldStringsOnly
+                    };
+                    if compact_tool_call_arguments(tc, mode) {
+                        if compacted_calls.insert((idx, tc_idx)) {
+                            compacted_count += 1;
+                        }
                         any_arg_compacted = true;
                     }
                 }
@@ -727,8 +797,32 @@ pub(super) fn compact_older_tool_outputs(
             messages[idx].content = Some(stub);
             compacted_count += 1;
             if calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens {
-                break;
+                return compacted_count;
             }
+        }
+    }
+
+    // Pass 3: last-resort fallback for un-superseded write_file.content / edit_file.new_string
+    // payloads if evicting older tool outputs still did not reach target_tokens.
+    for idx in 1..cutoff_idx {
+        if messages[idx].role != "assistant" {
+            continue;
+        }
+        let mut any_arg_compacted = false;
+        if let Some(ref mut calls) = messages[idx].tool_calls {
+            for (tc_idx, tc) in calls.iter_mut().enumerate() {
+                if compact_tool_call_arguments(tc, ToolArgCompactMode::AllWritePayloads) {
+                    if compacted_calls.insert((idx, tc_idx)) {
+                        compacted_count += 1;
+                    }
+                    any_arg_compacted = true;
+                }
+            }
+        }
+        if any_arg_compacted
+            && calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens
+        {
+            break;
         }
     }
 
