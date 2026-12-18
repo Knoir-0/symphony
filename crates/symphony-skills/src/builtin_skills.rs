@@ -455,6 +455,7 @@ description: Prepare clean, review-ready diffs, commit messages, and structured 
 domain: git_docs_ops
 roles: [conductor, coder]
 tools: [git_status, git_diff, git_log, git_show, git_commit, run_tests]
+detect_files: [.git]
 auto_match: [pull request, open pr, create pr, prepare pr, commit changes, write commit, commit message, ship pr]
 min_model_tier: small
 ---
@@ -474,6 +475,7 @@ description: Safely check and upgrade project dependencies using package registr
 domain: git_docs_ops
 roles: [conductor, coder, researcher]
 tools: [read_file, lookup_package_docs, web_search, edit_file, run_shell, run_tests, run_linter]
+detect_files: [Cargo.toml, package.json, pyproject.toml, requirements.txt, Pipfile, uv.lock, go.mod, pom.xml, build.gradle, build.gradle.kts, Package.swift, "*.csproj", CMakeLists.txt, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
 min_model_tier: small
 ---

@@ -159,6 +159,9 @@ impl SkillCatalog {
             return true;
         }
         skill.detect_files.iter().any(|rel| {
+            if rel == ".git" && ws_root.ancestors().any(|a| a.join(".git").exists()) {
+                return true;
+            }
             if dir_matches_manifest(ws_root, rel) {
                 return true;
             }

@@ -379,6 +379,26 @@ mod tests {
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("shell-devops-engineer"));
 
+        // git-pr-author is hidden outside a git repo and activates when .git exists (including in an ancestor dir).
+        assert!(!ops_catalog
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("git-pr-author"));
+        // dependency-upgrader is active here (Cargo.toml / go.mod exist), but hidden in a manifest-free workspace.
+        assert!(ops_catalog
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("dependency-upgrader"));
+        let empty_ws = tempfile::tempdir().unwrap();
+        let empty_catalog = SkillCatalog::discover(None, Some(empty_ws.path()));
+        assert!(!empty_catalog
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("dependency-upgrader"));
+        std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        let sub_ws = tmp.path().join("apps/desktop");
+        let git_sub_catalog = SkillCatalog::discover(None, Some(&sub_ws));
+        assert!(git_sub_catalog
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("git-pr-author"));
+
         // Memory tools survive preferred_tools trimming for writers, while read-only still excludes writes.
         let reg = ToolRegistry::with_builtins();
         let trimmed_writer = reg.tools_for_filter(&ToolFilter {
