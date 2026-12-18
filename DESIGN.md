@@ -142,7 +142,8 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 ### Shared UI Primitives (`apps/symphony-app/src/components/ui/`)
 
 Core recurring patterns are centralized under `src/components/ui/`:
-- **`Banner.tsx`**: Unified `error`, `success`, and `warning` feedback banners (`bg-{color}-500/10 border-{color}-500/35`, leading icon, optional `<X>` dismiss button).
+- **`Toast.tsx`**: Cross-platform floating notification system (`ToastProvider` + `useToast`) for transient feedback (`success`, `info`, `warning`, `error`). Anchored top-right on desktop (`md+`, `w-[360px]`) and top-center below the sticky header & safe-area on mobile (`< md`), stacking up to 3 elevated `bg-zinc-900/95 backdrop-blur-md` cards with a `3px` left semantic rail, tinted icon well, 4s hover-pausable auto-dismiss for `success`/`info`, sticky persistence for `warning`/`error`, and touch swipe-up dismiss on mobile.
+- **`Banner.tsx`**: Inline contextual state banners (`error`, `success`, `warning`; `bg-{color}-500/10 border-{color}-500/35`) reserved for persistent or scoped state (e.g. thread chat errors, supervisor `last_error`, `ErrorLogView` fetch errors, modal form errors).
 - **`Badge.tsx`**: Semantic badge split between `StatusPill` (`rounded-full`, live/semantic state with optional pulsing status dot) and `MetaTag` (`rounded-md`, static attributes like quantization, platform, scope, or `Root CA`), plus `FitBadgePill`.
 - **`CopyableField.tsx`**: Standardized key-value copy rows (`CopyableField`) and action buttons (`CopyButton`) using `<Check>` (`text-emerald-400`) confirmation feedback.
 - **`InlineConfirm.tsx`**: Two-step inline destructive confirmation (`bar` or `inline` variants) used across `ModelsView`, `NetworkView`, and `SkillsView` (with compact inline confirmations in `OrchestrateView` for deleting chats and projects).

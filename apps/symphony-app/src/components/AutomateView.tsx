@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -48,7 +48,7 @@ import type {
   ThinkingLevel,
   UpsertAutomationRequest,
 } from "../types";
-import { Banner } from "./ui/Banner";
+import { useToast } from "./ui/Toast";
 import { MetaTag, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
@@ -314,19 +314,48 @@ export function AutomateView({
   const [loading, setLoading] = useState(true);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const reportError = useCallback((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err);
-    setError(message);
-    if (message.trim()) {
-      void recordErrorLog({
-        level: "error",
-        source: "ui::automate",
-        message,
-      });
-    }
-  }, []);
-  const [notice, setNotice] = useState<string | null>(null);
+  const toast = useToast();
+  const lastErrorToastIdRef = useRef<string | null>(null);
+  const lastNoticeToastIdRef = useRef<string | null>(null);
+
+  const setError = useCallback(
+    (next: string | null) => {
+      if (next && next.trim()) {
+        lastErrorToastIdRef.current = toast.error(next);
+      } else if (lastErrorToastIdRef.current) {
+        toast.dismiss(lastErrorToastIdRef.current);
+        lastErrorToastIdRef.current = null;
+      }
+    },
+    [toast],
+  );
+
+  const reportError = useCallback(
+    (err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      setError(message);
+      if (message.trim()) {
+        void recordErrorLog({
+          level: "error",
+          source: "ui::automate",
+          message,
+        });
+      }
+    },
+    [setError],
+  );
+
+  const setNotice = useCallback(
+    (next: string | null) => {
+      if (next && next.trim()) {
+        lastNoticeToastIdRef.current = toast.success(next);
+      } else if (lastNoticeToastIdRef.current) {
+        toast.dismiss(lastNoticeToastIdRef.current);
+        lastNoticeToastIdRef.current = null;
+      }
+    },
+    [toast],
+  );
 
   // Filters & responsive drill-down
   const [searchQuery, setSearchQuery] = useState("");
@@ -654,21 +683,6 @@ export function AutomateView({
 
   return (
     <div className="space-y-4">
-      {error && (
-        <Banner
-          variant="error"
-          message={error}
-          onDismiss={() => setError(null)}
-        />
-      )}
-      {notice && (
-        <Banner
-          variant="success"
-          message={notice}
-          onDismiss={() => setNotice(null)}
-        />
-      )}
-
       {/* Hero Status Card */}
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 md:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

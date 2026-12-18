@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -38,7 +38,7 @@ import type {
   SkillSummary,
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
-import { Banner } from "./ui/Banner";
+import { useToast } from "./ui/Toast";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 
@@ -147,24 +147,53 @@ export function SkillsView({
 
   // Status / feedback
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const reportError = useCallback((err: unknown, fallback: string) => {
-    const message =
-      err instanceof Error
-        ? err.message
-        : typeof err === "string" && err.trim()
-          ? err
-          : fallback;
-    setError(message);
-    if (message.trim()) {
-      void recordErrorLog({
-        level: "error",
-        source: "ui::skills",
-        message,
-      });
-    }
-  }, []);
-  const [notice, setNotice] = useState<string | null>(null);
+  const toast = useToast();
+  const lastErrorToastIdRef = useRef<string | null>(null);
+  const lastNoticeToastIdRef = useRef<string | null>(null);
+
+  const setError = useCallback(
+    (next: string | null) => {
+      if (next && next.trim()) {
+        lastErrorToastIdRef.current = toast.error(next);
+      } else if (lastErrorToastIdRef.current) {
+        toast.dismiss(lastErrorToastIdRef.current);
+        lastErrorToastIdRef.current = null;
+      }
+    },
+    [toast],
+  );
+
+  const reportError = useCallback(
+    (err: unknown, fallback: string) => {
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === "string" && err.trim()
+            ? err
+            : fallback;
+      setError(message);
+      if (message.trim()) {
+        void recordErrorLog({
+          level: "error",
+          source: "ui::skills",
+          message,
+        });
+      }
+    },
+    [setError],
+  );
+
+  const setNotice = useCallback(
+    (next: string | null) => {
+      if (next && next.trim()) {
+        lastNoticeToastIdRef.current = toast.success(next);
+      } else if (lastNoticeToastIdRef.current) {
+        toast.dismiss(lastNoticeToastIdRef.current);
+        lastNoticeToastIdRef.current = null;
+      }
+    },
+    [toast],
+  );
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<string | null>(
     null,
@@ -616,22 +645,6 @@ export function SkillsView({
           </div>
         )}
       </div>
-
-      {/* Inline Feedback Banners */}
-      {error && (
-        <Banner
-          variant="error"
-          message={error}
-          onDismiss={() => setError(null)}
-        />
-      )}
-      {notice && (
-        <Banner
-          variant="success"
-          message={notice}
-          onDismiss={() => setNotice(null)}
-        />
-      )}
 
       {/* PLAYBOOKS TAB — Adaptive Master-Detail */}
       {tab === "playbooks" && (

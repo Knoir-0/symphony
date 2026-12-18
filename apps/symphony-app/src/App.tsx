@@ -88,6 +88,7 @@ import { SettingsView } from "./components/SettingsView";
 import { ErrorLogView } from "./components/ErrorLogView";
 import { SharingView, resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
+import { useToast } from "./components/ui/Toast";
 import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
@@ -213,18 +214,38 @@ export default function App() {
   const [fleet, setFleet] = useState<FleetOverviewSnapshot>(FALLBACK_FLEET);
   const [inventory, setInventory] =
     useState<ModelsInventorySnapshot>(FALLBACK_INVENTORY);
-  const [bannerError, setBannerErrorState] = useState<string | null>(null);
-  const setBannerError = useCallback((next: string | null) => {
-    setBannerErrorState(next);
-    if (next && next.trim()) {
-      void recordErrorLog({
-        level: "error",
-        source: "ui",
-        message: next,
-      });
-    }
-  }, []);
-  const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+  const toast = useToast();
+  const lastErrorToastIdRef = useRef<string | null>(null);
+  const lastSuccessToastIdRef = useRef<string | null>(null);
+
+  const setBannerError = useCallback(
+    (next: string | null) => {
+      if (next && next.trim()) {
+        lastErrorToastIdRef.current = toast.error(next);
+        void recordErrorLog({
+          level: "error",
+          source: "ui",
+          message: next,
+        });
+      } else if (lastErrorToastIdRef.current) {
+        toast.dismiss(lastErrorToastIdRef.current);
+        lastErrorToastIdRef.current = null;
+      }
+    },
+    [toast],
+  );
+
+  const setBannerSuccess = useCallback(
+    (next: string | null) => {
+      if (next && next.trim()) {
+        lastSuccessToastIdRef.current = toast.success(next);
+      } else if (lastSuccessToastIdRef.current) {
+        toast.dismiss(lastSuccessToastIdRef.current);
+        lastSuccessToastIdRef.current = null;
+      }
+    },
+    [toast],
+  );
 
   const [externalProviders, setExternalProviders] = useState<
     ExternalProviderConfig[]
@@ -2377,31 +2398,20 @@ export default function App() {
 
         {isOrchestrate ? (
           <>
-            {(activeChatError || bannerError) && (
+            {activeChatError && (
               <Banner
                 variant="error"
-                message={activeChatError ?? bannerError ?? ""}
+                message={activeChatError}
                 onDismiss={() => {
-                  if (activeChatError && activeGoalId) {
+                  if (activeGoalId) {
                     setChatErrorByGoal((prev) => {
                       if (!(activeGoalId in prev)) return prev;
                       const next = { ...prev };
                       delete next[activeGoalId];
                       return next;
                     });
-                  } else {
-                    setBannerError(null);
                   }
                 }}
-                className="mx-3 sm:mx-4 mt-3 shrink-0"
-              />
-            )}
-
-            {bannerSuccess && (
-              <Banner
-                variant="success"
-                message={bannerSuccess}
-                onDismiss={() => setBannerSuccess(null)}
                 className="mx-3 sm:mx-4 mt-3 shrink-0"
               />
             )}
@@ -2535,42 +2545,6 @@ export default function App() {
             key={section}
             className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
           >
-            {bannerError && (
-              <Banner
-                variant="error"
-                message={bannerError}
-                onDismiss={() => setBannerError(null)}
-                className={`mb-4 ${
-                  section === "sharing"
-                    ? "mx-auto w-full max-w-4xl"
-                    : section === "models" ||
-                        section === "providers" ||
-                        section === "network" ||
-                        section === "settings"
-                      ? "mx-auto w-full max-w-3xl"
-                      : ""
-                }`}
-              />
-            )}
-
-            {bannerSuccess && (
-              <Banner
-                variant="success"
-                message={bannerSuccess}
-                onDismiss={() => setBannerSuccess(null)}
-                className={`mb-4 ${
-                  section === "sharing"
-                    ? "mx-auto w-full max-w-4xl"
-                    : section === "models" ||
-                        section === "providers" ||
-                        section === "network" ||
-                        section === "settings"
-                      ? "mx-auto w-full max-w-3xl"
-                      : ""
-                }`}
-              />
-            )}
-
             {section === "automate" && (
               <AutomateView
                 daemonPort={status.daemon_port}

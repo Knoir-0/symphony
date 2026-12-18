@@ -96,3 +96,68 @@
     scrollbar-width: none;
   }
 }
+
+@keyframes symphony-toast-in-mobile {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes symphony-toast-in-desktop {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes symphony-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+}
+
+@keyframes symphony-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.symphony-toast-enter {
+  animation: symphony-toast-in-mobile 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (min-width: 768px) {
+  .symphony-toast-enter {
+    animation: symphony-toast-in-desktop 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+}
+
+.symphony-toast-exit {
+  animation: symphony-toast-out 160ms ease-in forwards;
+}
+
+.symphony-toast-progress {
+  animation-name: symphony-toast-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .symphony-toast-enter,
+  .symphony-toast-exit {
+    animation: none;
+  }
+}

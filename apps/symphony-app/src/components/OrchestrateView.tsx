@@ -73,6 +73,7 @@ import type {
 } from "../types";
 import { formatBytes } from "../api";
 import { AddProjectForms } from "./orchestrate/AddProjectForms";
+import { useToast } from "./ui/Toast";
 import {
   MAX_ATTACHMENTS_PER_TURN,
   MAX_MEDIA_ATTACHMENT_BYTES,
@@ -534,12 +535,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [memoryModalOpen, setMemoryModalOpen] = useState(false);
   const [memoryModalScope, setMemoryModalScope] =
     useState<MemoryScopeTab>("conversation");
+  const toast = useToast();
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
-  const [slashNotice, setSlashNotice] = useState<{
-    tone: "info" | "error";
-    text: string;
-  } | null>(null);
   const [pendingClearWorkspaceConfirm, setPendingClearWorkspaceConfirm] =
     useState(false);
   const [clearingWorkspaceFromSlash, setClearingWorkspaceFromSlash] =
@@ -557,9 +555,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   const showSlashNotice = useCallback(
     (tone: "info" | "error", text: string) => {
-      setSlashNotice({ tone, text });
+      if (tone === "error") {
+        toast.error(text);
+      } else {
+        toast.info(text);
+      }
     },
-    [],
+    [toast],
   );
 
   const executeSlashCommand = useCallback(
@@ -579,7 +581,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         );
         setMemoryModalOpen(true);
         onSetPromptInput("");
-        setSlashNotice(null);
         return true;
       }
 
@@ -594,7 +595,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           }
           setPendingClearWorkspaceConfirm(true);
           onSetPromptInput("");
-          setSlashNotice(null);
           return true;
         }
         if (!activeGoalId) {
@@ -2097,25 +2097,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     onConfirm={() => void handleConfirmClearWorkspaceFromSlash()}
                     onCancel={() => setPendingClearWorkspaceConfirm(false)}
                   />
-                </div>
-              )}
-              {slashNotice && (
-                <div
-                  className={`mb-1.5 px-3 py-1.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                    slashNotice.tone === "error"
-                      ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
-                      : "border-violet-400/30 bg-violet-500/15 text-violet-100"
-                  }`}
-                >
-                  <span className="truncate">{slashNotice.text}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSlashNotice(null)}
-                    aria-label="Dismiss notice"
-                    className="shrink-0 opacity-75 hover:opacity-100"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
                 </div>
               )}
               <SlashCommandMenu
