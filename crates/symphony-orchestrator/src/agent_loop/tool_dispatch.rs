@@ -582,6 +582,7 @@ pub(super) async fn build_orchestration_guidance(
     port: &dyn SubagentDelegationPort,
     allowed_tool_names: &HashSet<String>,
     read_only: bool,
+    mesh_playbook_loaded: bool,
 ) -> Option<String> {
     let can_delegate = allowed_tool_names.contains("delegate_subtasks");
     let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
@@ -729,10 +730,12 @@ pub(super) async fn build_orchestration_guidance(
         );
     }
 
-    lines.push(
-        "- Playbook: For complex multi-step coordination, call `load_skill` with `mesh-delegation` to load the full Mesh Orchestration Playbook."
-            .to_string(),
-    );
+    if !mesh_playbook_loaded {
+        lines.push(
+            "- Playbook: For complex multi-step coordination, call `load_skill` with `mesh-delegation` to load the full Mesh Orchestration Playbook."
+                .to_string(),
+        );
+    }
 
     Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
 }

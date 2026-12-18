@@ -284,4 +284,72 @@ mod tests {
             .iter()
             .any(|s| s.name == "jvm-kotlin-java-engineer"));
     }
+
+    #[test]
+    fn auto_match_with_stack_preserves_language_specialist_and_expanded_monorepo_manifests() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Nested Tauri backend under apps/*/src-tauri and Go module under libs/*
+        std::fs::create_dir_all(tmp.path().join("apps/desktop/src-tauri")).unwrap();
+        std::fs::write(
+            tmp.path().join("apps/desktop/src-tauri/Cargo.toml"),
+            "[package]\nname = \"desktop\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("libs/net")).unwrap();
+        std::fs::write(tmp.path().join("libs/net/go.mod"), "module example/net\n").unwrap();
+
+        let catalog = SkillCatalog::discover(None, Some(tmp.path()));
+        let idx = catalog.format_skill_index_for_role(AgentRole::Coder);
+        assert!(idx.contains("rust-systems-engineer"));
+        assert!(idx.contains("go-backend-engineer"));
+        assert!(!idx.contains("python-backend-engineer"));
+
+        // Multi-intent prompt hits 2 workflow skills (bug-hunter-debugger + performance-profiler)
+        // plus rust-systems-engineer; auto_match_with_stack(2, 1) keeps all three.
+        let matched = catalog.auto_match_with_stack(
+            "fix the slow rust performance bug",
+            AgentRole::Coder,
+            2,
+            1,
+        );
+        let names: Vec<&str> = matched.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"bug-hunter-debugger"), "names: {names:?}");
+        assert!(names.contains(&"performance-profiler"), "names: {names:?}");
+        assert!(names.contains(&"rust-systems-engineer"), "names: {names:?}");
+
+        // Go keyword additions match go build / gofmt.
+        let go_match = catalog.auto_match_with_stack(
+            "run go build and gofmt on libs/net",
+            AgentRole::Coder,
+            2,
+            1,
+        );
+        assert!(go_match.iter().any(|s| s.name == "go-backend-engineer"));
+
+        // Memory tools survive preferred_tools trimming for writers, while read-only still excludes writes.
+        let reg = ToolRegistry::with_builtins();
+        let trimmed_writer = reg.tools_for_filter(&ToolFilter {
+            role: Some(AgentRole::Coder),
+            read_only: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            allow_delegation: false,
+            preferred_tools: Some(vec!["read_file".into()]),
+        });
+        assert!(trimmed_writer.iter().any(|t| t.name == "save_memory"));
+        assert!(trimmed_writer.iter().any(|t| t.name == "recall_memory"));
+        assert!(trimmed_writer.iter().any(|t| t.name == "delete_memory"));
+
+        let trimmed_ro = reg.tools_for_filter(&ToolFilter {
+            role: Some(AgentRole::Researcher),
+            read_only: true,
+            allow_web_tools: false,
+            allow_git_push: false,
+            allow_delegation: false,
+            preferred_tools: Some(vec!["read_file".into()]),
+        });
+        assert!(trimmed_ro.iter().any(|t| t.name == "recall_memory"));
+        assert!(!trimmed_ro.iter().any(|t| t.name == "save_memory"));
+        assert!(!trimmed_ro.iter().any(|t| t.name == "delete_memory"));
+    }
 }

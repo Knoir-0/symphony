@@ -439,7 +439,7 @@ where
         enriched_system.push_str(&skill_index);
     }
 
-    let auto_skills = skill_catalog.auto_match(initial_user_prompt, config.role, 2);
+    let auto_skills = skill_catalog.auto_match_with_stack(initial_user_prompt, config.role, 2, 1);
     let mut loaded_skills = Vec::new();
     let mut preferred_tools: Vec<String> = Vec::new();
     for sk in &auto_skills {
@@ -466,13 +466,14 @@ where
         allow_git_push: config.allow_git_push,
         allow_delegation: delegation_port.is_some(),
         preferred_tools: if config.trim_tools_to_skills && !preferred_tools.is_empty() {
-            Some(preferred_tools)
+            Some(preferred_tools.clone())
         } else {
             None
         },
     });
-    let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
-    let allowed_tool_names: HashSet<String> = role_tools.iter().map(|t| t.name.clone()).collect();
+    let mut openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
+    let mut allowed_tool_names: HashSet<String> =
+        role_tools.iter().map(|t| t.name.clone()).collect();
 
     if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
         if !memories.is_empty() {
@@ -512,8 +513,14 @@ where
     }
 
     if let Some(port) = delegation_port.as_deref() {
-        if let Some(orch_guidance) =
-            build_orchestration_guidance(port, &allowed_tool_names, config.read_only).await
+        let mesh_playbook_loaded = loaded_skills.iter().any(|s| s == "mesh-delegation");
+        if let Some(orch_guidance) = build_orchestration_guidance(
+            port,
+            &allowed_tool_names,
+            config.read_only,
+            mesh_playbook_loaded,
+        )
+        .await
         {
             enriched_system.push_str("\n\n");
             enriched_system.push_str(&orch_guidance);
@@ -1205,7 +1212,7 @@ where
                         arguments: call.arguments.clone(),
                     });
 
-                    let outcome = if let Some(err_msg) = call.malformed_args_error() {
+                    let mut outcome = if let Some(err_msg) = call.malformed_args_error() {
                         let detailed = if out.truncated {
                             format!(
                                 "{err_msg} (Generation was truncated by the model's context/output limit; reduce payload size or batch smaller edits.)"
@@ -1448,9 +1455,71 @@ where
                     // legitimate re-checks (e.g. `run_tests` -> `edit_file` -> `run_tests`) are
                     // not misclassified as duplicate loops. Keep this call's own signature so
                     // repeating the exact same mutating call back-to-back is still caught.
-                    if let BatchCallOutcome::Finished(ref exec_out) = outcome {
+                    if let BatchCallOutcome::Finished(ref mut exec_out) = outcome {
                         if exec_out.success {
                             succeeded_call_ids.insert(call.id.clone());
+                        }
+                        if call.name == "load_skill"
+                            && exec_out.success
+                            && config.trim_tools_to_skills
+                            && !preferred_tools.is_empty()
+                        {
+                            let loaded_name = call
+                                .arguments
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            if let Some(doc) = skill_catalog.get(loaded_name) {
+                                let mut added_pref = false;
+                                for t in &doc.recommended_tools {
+                                    if !preferred_tools.contains(t) {
+                                        preferred_tools.push(t.clone());
+                                        added_pref = true;
+                                    }
+                                }
+                                if added_pref {
+                                    let updated_tools =
+                                        tool_registry.tools_for_filter(&ToolFilter {
+                                            role: Some(config.role),
+                                            read_only: config.read_only,
+                                            allow_web_tools: config.allow_web_tools,
+                                            allow_git_push: config.allow_git_push,
+                                            allow_delegation: delegation_port.is_some(),
+                                            preferred_tools: Some(preferred_tools.clone()),
+                                        });
+                                    let newly_unlocked: Vec<_> = updated_tools
+                                        .iter()
+                                        .filter(|t| !allowed_tool_names.contains(&t.name))
+                                        .collect();
+                                    if !newly_unlocked.is_empty() {
+                                        if config.include_xml_tool_guide {
+                                            exec_out.output.push_str("\n\nNewly unlocked tools:\n");
+                                            for t in &newly_unlocked {
+                                                let props = t
+                                                    .parameters_schema
+                                                    .get("properties")
+                                                    .and_then(Value::as_object)
+                                                    .map(|m| {
+                                                        m.keys()
+                                                            .map(String::as_str)
+                                                            .collect::<Vec<_>>()
+                                                            .join(", ")
+                                                    })
+                                                    .unwrap_or_default();
+                                                exec_out.output.push_str(&format!(
+                                                    "- `{}` ({}): {}\n",
+                                                    t.name, props, t.description
+                                                ));
+                                            }
+                                        }
+                                        openai_tools =
+                                            ToolRegistry::to_openai_tools_json(&updated_tools);
+                                        allowed_tool_names =
+                                            updated_tools.iter().map(|t| t.name.clone()).collect();
+                                    }
+                                }
+                            }
                         }
                         let is_mutating_success = exec_out.success
                             && ((!is_concurrent_safe_tool(&call.name)

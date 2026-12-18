@@ -6797,3 +6797,150 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         "expected conversation working memory to be injected into next turn's system prompt"
     );
 }
+
+#[tokio::test]
+async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("skill-unlock-ws", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Skill unlock",
+            "explore codebase then commit",
+            None,
+        )
+        .unwrap();
+
+    struct SkillUnlockMockLlm {
+        turn: AtomicUsize,
+        turn0_had_git_commit: std::sync::atomic::AtomicBool,
+        turn1_had_git_commit: std::sync::atomic::AtomicBool,
+        turn1_had_git_push: std::sync::atomic::AtomicBool,
+        turn1_saw_xml_unlock_note: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for SkillUnlockMockLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                let has_tool = |name: &str| {
+                    openai_tools
+                        .iter()
+                        .any(|v| v["function"]["name"].as_str() == Some(name))
+                };
+                if t == 0 {
+                    self.turn0_had_git_commit
+                        .store(has_tool("git_commit"), Ordering::SeqCst);
+                } else if t == 1 {
+                    self.turn1_had_git_commit
+                        .store(has_tool("git_commit"), Ordering::SeqCst);
+                    self.turn1_had_git_push
+                        .store(has_tool("git_push"), Ordering::SeqCst);
+                    let saw_note = messages.iter().any(|m| {
+                        m.role == "tool"
+                            && m.content.as_deref().is_some_and(|c| {
+                                c.contains("Newly unlocked tools:") && c.contains("`git_commit`")
+                            })
+                    });
+                    self.turn1_saw_xml_unlock_note
+                        .store(saw_note, Ordering::SeqCst);
+                }
+                match t {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call-load-skill".into(),
+                            name: "load_skill".into(),
+                            arguments: json!({ "name": "git-pr-author" }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Loaded git-pr-author and unlocked its tools.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(dir.path()));
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(8_192),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: true,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: true,
+        background_tool_grace_ms: None,
+    };
+
+    let llm = SkillUnlockMockLlm {
+        turn: AtomicUsize::new(0),
+        turn0_had_git_commit: std::sync::atomic::AtomicBool::new(true),
+        turn1_had_git_commit: std::sync::atomic::AtomicBool::new(false),
+        turn1_had_git_push: std::sync::atomic::AtomicBool::new(true),
+        turn1_saw_xml_unlock_note: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    // Prompt matches `codebase-explorer` (which does NOT recommend `git_commit`).
+    let _ = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "explore codebase layout",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        !llm.turn0_had_git_commit.load(Ordering::SeqCst),
+        "git_commit should be trimmed initially when only codebase-explorer auto-matched"
+    );
+    assert!(
+        llm.turn1_had_git_commit.load(Ordering::SeqCst),
+        "git_commit should be unlocked after dynamically calling load_skill('git-pr-author')"
+    );
+    assert!(
+        !llm.turn1_had_git_push.load(Ordering::SeqCst),
+        "git_push must remain hidden when allow_git_push is false"
+    );
+    assert!(
+        llm.turn1_saw_xml_unlock_note.load(Ordering::SeqCst),
+        "XML tool guide mode should announce newly unlocked tools in load_skill output"
+    );
+}

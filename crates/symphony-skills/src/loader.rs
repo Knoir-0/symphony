@@ -162,16 +162,26 @@ impl SkillCatalog {
             if dir_matches_manifest(ws_root, rel) {
                 return true;
             }
-            // Also check one level down inside common monorepo subdirs.
+            // Also check one level down inside common monorepo subdirs (and Tauri backends under `apps/*/src-tauri`).
             for sub in [
-                "apps", "packages", "crates", "services", "backend", "frontend",
+                "apps", "packages", "crates", "services", "backend", "frontend", "libs", "cmd",
+                "mobile", "ios", "android",
             ] {
                 let sub_dir = ws_root.join(sub);
                 if let Ok(entries) = std::fs::read_dir(sub_dir) {
                     for entry in entries.flatten() {
                         let path = entry.path();
-                        if path.is_dir() && dir_matches_manifest(&path, rel) {
+                        if !path.is_dir() {
+                            continue;
+                        }
+                        if dir_matches_manifest(&path, rel) {
                             return true;
+                        }
+                        if sub == "apps" {
+                            let tauri_dir = path.join("src-tauri");
+                            if tauri_dir.is_dir() && dir_matches_manifest(&tauri_dir, rel) {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -188,6 +198,44 @@ impl SkillCatalog {
     /// (multi-word match count, longest matched keyword), scope precedence (`Workspace > Global > Builtin`),
     /// and finally skill name.
     pub fn auto_match(&self, goal_text: &str, role: AgentRole, limit: usize) -> Vec<SkillDocument> {
+        self.score_auto_match(goal_text, role)
+            .into_iter()
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    /// Selects up to `max_workflow` non-stack skills plus up to `max_stack` `language_stack` skills,
+    /// preserving overall relevance order so multi-intent prompts do not drop the workspace's
+    /// matching language specialist.
+    pub fn auto_match_with_stack(
+        &self,
+        goal_text: &str,
+        role: AgentRole,
+        max_workflow: usize,
+        max_stack: usize,
+    ) -> Vec<SkillDocument> {
+        let mut selected = Vec::with_capacity(max_workflow + max_stack);
+        let mut workflow_count = 0usize;
+        let mut stack_count = 0usize;
+        for doc in self.score_auto_match(goal_text, role) {
+            if doc.domain == "language_stack" {
+                if stack_count < max_stack {
+                    selected.push(doc.clone());
+                    stack_count += 1;
+                }
+            } else if workflow_count < max_workflow {
+                selected.push(doc.clone());
+                workflow_count += 1;
+            }
+            if workflow_count >= max_workflow && stack_count >= max_stack {
+                break;
+            }
+        }
+        selected
+    }
+
+    fn score_auto_match(&self, goal_text: &str, role: AgentRole) -> Vec<&SkillDocument> {
         let lower = goal_text.to_ascii_lowercase();
         let mut scored: Vec<(&SkillDocument, usize, usize, usize)> = self
             .skills
@@ -239,11 +287,7 @@ impl SkillCatalog {
                 .then_with(|| scope_priority(b.scope).cmp(&scope_priority(a.scope)))
                 .then_with(|| a.name.cmp(&b.name))
         });
-        scored
-            .into_iter()
-            .take(limit)
-            .map(|(doc, _, _, _)| doc.clone())
-            .collect()
+        scored.into_iter().map(|(doc, _, _, _)| doc).collect()
     }
 
     /// Formats a compact, progressive-disclosure skill index for an agent's system prompt,

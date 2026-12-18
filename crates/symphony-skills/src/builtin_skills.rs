@@ -1,7 +1,7 @@
 /// Returns all 23 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
 pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
     vec![
-        // --- Core Engineering & Planning (7) ---
+        // --- Core Engineering & Planning (8) ---
         (
             "codebase-explorer",
             r#"---
@@ -120,11 +120,11 @@ min_model_tier: small
 ---
 # TDD Feature Builder Playbook
 
-1. **Study Existing Patterns**: Find a similar feature using `grep_search` and `read_file` to match naming, error handling, and module structure.
-2. **Design Interfaces**: Keep public types minimal, well-typed, and backwards-compatible.
-3. **Write/Update Tests**: Add unit and/or integration tests covering the happy path and key edge cases.
-4. **Implement Incrementally**: Use `edit_file` or `write_file` to implement the feature cleanly.
-5. **Iterate Until Green**: Run `run_tests` and `run_linter`. Read full compiler/test diagnostics and fix every issue before completing.
+1. **Study Existing Patterns**: Locate a comparable feature with `grep_search` and `read_file` to match naming, error types, IPC/API contracts, and module boundaries.
+2. **Design Minimal Interfaces**: Keep public types small, strictly typed, and backwards-compatible; avoid speculative abstractions.
+3. **Write Failing Tests First**: Add focused unit/integration tests covering the happy path and key edge cases, and confirm they fail for the expected reason before implementing.
+4. **Implement Incrementally**: Use `edit_file` or `write_file` in small, focused changes rather than whole-file rewrites.
+5. **Iterate Until Green**: Run `run_tests` and `run_linter`; inspect full compiler/test diagnostics and fix every warning before finishing.
 "#,
         ),
         (
@@ -159,10 +159,30 @@ min_model_tier: small
 ---
 # Test Coverage Expander Playbook
 
-1. **Locate Existing Test Conventions**: Use `find_files` and `read_file` to see how unit/integration tests and fixtures are structured.
-2. **Enumerate Edge Cases**: Check boundary inputs, empty/null values, invalid inputs, error propagation, and concurrency/state transitions.
-3. **Write Deterministic Tests**: Avoid flaky sleeps or external network dependencies; use tempdirs/mocks where appropriate.
-4. **Run & Confirm**: Execute `run_tests` and confirm all new and existing tests pass quickly.
+1. **Locate Existing Test Conventions**: Use `find_files`, `symbol_outline`, and `read_file` to inspect how unit/integration tests, helpers, and fixtures are organized.
+2. **Enumerate High-Value Gaps**: Target untested branches, boundary inputs, empty/null values, error propagation, and concurrency/state transitions — skip trivial getter tests.
+3. **Write Deterministic Tests (or Propose in Plan Mode)**: Use tempdirs, in-memory fixtures, or mocks rather than sleeps or external network calls. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
+4. **Run & Confirm**: Execute `run_tests` and confirm all new and existing tests pass cleanly and quickly.
+"#,
+        ),
+        (
+            "ui-mockup-designer",
+            r#"---
+name: ui-mockup-designer
+description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
+domain: core_engineering
+roles: [conductor, coder, researcher]
+tools: [read_file, find_files, grep_search]
+auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
+min_model_tier: small
+---
+# UI Mockup Designer Playbook
+
+1. **Emit Standard Fenced `html` or `svg` Blocks**: Symphony automatically renders completed `html` and `svg` fenced blocks inline with a Preview/Code toggle and an Expand button for full-height Canvas Focus.
+2. **Stay 100% Self-Contained & Offline**: Symphony's preview iframe enforces an offline CSP (`default-src 'none'`). Never load external CDNs, remote stylesheets, web fonts, or network `fetch()` calls — keep all CSS inside `<style>` and all interactivity inside inline `<script>`.
+3. **Use Symphony Theme Variables**: Style surfaces and controls with the injected CSS variables (`--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent`, `--accent-fg`, `--success`, `--warning`, `--danger`) so mockups automatically match dark and light themes.
+4. **Fit Both Desktop & Mobile (380px)**: Use fluid layouts (`flex-wrap`, responsive CSS Grid), include a concise `<title>` or `<h1>`–`<h3>` (shown in Symphony's Canvas Focus dock), and keep inline widgets compact (`<= 420px` tall) unless designing a full-screen expandable layout.
+5. **Respect Sandbox Isolation**: The preview runs in an opaque-origin sandbox (`allow-scripts allow-forms`, no `allow-same-origin`). Keep interactive state in memory and never depend on `localStorage`, cookies, or `window.__TAURI__`.
 "#,
         ),
         // --- Language & Stack Specialists (9) ---
@@ -173,9 +193,9 @@ name: rust-systems-engineer
 description: Idiomatic Rust development covering ownership, async Tokio, error handling, Cargo workspaces, and Clippy.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell, lookup_package_docs]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell, lookup_package_docs]
 detect_files: [Cargo.toml]
-auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde]
+auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde, rustc, rustfmt]
 min_model_tier: small
 ---
 # Rust Systems Engineer Playbook
@@ -185,7 +205,7 @@ min_model_tier: small
    - Propagate errors with `?` and typed `Result` rather than `.unwrap()` in library/production paths.
    - Avoid holding `std::sync::Mutex` guards across `.await` points; clone data or use `tokio::sync::Mutex`.
    - Keep structs `Serialize`/`Deserialize` backwards-compatible using `#[serde(default)]` for new optional fields.
-3. **Verify Thoroughly**: Run `cargo test` (or targeted `cargo test -p <crate>`) and `cargo clippy --all-targets`.
+3. **Verify Thoroughly**: Run `cargo test` (or targeted `cargo test -p <crate>`) and `cargo clippy --all-targets`. (In read-only/Plan mode, cite these exact commands in your verification plan instead of executing them.)
 "#,
         ),
         (
@@ -205,7 +225,7 @@ min_model_tier: small
 1. **Inspect Package & Types**: Read `package.json`, `tsconfig.json`, and core type definitions (e.g. `src/types.ts`) to match the project's framework (React, Node.js, Next.js, Vue/Svelte, etc.) and package manager.
 2. **Strict Type Safety**: Avoid `any`; keep frontend/client interfaces aligned with backend JSON schemas and validate external inputs at boundaries.
 3. **Clean State & Lifecycle**: In UI components, handle loading, empty, and error states gracefully and clean up SSE/WebSocket/timer effects in `useEffect`. In Node/backend code, propagate errors cleanly and close resources on shutdown.
-4. **Verify**: Run `npx tsc --noEmit`, lint, and tests/build (`npm run build` / `npm test`) via `run_linter` and `run_tests` to ensure zero type or bundler errors.
+4. **Verify**: Run `npx tsc --noEmit`, lint, and tests/build (`npm run build` / `npm test`) via `run_linter` and `run_tests` to ensure zero type or bundler errors. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -215,8 +235,8 @@ name: python-backend-engineer
 description: Clean Python 3.10+ engineering with type hints, pytest/unittest, ruff linting, and virtual environment awareness.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell, lookup_package_docs]
-detect_files: [pyproject.toml, requirements.txt, setup.py]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell, lookup_package_docs]
+detect_files: [pyproject.toml, requirements.txt, setup.py, Pipfile, uv.lock]
 auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip]
 min_model_tier: small
 ---
@@ -224,7 +244,7 @@ min_model_tier: small
 
 1. **Inspect Environment**: Check `pyproject.toml`, `requirements.txt`, or `pytest.ini` to see tooling and Python version.
 2. **Write Typed, Idiomatic Python**: Use type annotations, context managers, dataclasses/Pydantic models, and explicit exception handling.
-3. **Verify**: Run `pytest` or `python3 -m unittest` via `run_tests`, and `ruff check .` via `run_linter` if available.
+3. **Verify**: Run `pytest` or `python3 -m unittest` via `run_tests`, and `ruff check .` via `run_linter` if available. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -234,9 +254,9 @@ name: go-backend-engineer
 description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, run_tests, run_linter, run_shell, lookup_package_docs]
+tools: [read_file, grep_search, edit_file, write_file, run_tests, run_linter, run_shell, lookup_package_docs]
 detect_files: [go.mod]
-auto_match: [golang, go.mod, goroutine, channel, go test, go vet]
+auto_match: [golang, go.mod, goroutine, channel, go test, go vet, go build, go run, go mod, gofmt]
 min_model_tier: small
 ---
 # Go Backend Engineer Playbook
@@ -245,7 +265,7 @@ min_model_tier: small
 2. **Idiomatic Practices**:
    - Always check and wrap errors (`fmt.Errorf("...: %w", err)`), propagate `context.Context`, and avoid goroutine leaks.
    - Keep interfaces small and defined by the consumer.
-3. **Verify**: Run `go test ./...` via `run_tests` and `go vet ./...` via `run_linter`.
+3. **Verify**: Run `go test ./...` via `run_tests` and `go vet ./...` via `run_linter`. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -266,7 +286,7 @@ min_model_tier: small
 2. **Memory & Ownership Discipline**:
    - Prefer RAII, smart pointers (`std::unique_ptr`), `std::span`/`std::string_view`, and explicit bounds checks over raw owning pointers.
    - Keep header dependencies minimal with `#pragma once` or include guards and avoid undefined behavior.
-3. **Build & Verify**: Build out-of-tree (e.g. `cmake --build build`), run `ctest --test-dir build --output-on-failure` (or `meson test -C builddir`) via `run_tests`, and check `clang-tidy` or compiler warnings when available.
+3. **Build & Verify**: Build out-of-tree (e.g. `cmake --build build`), run `ctest --test-dir build --output-on-failure` (or `meson test -C builddir`) via `run_tests`, and check `clang-tidy` or compiler warnings when available. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -287,7 +307,7 @@ min_model_tier: small
 2. **Idiomatic Practices**:
    - Prefer `./gradlew` or `./mvnw` wrappers over global binaries for reproducible builds.
    - Use non-null types, immutable data classes/records, structured concurrency (`kotlinx.coroutines` or `CompletableFuture`), and explicit resource cleanup (`use` / try-with-resources).
-3. **Verify Cleanly**: Run targeted tests (`./gradlew test` or `./mvnw test`) via `run_tests` and project checks/linters (`./gradlew check` / `ktlintCheck` / `checkstyleMain`) via `run_linter`.
+3. **Verify Cleanly**: Run targeted tests (`./gradlew test` or `./mvnw test`) via `run_tests` and project checks/linters (`./gradlew check` / `ktlintCheck` / `checkstyleMain`) via `run_linter`. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -308,7 +328,7 @@ min_model_tier: small
 2. **Idiomatic Swift & Concurrency**:
    - Favor value types (`struct`/`enum`), avoid retain cycles (`[weak self]`), and prefer typed `throws` / `Result` over force-unwrapping (`!`).
    - Honor Swift Concurrency isolation (`async`/`await`, `@MainActor`, `Sendable`) without blindly suppressing warnings.
-3. **Build & Test**: Run `swift test` (or `xcodebuild test` for Xcode schemes) via `run_tests` and `swift build` / `swiftlint` via `run_linter` if configured.
+3. **Build & Test**: Run `swift test` (or `xcodebuild test` for Xcode schemes) via `run_tests` and `swift build` / `swiftlint` via `run_linter` if configured. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -328,7 +348,7 @@ min_model_tier: small
 1. **Inspect Solution & Projects**: Read `*.sln`, `*.csproj`, `Directory.Build.props`, and `global.json` to respect the target framework (`TargetFramework`), nullable settings, and SDK version.
 2. **Idiomatic .NET Practices**:
    - Respect nullable reference types, propagate `CancellationToken` through async methods, dispose resources with `using`, and avoid sync-over-async (`.Result` / `.Wait()`).
-3. **Verify**: Run `dotnet test` via `run_tests` and `dotnet build --nologo` (or `dotnet format --verify-no-changes`) via `run_linter`.
+3. **Verify**: Run `dotnet test` via `run_tests` and `dotnet build --nologo` (or `dotnet format --verify-no-changes`) via `run_linter`. (In read-only/Plan mode, cite these commands in your verification plan.)
 "#,
         ),
         (
@@ -365,7 +385,7 @@ min_model_tier: small
 
 1. **Inspect the Full Diff**: Run `git_diff` and `git_status` to review every modified and newly added file.
 2. **Check Correctness & Edge Cases**: Read surrounding context with `read_file` for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
-3. **Verify Tests & Lints**: Confirm `run_tests` and `run_linter` pass cleanly.
+3. **Verify Tests & Lints**: Confirm `run_tests` and `run_linter` pass cleanly. (In read-only/Plan mode where shell tools are unavailable, skip execution and note which test/lint commands should be run.)
 4. **Report Findings Clearly**: Categorize issues as **Blocker**, **Suggestion**, or **Nit** with exact `file:line` references.
 "#,
         ),
@@ -441,7 +461,7 @@ min_model_tier: small
 
 1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`, or `CMakeLists.txt`.
 2. **Check Latest Versions**: If web tools are enabled, use `lookup_package_docs` (supports `rust`, `npm`, `python`, `nuget`, `maven`, `go`) and `web_search` for breaking changes/migration guides before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`, `dotnet list package --outdated`, `go list -m -u all`) or note the offline limitation.
-3. **Apply Minimal Upgrades**: Update versions with `edit_file` and regenerate lockfiles via `run_shell`.
+3. **Apply Minimal Upgrades (or Propose in Plan Mode)**: Update versions with `edit_file` and regenerate lockfiles via `run_shell`. (In read-only/Plan mode, list the exact version bumps, breaking changes, and upgrade commands instead of editing.)
 4. **Fix Breaking Changes & Verify**: Run `run_tests` and `run_linter` until everything builds and passes cleanly.
 "#,
         ),
@@ -458,29 +478,10 @@ min_model_tier: small
 ---
 # API & Documentation Writer Playbook
 
-1. **Read the Source of Truth**: Never invent flags, endpoints, or signatures. Inspect the real code using `symbol_outline`, `grep_search`, and `read_file`.
-2. **Structure for Clarity**: Lead with a 2-sentence overview, concrete quick-start examples, parameter tables, and error cases.
-3. **Verify Examples**: Confirm every file path, CLI flag, and API route matches the codebase verbatim.
-"#,
-        ),
-        (
-            "ui-mockup-designer",
-            r#"---
-name: ui-mockup-designer
-description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
-domain: core_engineering
-roles: [conductor, coder, researcher]
-tools: [read_file, find_files, grep_search]
-auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
-min_model_tier: small
----
-# UI Mockup Designer Playbook
-
-1. **Emit Standard Fenced `html` or `svg` Blocks**: Symphony automatically renders completed `html` and `svg` fenced blocks inline with a Preview/Code toggle and an Expand button for full-height Canvas Focus.
-2. **Stay 100% Self-Contained & Offline**: Symphony's preview iframe enforces an offline CSP (`default-src 'none'`). Never load external CDNs, remote stylesheets, web fonts, or network `fetch()` calls — keep all CSS inside `<style>` and all interactivity inside inline `<script>`.
-3. **Use Symphony Theme Variables**: Style surfaces and controls with the injected CSS variables (`--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent`, `--accent-fg`, `--success`, `--warning`, `--danger`) so mockups automatically match dark and light themes.
-4. **Fit Both Desktop & Mobile (380px)**: Use fluid layouts (`flex-wrap`, responsive CSS Grid), include a concise `<title>` or `<h1>`–`<h3>` (shown in Symphony's Canvas Focus dock), and keep inline widgets compact (`<= 420px` tall) unless designing a full-screen expandable layout.
-5. **Respect Sandbox Isolation**: The preview runs in an opaque-origin sandbox (`allow-scripts allow-forms`, no `allow-same-origin`). Keep interactive state in memory and never depend on `localStorage`, cookies, or `window.__TAURI__`.
+1. **Read the Source of Truth**: Never invent flags, endpoints, or signatures. Inspect the real code using `symbol_outline`, `grep_search`, and `read_file` before writing.
+2. **Match Existing Doc Style**: Check existing README/doc files in the repo to match tone, heading hierarchy, and formatting conventions.
+3. **Structure for Clarity**: Lead with a 2-sentence overview, concrete quick-start examples, parameter/config tables, and error cases.
+4. **Verify Grounding**: Confirm every file path, CLI flag, type name, and API route matches the codebase verbatim. (In read-only/Plan mode, draft the exact documentation text and target file paths in your response.)
 "#,
         ),
     ]
