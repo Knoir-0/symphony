@@ -4,8 +4,9 @@ use symphony_core::domain::{ConversationMemory, ToolInvocationRecord, WorkspaceM
 use symphony_daemon::skills_api::McpServerView;
 use symphony_skills::{
     default_global_skills_dir, delete_custom_skill as delete_custom_skill_on_disk,
-    save_custom_skill as save_custom_skill_on_disk, McpServerConfig, McpServerStatus, McpTransport,
-    SkillCatalog, SkillDocument, SkillSummary, ToolDefinition, ToolRegistry,
+    save_custom_skill as save_custom_skill_on_disk, set_skill_enabled as set_skill_enabled_on_disk,
+    McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument, SkillSummary,
+    ToolDefinition, ToolRegistry,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -74,6 +75,17 @@ pub async fn delete_custom_skill(
 ) -> Result<bool, String> {
     let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
     delete_custom_skill_on_disk(&dir, &name).map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn set_skill_enabled(
+    name: String,
+    enabled: bool,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+    set_skill_enabled_on_disk(&dir, &name, enabled)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]

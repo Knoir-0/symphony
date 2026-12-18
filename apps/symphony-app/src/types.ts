@@ -795,6 +795,7 @@ export interface SkillSummary {
   roles: AgentRole[];
   recommended_tools: string[];
   auto_match: string[];
+  enabled: boolean;
 }
 
 export interface SkillDocument extends SkillSummary {

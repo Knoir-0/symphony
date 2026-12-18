@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Info,
   Loader2,
   Plug,
   Plus,
@@ -26,6 +27,7 @@ import {
   recordErrorLog,
   refreshMcpServer,
   saveCustomSkill,
+  setSkillEnabled,
   upsertMcpServer,
 } from "../api";
 import type {
@@ -86,6 +88,40 @@ function formatTransportSummary(transport: McpTransport): string {
     return `${transport.command}${args}`;
   }
   return transport.url;
+}
+
+function PlaybookSwitch({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onChange}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
+        checked
+          ? "bg-violet-500 border-violet-400"
+          : "bg-zinc-800 border-zinc-700"
+      }`}
+    >
+      <span
+        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+          checked ? "translate-x-4" : "translate-x-0.5"
+        }`}
+      />
+    </button>
+  );
 }
 
 export function SkillsView({
@@ -306,6 +342,30 @@ export function SkillsView({
       await loadAll();
     } catch (e) {
       reportError(e, "Failed to delete skill");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleToggleSkillEnabled(name: string, nextEnabled: boolean) {
+    setBusyKey(`toggle-skill-${name}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await setSkillEnabled(daemonPort, name, nextEnabled);
+      setSkills((prev) =>
+        prev.map((sk) =>
+          sk.name === name ? { ...sk, enabled: res.enabled } : sk,
+        ),
+      );
+      setSelectedSkill((prev) =>
+        prev && prev.name === name ? { ...prev, enabled: res.enabled } : prev,
+      );
+    } catch (e) {
+      reportError(
+        e,
+        `Failed to ${nextEnabled ? "enable" : "disable"} playbook "${name}"`,
+      );
     } finally {
       setBusyKey(null);
     }
@@ -604,19 +664,22 @@ export function SkillsView({
               filteredSkills.map((sk) => {
                 const isSelected = selectedSkill?.name === sk.name;
                 const isLoadingThis = loadingSkillName === sk.name;
+                const isTogglingThis = busyKey === `toggle-skill-${sk.name}`;
                 return (
-                  <button
+                  <div
                     key={sk.name}
-                    type="button"
-                    onClick={() => void handleSelectSkill(sk.name, true)}
-                    className={`w-full text-left rounded-xl border p-3 transition flex items-start justify-between gap-2 ${
+                    className={`w-full rounded-xl border p-3 transition flex items-start justify-between gap-2.5 ${
                       isSelected
                         ? "border-violet-500/60 bg-violet-500/10"
                         : "border-zinc-800 bg-zinc-900/70 hover:border-zinc-700"
-                    }`}
+                    } ${!sk.enabled ? "opacity-60" : ""}`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectSkill(sk.name, true)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono text-xs font-semibold text-zinc-100 truncate">
                           {sk.name}
                         </span>
@@ -629,19 +692,39 @@ export function SkillsView({
                         >
                           {sk.scope === "global" ? "custom" : sk.scope}
                         </span>
+                        {!sk.enabled && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
+                            disabled
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-zinc-400 line-clamp-2 leading-relaxed">
                         {sk.description}
                       </p>
+                    </button>
+                    <div className="shrink-0 flex items-center gap-1.5 mt-0.5">
+                      <PlaybookSwitch
+                        checked={sk.enabled}
+                        disabled={isTogglingThis}
+                        label={`${sk.enabled ? "Disable" : "Enable"} ${sk.name} playbook`}
+                        onChange={() =>
+                          void handleToggleSkillEnabled(sk.name, !sk.enabled)
+                        }
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectSkill(sk.name, true)}
+                        aria-label={`Open ${sk.name}`}
+                        className="text-zinc-500 lg:hidden"
+                      >
+                        {isLoadingThis ? (
+                          <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                      </button>
                     </div>
-                    <div className="shrink-0 mt-0.5 text-zinc-500 lg:hidden">
-                      {isLoadingThis ? (
-                        <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
-                    </div>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -701,12 +784,17 @@ export function SkillsView({
                       <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800/80 text-zinc-400">
                         {formatDomainLabel(selectedSkill.domain)}
                       </span>
+                      {!selectedSkill.enabled && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
+                          disabled
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
                       {selectedSkill.description}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2.5 shrink-0">
                     <SegmentedControl
                       size="sm"
                       ariaLabel="Playbook view format"
@@ -717,6 +805,24 @@ export function SkillsView({
                         { value: "raw", label: "Raw" },
                       ]}
                     />
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-zinc-400">
+                        {selectedSkill.enabled ? "Enabled" : "Disabled"}
+                      </span>
+                      <PlaybookSwitch
+                        checked={selectedSkill.enabled}
+                        disabled={
+                          busyKey === `toggle-skill-${selectedSkill.name}`
+                        }
+                        label={`${selectedSkill.enabled ? "Disable" : "Enable"} ${selectedSkill.name} playbook`}
+                        onChange={() =>
+                          void handleToggleSkillEnabled(
+                            selectedSkill.name,
+                            !selectedSkill.enabled,
+                          )
+                        }
+                      />
+                    </div>
                     {selectedSkill.scope === "global" &&
                       (confirmDeleteSkill === selectedSkill.name ? (
                         <InlineConfirm
@@ -746,31 +852,60 @@ export function SkillsView({
                 <div className="flex-1 lg:overflow-y-auto lg:p-4 space-y-3.5">
                   {/* Mobile Title & Description */}
                   <div className="lg:hidden space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h3 className="font-mono text-sm font-semibold text-zinc-100">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-mono text-sm font-semibold text-zinc-100 truncate">
                         {selectedSkill.name}
                       </h3>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800 text-zinc-400">
-                          {formatDomainLabel(selectedSkill.domain)}
+                      <PlaybookSwitch
+                        checked={selectedSkill.enabled}
+                        disabled={
+                          busyKey === `toggle-skill-${selectedSkill.name}`
+                        }
+                        label={`${selectedSkill.enabled ? "Disable" : "Enable"} ${selectedSkill.name} playbook`}
+                        onChange={() =>
+                          void handleToggleSkillEnabled(
+                            selectedSkill.name,
+                            !selectedSkill.enabled,
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800 text-zinc-400">
+                        {formatDomainLabel(selectedSkill.domain)}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
+                          selectedSkill.scope === "global"
+                            ? "bg-violet-500/15 text-violet-300"
+                            : "bg-zinc-800 text-zinc-300"
+                        }`}
+                      >
+                        {selectedSkill.scope === "global"
+                          ? "custom"
+                          : selectedSkill.scope}
+                      </span>
+                      {!selectedSkill.enabled && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
+                          disabled
                         </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
-                            selectedSkill.scope === "global"
-                              ? "bg-violet-500/15 text-violet-300"
-                              : "bg-zinc-800 text-zinc-300"
-                          }`}
-                        >
-                          {selectedSkill.scope === "global"
-                            ? "custom"
-                            : selectedSkill.scope}
-                        </span>
-                      </div>
+                      )}
                     </div>
                     <p className="text-xs text-zinc-400 leading-relaxed">
                       {selectedSkill.description}
                     </p>
                   </div>
+
+                  {/* Disabled Status Note */}
+                  {!selectedSkill.enabled && (
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400 flex items-center gap-2">
+                      <Info className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+                      <span>
+                        Disabled — excluded from auto-matching and agent system
+                        prompts.
+                      </span>
+                    </div>
+                  )}
 
                   {/* Role & Tool Tags */}
                   <div className="flex flex-wrap gap-1.5">

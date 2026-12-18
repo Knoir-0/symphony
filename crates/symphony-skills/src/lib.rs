@@ -8,8 +8,8 @@ pub mod registry;
 
 pub use builtin_skills::embedded_builtin_skills;
 pub use loader::{
-    default_global_skills_dir, delete_custom_skill, parse_skill_markdown, save_custom_skill,
-    SkillCatalog, SkillDocument, SkillScope, SkillSummary,
+    default_global_skills_dir, delete_custom_skill, load_disabled_skills, parse_skill_markdown,
+    save_custom_skill, set_skill_enabled, SkillCatalog, SkillDocument, SkillScope, SkillSummary,
 };
 pub use mcp::{McpClientManager, McpServerConfig, McpServerStatus, McpTransport};
 pub use registry::{ToolCategory, ToolDefinition, ToolFilter, ToolRegistry};
@@ -340,10 +340,32 @@ mod tests {
             "run go build and gofmt on libs/net",
             AgentRole::Coder,
             2,
-            1,
+            2,
             None,
         );
         assert!(go_match.iter().any(|s| s.name == "go-backend-engineer"));
+
+        // Polyglot prompt loads up to 2 language_stack playbooks alongside workflow playbooks.
+        let polyglot = catalog.auto_match_with_stack(
+            "fix the rust cargo bug and update go build in libs/net",
+            AgentRole::Coder,
+            2,
+            2,
+            None,
+        );
+        let polyglot_names: Vec<&str> = polyglot.iter().map(|s| s.name.as_str()).collect();
+        assert!(
+            polyglot_names.contains(&"rust-systems-engineer"),
+            "polyglot_names: {polyglot_names:?}"
+        );
+        assert!(
+            polyglot_names.contains(&"go-backend-engineer"),
+            "polyglot_names: {polyglot_names:?}"
+        );
+        assert!(
+            polyglot_names.contains(&"bug-hunter-debugger"),
+            "polyglot_names: {polyglot_names:?}"
+        );
 
         // Database & API contract playbooks auto-match cleanly alongside language stack.
         let db_match = catalog.auto_match_with_stack(
@@ -466,5 +488,42 @@ mod tests {
                 catalog.auto_match_with_stack("run a deep audit", AgentRole::Coder, 2, 1, tier);
             assert!(matched.iter().any(|s| s.name == "deep-architecture-audit"));
         }
+    }
+
+    #[test]
+    fn disabled_builtin_skills_are_persisted_and_excluded_from_prompts_and_auto_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global_dir = tmp.path().join("skills");
+
+        // Initially enabled
+        let initial = SkillCatalog::discover(Some(&global_dir), None);
+        assert!(initial.get_enabled("bug-hunter-debugger").is_some());
+        assert!(initial
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("bug-hunter-debugger"));
+
+        // Disable a built-in playbook
+        assert!(!set_skill_enabled(&global_dir, "bug-hunter-debugger", false).unwrap());
+        let after_disable = SkillCatalog::discover(Some(&global_dir), None);
+        let doc = after_disable.get("bug-hunter-debugger").unwrap();
+        assert!(!doc.enabled);
+        assert!(after_disable.get_enabled("bug-hunter-debugger").is_none());
+        assert!(!after_disable
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("bug-hunter-debugger"));
+        let matched = after_disable.auto_match("fix this crash bug", AgentRole::Coder, 5);
+        assert!(!matched.iter().any(|s| s.name == "bug-hunter-debugger"));
+        assert!(after_disable
+            .list_summaries()
+            .iter()
+            .any(|s| s.name == "bug-hunter-debugger" && !s.enabled));
+
+        // Re-enable the built-in playbook
+        assert!(set_skill_enabled(&global_dir, "bug-hunter-debugger", true).unwrap());
+        let after_enable = SkillCatalog::discover(Some(&global_dir), None);
+        assert!(after_enable.get_enabled("bug-hunter-debugger").is_some());
+        assert!(after_enable
+            .format_skill_index_for_role(AgentRole::Coder)
+            .contains("bug-hunter-debugger"));
     }
 }

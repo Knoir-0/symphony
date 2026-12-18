@@ -65,6 +65,13 @@ where
                 .unwrap_or("")
                 .trim();
             if let Some(doc) = skill_catalog.get(name) {
+                if !doc.enabled {
+                    return ToolExecutionOutput::err(
+                        "load_skill",
+                        format!("skill '{name}' is disabled"),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
                 if !loaded_skills.contains(&doc.name) {
                     loaded_skills.push(doc.name.clone());
                 }

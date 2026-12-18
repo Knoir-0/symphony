@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +6,12 @@ use symphony_core::domain::{AgentRole, ModelTier};
 use symphony_core::{Result, SymphonyError};
 
 use crate::builtin_skills::embedded_builtin_skills;
+
+const DISABLED_SKILLS_FILE: &str = "disabled.json";
+
+fn default_true() -> bool {
+    true
+}
 
 /// Discovery tier from which a `SKILL.md` playbook was loaded (precedence: `Workspace > Global > Builtin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +46,8 @@ pub struct SkillDocument {
     pub min_model_tier: Option<ModelTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub instructions: String,
 }
 
@@ -53,6 +61,8 @@ pub struct SkillSummary {
     pub roles: Vec<AgentRole>,
     pub recommended_tools: Vec<String>,
     pub auto_match: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 impl From<&SkillDocument> for SkillSummary {
@@ -65,6 +75,7 @@ impl From<&SkillDocument> for SkillSummary {
             roles: doc.roles.clone(),
             recommended_tools: doc.recommended_tools.clone(),
             auto_match: doc.auto_match.clone(),
+            enabled: doc.enabled,
         }
     }
 }
@@ -103,6 +114,18 @@ impl SkillCatalog {
         if let Some(ws_root) = workspace_root {
             let ws_skills = ws_root.join(".symphony").join("skills");
             catalog.load_dir(&ws_skills, SkillScope::Workspace);
+        }
+
+        // 4. Apply user-persisted disabled skill flags (`<global_dir>/disabled.json`)
+        if let Some(gdir) = global_skills_dir {
+            let disabled = load_disabled_skills(gdir);
+            if !disabled.is_empty() {
+                for (name, doc) in &mut catalog.skills {
+                    if disabled.contains(name) {
+                        doc.enabled = false;
+                    }
+                }
+            }
         }
 
         catalog
@@ -144,6 +167,11 @@ impl SkillCatalog {
 
     pub fn get(&self, name: &str) -> Option<&SkillDocument> {
         self.skills.get(name.trim())
+    }
+
+    /// Returns the skill document only if it exists and is currently enabled.
+    pub fn get_enabled(&self, name: &str) -> Option<&SkillDocument> {
+        self.get(name).filter(|doc| doc.enabled)
     }
 
     /// Returns `true` if `skill` is applicable to the current workspace (honoring `detect_files`
@@ -258,6 +286,7 @@ impl SkillCatalog {
         let mut scored: Vec<(&SkillDocument, usize, usize, usize)> = self
             .skills
             .values()
+            .filter(|s| s.enabled)
             .filter(|s| s.roles.is_empty() || s.roles.contains(&role))
             .filter(|s| self.matches_workspace(s))
             .filter(|s| Self::matches_model_tier(s, model_tier))
@@ -324,7 +353,8 @@ impl SkillCatalog {
     ) -> String {
         let mut lines = Vec::new();
         for s in self.skills.values() {
-            if (s.roles.is_empty() || s.roles.contains(&role))
+            if s.enabled
+                && (s.roles.is_empty() || s.roles.contains(&role))
                 && self.matches_workspace(s)
                 && Self::matches_model_tier(s, model_tier)
             {
@@ -373,6 +403,44 @@ pub fn delete_custom_skill(base_dir: &Path, name: &str) -> Result<bool> {
 
 pub fn default_global_skills_dir(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("skills")
+}
+
+/// Reads the set of disabled skill names from `<base_dir>/disabled.json`.
+/// Returns an empty set if the file does not exist or cannot be parsed.
+pub fn load_disabled_skills(base_dir: &Path) -> BTreeSet<String> {
+    let path = base_dir.join(DISABLED_SKILLS_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return BTreeSet::new();
+    };
+    match serde_json::from_str::<Vec<String>>(&raw) {
+        Ok(names) => names
+            .into_iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect(),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "failed parsing disabled skills list");
+            BTreeSet::new()
+        }
+    }
+}
+
+/// Persists the enabled/disabled state of a named skill (built-in, global, or workspace)
+/// in `<base_dir>/disabled.json`. Returns the normalized enabled state.
+pub fn set_skill_enabled(base_dir: &Path, name: &str, enabled: bool) -> Result<bool> {
+    let clean = sanitize_skill_name(name)?;
+    let mut disabled = load_disabled_skills(base_dir);
+    if enabled {
+        disabled.remove(&clean);
+    } else {
+        disabled.insert(clean);
+    }
+    std::fs::create_dir_all(base_dir)?;
+    let path = base_dir.join(DISABLED_SKILLS_FILE);
+    let ordered: Vec<&String> = disabled.iter().collect();
+    let json = serde_json::to_string_pretty(&ordered)?;
+    std::fs::write(&path, json)?;
+    Ok(enabled)
 }
 
 fn sanitize_skill_name(name: &str) -> Result<String> {
@@ -498,6 +566,7 @@ pub fn parse_skill_markdown(
         detect_files,
         min_model_tier,
         source_path,
+        enabled: true,
         instructions: body,
     })
 }

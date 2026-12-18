@@ -6973,3 +6973,136 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
         "XML tool guide mode should announce newly unlocked tools in load_skill output"
     );
 }
+
+#[tokio::test]
+async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let global_skills = dir.path().join("global_skills");
+    symphony_skills::set_skill_enabled(&global_skills, "bug-hunter-debugger", false).unwrap();
+
+    let (store, ws, goal) = {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("disabled-skill-ws", dir.path().to_str().unwrap(), "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Disabled skill", "fix crash bug", None)
+            .unwrap();
+        (store, ws, goal)
+    };
+    struct DisabledSkillMockLlm {
+        turn: AtomicUsize,
+        system_had_skill: std::sync::atomic::AtomicBool,
+        saw_disabled_error: std::sync::atomic::AtomicBool,
+    }
+    impl AgentLlmPort for DisabledSkillMockLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                if t == 0 {
+                    let sys = messages
+                        .first()
+                        .and_then(|m| m.content.as_deref())
+                        .unwrap_or("");
+                    self.system_had_skill
+                        .store(sys.contains("bug-hunter-debugger"), Ordering::SeqCst);
+                    return Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call-disabled-skill".into(),
+                            name: "load_skill".into(),
+                            arguments: json!({ "name": "bug-hunter-debugger" }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    });
+                }
+                let saw_err = messages.iter().any(|m| {
+                    m.role == "tool"
+                        && m.content
+                            .as_deref()
+                            .is_some_and(|c| c.contains("is disabled"))
+                });
+                self.saw_disabled_error.store(saw_err, Ordering::SeqCst);
+                Ok(ToolChatCompletionOutput {
+                    content: "Understood, continuing without disabled skill.".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 8,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(Some(&global_skills), Some(dir.path()));
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(3),
+        context_length: Some(8_192),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+    };
+    let llm = DisabledSkillMockLlm {
+        turn: AtomicUsize::new(0),
+        system_had_skill: std::sync::atomic::AtomicBool::new(true),
+        saw_disabled_error: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let mut loaded_events = Vec::new();
+    let _ = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "fix this crash bug",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
+                loaded_events.push(skill_name);
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        !llm.system_had_skill.load(Ordering::SeqCst),
+        "disabled skill must not appear in system prompt index or auto-matched skills"
+    );
+    assert!(
+        llm.saw_disabled_error.load(Ordering::SeqCst),
+        "load_skill must reject disabled skill with an explicit error"
+    );
+    assert!(
+        !loaded_events.iter().any(|n| n == "bug-hunter-debugger"),
+        "SkillLoaded event must not fire for a disabled skill"
+    );
+}

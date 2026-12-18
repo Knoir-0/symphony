@@ -72,6 +72,28 @@ export async function deleteCustomSkill(
   );
 }
 
+export async function setSkillEnabled(
+  daemonPort: number,
+  name: string,
+  enabled: boolean,
+): Promise<{ name: string; enabled: boolean }> {
+  if (isTauriRuntime()) {
+    const nextEnabled = await invoke<boolean>("set_skill_enabled", {
+      name,
+      enabled,
+    });
+    return { name, enabled: nextEnabled };
+  }
+  return daemonFetch<{ name: string; enabled: boolean }>(
+    daemonPort,
+    `/v1/skills/${encodeURIComponent(name)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
 export async function listAgentTools(
   daemonPort: number,
 ): Promise<AgentToolDefinition[]> {

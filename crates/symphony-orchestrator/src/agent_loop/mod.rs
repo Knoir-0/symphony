@@ -447,7 +447,7 @@ where
         initial_user_prompt,
         config.role,
         2,
-        1,
+        2,
         config.model_tier,
     );
     let mut loaded_skills = Vec::new();
@@ -523,12 +523,13 @@ where
     }
 
     if let Some(port) = delegation_port.as_deref() {
-        let mesh_playbook_loaded = loaded_skills.iter().any(|s| s == "mesh-delegation");
+        let skip_mesh_playbook_hint = loaded_skills.iter().any(|s| s == "mesh-delegation")
+            || skill_catalog.get_enabled("mesh-delegation").is_none();
         if let Some(orch_guidance) = build_orchestration_guidance(
             port,
             &allowed_tool_names,
             config.read_only,
-            mesh_playbook_loaded,
+            skip_mesh_playbook_hint,
         )
         .await
         {
@@ -1480,7 +1481,7 @@ where
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .trim();
-                            if let Some(doc) = skill_catalog.get(loaded_name) {
+                            if let Some(doc) = skill_catalog.get_enabled(loaded_name) {
                                 let mut added_pref = false;
                                 for t in &doc.recommended_tools {
                                     if !preferred_tools.contains(t) {

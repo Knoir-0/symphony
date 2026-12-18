@@ -50,8 +50,8 @@ use crate::skills_api::{
     handle_delete_workspace_memory, handle_get_skill, handle_list_conversation_memories,
     handle_list_goal_tool_invocations, handle_list_mcp_servers, handle_list_skills,
     handle_list_tools, handle_list_workspace_memories, handle_refresh_mcp_server,
-    handle_save_skill, handle_upsert_conversation_memory, handle_upsert_mcp_server,
-    handle_upsert_workspace_memory, SkillsRouterState,
+    handle_save_skill, handle_set_skill_enabled, handle_upsert_conversation_memory,
+    handle_upsert_mcp_server, handle_upsert_workspace_memory, SkillsRouterState,
 };
 
 /// Monotonic HTTP API revision bumped whenever required daemon endpoints change.
@@ -485,7 +485,9 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
                 )
                 .route(
                     "/v1/skills/:name",
-                    get(handle_get_skill).delete(handle_delete_skill),
+                    get(handle_get_skill)
+                        .patch(handle_set_skill_enabled)
+                        .delete(handle_delete_skill),
                 )
                 .route("/v1/tools", get(handle_list_tools))
                 .route(
@@ -539,7 +541,7 @@ async fn loopback_cors_layer(req: Request, next: Next) -> Response {
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,

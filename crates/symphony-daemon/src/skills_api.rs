@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use symphony_core::domain::{ConversationMemory, ToolInvocationRecord, WorkspaceMemory};
 use symphony_skills::{
-    default_global_skills_dir, delete_custom_skill, save_custom_skill, McpClientManager,
-    McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument, SkillSummary,
-    ToolDefinition, ToolRegistry,
+    default_global_skills_dir, delete_custom_skill, save_custom_skill, set_skill_enabled,
+    McpClientManager, McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument,
+    SkillSummary, ToolDefinition, ToolRegistry,
 };
 use uuid::Uuid;
 
@@ -72,6 +72,17 @@ pub struct SaveSkillRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct SetSkillEnabledRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetSkillEnabledResponse {
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct UpsertMcpServerRequest {
     pub name: String,
     pub transport: McpTransport,
@@ -128,6 +139,17 @@ pub async fn handle_delete_skill(
     let deleted =
         delete_custom_skill(&dir, &name).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(DeleteResponse { deleted }))
+}
+
+pub async fn handle_set_skill_enabled(
+    State(st): State<Arc<SkillsRouterState>>,
+    Path(name): Path<String>,
+    Json(req): Json<SetSkillEnabledRequest>,
+) -> ApiResult<SetSkillEnabledResponse> {
+    let dir = st.global_skills_dir();
+    let enabled = set_skill_enabled(&dir, &name, req.enabled)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(SetSkillEnabledResponse { name, enabled }))
 }
 
 pub async fn handle_list_tools(
