@@ -482,6 +482,15 @@ where
         }
     }
 
+    if let Ok(working_memories) = store.list_conversation_memories(config.goal_id, None) {
+        if !working_memories.is_empty() {
+            enriched_system.push_str("\n\nConversation Working Memory Notes:\n");
+            for m in working_memories.iter().take(8) {
+                enriched_system.push_str(&format!("- `{}`: {}\n", m.key, m.content));
+            }
+        }
+    }
+
     if config.include_xml_tool_guide && !role_tools.is_empty() {
         enriched_system.push_str("\n\n");
         enriched_system.push_str(&ToolRegistry::to_xml_tool_instructions(&role_tools));
@@ -1013,8 +1022,12 @@ where
 
                     // Non-backgroundable concurrent-safe read tool (recall_memory, orchestration status tools, delegate_subtasks, or exec_port read).
                     if call.name == "recall_memory" {
-                        let out =
-                            execute_recall_memory(store, config.workspace.id, &call.arguments);
+                        let out = execute_recall_memory(
+                            store,
+                            config.workspace.id,
+                            config.goal_id,
+                            &call.arguments,
+                        );
                         batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                     } else if call.name == "get_mesh_status" {
                         if let Some(port) = delegation_port.as_ref() {
@@ -1482,6 +1495,13 @@ where
         {
             let before_tokens = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
             let running_jobs = job_manager.running_job_summaries();
+            let working_memories: Vec<String> = store
+                .list_conversation_memories(config.goal_id, None)
+                .unwrap_or_default()
+                .into_iter()
+                .take(8)
+                .map(|m| format!("- `{}`: {}", m.key, m.content))
+                .collect();
             compact_conversation_messages(
                 &mut messages,
                 initial_user_prompt,
@@ -1490,6 +1510,7 @@ where
                 &modified_files,
                 &running_jobs,
                 &same_turn_tool_summaries,
+                &working_memories,
                 before_tokens,
                 &openai_tools,
                 can_recall_context.then_some(&mut output_archive),

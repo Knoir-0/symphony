@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use symphony_core::domain::{ToolInvocationRecord, WorkspaceMemory};
+use symphony_core::domain::{ConversationMemory, ToolInvocationRecord, WorkspaceMemory};
 use symphony_daemon::skills_api::McpServerView;
 use symphony_skills::{
     default_global_skills_dir, delete_custom_skill as delete_custom_skill_on_disk,
@@ -214,6 +214,27 @@ pub async fn list_workspace_memories(
 }
 
 #[tauri::command]
+pub async fn upsert_workspace_memory(
+    workspace_id: String,
+    key: String,
+    content: String,
+    tags: Option<Vec<String>>,
+    state: State<'_, AppCoreState>,
+) -> Result<WorkspaceMemory, String> {
+    let wid = Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
+    let key = key.trim();
+    let content = content.trim();
+    if key.is_empty() || content.is_empty() {
+        return Err("key and content must be non-empty".to_string());
+    }
+    state
+        .embedded_runtime
+        .store()
+        .upsert_workspace_memory(wid, key, content, tags.unwrap_or_default())
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
 pub async fn delete_workspace_memory(
     workspace_id: String,
     memory_id: String,
@@ -226,5 +247,80 @@ pub async fn delete_workspace_memory(
         .embedded_runtime
         .store()
         .delete_workspace_memory(mid)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn clear_workspace_memories(
+    workspace_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<usize, String> {
+    let wid = Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
+    state
+        .embedded_runtime
+        .store()
+        .clear_workspace_memories(wid)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn list_conversation_memories(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<ConversationMemory>, String> {
+    let gid = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    state
+        .embedded_runtime
+        .store()
+        .list_conversation_memories(gid, None)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn upsert_conversation_memory(
+    goal_id: String,
+    key: String,
+    content: String,
+    tags: Option<Vec<String>>,
+    state: State<'_, AppCoreState>,
+) -> Result<ConversationMemory, String> {
+    let gid = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let key = key.trim();
+    let content = content.trim();
+    if key.is_empty() || content.is_empty() {
+        return Err("key and content must be non-empty".to_string());
+    }
+    state
+        .embedded_runtime
+        .store()
+        .upsert_conversation_memory(gid, key, content, tags.unwrap_or_default())
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn delete_conversation_memory(
+    goal_id: String,
+    memory_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let _gid = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let mid = Uuid::parse_str(&memory_id).map_err(|e| format!("invalid memory UUID: {e}"))?;
+    state
+        .embedded_runtime
+        .store()
+        .delete_conversation_memory(mid)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn clear_conversation_memories(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<usize, String> {
+    let gid = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    state
+        .embedded_runtime
+        .store()
+        .clear_conversation_memories(gid)
         .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }

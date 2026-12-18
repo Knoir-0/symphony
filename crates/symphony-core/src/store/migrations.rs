@@ -167,6 +167,17 @@ CREATE TABLE IF NOT EXISTS workspace_memories (
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_memories_ws ON workspace_memories(workspace_id, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS conversation_memories (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    UNIQUE(goal_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_memories_goal ON conversation_memories(goal_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
     name TEXT PRIMARY KEY,
     transport_json TEXT NOT NULL,

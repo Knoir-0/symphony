@@ -1297,6 +1297,19 @@ pub struct WorkspaceMemory {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Ephemeral working-memory note scoped to a single chat conversation / goal.
+/// Automatically deleted when the parent goal/session is removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMemory {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub key: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// Persisted Model Context Protocol (MCP) server registration stored in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerRecord {

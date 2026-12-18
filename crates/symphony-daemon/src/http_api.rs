@@ -45,10 +45,13 @@ use crate::automations_api::{
 use crate::scheduler::AutomationScheduler;
 use crate::service::{query_service_status, DaemonServiceStatus};
 use crate::skills_api::{
-    handle_delete_mcp_server, handle_delete_skill, handle_delete_workspace_memory,
-    handle_get_skill, handle_list_goal_tool_invocations, handle_list_mcp_servers,
-    handle_list_skills, handle_list_tools, handle_list_workspace_memories,
-    handle_refresh_mcp_server, handle_save_skill, handle_upsert_mcp_server, SkillsRouterState,
+    handle_clear_conversation_memories, handle_clear_workspace_memories,
+    handle_delete_conversation_memory, handle_delete_mcp_server, handle_delete_skill,
+    handle_delete_workspace_memory, handle_get_skill, handle_list_conversation_memories,
+    handle_list_goal_tool_invocations, handle_list_mcp_servers, handle_list_skills,
+    handle_list_tools, handle_list_workspace_memories, handle_refresh_mcp_server,
+    handle_save_skill, handle_upsert_conversation_memory, handle_upsert_mcp_server,
+    handle_upsert_workspace_memory, SkillsRouterState,
 };
 
 /// Monotonic HTTP API revision bumped whenever required daemon endpoints change.
@@ -500,11 +503,23 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
                 )
                 .route(
                     "/v1/workspaces/:workspace_id/memories",
-                    get(handle_list_workspace_memories),
+                    get(handle_list_workspace_memories)
+                        .post(handle_upsert_workspace_memory)
+                        .delete(handle_clear_workspace_memories),
                 )
                 .route(
                     "/v1/workspaces/:workspace_id/memories/:memory_id",
                     delete(handle_delete_workspace_memory),
+                )
+                .route(
+                    "/v1/goals/:goal_id/memories",
+                    get(handle_list_conversation_memories)
+                        .post(handle_upsert_conversation_memory)
+                        .delete(handle_clear_conversation_memories),
+                )
+                .route(
+                    "/v1/goals/:goal_id/memories/:memory_id",
+                    delete(handle_delete_conversation_memory),
                 )
                 .with_state(skills_state)
         })

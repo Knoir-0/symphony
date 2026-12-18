@@ -660,14 +660,19 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "save_memory".into(),
-            description: "Persist an important workspace convention, architecture note, or gotcha in SQLite for future agent runs.".into(),
+            description: "Persist a memory note in SQLite. Use scope 'conversation' (default) for ephemeral working notes, plans, hypotheses, or decisions scoped to this chat, and scope 'workspace' for durable repo conventions, architecture notes, or gotchas shared across future runs.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["key", "content"],
                 "properties": {
-                    "key": { "type": "string", "description": "Short unique memory key (e.g. 'test-setup', 'auth-conventions')." },
+                    "key": { "type": "string", "description": "Short unique memory key (e.g. 'active-plan', 'test-setup', 'auth-conventions')." },
                     "content": { "type": "string", "description": "Concise technical note to remember." },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["conversation", "workspace"],
+                        "description": "Memory lifetime: 'conversation' (default, persists for this chat and survives compaction) or 'workspace' (persists across all chats in this workspace)."
+                    },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags." }
                 }
             }),
@@ -678,12 +683,17 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "recall_memory".into(),
-            description: "Recall previously saved workspace conventions, notes, and gotchas from SQLite memory.".into(),
+            description: "Recall saved working memory for this conversation and/or durable workspace conventions from SQLite memory.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Optional keyword filter." }
+                    "query": { "type": "string", "description": "Optional keyword filter." },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "conversation", "workspace"],
+                        "description": "Which memory scope to search: 'all' (default), 'conversation', or 'workspace'."
+                    }
                 }
             }),
             allowed_roles: all_roles(),
@@ -693,13 +703,18 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delete_memory".into(),
-            description: "Delete an outdated or incorrect workspace memory note by its key.".into(),
+            description: "Delete an outdated or incorrect memory note by its key from conversation working memory (default) or workspace memory.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["key"],
                 "properties": {
-                    "key": { "type": "string", "description": "Exact memory key to delete." }
+                    "key": { "type": "string", "description": "Exact memory key to delete." },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["conversation", "workspace"],
+                        "description": "Memory scope to delete from: 'conversation' (default) or 'workspace'."
+                    }
                 }
             }),
             allowed_roles: all_roles(),

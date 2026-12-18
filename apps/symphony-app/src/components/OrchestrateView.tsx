@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AlertTriangle,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -41,7 +42,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { parseExternalModelId, recordErrorLog } from "../api";
+import {
+  clearConversationMemories,
+  clearWorkspaceMemories,
+  deleteConversationMemory,
+  deleteWorkspaceMemory,
+  listConversationMemories,
+  listWorkspaceMemories,
+  parseExternalModelId,
+  recordErrorLog,
+  upsertConversationMemory,
+  upsertWorkspaceMemory,
+} from "../api";
 import type {
   AgentMessage,
   ChatSession,
@@ -90,6 +102,17 @@ import {
 } from "./HtmlPreviewFrame";
 import { ToolCallsPanel } from "./ToolCallsPanel";
 import { buildOrchestrateTimeline } from "../orchestrateTimeline";
+import {
+  MemoryManagerModal,
+  type MemoryScopeTab,
+} from "./orchestrate/MemoryManagerModal";
+import {
+  SlashCommandMenu,
+  filterSlashCommands,
+  parseSlashCommand,
+  type SlashCommandOption,
+} from "./orchestrate/SlashCommandMenu";
+import { InlineConfirm } from "./ui/InlineConfirm";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
@@ -508,6 +531,280 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [canvasPreviewIndex, setCanvasPreviewIndex] = useState<number | null>(
     null,
   );
+  const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [memoryModalScope, setMemoryModalScope] =
+    useState<MemoryScopeTab>("conversation");
+  const [slashMenuDismissed, setSlashMenuDismissed] = useState(false);
+  const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+  const [slashNotice, setSlashNotice] = useState<{
+    tone: "info" | "error";
+    text: string;
+  } | null>(null);
+  const [pendingClearWorkspaceConfirm, setPendingClearWorkspaceConfirm] =
+    useState(false);
+  const [clearingWorkspaceFromSlash, setClearingWorkspaceFromSlash] =
+    useState(false);
+
+  const slashOptions = useMemo(
+    () => (slashMenuDismissed ? [] : filterSlashCommands(promptInput)),
+    [promptInput, slashMenuDismissed],
+  );
+
+  useEffect(() => {
+    setSlashMenuDismissed(false);
+    setSlashSelectedIndex(0);
+  }, [promptInput]);
+
+  const showSlashNotice = useCallback(
+    (tone: "info" | "error", text: string) => {
+      setSlashNotice({ tone, text });
+    },
+    [],
+  );
+
+  const executeSlashCommand = useCallback(
+    async (rawInput: string): Promise<boolean> => {
+      const parsed = parseSlashCommand(rawInput);
+      if (!parsed) return false;
+
+      if (parsed.kind === "error") {
+        showSlashNotice("error", parsed.message);
+        return true;
+      }
+
+      if (parsed.kind === "open_memory") {
+        setMemoryModalScope(
+          parsed.initialScope ??
+            (activeGoalId ? "conversation" : "workspace"),
+        );
+        setMemoryModalOpen(true);
+        onSetPromptInput("");
+        setSlashNotice(null);
+        return true;
+      }
+
+      if (parsed.kind === "clear_memory") {
+        if (parsed.scope === "workspace") {
+          if (!activeProject) {
+            showSlashNotice(
+              "error",
+              "Select a project workspace before clearing workspace memory.",
+            );
+            return true;
+          }
+          setPendingClearWorkspaceConfirm(true);
+          onSetPromptInput("");
+          setSlashNotice(null);
+          return true;
+        }
+        if (!activeGoalId) {
+          showSlashNotice(
+            "error",
+            "Start or select a chat thread before clearing working memory.",
+          );
+          return true;
+        }
+        try {
+          const res = await clearConversationMemories(
+            status.daemon_port,
+            activeGoalId,
+          );
+          onSetPromptInput("");
+          showSlashNotice(
+            "info",
+            `Cleared ${res.cleared} working memory note${res.cleared === 1 ? "" : "s"} for this chat.`,
+          );
+        } catch (e) {
+          showSlashNotice(
+            "error",
+            e instanceof Error ? e.message : String(e),
+          );
+        }
+        return true;
+      }
+
+      if (parsed.kind === "set_memory") {
+        try {
+          if (parsed.scope === "conversation") {
+            if (!activeGoalId) {
+              showSlashNotice(
+                "error",
+                "Start or select a chat thread before saving working memory.",
+              );
+              return true;
+            }
+            const saved = await upsertConversationMemory(
+              status.daemon_port,
+              activeGoalId,
+              parsed.key,
+              parsed.content,
+            );
+            onSetPromptInput("");
+            showSlashNotice(
+              "info",
+              `Saved conversation working memory "${saved.key}".`,
+            );
+          } else {
+            if (!activeProject) {
+              showSlashNotice(
+                "error",
+                "Select a project workspace before saving workspace memory.",
+              );
+              return true;
+            }
+            const saved = await upsertWorkspaceMemory(
+              status.daemon_port,
+              activeProject.id,
+              parsed.key,
+              parsed.content,
+            );
+            onSetPromptInput("");
+            showSlashNotice(
+              "info",
+              `Saved workspace memory "${saved.key}" for ${activeProject.name}.`,
+            );
+          }
+        } catch (e) {
+          showSlashNotice(
+            "error",
+            e instanceof Error ? e.message : String(e),
+          );
+        }
+        return true;
+      }
+
+      if (parsed.kind === "delete_memory") {
+        try {
+          if (parsed.scope === "conversation") {
+            if (!activeGoalId) {
+              showSlashNotice(
+                "error",
+                "Start or select a chat thread before deleting working memory.",
+              );
+              return true;
+            }
+            const items = await listConversationMemories(
+              status.daemon_port,
+              activeGoalId,
+            );
+            const target = items.find((m) => m.key === parsed.key);
+            if (!target) {
+              showSlashNotice(
+                "error",
+                `No conversation working memory found with key "${parsed.key}".`,
+              );
+              return true;
+            }
+            await deleteConversationMemory(
+              status.daemon_port,
+              activeGoalId,
+              target.id,
+            );
+            onSetPromptInput("");
+            showSlashNotice(
+              "info",
+              `Deleted conversation working memory "${parsed.key}".`,
+            );
+          } else {
+            if (!activeProject) {
+              showSlashNotice(
+                "error",
+                "Select a project workspace before deleting workspace memory.",
+              );
+              return true;
+            }
+            const items = await listWorkspaceMemories(
+              status.daemon_port,
+              activeProject.id,
+            );
+            const target = items.find((m) => m.key === parsed.key);
+            if (!target) {
+              showSlashNotice(
+                "error",
+                `No workspace memory found with key "${parsed.key}".`,
+              );
+              return true;
+            }
+            await deleteWorkspaceMemory(
+              status.daemon_port,
+              activeProject.id,
+              target.id,
+            );
+            onSetPromptInput("");
+            showSlashNotice(
+              "info",
+              `Deleted workspace memory "${parsed.key}".`,
+            );
+          }
+        } catch (e) {
+          showSlashNotice(
+            "error",
+            e instanceof Error ? e.message : String(e),
+          );
+        }
+        return true;
+      }
+
+      return false;
+    },
+    [
+      activeGoalId,
+      activeProject,
+      onSetPromptInput,
+      showSlashNotice,
+      status.daemon_port,
+    ],
+  );
+
+  const handleSelectSlashOption = useCallback(
+    (opt: SlashCommandOption) => {
+      if (opt.executeImmediately) {
+        void executeSlashCommand(opt.insertText);
+      } else {
+        onSetPromptInput(opt.insertText);
+        setSlashMenuDismissed(true);
+        promptTextareaRef.current?.focus();
+      }
+    },
+    [executeSlashCommand, onSetPromptInput],
+  );
+
+  const handleSubmitComposer = useCallback(() => {
+    setModePopoverOpen(false);
+    if (promptInput.trim().startsWith("/")) {
+      void executeSlashCommand(promptInput).then((handled) => {
+        if (!handled) {
+          onSendPrompt();
+        }
+      });
+      return;
+    }
+    onSendPrompt();
+  }, [executeSlashCommand, onSendPrompt, promptInput]);
+
+  const handleConfirmClearWorkspaceFromSlash = useCallback(async () => {
+    if (!activeProject) {
+      setPendingClearWorkspaceConfirm(false);
+      return;
+    }
+    setClearingWorkspaceFromSlash(true);
+    try {
+      const res = await clearWorkspaceMemories(
+        status.daemon_port,
+        activeProject.id,
+      );
+      setPendingClearWorkspaceConfirm(false);
+      showSlashNotice(
+        "info",
+        `Cleared ${res.cleared} workspace memory note${res.cleared === 1 ? "" : "s"} for ${activeProject.name}.`,
+      );
+    } catch (e) {
+      setPendingClearWorkspaceConfirm(false);
+      showSlashNotice("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      setClearingWorkspaceFromSlash(false);
+    }
+  }, [activeProject, showSlashNotice, status.daemon_port]);
 
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1789,6 +2086,48 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
           {/* Streamlined Adaptive Composer */}
           <div className="px-3 pt-2 pb-2.5 safe-bottom border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">
+            <div className="max-w-3xl mx-auto">
+              {pendingClearWorkspaceConfirm && activeProject && (
+                <div className="mb-1.5 rounded-xl border border-rose-500/30 bg-zinc-900 overflow-hidden shadow-lg">
+                  <InlineConfirm
+                    variant="bar"
+                    prompt={`Clear all saved workspace memories for ${activeProject.name}?`}
+                    confirmLabel="Clear workspace"
+                    busy={clearingWorkspaceFromSlash}
+                    onConfirm={() => void handleConfirmClearWorkspaceFromSlash()}
+                    onCancel={() => setPendingClearWorkspaceConfirm(false)}
+                  />
+                </div>
+              )}
+              {slashNotice && (
+                <div
+                  className={`mb-1.5 px-3 py-1.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                    slashNotice.tone === "error"
+                      ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                      : "border-violet-400/30 bg-violet-500/15 text-violet-100"
+                  }`}
+                >
+                  <span className="truncate">{slashNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSlashNotice(null)}
+                    aria-label="Dismiss notice"
+                    className="shrink-0 opacity-75 hover:opacity-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+              <SlashCommandMenu
+                options={slashOptions}
+                selectedIndex={Math.min(
+                  slashSelectedIndex,
+                  Math.max(0, slashOptions.length - 1),
+                )}
+                onHover={setSlashSelectedIndex}
+                onSelect={handleSelectSlashOption}
+              />
+            </div>
             <div
               ref={composerControlsRef}
               onDragOver={handleComposerDragOver}
@@ -1971,10 +2310,53 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onChange={(e) => onSetPromptInput(e.target.value)}
                 onPaste={handleComposerPaste}
                 onKeyDown={(e) => {
+                  if (slashOptions.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSlashSelectedIndex(
+                        (prev) => (prev + 1) % slashOptions.length,
+                      );
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSlashSelectedIndex(
+                        (prev) =>
+                          (prev - 1 + slashOptions.length) % slashOptions.length,
+                      );
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setSlashMenuDismissed(true);
+                      return;
+                    }
+                    if (e.key === "Tab") {
+                      e.preventDefault();
+                      const chosen =
+                        slashOptions[
+                          Math.min(slashSelectedIndex, slashOptions.length - 1)
+                        ];
+                      if (chosen) {
+                        onSetPromptInput(chosen.insertText);
+                      }
+                      return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      const chosen =
+                        slashOptions[
+                          Math.min(slashSelectedIndex, slashOptions.length - 1)
+                        ];
+                      if (chosen) {
+                        handleSelectSlashOption(chosen);
+                      }
+                      return;
+                    }
+                  }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    setModePopoverOpen(false);
-                    onSendPrompt();
+                    handleSubmitComposer();
                   }
                 }}
                 placeholder={
@@ -2080,6 +2462,20 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
+                      onClick={() => {
+                        setMemoryModalScope(
+                          activeGoalId ? "conversation" : "workspace",
+                        );
+                        setMemoryModalOpen(true);
+                      }}
+                      aria-label="Manage memory"
+                      title="Manage conversation & workspace memory (/memory)"
+                      className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+                    >
+                      <Brain className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => fileInputRef.current?.click()}
                       aria-label="Attach files"
                       title={
@@ -2094,7 +2490,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <button
                       type="button"
                       disabled={!canSendCurrentDraft}
-                      onClick={onSendPrompt}
+                      onClick={handleSubmitComposer}
                       aria-label="Send message"
                       className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition"
                     >
@@ -2262,6 +2658,21 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={() => {
+                          setMemoryModalScope(
+                            activeGoalId ? "conversation" : "workspace",
+                          );
+                          setMemoryModalOpen(true);
+                        }}
+                        aria-label="Manage memory"
+                        title="Manage conversation & workspace memory (/memory)"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
+                      >
+                        <Brain className="h-3.5 w-3.5" />
+                        <span>Memory</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => fileInputRef.current?.click()}
                         aria-label="Attach files"
                         title={
@@ -2279,10 +2690,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       <button
                         type="button"
                         disabled={!canSendCurrentDraft}
-                        onClick={() => {
-                          setModePopoverOpen(false);
-                          onSendPrompt();
-                        }}
+                        onClick={handleSubmitComposer}
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
                       >
                         <Send className="h-3.5 w-3.5" />
@@ -2667,6 +3075,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </div>
         </div>
       )}
+
+      <MemoryManagerModal
+        open={memoryModalOpen}
+        initialScope={memoryModalScope}
+        daemonPort={status.daemon_port}
+        goalId={activeGoalId}
+        workspaceId={activeProject?.id ?? null}
+        workspaceName={activeProject?.name ?? null}
+        onClose={() => setMemoryModalOpen(false)}
+        onStatusNotice={(msg) => showSlashNotice("info", msg)}
+      />
     </section>
   );
 }

@@ -175,7 +175,8 @@ impl AgentLlmPort for ScriptedMultiTurnLlm {
                             name: "save_memory".into(),
                             arguments: json!({
                                 "key": "math-module",
-                                "content": "app.py contains core addition helper"
+                                "content": "app.py contains core addition helper",
+                                "scope": "workspace"
                             }),
                             thought_signature: None,
                         },
@@ -6334,6 +6335,7 @@ fn compact_conversation_messages_archives_uncompacted_tool_outputs() {
     ];
 
     let mut archive = CompactedOutputArchive::default();
+    let working_notes = vec!["- `active-plan`: Audit auth helpers first".to_string()];
     compact_conversation_messages(
         &mut messages,
         "Audit auth",
@@ -6342,12 +6344,15 @@ fn compact_conversation_messages_archives_uncompacted_tool_outputs() {
         &[],
         &[],
         &[],
+        &working_notes,
         2_000,
         &[],
         Some(&mut archive),
     );
 
     let compacted_msg = messages[1].content.as_deref().unwrap();
+    assert!(compacted_msg.contains("Conversation working memory notes:"));
+    assert!(compacted_msg.contains("`active-plan`: Audit auth helpers first"));
     assert!(compacted_msg.contains("Archived tool outputs available via `recall_context"));
     assert!(compacted_msg.contains("o1 (grep_search:"));
 
@@ -6372,5 +6377,189 @@ fn recall_context_tool_is_registered_and_always_kept() {
     assert!(
         filtered.iter().any(|t| t.name == "recall_context"),
         "recall_context must stay in ALWAYS_KEEP for read-only small-model filters"
+    );
+}
+
+#[tokio::test]
+async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("mem-test", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Scoped memory", "Test working memory", None)
+        .unwrap();
+
+    struct ScopedMemoryMockLlm {
+        turn: AtomicUsize,
+        saw_working_memory_in_system: std::sync::atomic::AtomicBool,
+        saw_recall_both_scopes: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for ScopedMemoryMockLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let n = self.turn.fetch_add(1, Ordering::SeqCst);
+                if let Some(sys) = messages.first().and_then(|m| m.content.as_deref()) {
+                    if sys.contains("Conversation Working Memory Notes:")
+                        && sys.contains("`active-hypothesis`: race in worker loop")
+                    {
+                        self.saw_working_memory_in_system
+                            .store(true, Ordering::SeqCst);
+                    }
+                }
+                if messages.iter().any(|m| {
+                    m.role == "tool"
+                        && m.content.as_deref().is_some_and(|c| {
+                            c.contains("Conversation Working Memory:")
+                                && c.contains("Workspace Memory:")
+                        })
+                }) {
+                    self.saw_recall_both_scopes.store(true, Ordering::SeqCst);
+                }
+
+                match n {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "m1".into(),
+                                name: "save_memory".into(),
+                                arguments: json!({
+                                    "key": "active-hypothesis",
+                                    "content": "race in worker loop"
+                                }),
+                                thought_signature: None,
+                            },
+                            ToolCallRequest {
+                                id: "m2".into(),
+                                name: "save_memory".into(),
+                                arguments: json!({
+                                    "key": "repo-rule",
+                                    "content": "always run cargo fmt",
+                                    "scope": "workspace"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
+                        tokens_generated: 20,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "m3".into(),
+                            name: "recall_memory".into(),
+                            arguments: json!({}),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Done.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 5,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(dir.path()));
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(6),
+        context_length: Some(16_384),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let llm1 = ScopedMemoryMockLlm {
+        turn: AtomicUsize::new(0),
+        saw_working_memory_in_system: std::sync::atomic::AtomicBool::new(false),
+        saw_recall_both_scopes: std::sync::atomic::AtomicBool::new(false),
+    };
+    let _ = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "Investigate bug",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm1,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(llm1.saw_recall_both_scopes.load(Ordering::SeqCst));
+    assert_eq!(
+        store
+            .list_conversation_memories(goal.id, None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(store.list_workspace_memories(ws.id, None).unwrap().len(), 1);
+
+    // Next user turn in the same conversation should inject working memory into the system prompt
+    let llm2 = ScopedMemoryMockLlm {
+        turn: AtomicUsize::new(2),
+        saw_working_memory_in_system: std::sync::atomic::AtomicBool::new(false),
+        saw_recall_both_scopes: std::sync::atomic::AtomicBool::new(false),
+    };
+    let _ = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "Continue",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm2,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        llm2.saw_working_memory_in_system.load(Ordering::SeqCst),
+        "expected conversation working memory to be injected into next turn's system prompt"
     );
 }
