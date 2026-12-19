@@ -370,7 +370,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
     let cfg = AgentLoopConfig {
         role: AgentRole::Researcher,
         max_turns: None,
-        context_length: Some(4_600),
+        context_length: Some(3_800),
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -4836,7 +4836,7 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
     let cfg = AgentLoopConfig {
         role: AgentRole::Researcher,
         max_turns: Some(5),
-        context_length: Some(7_600),
+        context_length: Some(8_000),
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -4858,11 +4858,15 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
     let registry = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(&repo));
 
+    let history_pad = "Prior research context summary. ".repeat(120);
     let res = run_agent_loop(
         &cfg,
         "You are a researcher.",
         "Read a.js and b.js",
-        vec![],
+        vec![
+            AgentChatMessage::user("Summarize earlier findings"),
+            AgentChatMessage::assistant(history_pad),
+        ],
         AgentLoopContext {
             store: &store,
             exec_port: &exec_port,
@@ -6535,6 +6539,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
 #[tokio::test]
 async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
         .register_workspace("skill-unlock-ws", dir.path().to_str().unwrap(), "main")
@@ -6677,6 +6682,96 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
     assert!(
         llm.turn1_saw_xml_unlock_note.load(Ordering::SeqCst),
         "XML tool guide mode should announce newly unlocked tools in load_skill output"
+    );
+}
+
+#[tokio::test]
+async fn non_git_workspace_omits_git_tools_from_agent_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("plain-folder", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Plain folder", "inspect files", None)
+        .unwrap();
+
+    struct InspectToolsLlm {
+        saw_git_tool: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for InspectToolsLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            let has_git = openai_tools.iter().any(|t| {
+                t.get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|name| name.starts_with("git_"))
+            });
+            self.saw_git_tool.store(has_git, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: "Done.".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 5,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(dir.path()));
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Conductor,
+        max_turns: Some(2),
+        context_length: Some(65_536),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: true,
+        trim_tools_to_skills: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+    };
+
+    let llm = InspectToolsLlm {
+        saw_git_tool: std::sync::atomic::AtomicBool::new(true),
+    };
+    let _ = run_agent_loop(
+        &cfg,
+        "You are a coding assistant.",
+        "inspect files",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        !llm.saw_git_tool.load(Ordering::SeqCst),
+        "git_* tools must be hidden when workspace is not a git repository root"
     );
 }
 

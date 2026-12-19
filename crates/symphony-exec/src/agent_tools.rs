@@ -1535,4 +1535,70 @@ mod tests {
         .unwrap();
         assert!(!diff.success && diff.output.contains("not a Git repository root"));
     }
+
+    #[tokio::test]
+    async fn edit_file_batch_is_atomic_reports_failing_index_and_supports_unique_ws_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("game.js");
+        let original = "var ENEMY_TYPES = {\n  chaser:   { r: 13, speed: 66 },\n  dart:     { r: 9,  speed: 150 },\n};\nvar mode = 'ready';\n";
+        std::fs::write(&file_path, original).unwrap();
+        let m = test_manifest();
+
+        // 1. Failing batch (edit #1 matches, edit #2 fails) must NOT leave edit #1 on disk,
+        //    and must report edit index + closest actual lines from the file.
+        let fail_out = execute_exec_tool(
+            &m,
+            dir.path(),
+            dir.path(),
+            "edit_file",
+            &json!({
+                "path": "game.js",
+                "edits": [
+                    { "target": "var mode = 'ready';", "replacement": "var mode = 'playing';" },
+                    { "target": "  tank: { r: 20, speed: 42 },", "replacement": "  tank: { r: 22, speed: 45 }," }
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!fail_out.success);
+        assert!(
+            fail_out.output.contains("edit #2 of 2 failed"),
+            "expected failing edit index, got: {}",
+            fail_out.output
+        );
+        assert!(
+            fail_out.output.contains("Closest lines in file:"),
+            "expected closest-line hint, got: {}",
+            fail_out.output
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file_path).unwrap(),
+            original,
+            "failed multi-edit batch must leave file untouched on disk"
+        );
+
+        // 2. Unique whitespace-collapsed fallback matches alignment drift (`chaser: {` vs `chaser:   {`).
+        let ws_out = execute_exec_tool(
+            &m,
+            dir.path(),
+            dir.path(),
+            "edit_file",
+            &json!({
+                "path": "game.js",
+                "target": "  chaser: { r: 13, speed: 66 },\n  dart: { r: 9, speed: 150 },",
+                "replacement": "  chaser:   { r: 14, speed: 70 },\n  dart:     { r: 9,  speed: 150 },"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            ws_out.success,
+            "expected whitespace-normalized match to succeed, got: {}",
+            ws_out.output
+        );
+        let updated = std::fs::read_to_string(&file_path).unwrap();
+        assert!(updated.contains("r: 14, speed: 70"));
+        assert!(updated.contains("var mode = 'ready';"));
+    }
 }

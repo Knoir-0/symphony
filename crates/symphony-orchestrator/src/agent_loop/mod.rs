@@ -20,7 +20,7 @@ use symphony_core::domain::{
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::ToolExecutionOutput;
 use symphony_inference::{strip_xml_tool_calls, AgentChatMessage, ToolChatCompletionOutput};
-use symphony_skills::{McpClientManager, SkillCatalog, ToolFilter, ToolRegistry};
+use symphony_skills::{McpClientManager, SkillCatalog, ToolCategory, ToolFilter, ToolRegistry};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -518,6 +518,9 @@ where
     let allow_dynamic_tool_trim =
         config.trim_tools_to_skills && config.context_length.is_some_and(|c| c > 0 && c <= 16_384);
 
+    let is_git_workspace = std::path::Path::new(&config.worktree_path)
+        .join(".git")
+        .exists();
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         role: Some(config.role),
         read_only: config.read_only,
@@ -531,6 +534,9 @@ where
             None
         },
     });
+    if !is_git_workspace {
+        role_tools.retain(|t| t.category != ToolCategory::Git);
+    }
     role_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let mut openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
     let mut allowed_tool_names: HashSet<String> =
@@ -1464,6 +1470,9 @@ where
                                             allowed_permissions: None,
                                             preferred_tools: Some(preferred_tools.clone()),
                                         });
+                                    if !is_git_workspace {
+                                        updated_tools.retain(|t| t.category != ToolCategory::Git);
+                                    }
                                     updated_tools.sort_by(|a, b| a.name.cmp(&b.name));
                                     let newly_unlocked: Vec<_> = updated_tools
                                         .iter()

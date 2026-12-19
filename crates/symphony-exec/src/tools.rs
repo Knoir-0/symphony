@@ -435,7 +435,175 @@ pub fn read_confined_files(
     Ok(out)
 }
 
+/// Collapses internal ASCII whitespace runs and trims edges for fallback matching.
+fn normalize_ws_line(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Splits `text` into `(line_str_without_eol, start_byte, end_byte_excluding_eol)` tuples.
+fn split_lines_with_spans(text: &str) -> Vec<(&str, usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    while start < bytes.len() {
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b'\n' {
+            end += 1;
+        }
+        let content_end = if end > start && bytes[end - 1] == b'\r' {
+            end - 1
+        } else {
+            end
+        };
+        out.push((&text[start..content_end], start, content_end));
+        start = if end < bytes.len() { end + 1 } else { end };
+    }
+    out
+}
+
+enum SearchMatch {
+    /// Exact or unique whitespace-normalized byte span `[start..end]` to replace.
+    Unique(usize, usize),
+    /// Multiple locations matched under whitespace-normalized fallback.
+    AmbiguousWhitespace(usize),
+    /// No match found.
+    NotFound,
+}
+
+fn find_search_span(existing: &str, search: &str) -> SearchMatch {
+    if search.is_empty() {
+        return SearchMatch::NotFound;
+    }
+    if let Some(pos) = existing.find(search) {
+        return SearchMatch::Unique(pos, pos + search.len());
+    }
+
+    // Fallback: line-wise whitespace-collapsed matching, accepted ONLY when unique.
+    let search_lines: Vec<String> = search.lines().map(normalize_ws_line).collect();
+    if search_lines.is_empty() || search_lines.iter().all(|l| l.is_empty()) {
+        return SearchMatch::NotFound;
+    }
+
+    let file_lines = split_lines_with_spans(existing);
+    let win = search_lines.len();
+    if file_lines.len() < win {
+        return SearchMatch::NotFound;
+    }
+
+    let file_norm: Vec<String> = file_lines
+        .iter()
+        .map(|(line, _, _)| normalize_ws_line(line))
+        .collect();
+
+    let mut matches: Vec<(usize, usize)> = Vec::new();
+    for i in 0..=(file_lines.len() - win) {
+        if file_norm[i..i + win] == search_lines[..] {
+            let span_start = file_lines[i].1;
+            let mut span_end = file_lines[i + win - 1].2;
+            // If `search` ended with a trailing newline, include the matched line's EOL too
+            // so `replace` preserves trailing-newline symmetry.
+            if search.ends_with('\n') {
+                let rest = &existing[span_end..];
+                if rest.starts_with("\r\n") {
+                    span_end += 2;
+                } else if rest.starts_with('\n') {
+                    span_end += 1;
+                }
+            }
+            matches.push((span_start, span_end));
+        }
+    }
+
+    match matches.len() {
+        1 => SearchMatch::Unique(matches[0].0, matches[0].1),
+        n if n > 1 => SearchMatch::AmbiguousWhitespace(n),
+        _ => SearchMatch::NotFound,
+    }
+}
+
+fn format_search_not_found_diagnostic(
+    path: &str,
+    search: &str,
+    existing: &str,
+    op_index: usize,
+    total_ops: usize,
+    ambiguous_count: Option<usize>,
+) -> String {
+    let prefix = if total_ops > 1 {
+        format!(
+            "edit #{} of {total_ops} failed (no edits applied): ",
+            op_index + 1
+        )
+    } else {
+        String::new()
+    };
+
+    let anchor_raw = search
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let anchor_preview: String = anchor_raw.chars().take(100).collect();
+
+    let mut msg = if let Some(n) = ambiguous_count {
+        format!(
+            "{prefix}search block not found verbatim in '{path}' (matched {n} locations when ignoring whitespace; include more surrounding context lines to make target unique)"
+        )
+    } else {
+        format!("{prefix}search block not found in '{path}'")
+    };
+
+    if !anchor_preview.is_empty() {
+        msg.push_str(&format!("\nUnmatched anchor: `{anchor_preview}`"));
+
+        // Score lines in `existing` by shared identifier/token overlap with the anchor line
+        // to surface the closest actual lines from the file.
+        let anchor_tokens: Vec<String> = anchor_raw
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|tok| tok.len() >= 2)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let anchor_norm = normalize_ws_line(anchor_raw).to_ascii_lowercase();
+
+        if !anchor_tokens.is_empty() || !anchor_norm.is_empty() {
+            let mut scored: Vec<(usize, usize, &str)> = Vec::new();
+            for (idx, line) in existing.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                let mut score = 0usize;
+                if !anchor_norm.is_empty() && lower.contains(&anchor_norm) {
+                    score += 100;
+                }
+                for tok in &anchor_tokens {
+                    if lower.contains(tok.as_str()) {
+                        score += tok.len();
+                    }
+                }
+                if score > 0 {
+                    scored.push((score, idx + 1, line));
+                }
+            }
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            if !scored.is_empty() {
+                msg.push_str("\nClosest lines in file:");
+                for (_, line_no, line) in scored.into_iter().take(3) {
+                    let preview: String = line.chars().take(120).collect();
+                    msg.push_str(&format!("\n  {line_no:>5} | {preview}"));
+                }
+            }
+        }
+    }
+
+    msg
+}
+
 /// Applies explicit `FileChangeSpec` operations strictly inside an isolated goal worktree.
+///
+/// All `Write` and `SearchReplace` operations are staged in memory first so a failing edit in a
+/// multi-edit batch leaves the workspace completely untouched (all-or-nothing).
 pub fn apply_file_changes(
     host_manifest: &CapabilityManifest,
     worktree_root: &Path,
@@ -449,17 +617,21 @@ pub fn apply_file_changes(
     }
 
     let canon_wt = worktree_root.canonicalize()?;
+    let mut staged_writes: std::collections::HashMap<std::path::PathBuf, Option<String>> =
+        std::collections::HashMap::new();
+    let mut write_order: Vec<std::path::PathBuf> = Vec::new();
     let mut modified_files = Vec::new();
     let mut applied_ops_count = 0usize;
+    let total_ops = changes.len();
 
-    for change in changes {
+    for (op_index, change) in changes.iter().enumerate() {
         match change {
             FileChangeSpec::Write { path, content } => {
                 let target = resolve_confined_relative_path(&canon_wt, path)?;
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent)?;
+                if !staged_writes.contains_key(&target) {
+                    write_order.push(target.clone());
                 }
-                std::fs::write(&target, content)?;
+                staged_writes.insert(target, Some(content.clone()));
                 if !modified_files.contains(path) {
                     modified_files.push(path.clone());
                 }
@@ -471,16 +643,48 @@ pub fn apply_file_changes(
                 replace,
             } => {
                 let target = resolve_confined_relative_path(&canon_wt, path)?;
-                let existing = std::fs::read_to_string(&target).map_err(|e| {
-                    SymphonyError::Exec(format!("cannot read '{path}' for search_replace: {e}"))
-                })?;
-                if !existing.contains(search.as_str()) {
-                    return Err(SymphonyError::Validation(format!(
-                        "search block not found in '{path}'"
-                    )));
+                let existing = match staged_writes.get(&target) {
+                    Some(Some(buf)) => buf.clone(),
+                    Some(None) => {
+                        return Err(SymphonyError::Exec(format!(
+                            "cannot read '{path}' for search_replace: file was deleted earlier in batch"
+                        )));
+                    }
+                    None => std::fs::read_to_string(&target).map_err(|e| {
+                        SymphonyError::Exec(format!("cannot read '{path}' for search_replace: {e}"))
+                    })?,
+                };
+                let (span_start, span_end) = match find_search_span(&existing, search.as_str()) {
+                    SearchMatch::Unique(s, e) => (s, e),
+                    SearchMatch::AmbiguousWhitespace(n) => {
+                        return Err(SymphonyError::Validation(
+                            format_search_not_found_diagnostic(
+                                path,
+                                search,
+                                &existing,
+                                op_index,
+                                total_ops,
+                                Some(n),
+                            ),
+                        ));
+                    }
+                    SearchMatch::NotFound => {
+                        return Err(SymphonyError::Validation(
+                            format_search_not_found_diagnostic(
+                                path, search, &existing, op_index, total_ops, None,
+                            ),
+                        ));
+                    }
+                };
+                let mut updated =
+                    String::with_capacity(existing.len() - (span_end - span_start) + replace.len());
+                updated.push_str(&existing[..span_start]);
+                updated.push_str(replace.as_str());
+                updated.push_str(&existing[span_end..]);
+                if !staged_writes.contains_key(&target) {
+                    write_order.push(target.clone());
                 }
-                let updated = existing.replacen(search.as_str(), replace.as_str(), 1);
-                std::fs::write(&target, updated)?;
+                staged_writes.insert(target, Some(updated));
                 if !modified_files.contains(path) {
                     modified_files.push(path.clone());
                 }
@@ -488,12 +692,39 @@ pub fn apply_file_changes(
             }
             FileChangeSpec::Delete { path } => {
                 let target = resolve_confined_relative_path(&canon_wt, path)?;
-                if target.is_file() {
-                    std::fs::remove_file(&target)?;
+                let exists = match staged_writes.get(&target) {
+                    Some(Some(_)) => true,
+                    Some(None) => false,
+                    None => target.is_file(),
+                };
+                if exists {
+                    if !staged_writes.contains_key(&target) {
+                        write_order.push(target.clone());
+                    }
+                    staged_writes.insert(target, None);
                     if !modified_files.contains(path) {
                         modified_files.push(path.clone());
                     }
                     applied_ops_count += 1;
+                }
+            }
+        }
+    }
+
+    // Commit all staged mutations to disk only after every operation succeeded.
+    for target in write_order {
+        if let Some(entry) = staged_writes.remove(&target) {
+            match entry {
+                Some(content) => {
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&target, content)?;
+                }
+                None => {
+                    if target.is_file() {
+                        std::fs::remove_file(&target)?;
+                    }
                 }
             }
         }
