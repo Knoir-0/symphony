@@ -29,19 +29,10 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str) -> bool {
             | "find_files"
             | "read_file"
             | "grep_search"
-            | "symbol_outline"
-            | "git_status"
-            | "git_diff"
-            | "git_show"
-            | "git_log"
-            | "git_blame"
+            | "git_read"
             | "web_search"
             | "fetch_url"
-            | "lookup_package_docs"
-            | "recall_memory"
-            | "get_mesh_status"
-            | "get_goal_status"
-            | "get_workspace_context"
+            | "symphony_status"
             | "delegate_subtasks"
     )
 }
@@ -57,15 +48,7 @@ pub(super) fn is_background_eligible(
     }
     matches!(
         tool_name,
-        "run_shell"
-            | "run_tests"
-            | "run_linter"
-            | "delegate_subtasks"
-            | "web_search"
-            | "fetch_url"
-            | "lookup_package_docs"
-            | "git_push"
-            | "create_pull_request"
+        "run_shell" | "delegate_subtasks" | "web_search" | "fetch_url" | "git_remote"
     ) || tool_name.starts_with("mcp__")
 }
 

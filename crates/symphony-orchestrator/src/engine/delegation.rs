@@ -563,7 +563,7 @@ pub(super) fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::V
                 None => format!("\"{q}\""),
             }
         }
-        "list_dir" | "symbol_outline" | "edit_file" | "write_file" => args
+        "list_dir" | "edit_file" | "write_file" => args
             .get("path")
             .and_then(|v| v.as_str())
             .unwrap_or(".")

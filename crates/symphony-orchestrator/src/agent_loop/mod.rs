@@ -49,8 +49,8 @@ pub(crate) use context::{
 };
 use tool_dispatch::{
     await_with_subagent_progress, build_live_mesh_snapshot, build_static_orchestration_guidance,
-    dispatch_single_tool, execute_delegate_subtasks, execute_get_goal_status,
-    execute_get_mesh_status, execute_get_workspace_context, execute_recall_memory,
+    dispatch_single_tool, execute_delegate_subtasks, execute_get_mesh_status,
+    execute_symphony_status,
 };
 
 /// Live lifecycle & read-only tool activity update for an individual subagent inside a
@@ -571,7 +571,7 @@ where
         .any(|name| is_background_eligible(name, true, 0))
     {
         enriched_system.push_str(
-            "\n\nBackground Tool Execution: Long-running tools (`run_tests`, `run_linter`, `run_shell`, `delegate_subtasks`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes. Avoid editing files in the workspace while a background `run_tests` or `run_linter` job is still running.",
+            "\n\nBackground Tool Execution: Long-running tools (`run_shell`, `delegate_subtasks`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes. Avoid editing files in the workspace while a background test/build `run_shell` job is still running.",
         );
     }
 
@@ -1093,48 +1093,44 @@ where
                         }
                     }
 
-                    // Non-backgroundable concurrent-safe read tool (recall_memory, orchestration status tools, delegate_subtasks, or exec_port read).
-                    if call.name == "recall_memory" {
-                        let out = execute_recall_memory(
-                            store,
-                            config.workspace.id,
-                            config.goal_id,
-                            &call.arguments,
-                        );
-                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
-                    } else if call.name == "get_mesh_status" {
-                        if let Some(port) = delegation_port.as_ref() {
-                            let port = Arc::clone(port);
-                            let args = call.arguments.clone();
-                            batch_futs.push(Box::pin(async move {
-                                let out = execute_get_mesh_status(port, &args).await;
-                                BatchCallOutcome::Finished(out)
-                            }));
+                    // Non-backgroundable concurrent-safe read tool (symphony_status, delegate_subtasks, or exec_port read).
+                    if call.name == "symphony_status" {
+                        let scope = call
+                            .arguments
+                            .get("scope")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if scope == "mesh" {
+                            if let Some(port) = delegation_port.as_ref() {
+                                let port = Arc::clone(port);
+                                let args = call.arguments.clone();
+                                batch_futs.push(Box::pin(async move {
+                                    let mut out = execute_get_mesh_status(port, &args).await;
+                                    out.tool_name = "symphony_status".to_string();
+                                    BatchCallOutcome::Finished(out)
+                                }));
+                            } else {
+                                batch_futs.push(Box::pin(async move {
+                                    BatchCallOutcome::Finished(ToolExecutionOutput::err(
+                                        "symphony_status",
+                                        "mesh status inspection is not enabled in this session",
+                                        0,
+                                    ))
+                                }));
+                            }
                         } else {
-                            batch_futs.push(Box::pin(async move {
-                                BatchCallOutcome::Finished(ToolExecutionOutput::err(
-                                    "get_mesh_status",
-                                    "mesh status inspection is not enabled in this session",
-                                    0,
-                                ))
-                            }));
+                            let out = execute_symphony_status(
+                                store,
+                                config,
+                                delegation_port.as_ref(),
+                                &call.arguments,
+                            )
+                            .await;
+                            batch_futs
+                                .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                         }
-                    } else if call.name == "get_goal_status" {
-                        let out = execute_get_goal_status(
-                            store,
-                            config,
-                            delegation_port.as_deref(),
-                            &call.arguments,
-                        );
-                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
-                    } else if call.name == "get_workspace_context" {
-                        let out = execute_get_workspace_context(
-                            store,
-                            config,
-                            delegation_port.as_deref(),
-                            &call.arguments,
-                        );
-                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                     } else if call.name == "delegate_subtasks" {
                         let clean_args = strip_background_arg(&call.arguments);
                         if let Some(port) = delegation_port.as_ref() {

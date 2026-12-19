@@ -81,13 +81,11 @@ impl ToolDefinition {
 pub struct ToolFilter {
     pub role: Option<AgentRole>,
     pub read_only: bool,
-    /// When `false`, outbound web tools (`web_search`, `fetch_url`, `lookup_package_docs`) are hidden.
+    /// When `false`, outbound web tools (`web_search`, `fetch_url`) are hidden.
     pub allow_web_tools: bool,
-    /// When `false`, remote-mutating git tools (`git_push`, `create_pull_request`) are hidden.
+    /// When `false`, remote-mutating git tools (`git_remote`) are hidden.
     pub allow_git_push: bool,
-    /// When `false`, orchestration tools (`get_mesh_status`, `get_goal_status`,
-    /// `get_workspace_context`, `delegate_subtasks`, `escalate_to_coding_goal`,
-    /// `revise_coding_goal`, `run_queued_goals`) are hidden.
+    /// When `false`, orchestration tools (`symphony_status`, `delegate_subtasks`, `manage_goal`) are hidden.
     pub allow_delegation: bool,
     /// Optional explicit set of permitted [`ToolPermission`] capabilities.
     /// When `None`, the allowed set is derived from `read_only`, `allow_web_tools`, and `allow_git_push`.
@@ -179,12 +177,7 @@ impl ToolRegistry {
                 if !filter.allow_delegation && t.category == ToolCategory::Orchestration {
                     return false;
                 }
-                // Plan / read-only mode (when no explicit permission override is set) allows
-                // `save_memory` so planning/research agents can persist working notes and plans.
-                let plan_mode_memory_note = filter.allowed_permissions.is_none()
-                    && filter.read_only
-                    && t.name == "save_memory";
-                plan_mode_memory_note || t.has_required_permissions(&effective_permissions)
+                t.has_required_permissions(&effective_permissions)
             })
             .cloned()
             .collect();
@@ -198,10 +191,9 @@ impl ToolRegistry {
                     "grep_search",
                     "edit_file",
                     "write_file",
+                    "run_shell",
                     "load_skill",
-                    "save_memory",
-                    "recall_memory",
-                    "delete_memory",
+                    "memory",
                     "compact_context",
                     "recall_context",
                 ];
@@ -209,7 +201,6 @@ impl ToolRegistry {
                     ALWAYS_KEEP.contains(&t.name.as_str())
                         || preferred.iter().any(|p| p == &t.name)
                         || t.category == ToolCategory::Mcp
-                        || t.category == ToolCategory::Orchestration
                 });
             }
         }
@@ -337,23 +328,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "symbol_outline".into(),
-            description: "List top-level functions, structs, classes, traits, and exports in a source file with line numbers.".into(),
-            category: ToolCategory::Search,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": { "type": "string", "description": "Relative file path." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
             name: "edit_file".into(),
             description: "Surgically edit an existing file by replacing exact target text with replacement text (or pass an 'edits' array).".into(),
             category: ToolCategory::Edit,
@@ -403,43 +377,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "delete_file".into(),
-            description: "Delete a file inside the isolated workspace.".into(),
-            category: ToolCategory::Edit,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": { "type": "string", "description": "Relative file path to delete." }
-                }
-            }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Delete],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "move_file".into(),
-            description: "Move or rename a file inside the isolated workspace without rewriting its contents.".into(),
-            category: ToolCategory::Edit,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["from", "to"],
-                "properties": {
-                    "from": { "type": "string", "description": "Existing relative file path." },
-                    "to": { "type": "string", "description": "Destination relative file path." }
-                }
-            }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
             name: "run_shell".into(),
-            description: "Execute a bounded non-interactive shell command inside the workspace (e.g. build, scripts, tooling). Long commands may detach to a background job and return a job_id.".into(),
+            description: "Execute a bounded non-interactive shell command inside the workspace (builds, tests, linters, scripts, file moves/deletes, tooling). Long commands may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Shell,
             parameters_schema: json!({
                 "type": "object",
@@ -461,116 +400,26 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "run_tests".into(),
-            description: "Run the repository's test suite (auto-detected or explicit command) and return structured diagnostics. Long test runs may detach to a background job and return a job_id.".into(),
-            category: ToolCategory::Shell,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Optional explicit test command." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120)." },
-                    "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id." }
-                }
-            }),
-            allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
-            permissions: vec![ToolPermission::Execute],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "run_linter".into(),
-            description: "Run the repository's linter or typechecker (clippy, tsc/eslint, ruff, go vet) and return diagnostics. Long lint runs may detach to a background job and return a job_id.".into(),
-            category: ToolCategory::Shell,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Optional explicit linter command." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 90)." },
-                    "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id." }
-                }
-            }),
-            allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
-            permissions: vec![ToolPermission::Execute],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_status".into(),
-            description: "Show current git branch and modified/untracked files.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({ "type": "object", "properties": {} }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_diff".into(),
-            description: "Inspect git diff for the worktree, staged changes, a specific file, or against a base ref.".into(),
+            name: "git_read".into(),
+            description: "Read-only git inspection for the workspace: status, diff, show commit, log, or blame.".into(),
             category: ToolCategory::Git,
             parameters_schema: json!({
                 "type": "object",
+                "required": ["action"],
                 "properties": {
-                    "path": { "type": "string", "description": "Optional relative path filter." },
-                    "staged": { "type": "boolean", "description": "Show staged diff (default false)." },
-                    "base_ref": { "type": "string", "description": "Optional git ref to diff against (e.g. 'HEAD~1', 'main')." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_show".into(),
-            description: "Inspect commit metadata and patch diff for a specific git commit or ref (e.g. 'HEAD', a commit SHA).".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["rev"],
-                "properties": {
-                    "rev": { "type": "string", "description": "Commit hash or git ref (e.g. 'HEAD', 'abc1234')." },
-                    "stat_only": { "type": "boolean", "description": "If true, return only commit message and --stat summary (default false)." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_log".into(),
-            description: "View recent git commit history for the repository or a specific file.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "limit": { "type": "integer", "description": "Number of commits (1-50, default 15)." },
-                    "path": { "type": "string", "description": "Optional relative file path." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_blame".into(),
-            description: "Show line-by-line git commit attribution for a file range.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": { "type": "string", "description": "Relative file path." },
-                    "start_line": { "type": "integer", "description": "Start line (default 1)." },
-                    "end_line": { "type": "integer", "description": "End line (default start_line + 60)." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "diff", "show", "log", "blame"],
+                        "description": "Git inspection operation to perform."
+                    },
+                    "path": { "type": "string", "description": "Relative file path (required for 'blame'; optional filter for 'diff'/'log')." },
+                    "staged": { "type": "boolean", "description": "For 'diff': show staged changes (default false)." },
+                    "base_ref": { "type": "string", "description": "For 'diff': git ref to diff against (e.g. 'HEAD~1', 'main')." },
+                    "rev": { "type": "string", "description": "For 'show': commit hash or git ref (e.g. 'HEAD', 'abc1234')." },
+                    "stat_only": { "type": "boolean", "description": "For 'show': return only commit message and --stat summary (default false)." },
+                    "limit": { "type": "integer", "description": "For 'log': number of commits (1-50, default 15)." },
+                    "start_line": { "type": "integer", "description": "For 'blame': 1-based start line (default 1)." },
+                    "end_line": { "type": "integer", "description": "For 'blame': 1-based end line (default start_line + 60)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -597,35 +446,25 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "git_push".into(),
-            description: "Push the current branch to a git remote.".into(),
+            name: "git_remote".into(),
+            description: "Push the current branch to a git remote or open a GitHub Pull Request via `gh` CLI.".into(),
             category: ToolCategory::Git,
             parameters_schema: json!({
                 "type": "object",
+                "required": ["action"],
                 "properties": {
-                    "remote": { "type": "string", "description": "Remote name (default 'origin')." },
-                    "branch": { "type": "string", "description": "Optional branch name." },
-                    "set_upstream": { "type": "boolean", "description": "Set upstream tracking (default true)." }
-                }
-            }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Write, ToolPermission::External],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "create_pull_request".into(),
-            description: "Open a Pull Request on GitHub using the authenticated `gh` CLI.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["title"],
-                "properties": {
-                    "title": { "type": "string", "description": "PR title." },
-                    "body": { "type": "string", "description": "Markdown PR description." },
-                    "base": { "type": "string", "description": "Target base branch." },
-                    "draft": { "type": "boolean", "description": "Create as draft PR (default false)." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["push", "create_pr"],
+                        "description": "Remote git action: 'push' to push a branch, or 'create_pr' to open a GitHub PR."
+                    },
+                    "remote": { "type": "string", "description": "For 'push': remote name (default 'origin')." },
+                    "branch": { "type": "string", "description": "For 'push': optional branch name." },
+                    "set_upstream": { "type": "boolean", "description": "For 'push': set upstream tracking (default true)." },
+                    "title": { "type": "string", "description": "For 'create_pr': PR title." },
+                    "body": { "type": "string", "description": "For 'create_pr': Markdown PR description." },
+                    "base": { "type": "string", "description": "For 'create_pr': target base branch." },
+                    "draft": { "type": "boolean", "description": "For 'create_pr': create as draft PR (default false)." }
                 }
             }),
             allowed_roles: writer_roles(),
@@ -671,24 +510,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "lookup_package_docs".into(),
-            description: "Look up latest version, summary, and docs URL for a package on crates.io, npm, PyPI, NuGet, Maven Central, or Go Proxy.".into(),
-            category: ToolCategory::Web,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["ecosystem", "package"],
-                "properties": {
-                    "ecosystem": { "type": "string", "description": "One of: rust, npm, python, nuget, maven, go." },
-                    "package": { "type": "string", "description": "Package, crate, module, or Maven groupId:artifactId name." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read, ToolPermission::Network],
-            read_only: true,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
             name: "load_skill".into(),
             description: "Load the full instructions and workflow of a named SKILL.md playbook from the Symphony skill catalog.".into(),
             category: ToolCategory::Skills,
@@ -706,69 +527,32 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "save_memory".into(),
-            description: "Persist a memory note in SQLite. Use scope 'conversation' (default) for ephemeral working notes, plans, hypotheses, or decisions scoped to this chat, and scope 'workspace' for durable repo conventions, architecture notes, or gotchas shared across future runs.".into(),
+            name: "memory".into(),
+            description: "Save, recall, or delete memory notes in SQLite. Use scope 'conversation' (default) for working notes/plans that survive compaction, or 'workspace' for durable repo conventions shared across chats.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["key", "content"],
+                "required": ["action"],
                 "properties": {
-                    "key": { "type": "string", "description": "Short unique memory key (e.g. 'active-plan', 'test-setup', 'auth-conventions')." },
-                    "content": { "type": "string", "description": "Concise technical note to remember." },
-                    "scope": {
+                    "action": {
                         "type": "string",
-                        "enum": ["conversation", "workspace"],
-                        "description": "Memory lifetime: 'conversation' (default, persists for this chat and survives compaction) or 'workspace' (persists across all chats in this workspace)."
+                        "enum": ["save", "recall", "delete"],
+                        "description": "Memory operation to perform."
                     },
-                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "recall_memory".into(),
-            description: "Recall saved working memory for this conversation and/or durable workspace conventions from SQLite memory.".into(),
-            category: ToolCategory::Memory,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Optional keyword filter." },
+                    "key": { "type": "string", "description": "Short unique memory key (required for 'save' and 'delete')." },
+                    "content": { "type": "string", "description": "Concise technical note to remember (required for 'save')." },
+                    "query": { "type": "string", "description": "Optional keyword filter for 'recall'." },
                     "scope": {
                         "type": "string",
-                        "enum": ["all", "conversation", "workspace"],
-                        "description": "Which memory scope to search: 'all' (default), 'conversation', or 'workspace'."
-                    }
+                        "enum": ["conversation", "workspace", "all"],
+                        "description": "Memory scope: 'conversation' (default for save/delete), 'workspace', or 'all' (default for recall)."
+                    },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save'." }
                 }
             }),
             allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "delete_memory".into(),
-            description: "Delete an outdated or incorrect memory note by its key from conversation working memory (default) or workspace memory.".into(),
-            category: ToolCategory::Memory,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["key"],
-                "properties": {
-                    "key": { "type": "string", "description": "Exact memory key to delete." },
-                    "scope": {
-                        "type": "string",
-                        "enum": ["conversation", "workspace"],
-                        "description": "Memory scope to delete from: 'conversation' (default) or 'workspace'."
-                    }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Delete],
-            read_only: false,
             requires_code_exec: false,
             mcp_server: None,
         },
@@ -828,62 +612,23 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "get_mesh_status".into(),
-            description: "Inspect connected Symphony LAN mesh devices, local node identity, idle/computing states, loaded models, context lengths, memory, power/thermal status, and active worker delegations.".into(),
+            name: "symphony_status".into(),
+            description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh'), current workspace config/branch/worktree ('workspace'), or autonomous coding goals & task DAG status ('goals').".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
+                "required": ["scope"],
                 "properties": {
-                    "include_offline": {
-                        "type": "boolean",
-                        "description": "Include paired but currently offline devices (default true)."
-                    }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "get_goal_status".into(),
-            description: "Inspect autonomous coding goals: omit goal_id to list recent goals for this workspace, or pass goal_id for full task DAG status, active delegations, verification output, and diff summary.".into(),
-            category: ToolCategory::Orchestration,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "goal_id": {
+                    "scope": {
                         "type": "string",
-                        "description": "Optional coding goal UUID to inspect in detail."
+                        "enum": ["mesh", "workspace", "goals"],
+                        "description": "Which Symphony runtime surface to inspect."
                     },
-                    "all_workspaces": {
-                        "type": "boolean",
-                        "description": "When listing goals without goal_id, include goals across all workspaces (default false)."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Max goals to list when goal_id is omitted (1-30, default 10)."
-                    }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "get_workspace_context".into(),
-            description: "Inspect the current workspace's default branch, configured test command, code_exec host (local vs remote node), active worktree path, and other registered workspaces.".into(),
-            category: ToolCategory::Orchestration,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "include_all_workspaces": {
-                        "type": "boolean",
-                        "description": "Also list other registered workspaces in Symphony (default true)."
-                    }
+                    "include_offline": { "type": "boolean", "description": "For 'mesh': include paired offline devices (default true)." },
+                    "include_all_workspaces": { "type": "boolean", "description": "For 'workspace': list other registered workspaces (default true)." },
+                    "goal_id": { "type": "string", "description": "For 'goals': optional coding goal UUID to inspect in detail." },
+                    "all_workspaces": { "type": "boolean", "description": "For 'goals': include goals across all workspaces (default false)." },
+                    "limit": { "type": "integer", "description": "For 'goals': max goals to list when goal_id is omitted (1-30, default 10)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -947,62 +692,27 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "escalate_to_coding_goal".into(),
-            description: "Escalate a multi-file coding task into an Autonomous Coding Goal that plans a Task DAG across connected devices inside an isolated git worktree, runs verification tests, and prepares a reviewable diff. Prefer this over long direct edit chains in chat for substantial multi-file features, cross-module refactors, or changes that need isolated verification and Review Queue approval.".into(),
+            name: "manage_goal".into(),
+            description: "Manage Autonomous Coding Goals: escalate a multi-file task into an isolated worktree goal ('escalate'), request follow-up revisions on an existing goal ('revise'), or start queued goals ('run_queued').".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["title", "prompt"],
+                "required": ["action"],
                 "properties": {
-                    "title": { "type": "string", "description": "Short goal title." },
-                    "prompt": { "type": "string", "description": "Detailed implementation instructions and acceptance criteria." },
-                    "test_command_override": { "type": "string", "description": "Optional verification test command." },
-                    "queue_only": { "type": "boolean", "description": "If true, queue the goal without starting immediately (default false)." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["escalate", "revise", "run_queued"],
+                        "description": "Goal lifecycle action to perform."
+                    },
+                    "title": { "type": "string", "description": "For 'escalate': short goal title." },
+                    "prompt": { "type": "string", "description": "For 'escalate': detailed implementation instructions and acceptance criteria." },
+                    "goal_id": { "type": "string", "description": "For 'revise': UUID of the existing coding goal to revise." },
+                    "revision_prompt": { "type": "string", "description": "For 'revise': specific follow-up changes, fixes, or review feedback to apply." },
+                    "test_command_override": { "type": "string", "description": "Optional verification test command override for 'escalate' or 'revise'." },
+                    "queue_only": { "type": "boolean", "description": "For 'escalate': queue without starting immediately (default false)." }
                 }
             }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "revise_coding_goal".into(),
-            description: "Request an iterative revision cycle inside an existing coding goal's isolated git worktree (e.g. a ReadyForReview or Failed goal) instead of creating a duplicate goal.".into(),
-            category: ToolCategory::Orchestration,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["goal_id", "revision_prompt"],
-                "properties": {
-                    "goal_id": {
-                        "type": "string",
-                        "description": "UUID of the existing coding goal to revise."
-                    },
-                    "revision_prompt": {
-                        "type": "string",
-                        "description": "Specific follow-up changes, fixes, or review feedback to apply."
-                    },
-                    "test_command_override": {
-                        "type": "string",
-                        "description": "Optional verification test command override."
-                    }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: false,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "run_queued_goals".into(),
-            description: "Start executing any autonomous coding goals currently in Queued status.".into(),
-            category: ToolCategory::Orchestration,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {}
-            }),
-            allowed_roles: all_roles(),
+            allowed_roles: vec![AgentRole::Conductor],
             permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: false,

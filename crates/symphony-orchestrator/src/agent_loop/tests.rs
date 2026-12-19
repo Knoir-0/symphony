@@ -173,8 +173,9 @@ impl AgentLlmPort for ScriptedMultiTurnLlm {
                         },
                         ToolCallRequest {
                             id: "c4".into(),
-                            name: "save_memory".into(),
+                            name: "memory".into(),
                             arguments: json!({
+                                "action": "save",
                                 "key": "math-module",
                                 "content": "app.py contains core addition helper",
                                 "scope": "workspace"
@@ -949,10 +950,10 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
             _arguments: Value,
         ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
             Box::pin(async move {
-                if tool_name == "run_tests" {
+                if tool_name == "run_shell" {
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     Ok(ToolExecutionOutput::ok(
-                        "run_tests",
+                        "run_shell",
                         "PASSED 42 tests in 120ms",
                         120,
                     ))
@@ -984,8 +985,8 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                         content: String::new(),
                         tool_calls: vec![ToolCallRequest {
                             id: "t1".into(),
-                            name: "run_tests".into(),
-                            arguments: json!({}),
+                            name: "run_shell".into(),
+                            arguments: json!({"command": "cargo test"}),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,
@@ -1097,7 +1098,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                 job_id, tool_name, ..
             } => {
                 assert_eq!(job_id, "job-1");
-                assert_eq!(tool_name, "run_tests");
+                assert_eq!(tool_name, "run_shell");
                 saw_bg_event = true;
             }
             AgentLoopEvent::BackgroundJobCompleted {
@@ -1107,7 +1108,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
                 ..
             } => {
                 assert_eq!(job_id, "job-1");
-                assert_eq!(tool_name, "run_tests");
+                assert_eq!(tool_name, "run_shell");
                 assert!(success);
                 saw_completed_event = true;
             }
@@ -2347,24 +2348,24 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                 match step {
                     0 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
-                        // Batch all 3 Tier-1 read-only context tools concurrently.
+                        // Batch all 3 Tier-1 read-only context scopes concurrently.
                         tool_calls: vec![
                             ToolCallRequest {
                                 id: "c1".into(),
-                                name: "get_mesh_status".into(),
-                                arguments: json!({ "include_offline": true }),
+                                name: "symphony_status".into(),
+                                arguments: json!({ "scope": "mesh", "include_offline": true }),
                                 thought_signature: None,
                             },
                             ToolCallRequest {
                                 id: "c2".into(),
-                                name: "get_goal_status".into(),
-                                arguments: json!({ "goal_id": goal_id.to_string() }),
+                                name: "symphony_status".into(),
+                                arguments: json!({ "scope": "goals", "goal_id": goal_id.to_string() }),
                                 thought_signature: None,
                             },
                             ToolCallRequest {
                                 id: "c3".into(),
-                                name: "get_workspace_context".into(),
-                                arguments: json!({ "include_all_workspaces": true }),
+                                name: "symphony_status".into(),
+                                arguments: json!({ "scope": "workspace", "include_all_workspaces": true }),
                                 thought_signature: None,
                             },
                         ],
@@ -2375,12 +2376,13 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
-                        // Invoke both Tier-2 lifecycle tools.
+                        // Invoke both Tier-2 lifecycle actions.
                         tool_calls: vec![
                             ToolCallRequest {
                                 id: "c4".into(),
-                                name: "revise_coding_goal".into(),
+                                name: "manage_goal".into(),
                                 arguments: json!({
+                                    "action": "revise",
                                     "goal_id": goal_id.to_string(),
                                     "revision_prompt": "Add token expiry check"
                                 }),
@@ -2388,8 +2390,8 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             },
                             ToolCallRequest {
                                 id: "c5".into(),
-                                name: "run_queued_goals".into(),
-                                arguments: json!({}),
+                                name: "manage_goal".into(),
+                                arguments: json!({ "action": "run_queued" }),
                                 thought_signature: None,
                             },
                         ],
@@ -2420,7 +2422,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         run_queued_count: Arc::clone(&run_queued_count),
     });
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
+        role: AgentRole::Conductor,
         max_turns: Some(6),
         context_length: Some(16_384),
         read_only: false,
@@ -2613,7 +2615,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         }],
     });
     let cfg_agent = AgentLoopConfig {
-        role: AgentRole::Coder,
+        role: AgentRole::Conductor,
         max_turns: Some(2),
         context_length: Some(16_384),
         read_only: false,
@@ -2657,7 +2659,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     assert!(user_agent.contains("Uncalibrated Peer Probing:"));
     assert!(!user_agent.contains("Edge/Mobile Peer Sizing"));
     assert!(sys_agent.contains("proactively fan out self-contained subagents in parallel"));
-    assert!(sys_agent.contains("escalate_to_coding_goal"));
+    assert!(sys_agent.contains("manage_goal"));
 
     // 2. Plan mode (read_only=true) -> keeps proactive delegate_subtasks, omits escalate_to_coding_goal.
     let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
@@ -4092,8 +4094,8 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
                         content: String::new(),
                         tool_calls: vec![ToolCallRequest {
                             id: "mesh-1".into(),
-                            name: "get_mesh_status".into(),
-                            arguments: json!({}),
+                            name: "symphony_status".into(),
+                            arguments: json!({"scope": "mesh"}),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,
@@ -6296,8 +6298,9 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                         tool_calls: vec![
                             ToolCallRequest {
                                 id: "m1".into(),
-                                name: "save_memory".into(),
+                                name: "memory".into(),
                                 arguments: json!({
+                                    "action": "save",
                                     "key": "active-hypothesis",
                                     "content": "race in worker loop"
                                 }),
@@ -6305,8 +6308,9 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                             },
                             ToolCallRequest {
                                 id: "m2".into(),
-                                name: "save_memory".into(),
+                                name: "memory".into(),
                                 arguments: json!({
+                                    "action": "save",
                                     "key": "repo-rule",
                                     "content": "always run cargo fmt",
                                     "scope": "workspace"
@@ -6323,8 +6327,8 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                         content: String::new(),
                         tool_calls: vec![ToolCallRequest {
                             id: "m3".into(),
-                            name: "recall_memory".into(),
-                            arguments: json!({}),
+                            name: "memory".into(),
+                            arguments: json!({"action": "recall"}),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,

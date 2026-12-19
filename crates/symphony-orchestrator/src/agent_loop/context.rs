@@ -194,10 +194,6 @@ fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
     let path = str_arg("path").and_then(|p| normalize_rel_path(&p).or(Some(p)));
 
     let dedup_key = match name.as_str() {
-        "run_tests" | "run_linter" => {
-            let cmd = str_arg("command").unwrap_or_default();
-            Some(format!("{name}:{cmd}"))
-        }
         "grep_search" => {
             let q = str_arg("query").unwrap_or_default();
             let p = path.as_deref().unwrap_or("");
@@ -227,7 +223,7 @@ fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
         "find_files" => str_arg("pattern")
             .map(|pat| format!("pattern={pat:?}"))
             .unwrap_or_else(|| name.clone()),
-        "run_shell" | "run_tests" | "run_linter" => str_arg("command")
+        "run_shell" => str_arg("command")
             .map(|c| build_tool_output_preview(&c, 60))
             .unwrap_or_else(|| name.clone()),
         _ => path.clone().unwrap_or_else(|| name.clone()),
@@ -895,9 +891,7 @@ pub(super) fn cap_tool_output_for_context_named(
         return text.to_string();
     }
 
-    let prefer_tail = !success
-        || matches!(tool_name, "run_shell" | "run_tests" | "run_linter")
-        || text.starts_with("ERROR: ");
+    let prefer_tail = !success || tool_name == "run_shell" || text.starts_with("ERROR: ");
     if prefer_tail {
         return symphony_exec::truncate_head_tail(text, max_chars, 20);
     }

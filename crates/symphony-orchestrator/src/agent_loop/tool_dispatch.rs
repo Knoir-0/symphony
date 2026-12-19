@@ -95,173 +95,196 @@ where
                 )
             }
         }
-        "save_memory" => {
-            let key = call
+        "memory" => {
+            let action = call
                 .arguments
-                .get("key")
+                .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let content = call
-                .arguments
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let scope = call
-                .arguments
-                .get("scope")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("conversation");
-            let tags: Vec<String> = call
-                .arguments
-                .get("tags")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if key.is_empty() || content.is_empty() {
-                return ToolExecutionOutput::err(
-                    "save_memory",
-                    "save_memory requires non-empty 'key' and 'content'",
-                    0,
-                );
-            }
-            match scope {
-                "conversation" => {
-                    match store.upsert_conversation_memory(config.goal_id, key, content, tags) {
-                        Ok(mem) => ToolExecutionOutput::ok(
-                            "save_memory",
-                            format!(
-                                "Saved conversation working memory `{}` ({}).",
-                                mem.key, mem.id
+            match action {
+                "save" => {
+                    let key = call
+                        .arguments
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let content = call
+                        .arguments
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let scope = call
+                        .arguments
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("conversation");
+                    let tags: Vec<String> = call
+                        .arguments
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(ToString::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if key.is_empty() || content.is_empty() {
+                        return ToolExecutionOutput::err(
+                            "memory",
+                            "memory save requires non-empty 'key' and 'content'",
+                            0,
+                        );
+                    }
+                    match scope {
+                        "conversation" => match store.upsert_conversation_memory(
+                            config.goal_id,
+                            key,
+                            content,
+                            tags,
+                        ) {
+                            Ok(mem) => ToolExecutionOutput::ok(
+                                "memory",
+                                format!(
+                                    "Saved conversation working memory `{}` ({}).",
+                                    mem.key, mem.id
+                                ),
+                                started.elapsed().as_millis() as u64,
                             ),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                        Err(e) => ToolExecutionOutput::err(
-                            "save_memory",
-                            e.to_string(),
-                            started.elapsed().as_millis() as u64,
+                            Err(e) => ToolExecutionOutput::err(
+                                "memory",
+                                e.to_string(),
+                                started.elapsed().as_millis() as u64,
+                            ),
+                        },
+                        "workspace" => match store.upsert_workspace_memory(
+                            config.workspace.id,
+                            key,
+                            content,
+                            tags,
+                        ) {
+                            Ok(mem) => ToolExecutionOutput::ok(
+                                "memory",
+                                format!("Saved workspace memory `{}` ({}).", mem.key, mem.id),
+                                started.elapsed().as_millis() as u64,
+                            ),
+                            Err(e) => ToolExecutionOutput::err(
+                                "memory",
+                                e.to_string(),
+                                started.elapsed().as_millis() as u64,
+                            ),
+                        },
+                        other => ToolExecutionOutput::err(
+                            "memory",
+                            format!(
+                                "invalid scope '{other}': expected 'conversation' or 'workspace'"
+                            ),
+                            0,
                         ),
                     }
                 }
-                "workspace" => {
-                    match store.upsert_workspace_memory(config.workspace.id, key, content, tags) {
-                        Ok(mem) => ToolExecutionOutput::ok(
-                            "save_memory",
-                            format!("Saved workspace memory `{}` ({}).", mem.key, mem.id),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                        Err(e) => ToolExecutionOutput::err(
-                            "save_memory",
-                            e.to_string(),
-                            started.elapsed().as_millis() as u64,
+                "recall" => {
+                    let mut out = execute_recall_memory(
+                        store,
+                        config.workspace.id,
+                        config.goal_id,
+                        &call.arguments,
+                    );
+                    out.tool_name = "memory".to_string();
+                    out
+                }
+                "delete" => {
+                    if config.read_only {
+                        return ToolExecutionOutput::err(
+                            "memory",
+                            "memory delete is disabled in read-only / Plan mode",
+                            0,
+                        );
+                    }
+                    let key = call
+                        .arguments
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let scope = call
+                        .arguments
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("conversation");
+                    if key.is_empty() {
+                        return ToolExecutionOutput::err(
+                            "memory",
+                            "memory delete requires a non-empty 'key'",
+                            0,
+                        );
+                    }
+                    match scope {
+                        "conversation" => {
+                            match store.delete_conversation_memory_by_key(config.goal_id, key) {
+                                Ok(true) => ToolExecutionOutput::ok(
+                                    "memory",
+                                    format!("Deleted conversation working memory `{key}`."),
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                                Ok(false) => ToolExecutionOutput::ok(
+                                    "memory",
+                                    format!(
+                                        "No conversation working memory found with key `{key}`."
+                                    ),
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                                Err(e) => ToolExecutionOutput::err(
+                                    "memory",
+                                    e.to_string(),
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                            }
+                        }
+                        "workspace" => {
+                            match store.delete_workspace_memory_by_key(config.workspace.id, key) {
+                                Ok(true) => ToolExecutionOutput::ok(
+                                    "memory",
+                                    format!("Deleted workspace memory `{key}`."),
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                                Ok(false) => ToolExecutionOutput::ok(
+                                    "memory",
+                                    format!("No workspace memory found with key `{key}`."),
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                                Err(e) => ToolExecutionOutput::err(
+                                    "memory",
+                                    e.to_string(),
+                                    started.elapsed().as_millis() as u64,
+                                ),
+                            }
+                        }
+                        other => ToolExecutionOutput::err(
+                            "memory",
+                            format!(
+                                "invalid scope '{other}': expected 'conversation' or 'workspace'"
+                            ),
+                            0,
                         ),
                     }
                 }
                 other => ToolExecutionOutput::err(
-                    "save_memory",
-                    format!("invalid scope '{other}': expected 'conversation' or 'workspace'"),
+                    "memory",
+                    format!("unsupported memory action '{other}'; use save, recall, or delete"),
                     0,
                 ),
             }
         }
-        "recall_memory" => {
-            execute_recall_memory(store, config.workspace.id, config.goal_id, &call.arguments)
+        "symphony_status" => {
+            execute_symphony_status(store, config, delegation_port, &call.arguments).await
         }
-        "delete_memory" => {
-            let key = call
-                .arguments
-                .get("key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let scope = call
-                .arguments
-                .get("scope")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("conversation");
-            if key.is_empty() {
-                return ToolExecutionOutput::err(
-                    "delete_memory",
-                    "delete_memory requires a non-empty 'key'",
-                    0,
-                );
-            }
-            match scope {
-                "conversation" => {
-                    match store.delete_conversation_memory_by_key(config.goal_id, key) {
-                        Ok(true) => ToolExecutionOutput::ok(
-                            "delete_memory",
-                            format!("Deleted conversation working memory `{key}`."),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                        Ok(false) => ToolExecutionOutput::ok(
-                            "delete_memory",
-                            format!("No conversation working memory found with key `{key}`."),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                        Err(e) => ToolExecutionOutput::err(
-                            "delete_memory",
-                            e.to_string(),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                    }
-                }
-                "workspace" => match store.delete_workspace_memory_by_key(config.workspace.id, key)
-                {
-                    Ok(true) => ToolExecutionOutput::ok(
-                        "delete_memory",
-                        format!("Deleted workspace memory `{key}`."),
-                        started.elapsed().as_millis() as u64,
-                    ),
-                    Ok(false) => ToolExecutionOutput::ok(
-                        "delete_memory",
-                        format!("No workspace memory found with key `{key}`."),
-                        started.elapsed().as_millis() as u64,
-                    ),
-                    Err(e) => ToolExecutionOutput::err(
-                        "delete_memory",
-                        e.to_string(),
-                        started.elapsed().as_millis() as u64,
-                    ),
-                },
-                other => ToolExecutionOutput::err(
-                    "delete_memory",
-                    format!("invalid scope '{other}': expected 'conversation' or 'workspace'"),
-                    0,
-                ),
-            }
-        }
-        "get_mesh_status" => {
-            let Some(port) = delegation_port else {
-                return ToolExecutionOutput::err(
-                    "get_mesh_status",
-                    "mesh status inspection is not enabled in this session",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            execute_get_mesh_status(Arc::clone(port), &call.arguments).await
-        }
-        "get_goal_status" => execute_get_goal_status(
-            store,
-            config,
-            delegation_port.map(Arc::as_ref),
-            &call.arguments,
-        ),
-        "get_workspace_context" => execute_get_workspace_context(
-            store,
-            config,
-            delegation_port.map(Arc::as_ref),
-            &call.arguments,
-        ),
         "delegate_subtasks" => {
             let Some(port) = delegation_port else {
                 return ToolExecutionOutput::err(
@@ -284,162 +307,165 @@ where
             )
             .await
         }
-        "escalate_to_coding_goal" => {
+        "manage_goal" => {
             let Some(port) = delegation_port else {
                 return ToolExecutionOutput::err(
-                    "escalate_to_coding_goal",
-                    "autonomous goal escalation is not enabled in this session",
+                    "manage_goal",
+                    "autonomous goal management is not enabled in this session",
                     started.elapsed().as_millis() as u64,
                 );
             };
-            let title = call
+            let action = call
                 .arguments
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let prompt = call
-                .arguments
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if title.is_empty() || prompt.is_empty() {
-                return ToolExecutionOutput::err(
-                    "escalate_to_coding_goal",
-                    "escalate_to_coding_goal requires non-empty 'title' and 'prompt'",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-            let test_command_override = call
-                .arguments
-                .get("test_command_override")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let queue_only = call
-                .arguments
-                .get("queue_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-
-            match port
-                .escalate_to_coding_goal(SubmitCodingGoalRequest {
-                    workspace_id: config.workspace.id,
-                    title: title.clone(),
-                    prompt,
-                    test_command_override,
-                    queue_only,
-                })
-                .await
-            {
-                Ok(bundle) => ToolExecutionOutput::ok(
-                    "escalate_to_coding_goal",
-                    format!(
-                        "Created Autonomous Coding Goal `{}` (id: `{}`, status: `{:?}`) on workspace `{}`. The Conductor will plan the Task DAG, distribute subtasks across connected devices, verify tests in an isolated git worktree, and surface the diff in Review Queue.",
-                        bundle.goal.title,
-                        bundle.goal.id,
-                        bundle.goal.status,
-                        config.workspace.name
-                    ),
-                    started.elapsed().as_millis() as u64,
-                ),
-                Err(e) => ToolExecutionOutput::err(
-                    "escalate_to_coding_goal",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
-        }
-        "revise_coding_goal" => {
-            let Some(port) = delegation_port else {
-                return ToolExecutionOutput::err(
-                    "revise_coding_goal",
-                    "coding goal revision is not enabled in this session",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            let raw_id = call
-                .arguments
-                .get("goal_id")
+                .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let Ok(goal_id) = Uuid::parse_str(raw_id) else {
-                return ToolExecutionOutput::err(
-                    "revise_coding_goal",
-                    format!("invalid or missing 'goal_id' UUID: '{raw_id}'"),
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            let revision_prompt = call
-                .arguments
-                .get("revision_prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if revision_prompt.is_empty() {
-                return ToolExecutionOutput::err(
-                    "revise_coding_goal",
-                    "revise_coding_goal requires a non-empty 'revision_prompt'",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-            let test_command_override = call
-                .arguments
-                .get("test_command_override")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
+            match action {
+                "escalate" => {
+                    let title = call
+                        .arguments
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let prompt = call
+                        .arguments
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if title.is_empty() || prompt.is_empty() {
+                        return ToolExecutionOutput::err(
+                            "manage_goal",
+                            "manage_goal escalate requires non-empty 'title' and 'prompt'",
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
+                    let test_command_override = call
+                        .arguments
+                        .get("test_command_override")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let queue_only = call
+                        .arguments
+                        .get("queue_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
 
-            match port
-                .revise_coding_goal(RequestGoalRevision {
-                    goal_id,
-                    revision_prompt,
-                    test_command_override,
-                })
-                .await
-            {
-                Ok(bundle) => ToolExecutionOutput::ok(
-                    "revise_coding_goal",
-                    format!(
-                        "Started revision cycle on coding goal `{}` (id: `{}`, status: `{:?}`). The Conductor will re-run planning, edits, and verification inside the goal's existing git worktree.",
-                        bundle.goal.title, bundle.goal.id, bundle.goal.status
+                    match port
+                        .escalate_to_coding_goal(SubmitCodingGoalRequest {
+                            workspace_id: config.workspace.id,
+                            title: title.clone(),
+                            prompt,
+                            test_command_override,
+                            queue_only,
+                        })
+                        .await
+                    {
+                        Ok(bundle) => ToolExecutionOutput::ok(
+                            "manage_goal",
+                            format!(
+                                "Created Autonomous Coding Goal `{}` (id: `{}`, status: `{:?}`) on workspace `{}`. The Conductor will plan the Task DAG, distribute subtasks across connected devices, verify tests in an isolated git worktree, and surface the diff in Review Queue.",
+                                bundle.goal.title,
+                                bundle.goal.id,
+                                bundle.goal.status,
+                                config.workspace.name
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                        Err(e) => ToolExecutionOutput::err(
+                            "manage_goal",
+                            e.to_string(),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                    }
+                }
+                "revise" => {
+                    let raw_id = call
+                        .arguments
+                        .get("goal_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let Ok(goal_id) = Uuid::parse_str(raw_id) else {
+                        return ToolExecutionOutput::err(
+                            "manage_goal",
+                            format!("invalid or missing 'goal_id' UUID: '{raw_id}'"),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    };
+                    let revision_prompt = call
+                        .arguments
+                        .get("revision_prompt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if revision_prompt.is_empty() {
+                        return ToolExecutionOutput::err(
+                            "manage_goal",
+                            "manage_goal revise requires a non-empty 'revision_prompt'",
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
+                    let test_command_override = call
+                        .arguments
+                        .get("test_command_override")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+
+                    match port
+                        .revise_coding_goal(RequestGoalRevision {
+                            goal_id,
+                            revision_prompt,
+                            test_command_override,
+                        })
+                        .await
+                    {
+                        Ok(bundle) => ToolExecutionOutput::ok(
+                            "manage_goal",
+                            format!(
+                                "Started revision cycle on coding goal `{}` (id: `{}`, status: `{:?}`). The Conductor will re-run planning, edits, and verification inside the goal's existing git worktree.",
+                                bundle.goal.title, bundle.goal.id, bundle.goal.status
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                        Err(e) => ToolExecutionOutput::err(
+                            "manage_goal",
+                            e.to_string(),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                    }
+                }
+                "run_queued" => match port.run_queued_goals().await {
+                    Ok(0) => ToolExecutionOutput::ok(
+                        "manage_goal",
+                        "No coding goals are currently in Queued status.",
+                        started.elapsed().as_millis() as u64,
                     ),
-                    started.elapsed().as_millis() as u64,
-                ),
-                Err(e) => ToolExecutionOutput::err(
-                    "revise_coding_goal",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
-        }
-        "run_queued_goals" => {
-            let Some(port) = delegation_port else {
-                return ToolExecutionOutput::err(
-                    "run_queued_goals",
-                    "queued goal execution is not enabled in this session",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            match port.run_queued_goals().await {
-                Ok(0) => ToolExecutionOutput::ok(
-                    "run_queued_goals",
-                    "No coding goals are currently in Queued status.",
-                    started.elapsed().as_millis() as u64,
-                ),
-                Ok(n) => ToolExecutionOutput::ok(
-                    "run_queued_goals",
-                    format!("Started {n} queued coding goal(s). Use `get_goal_status` to monitor progress."),
-                    started.elapsed().as_millis() as u64,
-                ),
-                Err(e) => ToolExecutionOutput::err(
-                    "run_queued_goals",
-                    e.to_string(),
+                    Ok(n) => ToolExecutionOutput::ok(
+                        "manage_goal",
+                        format!(
+                            "Started {n} queued coding goal(s). Use `symphony_status` (`scope: \"goals\"`) to monitor progress."
+                        ),
+                        started.elapsed().as_millis() as u64,
+                    ),
+                    Err(e) => ToolExecutionOutput::err(
+                        "manage_goal",
+                        e.to_string(),
+                        started.elapsed().as_millis() as u64,
+                    ),
+                },
+                other => ToolExecutionOutput::err(
+                    "manage_goal",
+                    format!(
+                        "unsupported manage_goal action '{other}'; use escalate, revise, or run_queued"
+                    ),
                     started.elapsed().as_millis() as u64,
                 ),
             }
@@ -494,6 +520,42 @@ where
             }
         }
     }
+}
+
+pub(super) async fn execute_symphony_status(
+    store: &SymphonyStore,
+    config: &AgentLoopConfig,
+    delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
+    args: &Value,
+) -> ToolExecutionOutput {
+    let scope = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mut out = match scope {
+        "mesh" => {
+            let Some(port) = delegation_port else {
+                return ToolExecutionOutput::err(
+                    "symphony_status",
+                    "mesh status inspection is not enabled in this session",
+                    0,
+                );
+            };
+            execute_get_mesh_status(Arc::clone(port), args).await
+        }
+        "goals" => execute_get_goal_status(store, config, delegation_port.map(Arc::as_ref), args),
+        "workspace" => {
+            execute_get_workspace_context(store, config, delegation_port.map(Arc::as_ref), args)
+        }
+        other => ToolExecutionOutput::err(
+            "symphony_status",
+            format!("unsupported symphony_status scope '{other}'; use mesh, workspace, or goals"),
+            0,
+        ),
+    };
+    out.tool_name = "symphony_status".to_string();
+    out
 }
 
 pub(super) fn execute_recall_memory(
@@ -591,15 +653,15 @@ pub(super) fn build_static_orchestration_guidance(
     read_only: bool,
 ) -> Option<String> {
     let can_delegate = allowed_tool_names.contains("delegate_subtasks");
-    let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
+    let can_escalate = !read_only && allowed_tool_names.contains("manage_goal");
     if !can_delegate && !can_escalate {
         return None;
     }
 
     let mut lines: Vec<String> = Vec::new();
-    if allowed_tool_names.contains("get_mesh_status") {
+    if allowed_tool_names.contains("symphony_status") {
         lines.push(
-            "- Live Fleet Checks: Call `get_mesh_status` when checking live LAN peer availability before fanning out parallel work."
+            "- Live Fleet Checks: Call `symphony_status` (`scope: \"mesh\"`) when checking live LAN peer availability before fanning out parallel work."
                 .to_string(),
         );
     }
@@ -615,7 +677,7 @@ pub(super) fn build_static_orchestration_guidance(
     }
     if can_escalate {
         lines.push(
-            "- Autonomous Coding Goals (`escalate_to_coding_goal` / `revise_coding_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `escalate_to_coding_goal` rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `get_goal_status` and iterate via `revise_coding_goal`."
+            "- Autonomous Coding Goals (`manage_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `manage_goal` (`action: \"escalate\"`) rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `symphony_status` (`scope: \"goals\"`) and iterate via `manage_goal` (`action: \"revise\"`)."
                 .to_string(),
         );
     }
@@ -632,7 +694,7 @@ pub(super) fn build_live_mesh_snapshot(
     skip_mesh_playbook_hint: bool,
 ) -> Option<String> {
     let can_delegate = allowed_tool_names.contains("delegate_subtasks");
-    let can_escalate = !read_only && allowed_tool_names.contains("escalate_to_coding_goal");
+    let can_escalate = !read_only && allowed_tool_names.contains("manage_goal");
     if !can_delegate && !can_escalate {
         return None;
     }
@@ -733,7 +795,7 @@ pub(super) fn build_live_mesh_snapshot(
             }
         } else if !remote_online.is_empty() {
             lines.push(format!(
-                "Live Mesh Fleet: {} remote peer(s) online, currently busy or not sharing compute (call `get_mesh_status` to re-check).",
+                "Live Mesh Fleet: {} remote peer(s) online, currently busy or not sharing compute (call `symphony_status` with `scope: \"mesh\"` to re-check).",
                 remote_online.len()
             ));
         } else {
@@ -1521,16 +1583,16 @@ pub(super) async fn execute_delegate_subtasks(
         // across chunks in a batch.
         let sys_prompt = match (role, allow_writes) {
             (AgentRole::Coder, true) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
             ),
             (AgentRole::Coder, false) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
                 workspace.name
             ),
             _ => format!(
-                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
+                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 workspace.name
             ),
         };

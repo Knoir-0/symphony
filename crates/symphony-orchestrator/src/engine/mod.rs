@@ -328,16 +328,7 @@ impl WorktreeWriteLockExecPort {
     fn is_mutating_tool(tool_name: &str) -> bool {
         matches!(
             tool_name,
-            "edit_file"
-                | "write_file"
-                | "delete_file"
-                | "move_file"
-                | "run_shell"
-                | "run_tests"
-                | "run_linter"
-                | "git_commit"
-                | "git_push"
-                | "create_pull_request"
+            "edit_file" | "write_file" | "run_shell" | "git_commit" | "git_remote"
         )
     }
 }
@@ -445,13 +436,8 @@ pub(super) const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
 pub(super) const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
 pub(super) const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
 pub(super) const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
-pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &[
-    "read_file",
-    "grep_search",
-    "list_dir",
-    "find_files",
-    "symbol_outline",
-];
+pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] =
+    &["read_file", "grep_search", "list_dir", "find_files"];
 pub(super) const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["edit_file", "write_file"];
 
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.

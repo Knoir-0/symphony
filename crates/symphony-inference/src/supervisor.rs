@@ -2047,9 +2047,8 @@ pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
             | "edit_file"
             | "delegate_subtasks"
             | "compact_context"
-            | "save_memory"
-            | "escalate_to_coding_goal"
-            | "revise_coding_goal"
+            | "memory"
+            | "manage_goal"
     ) || name.starts_with("mcp__")
     {
         131_072

@@ -65,14 +65,14 @@ name: my-custom-skill
 description: Describe when agents should load and follow this playbook.
 domain: custom
 roles: [conductor, researcher, coder, verifier]
-tools: [grep_search, read_file, edit_file, run_tests]
+tools: [grep_search, read_file, edit_file, run_shell]
 auto_match: [custom]
 ---
 # Workflow
 
 1. Inspect the relevant files using \`grep_search\` and \`read_file\`.
 2. Apply minimal, surgical edits using \`edit_file\`.
-3. Verify with \`run_tests\` and \`run_linter\`.
+3. Verify tests and linters with \`run_shell\`.
 `;
 
 const DOMAIN_LABELS: Record<string, string> = {

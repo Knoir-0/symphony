@@ -91,29 +91,41 @@ mod tests {
     fn registry_scopes_tools_by_role_filter_and_formats_openai_and_xml() {
         let reg = ToolRegistry::with_builtins();
         assert!(reg.get("apply_patch").is_none());
-        assert!(reg.get("move_file").is_some());
-        assert!(reg.get("git_show").is_some());
-        assert!(reg.get("delete_memory").is_some());
+        assert!(reg.get("move_file").is_none());
+        assert!(reg.get("delete_file").is_none());
+        assert!(reg.get("symbol_outline").is_none());
+        assert!(reg.get("lookup_package_docs").is_none());
+        assert!(reg.get("run_tests").is_none());
+        assert!(reg.get("run_linter").is_none());
+        assert!(reg.get("git_read").is_some());
+        assert!(reg.get("git_remote").is_some());
+        assert!(reg.get("memory").is_some());
+        assert!(reg.get("symphony_status").is_some());
+        assert!(reg.get("manage_goal").is_some());
 
         let researcher_tools = reg.tools_for_role(AgentRole::Researcher, true);
-        assert!(researcher_tools
-            .iter()
-            .all(|t| t.read_only || t.name == "save_memory"));
-        assert!(researcher_tools.iter().any(|t| t.name == "save_memory"));
+        assert!(researcher_tools.iter().all(|t| t.read_only));
+        assert!(researcher_tools.iter().any(|t| t.name == "memory"));
         assert!(researcher_tools.iter().any(|t| t.name == "grep_search"));
-        assert!(researcher_tools.iter().any(|t| t.name == "git_show"));
+        assert!(researcher_tools.iter().any(|t| t.name == "git_read"));
         assert!(!researcher_tools.iter().any(|t| t.name == "edit_file"));
-        // run_tests & run_linter are no longer marked read_only (prevents Plan mode shell execution).
-        assert!(!researcher_tools.iter().any(|t| t.name == "run_tests"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "run_linter"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "run_shell"));
         // Web tools are hidden by default.
         assert!(!researcher_tools.iter().any(|t| t.name == "web_search"));
 
         let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
         assert!(coder_tools.iter().any(|t| t.name == "edit_file"));
-        assert!(coder_tools.iter().any(|t| t.name == "run_tests"));
-        assert!(!coder_tools.iter().any(|t| t.name == "git_push"));
-        assert!(!coder_tools.iter().any(|t| t.name == "create_pull_request"));
+        assert!(coder_tools.iter().any(|t| t.name == "run_shell"));
+        assert!(!coder_tools.iter().any(|t| t.name == "git_remote"));
+        // manage_goal is restricted to Conductor only.
+        assert!(!coder_tools.iter().any(|t| t.name == "manage_goal"));
+
+        let conductor_tools = reg.tools_for_role(AgentRole::Conductor, false);
+        assert!(conductor_tools.iter().any(|t| t.name == "symphony_status"));
+        assert!(conductor_tools
+            .iter()
+            .any(|t| t.name == "delegate_subtasks"));
+        assert!(conductor_tools.iter().any(|t| t.name == "manage_goal"));
 
         let opted_in = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Coder),
@@ -125,41 +137,17 @@ mod tests {
             preferred_tools: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web_search"));
-        assert!(opted_in.iter().any(|t| t.name == "git_push"));
+        assert!(opted_in.iter().any(|t| t.name == "git_remote"));
         assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
-        assert!(!opted_in.iter().any(|t| t.name == "get_mesh_status"));
-        assert!(!opted_in.iter().any(|t| t.name == "get_goal_status"));
-        assert!(!opted_in.iter().any(|t| t.name == "get_workspace_context"));
-        assert!(!opted_in.iter().any(|t| t.name == "revise_coding_goal"));
-        assert!(!opted_in.iter().any(|t| t.name == "run_queued_goals"));
+        assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
+        assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
 
         // Plan/read-only mode with delegation enabled exposes read-only context tools, not mutating goal lifecycle tools.
-        assert!(researcher_tools.iter().any(|t| t.name == "get_mesh_status"));
-        assert!(researcher_tools.iter().any(|t| t.name == "get_goal_status"));
-        assert!(researcher_tools
-            .iter()
-            .any(|t| t.name == "get_workspace_context"));
+        assert!(researcher_tools.iter().any(|t| t.name == "symphony_status"));
         assert!(researcher_tools
             .iter()
             .any(|t| t.name == "delegate_subtasks"));
-        assert!(!researcher_tools
-            .iter()
-            .any(|t| t.name == "escalate_to_coding_goal"));
-        assert!(!researcher_tools
-            .iter()
-            .any(|t| t.name == "revise_coding_goal"));
-        assert!(!researcher_tools
-            .iter()
-            .any(|t| t.name == "run_queued_goals"));
-
-        // Agent mode exposes all Tier 1 + Tier 2 orchestration tools.
-        assert!(coder_tools.iter().any(|t| t.name == "get_mesh_status"));
-        assert!(coder_tools.iter().any(|t| t.name == "get_goal_status"));
-        assert!(coder_tools
-            .iter()
-            .any(|t| t.name == "get_workspace_context"));
-        assert!(coder_tools.iter().any(|t| t.name == "revise_coding_goal"));
-        assert!(coder_tools.iter().any(|t| t.name == "run_queued_goals"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "manage_goal"));
 
         let openai_json = ToolRegistry::to_openai_tools_json(&coder_tools);
         assert_eq!(openai_json.len(), coder_tools.len());
@@ -429,21 +417,21 @@ mod tests {
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("git-pr-author"));
 
-        // Memory tools survive preferred_tools trimming for writers; read-only / Plan mode allows
-        // recall_memory and save_memory (for plans/notes) while still excluding delete_memory.
+        // Memory tool survives preferred_tools trimming for both writers and read-only / Plan mode;
+        // Orchestration tools are no longer unconditionally kept when not in preferred_tools.
         let reg = ToolRegistry::with_builtins();
         let trimmed_writer = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Coder),
+            role: Some(AgentRole::Conductor),
             read_only: false,
             allow_web_tools: false,
             allow_git_push: false,
-            allow_delegation: false,
+            allow_delegation: true,
             allowed_permissions: None,
             preferred_tools: Some(vec!["read_file".into()]),
         });
-        assert!(trimmed_writer.iter().any(|t| t.name == "save_memory"));
-        assert!(trimmed_writer.iter().any(|t| t.name == "recall_memory"));
-        assert!(trimmed_writer.iter().any(|t| t.name == "delete_memory"));
+        assert!(trimmed_writer.iter().any(|t| t.name == "memory"));
+        assert!(trimmed_writer.iter().any(|t| t.name == "run_shell"));
+        assert!(!trimmed_writer.iter().any(|t| t.name == "manage_goal"));
 
         let trimmed_ro = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Researcher),
@@ -454,9 +442,8 @@ mod tests {
             allowed_permissions: None,
             preferred_tools: Some(vec!["read_file".into()]),
         });
-        assert!(trimmed_ro.iter().any(|t| t.name == "recall_memory"));
-        assert!(trimmed_ro.iter().any(|t| t.name == "save_memory"));
-        assert!(!trimmed_ro.iter().any(|t| t.name == "delete_memory"));
+        assert!(trimmed_ro.iter().any(|t| t.name == "memory"));
+        assert!(!trimmed_ro.iter().any(|t| t.name == "run_shell"));
     }
 
     #[test]
@@ -479,9 +466,9 @@ mod tests {
             );
         }
 
-        // Strict Read-only explicit permission filter excludes save_memory and all mutating/exec tools.
+        // Strict Read-only explicit permission filter excludes mutating/exec tools.
         let strict_read = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Coder),
+            role: Some(AgentRole::Conductor),
             read_only: false,
             allow_web_tools: false,
             allow_git_push: false,
@@ -490,19 +477,19 @@ mod tests {
             preferred_tools: None,
         });
         assert!(strict_read.iter().any(|t| t.name == "read_file"));
-        assert!(strict_read.iter().any(|t| t.name == "recall_memory"));
-        assert!(!strict_read.iter().any(|t| t.name == "save_memory"));
+        assert!(strict_read.iter().any(|t| t.name == "memory"));
+        assert!(strict_read.iter().any(|t| t.name == "git_read"));
+        assert!(strict_read.iter().any(|t| t.name == "symphony_status"));
         assert!(!strict_read.iter().any(|t| t.name == "edit_file"));
-        assert!(!strict_read.iter().any(|t| t.name == "delete_file"));
-        assert!(!strict_read.iter().any(|t| t.name == "run_tests"));
         assert!(!strict_read.iter().any(|t| t.name == "run_shell"));
+        assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
         assert!(!strict_read.iter().any(|t| t.name == "web_search"));
-        assert!(!strict_read.iter().any(|t| t.name == "git_push"));
+        assert!(!strict_read.iter().any(|t| t.name == "git_remote"));
 
-        // Read + Write + Execute allows edits and test/lint runners, but blocks Delete (`delete_file`,
-        // `delete_memory`, `run_shell`), Network (`web_search`), and External (`git_push`).
+        // Read + Write + Execute allows edits and commits, but blocks Delete (`run_shell`),
+        // Network (`web_search`), and External (`git_remote`).
         let no_delete = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Coder),
+            role: Some(AgentRole::Conductor),
             read_only: false,
             allow_web_tools: false,
             allow_git_push: false,
@@ -515,14 +502,11 @@ mod tests {
             preferred_tools: None,
         });
         assert!(no_delete.iter().any(|t| t.name == "edit_file"));
-        assert!(no_delete.iter().any(|t| t.name == "save_memory"));
-        assert!(no_delete.iter().any(|t| t.name == "run_tests"));
-        assert!(no_delete.iter().any(|t| t.name == "run_linter"));
-        assert!(!no_delete.iter().any(|t| t.name == "delete_file"));
-        assert!(!no_delete.iter().any(|t| t.name == "delete_memory"));
+        assert!(no_delete.iter().any(|t| t.name == "git_commit"));
+        assert!(no_delete.iter().any(|t| t.name == "manage_goal"));
         assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
         assert!(!no_delete.iter().any(|t| t.name == "web_search"));
-        assert!(!no_delete.iter().any(|t| t.name == "git_push"));
+        assert!(!no_delete.iter().any(|t| t.name == "git_remote"));
     }
 
     #[test]

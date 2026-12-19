@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 use tokio::io::AsyncReadExt;
@@ -13,7 +13,7 @@ use crate::authorize_workspace_access;
 use crate::ingest::{
     cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
 };
-use crate::runner::{detect_default_test_command, run_sandboxed_verification};
+use crate::runner::run_sandboxed_verification;
 use crate::tools::{
     apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
 };
@@ -132,22 +132,6 @@ pub async fn execute_exec_tool(
                 )),
             };
         }
-        "lookup_package_docs" => {
-            let ecosystem = req_str(arguments, "ecosystem")?;
-            let package = req_str(arguments, "package")?;
-            return match tool_lookup_package_docs(ecosystem, package).await {
-                Ok(out) => Ok(ToolExecutionOutput::ok(
-                    tool_name,
-                    out,
-                    started.elapsed().as_millis() as u64,
-                )),
-                Err(e) => Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                )),
-            };
-        }
         _ => {}
     }
 
@@ -204,10 +188,6 @@ pub async fn execute_exec_tool(
             .await
             .map(|s| (s, vec![]))
         }
-        "symbol_outline" => {
-            let path = req_str(arguments, "path")?;
-            tool_symbol_outline(&canon_wt, path).map(|s| (s, vec![]))
-        }
         "edit_file" => tool_edit_file(host_manifest, &canon_wt, arguments),
         "write_file" => {
             let path = req_str(arguments, "path")?;
@@ -224,22 +204,6 @@ pub async fn execute_exec_tool(
                 format!("Wrote {} bytes to `{}`.", content.len(), path),
                 applied.modified_files,
             ))
-        }
-        "delete_file" => {
-            let path = req_str(arguments, "path")?;
-            let applied = apply_file_changes(
-                host_manifest,
-                &canon_wt,
-                &[FileChangeSpec::Delete {
-                    path: path.to_string(),
-                }],
-            )?;
-            Ok((format!("Deleted `{}`.", path), applied.modified_files))
-        }
-        "move_file" => {
-            let from = req_str(arguments, "from")?;
-            let to = req_str(arguments, "to")?;
-            tool_move_file(&canon_wt, from, to)
         }
         "run_shell" => {
             let command = req_str(arguments, "command")?;
@@ -263,69 +227,7 @@ pub async fn execute_exec_tool(
                 modified_files: vec![],
             });
         }
-        "run_tests" => {
-            let command_override = opt_str(arguments, "command");
-            let timeout_secs = opt_usize(arguments, "timeout_secs")
-                .unwrap_or(120)
-                .clamp(10, 600) as u64;
-            let report = run_sandboxed_verification(
-                host_manifest,
-                workspace_root,
-                &canon_wt,
-                command_override,
-                Duration::from_secs(timeout_secs),
-            )
-            .await?;
-            let formatted = format_verification_report(&report, true);
-            return Ok(ToolExecutionOutput {
-                tool_name: tool_name.to_string(),
-                success: report.passed,
-                output: truncate_head_tail(&formatted, MAX_TOOL_OUTPUT_CHARS, 20),
-                duration_ms: report.duration_ms,
-                modified_files: vec![],
-            });
-        }
-        "run_linter" => {
-            let command_override = opt_str(arguments, "command");
-            let detected = command_override
-                .map(ToString::to_string)
-                .or_else(|| detect_default_linter_command(&canon_wt))
-                .or_else(|| detect_default_test_command(&canon_wt));
-            let timeout_secs = opt_usize(arguments, "timeout_secs")
-                .unwrap_or(90)
-                .clamp(10, 300) as u64;
-            let report = run_sandboxed_verification(
-                host_manifest,
-                workspace_root,
-                &canon_wt,
-                detected.as_deref(),
-                Duration::from_secs(timeout_secs),
-            )
-            .await?;
-            let formatted = format_verification_report(&report, true);
-            return Ok(ToolExecutionOutput {
-                tool_name: tool_name.to_string(),
-                success: report.passed,
-                output: truncate_head_tail(&formatted, MAX_TOOL_OUTPUT_CHARS, 20),
-                duration_ms: report.duration_ms,
-                modified_files: vec![],
-            });
-        }
-        "git_status" => match ensure_git_workspace_root(&canon_wt) {
-            Err(e) => Err(e),
-            Ok(()) => {
-                let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
-                Ok((
-                    if out.trim().is_empty() {
-                        "Working tree clean.".to_string()
-                    } else {
-                        out
-                    },
-                    vec![],
-                ))
-            }
-        },
-        "git_diff" => {
+        "git_read" => {
             if let Err(e) = ensure_git_workspace_root(&canon_wt) {
                 return Ok(ToolExecutionOutput::err(
                     tool_name,
@@ -333,111 +235,110 @@ pub async fn execute_exec_tool(
                     started.elapsed().as_millis() as u64,
                 ));
             }
-            let staged = arguments
-                .get("staged")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let path = opt_str(arguments, "path");
-            let base_ref = opt_str(arguments, "base_ref");
-            let mut args: Vec<&str> = vec!["diff", "--no-color"];
-            if staged {
-                args.push("--cached");
-            }
-            if let Some(r) = base_ref {
-                if r.starts_with('-') {
-                    return Ok(ToolExecutionOutput::err(
-                        tool_name,
-                        "base_ref cannot start with '-'",
-                        started.elapsed().as_millis() as u64,
-                    ));
+            let action = req_str(arguments, "action")?;
+            match action {
+                "status" => {
+                    let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
+                    Ok((
+                        if out.trim().is_empty() {
+                            "Working tree clean.".to_string()
+                        } else {
+                            out
+                        },
+                        vec![],
+                    ))
                 }
-                args.push(r);
+                "diff" => {
+                    let staged = arguments
+                        .get("staged")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let path = opt_str(arguments, "path");
+                    let base_ref = opt_str(arguments, "base_ref");
+                    let mut args: Vec<&str> = vec!["diff", "--no-color"];
+                    if staged {
+                        args.push("--cached");
+                    }
+                    if let Some(r) = base_ref {
+                        if r.starts_with('-') {
+                            return Ok(ToolExecutionOutput::err(
+                                tool_name,
+                                "base_ref cannot start with '-'",
+                                started.elapsed().as_millis() as u64,
+                            ));
+                        }
+                        args.push(r);
+                    }
+                    if let Some(p) = path {
+                        let _ = resolve_confined_relative_path(&canon_wt, p)?;
+                        args.push("--");
+                        args.push(p);
+                    }
+                    let out = run_git_sync(&canon_wt, &args)?;
+                    Ok((
+                        if out.trim().is_empty() {
+                            "(no diff)".to_string()
+                        } else {
+                            out
+                        },
+                        vec![],
+                    ))
+                }
+                "show" => {
+                    let rev = req_str(arguments, "rev")?;
+                    if rev.starts_with('-') {
+                        return Ok(ToolExecutionOutput::err(
+                            tool_name,
+                            "rev cannot start with '-'",
+                            started.elapsed().as_millis() as u64,
+                        ));
+                    }
+                    let stat_only = arguments
+                        .get("stat_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let args: Vec<&str> = if stat_only {
+                        vec!["show", "--no-color", "--stat", rev]
+                    } else {
+                        vec!["show", "--no-color", "--stat", "--patch", rev]
+                    };
+                    let out = run_git_sync(&canon_wt, &args)?;
+                    Ok((out, vec![]))
+                }
+                "log" => {
+                    let limit = opt_usize(arguments, "limit").unwrap_or(15).clamp(1, 50);
+                    let limit_arg = format!("-n{limit}");
+                    let path = opt_str(arguments, "path");
+                    let mut args: Vec<&str> = vec![
+                        "log",
+                        &limit_arg,
+                        "--pretty=format:%h %ad %an | %s",
+                        "--date=short",
+                    ];
+                    if let Some(p) = path {
+                        let _ = resolve_confined_relative_path(&canon_wt, p)?;
+                        args.push("--");
+                        args.push(p);
+                    }
+                    let out = run_git_sync(&canon_wt, &args)?;
+                    Ok((out, vec![]))
+                }
+                "blame" => {
+                    let path = req_str(arguments, "path")?;
+                    let _ = resolve_confined_relative_path(&canon_wt, path)?;
+                    let start = opt_usize(arguments, "start_line").unwrap_or(1).max(1);
+                    let end = opt_usize(arguments, "end_line")
+                        .unwrap_or(start + 60)
+                        .max(start);
+                    let range = format!("{start},{end}");
+                    let out =
+                        run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
+                    Ok((out, vec![]))
+                }
+                other => Err(SymphonyError::Validation(format!(
+                    "unsupported git_read action '{other}'; use status, diff, show, log, or blame"
+                ))),
             }
-            if let Some(p) = path {
-                let _ = resolve_confined_relative_path(&canon_wt, p)?;
-                args.push("--");
-                args.push(p);
-            }
-            let out = run_git_sync(&canon_wt, &args)?;
-            Ok((
-                if out.trim().is_empty() {
-                    "(no diff)".to_string()
-                } else {
-                    out
-                },
-                vec![],
-            ))
-        }
-        "git_show" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let rev = req_str(arguments, "rev")?;
-            if rev.starts_with('-') {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    "rev cannot start with '-'",
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let stat_only = arguments
-                .get("stat_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let args: Vec<&str> = if stat_only {
-                vec!["show", "--no-color", "--stat", rev]
-            } else {
-                vec!["show", "--no-color", "--stat", "--patch", rev]
-            };
-            let out = run_git_sync(&canon_wt, &args)?;
-            Ok((out, vec![]))
-        }
-        "git_log" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let limit = opt_usize(arguments, "limit").unwrap_or(15).clamp(1, 50);
-            let limit_arg = format!("-n{limit}");
-            let path = opt_str(arguments, "path");
-            let mut args: Vec<&str> = vec![
-                "log",
-                &limit_arg,
-                "--pretty=format:%h %ad %an | %s",
-                "--date=short",
-            ];
-            if let Some(p) = path {
-                let _ = resolve_confined_relative_path(&canon_wt, p)?;
-                args.push("--");
-                args.push(p);
-            }
-            let out = run_git_sync(&canon_wt, &args)?;
-            Ok((out, vec![]))
-        }
-        "git_blame" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let path = req_str(arguments, "path")?;
-            let _ = resolve_confined_relative_path(&canon_wt, path)?;
-            let start = opt_usize(arguments, "start_line").unwrap_or(1).max(1);
-            let end = opt_usize(arguments, "end_line")
-                .unwrap_or(start + 60)
-                .max(start);
-            let range = format!("{start},{end}");
-            let out = run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
-            Ok((out, vec![]))
         }
         "git_commit" => {
             if let Err(e) = ensure_git_workspace_root(&canon_wt) {
@@ -457,7 +358,7 @@ pub async fn execute_exec_tool(
                 Ok((out, vec![]))
             }
         }
-        "git_push" => {
+        "git_remote" => {
             if let Err(e) = ensure_git_workspace_root(&canon_wt) {
                 return Ok(ToolExecutionOutput::err(
                     tool_name,
@@ -465,40 +366,41 @@ pub async fn execute_exec_tool(
                     started.elapsed().as_millis() as u64,
                 ));
             }
-            let remote = opt_str(arguments, "remote").unwrap_or("origin");
-            let branch = opt_str(arguments, "branch");
-            let set_upstream = arguments
-                .get("set_upstream")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let mut args = vec!["push"];
-            if set_upstream {
-                args.push("-u");
+            let action = req_str(arguments, "action")?;
+            match action {
+                "push" => {
+                    let remote = opt_str(arguments, "remote").unwrap_or("origin");
+                    let branch = opt_str(arguments, "branch");
+                    let set_upstream = arguments
+                        .get("set_upstream")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let mut args = vec!["push"];
+                    if set_upstream {
+                        args.push("-u");
+                    }
+                    args.push(remote);
+                    if let Some(b) = branch {
+                        args.push(b);
+                    }
+                    let out = run_git_async(&canon_wt, &args, Duration::from_secs(60)).await?;
+                    Ok((out, vec![]))
+                }
+                "create_pr" => {
+                    let title = req_str(arguments, "title")?;
+                    let body = opt_str(arguments, "body").unwrap_or("");
+                    let base = opt_str(arguments, "base");
+                    let draft = arguments
+                        .get("draft")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let out = tool_create_pr(&canon_wt, title, body, base, draft).await?;
+                    Ok((out, vec![]))
+                }
+                other => Err(SymphonyError::Validation(format!(
+                    "unsupported git_remote action '{other}'; use push or create_pr"
+                ))),
             }
-            args.push(remote);
-            if let Some(b) = branch {
-                args.push(b);
-            }
-            let out = run_git_async(&canon_wt, &args, Duration::from_secs(60)).await?;
-            Ok((out, vec![]))
-        }
-        "create_pull_request" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let title = req_str(arguments, "title")?;
-            let body = opt_str(arguments, "body").unwrap_or("");
-            let base = opt_str(arguments, "base");
-            let draft = arguments
-                .get("draft")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let out = tool_create_pr(&canon_wt, title, body, base, draft).await?;
-            Ok((out, vec![]))
         }
         other => {
             return Ok(ToolExecutionOutput::err(
@@ -963,44 +865,6 @@ async fn tool_grep_search(
     }
 }
 
-fn tool_move_file(canon_wt: &Path, from: &str, to: &str) -> Result<(String, Vec<String>)> {
-    let src = resolve_confined_relative_path(canon_wt, from)?;
-    let dst = resolve_confined_relative_path(canon_wt, to)?;
-    if !src.is_file() {
-        return Err(SymphonyError::NotFound(format!(
-            "source file '{from}' does not exist"
-        )));
-    }
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::rename(&src, &dst)?;
-    Ok((
-        format!("Moved `{from}` -> `{to}`."),
-        vec![from.to_string(), to.to_string()],
-    ))
-}
-
-fn tool_symbol_outline(canon_wt: &Path, path: &str) -> Result<String> {
-    let full = resolve_confined_relative_path(canon_wt, path)?;
-    if !full.is_file() {
-        return Err(SymphonyError::NotFound(format!("file '{path}' not found")));
-    }
-    let text = std::fs::read_to_string(&full)?;
-    let mut out = Vec::new();
-    for (idx, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if crate::tools::is_symbol_signature_line(trimmed) {
-            out.push(format!("L{}: {}", idx + 1, trimmed));
-        }
-    }
-    if out.is_empty() {
-        Ok(format!("No top-level symbols detected in `{path}`."))
-    } else {
-        Ok(out.join("\n"))
-    }
-}
-
 fn tool_edit_file(
     host_manifest: &CapabilityManifest,
     canon_wt: &Path,
@@ -1398,188 +1262,6 @@ async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
     Ok(truncate_chars(&cleaned, max_chars))
 }
 
-async fn tool_lookup_package_docs(ecosystem: &str, package: &str) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("SymphonyAgent/0.1 (https://github.com/symphony)")
-        .build()
-        .map_err(|e| SymphonyError::Network(e.to_string()))?;
-
-    let eco = ecosystem.to_ascii_lowercase();
-    match eco.as_str() {
-        "rust" | "cargo" | "crates" => {
-            let url = format!("https://crates.io/api/v1/crates/{package}");
-            let v: Value = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let c = v.get("crate").cloned().unwrap_or(json!({}));
-            Ok(format!(
-                "Crate: {}\nLatest: {}\nDescription: {}\nDocs: https://docs.rs/{}\nRepository: {}",
-                c.get("name").and_then(Value::as_str).unwrap_or(package),
-                c.get("max_stable_version")
-                    .or_else(|| c.get("max_version"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown"),
-                c.get("description").and_then(Value::as_str).unwrap_or(""),
-                package,
-                c.get("repository")
-                    .and_then(Value::as_str)
-                    .unwrap_or("none"),
-            ))
-        }
-        "npm" | "node" | "js" | "ts" => {
-            let url = format!("https://registry.npmjs.org/{package}/latest");
-            let v: Value = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            Ok(format!(
-                "npm Package: {}\nLatest: {}\nDescription: {}\nHomepage: {}",
-                v.get("name").and_then(Value::as_str).unwrap_or(package),
-                v.get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown"),
-                v.get("description").and_then(Value::as_str).unwrap_or(""),
-                v.get("homepage").and_then(Value::as_str).unwrap_or("none"),
-            ))
-        }
-        "python" | "pypi" | "pip" => {
-            let url = format!("https://pypi.org/pypi/{package}/json");
-            let v: Value = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let info = v.get("info").cloned().unwrap_or(json!({}));
-            Ok(format!(
-                "PyPI Package: {}\nLatest: {}\nSummary: {}\nDocs/Home: {}",
-                info.get("name").and_then(Value::as_str).unwrap_or(package),
-                info.get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown"),
-                info.get("summary").and_then(Value::as_str).unwrap_or(""),
-                info.get("home_page")
-                    .or_else(|| info.get("project_url"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("none"),
-            ))
-        }
-        "nuget" | "dotnet" | "csharp" | "c#" => {
-            let v: Value = client
-                .get("https://azuresearch-usnc.nuget.org/query")
-                .query(&[("q", format!("packageid:{package}")), ("take", "1".into())])
-                .send()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let pkg = v
-                .get("data")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .cloned()
-                .unwrap_or(json!({}));
-            let id = pkg.get("id").and_then(Value::as_str).unwrap_or(package);
-            Ok(format!(
-                "NuGet Package: {}\nLatest: {}\nDescription: {}\nPackage URL: https://www.nuget.org/packages/{}\nProject URL: {}",
-                id,
-                pkg.get("version").and_then(Value::as_str).unwrap_or("unknown"),
-                pkg.get("description").and_then(Value::as_str).unwrap_or(""),
-                id,
-                pkg.get("projectUrl").and_then(Value::as_str).unwrap_or("none"),
-            ))
-        }
-        "maven" | "java" | "kotlin" | "jvm" | "gradle" => {
-            let q = if let Some((group, artifact)) = package.split_once(':') {
-                format!("g:{group} AND a:{artifact}")
-            } else {
-                format!("a:{package}")
-            };
-            let v: Value = client
-                .get("https://search.maven.org/solrsearch/select")
-                .query(&[("q", q), ("rows", "1".into()), ("wt", "json".into())])
-                .send()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let doc = v.pointer("/response/docs/0").cloned().unwrap_or(json!({}));
-            let group = doc.get("g").and_then(Value::as_str).unwrap_or("");
-            let artifact = doc.get("a").and_then(Value::as_str).unwrap_or(package);
-            let coords = if group.is_empty() {
-                artifact.to_string()
-            } else {
-                format!("{group}:{artifact}")
-            };
-            let url = if group.is_empty() {
-                format!("https://central.sonatype.com/search?q={artifact}")
-            } else {
-                format!("https://central.sonatype.com/artifact/{group}/{artifact}")
-            };
-            Ok(format!(
-                "Maven Artifact: {}\nLatest: {}\nPackaging: {}\nDocs/Central: {}",
-                coords,
-                doc.get("latestVersion")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown"),
-                doc.get("p").and_then(Value::as_str).unwrap_or("jar"),
-                url,
-            ))
-        }
-        "go" | "golang" => {
-            let escaped = escape_go_module_path(package);
-            let url = format!("https://proxy.golang.org/{escaped}/@latest");
-            let v: Value = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            Ok(format!(
-                "Go Module: {}\nLatest: {}\nPublished: {}\nDocs: https://pkg.go.dev/{}",
-                package,
-                v.get("Version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown"),
-                v.get("Time").and_then(Value::as_str).unwrap_or("unknown"),
-                package,
-            ))
-        }
-        _ => Err(SymphonyError::Validation(format!(
-            "unsupported ecosystem '{ecosystem}'; use rust, npm, python, nuget, maven, or go"
-        ))),
-    }
-}
-
-fn escape_go_module_path(module: &str) -> String {
-    let mut out = String::with_capacity(module.len());
-    for ch in module.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push('!');
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 fn extract_attr(fragment: &str, attr: &str) -> Option<String> {
     let pat = format!("{attr}=\"");
     let start = fragment.find(&pat)? + pat.len();
@@ -1627,6 +1309,7 @@ fn strip_html_tags(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::process::Command as StdCommand;
     use symphony_core::domain::{
         ComputeTelemetry, CpuArch, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry,
@@ -1731,45 +1414,26 @@ mod tests {
         assert!(edited.success);
         assert_eq!(edited.modified_files, vec!["src/lib.rs".to_string()]);
 
-        let diff = execute_exec_tool(&m, &repo, &repo, "git_diff", &json!({}))
+        let diff = execute_exec_tool(&m, &repo, &repo, "git_read", &json!({"action": "diff"}))
             .await
             .unwrap();
         assert!(diff.success && diff.output.contains("+    format!(\"Welcome, {name}!\")"));
-
-        let outline = execute_exec_tool(
-            &m,
-            &repo,
-            &repo,
-            "symbol_outline",
-            &json!({"path": "src/lib.rs"}),
-        )
-        .await
-        .unwrap();
-        assert!(outline.success && outline.output.contains("L1: pub fn greet"));
 
         let show = execute_exec_tool(
             &m,
             &repo,
             &repo,
-            "git_show",
-            &json!({"rev": "HEAD", "stat_only": true}),
+            "git_read",
+            &json!({"action": "show", "rev": "HEAD", "stat_only": true}),
         )
         .await
         .unwrap();
         assert!(show.success && show.output.contains("init"));
 
-        let moved = execute_exec_tool(
-            &m,
-            &repo,
-            &repo,
-            "move_file",
-            &json!({"from": "src/lib.rs", "to": "src/greet.rs"}),
-        )
-        .await
-        .unwrap();
-        assert!(moved.success);
-        assert!(repo.join("src/greet.rs").is_file());
-        assert!(!repo.join("src/lib.rs").exists());
+        let status = execute_exec_tool(&m, &repo, &repo, "git_read", &json!({"action": "status"}))
+            .await
+            .unwrap();
+        assert!(status.success && status.output.contains("src/lib.rs"));
 
         let ssrf = execute_exec_tool(
             &m,
@@ -1849,14 +1513,26 @@ mod tests {
         assert!(!parent_grep.output.contains("secret.txt"));
 
         // Git tools must be rejected so they cannot inspect or mutate the parent repo
-        let status = execute_exec_tool(&m, &subfolder, &subfolder, "git_status", &json!({}))
-            .await
-            .unwrap();
+        let status = execute_exec_tool(
+            &m,
+            &subfolder,
+            &subfolder,
+            "git_read",
+            &json!({"action": "status"}),
+        )
+        .await
+        .unwrap();
         assert!(!status.success && status.output.contains("not a Git repository root"));
 
-        let diff = execute_exec_tool(&m, &subfolder, &subfolder, "git_diff", &json!({}))
-            .await
-            .unwrap();
+        let diff = execute_exec_tool(
+            &m,
+            &subfolder,
+            &subfolder,
+            "git_read",
+            &json!({"action": "diff"}),
+        )
+        .await
+        .unwrap();
         assert!(!diff.success && diff.output.contains("not a Git repository root"));
     }
 }
