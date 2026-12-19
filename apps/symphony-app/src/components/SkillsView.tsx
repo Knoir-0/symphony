@@ -36,6 +36,7 @@ import type {
   McpTransport,
   SkillDocument,
   SkillSummary,
+  ToolPermission,
 } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
 import { useToast } from "./ui/Toast";
@@ -43,6 +44,15 @@ import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 
 type SkillsTab = "playbooks" | "tools" | "mcp";
+
+const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
+  read: "bg-emerald-500/15 text-emerald-300",
+  write: "bg-amber-500/15 text-amber-300",
+  execute: "bg-orange-500/15 text-orange-300",
+  delete: "bg-rose-500/15 text-rose-300",
+  network: "bg-sky-500/15 text-sky-300",
+  external: "bg-violet-500/15 text-violet-300",
+};
 
 interface SkillsViewProps {
   daemonPort: number;
@@ -1041,19 +1051,24 @@ export function SkillsView({
                       <span className="font-mono text-xs font-semibold text-zinc-100 break-all">
                         {tool.name}
                       </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                         <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase bg-zinc-800 text-zinc-300">
                           {tool.category}
                         </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded-md text-[10px] ${
-                            tool.read_only
-                              ? "bg-emerald-500/15 text-emerald-300"
-                              : "bg-amber-500/15 text-amber-300"
-                          }`}
-                        >
-                          {tool.read_only ? "read-only" : "read/write"}
-                        </span>
+                        {(tool.permissions && tool.permissions.length > 0
+                          ? tool.permissions
+                          : ([tool.read_only ? "read" : "write"] as ToolPermission[])
+                        ).map((perm) => (
+                          <span
+                            key={perm}
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                              TOOL_PERMISSION_BADGE_STYLES[perm] ??
+                              "bg-zinc-800 text-zinc-300"
+                            }`}
+                          >
+                            {perm}
+                          </span>
+                        ))}
                       </div>
                     </div>
                     <p className="text-xs text-zinc-400 leading-relaxed">

@@ -6218,12 +6218,28 @@ fn recall_context_tool_is_registered_and_always_kept() {
         allow_web_tools: false,
         allow_git_push: false,
         allow_delegation: false,
+        allowed_permissions: None,
         preferred_tools: Some(vec!["read_file".into()]),
     });
     assert!(
         filtered.iter().any(|t| t.name == "recall_context"),
         "recall_context must stay in ALWAYS_KEEP for read-only small-model filters"
     );
+}
+
+#[test]
+fn concurrent_safe_tools_are_all_read_only_in_registry() {
+    let reg = ToolRegistry::with_builtins();
+    for tool in reg.list_all() {
+        if is_concurrent_safe_tool(&tool.name) {
+            assert!(
+                tool.is_read_only(),
+                "concurrent-safe tool '{}' must only require Read/Network permissions, got {:?}",
+                tool.name,
+                tool.permissions
+            );
+        }
+    }
 }
 
 #[tokio::test]

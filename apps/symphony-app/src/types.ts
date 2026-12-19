@@ -815,12 +815,21 @@ export type ToolCategory =
   | "orchestration"
   | "mcp";
 
+export type ToolPermission =
+  | "read"
+  | "write"
+  | "execute"
+  | "delete"
+  | "network"
+  | "external";
+
 export interface AgentToolDefinition {
   name: string;
   description: string;
   category: ToolCategory;
   parameters_schema: Record<string, unknown>;
   allowed_roles: AgentRole[];
+  permissions?: ToolPermission[];
   read_only: boolean;
   requires_code_exec: boolean;
   mcp_server?: string | null;

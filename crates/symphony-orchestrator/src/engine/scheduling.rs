@@ -1086,6 +1086,7 @@ impl OrchestratorEngine {
                 allow_web_tools: false,
                 allow_git_push: false,
                 allow_delegation: false,
+                allowed_permissions: None,
                 preferred_tools: None,
             })
             .into_iter()

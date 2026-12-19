@@ -521,6 +521,7 @@ where
         allow_web_tools: config.allow_web_tools,
         allow_git_push: config.allow_git_push,
         allow_delegation: delegation_port.is_some(),
+        allowed_permissions: None,
         preferred_tools: if allow_dynamic_tool_trim && !preferred_tools.is_empty() {
             Some(preferred_tools.clone())
         } else {
@@ -1505,6 +1506,7 @@ where
                                             allow_web_tools: config.allow_web_tools,
                                             allow_git_push: config.allow_git_push,
                                             allow_delegation: delegation_port.is_some(),
+                                            allowed_permissions: None,
                                             preferred_tools: Some(preferred_tools.clone()),
                                         });
                                     updated_tools.sort_by(|a, b| a.name.cmp(&b.name));

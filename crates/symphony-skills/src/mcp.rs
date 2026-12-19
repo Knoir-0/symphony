@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::registry::{ToolCategory, ToolDefinition, ToolRegistry};
+use crate::registry::{ToolCategory, ToolDefinition, ToolPermission, ToolRegistry};
 
 /// Transport configuration for an external Model Context Protocol (MCP) server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +449,22 @@ fn map_mcp_tools(server_name: &str, resp: &Value) -> Vec<ToolDefinition> {
                 .get("inputSchema")
                 .cloned()
                 .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+            let annotations = item.get("annotations");
+            let read_only_hint = annotations
+                .and_then(|a| a.get("readOnlyHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let destructive_hint = annotations
+                .and_then(|a| a.get("destructiveHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let permissions = if read_only_hint {
+                vec![ToolPermission::Read]
+            } else if destructive_hint {
+                vec![ToolPermission::Write, ToolPermission::Delete]
+            } else {
+                vec![ToolPermission::Write, ToolPermission::Execute]
+            };
             Some(ToolDefinition {
                 name: format!("mcp__{server_name}__{raw_name}"),
                 description: format!("[MCP:{server_name}] {description}"),
@@ -460,7 +476,8 @@ fn map_mcp_tools(server_name: &str, resp: &Value) -> Vec<ToolDefinition> {
                     AgentRole::Coder,
                     AgentRole::Verifier,
                 ],
-                read_only: false,
+                permissions,
+                read_only: read_only_hint,
                 requires_code_exec: false,
                 mcp_server: Some(server_name.to_string()),
             })

@@ -20,6 +20,18 @@ pub enum ToolCategory {
     Mcp,
 }
 
+/// Granular capability required by an agent tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolPermission {
+    Read,
+    Write,
+    Execute,
+    Delete,
+    Network,
+    External,
+}
+
 /// Unified schema and metadata for a single agent-callable tool (built-in or MCP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -28,6 +40,7 @@ pub struct ToolDefinition {
     pub category: ToolCategory,
     pub parameters_schema: Value,
     pub allowed_roles: Vec<AgentRole>,
+    pub permissions: Vec<ToolPermission>,
     pub read_only: bool,
     pub requires_code_exec: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,6 +48,20 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// Returns `true` if this tool only requires non-mutating read (and optional network) permissions.
+    pub fn is_read_only(&self) -> bool {
+        !self.permissions.is_empty()
+            && self
+                .permissions
+                .iter()
+                .all(|p| matches!(p, ToolPermission::Read | ToolPermission::Network))
+    }
+
+    /// Returns `true` if every permission required by this tool is present in `allowed`.
+    pub fn has_required_permissions(&self, allowed: &[ToolPermission]) -> bool {
+        self.permissions.iter().all(|p| allowed.contains(p))
+    }
+
     /// Converts this tool into an OpenAI-compatible `{"type": "function", "function": {...}}` JSON object
     /// accepted by `llama-server --jinja` `/v1/chat/completions`.
     pub fn to_openai_tool_json(&self) -> Value {
@@ -62,6 +89,9 @@ pub struct ToolFilter {
     /// `get_workspace_context`, `delegate_subtasks`, `escalate_to_coding_goal`,
     /// `revise_coding_goal`, `run_queued_goals`) are hidden.
     pub allow_delegation: bool,
+    /// Optional explicit set of permitted [`ToolPermission`] capabilities.
+    /// When `None`, the allowed set is derived from `read_only`, `allow_web_tools`, and `allow_git_push`.
+    pub allowed_permissions: Option<Vec<ToolPermission>>,
     /// Optional preferred tool names (e.g. from active skills' `recommended_tools`) used to trim
     /// non-essential tools on small local models.
     pub preferred_tools: Option<Vec<String>>,
@@ -109,13 +139,34 @@ impl ToolRegistry {
             allow_web_tools: false,
             allow_git_push: false,
             allow_delegation: true,
+            allowed_permissions: None,
             preferred_tools: None,
         })
     }
 
-    /// Returns tools permitted under a full [`ToolFilter`] policy (role, read-only, web opt-in,
-    /// git push opt-in, delegation availability, and optional small-model tool trimming).
+    /// Returns tools permitted under a full [`ToolFilter`] policy (role, granular permissions,
+    /// read-only mode, web opt-in, git push opt-in, delegation availability, and optional
+    /// small-model tool trimming).
     pub fn tools_for_filter(&self, filter: &ToolFilter) -> Vec<ToolDefinition> {
+        let effective_permissions: Vec<ToolPermission> =
+            if let Some(explicit) = &filter.allowed_permissions {
+                explicit.clone()
+            } else {
+                let mut perms = vec![ToolPermission::Read];
+                if !filter.read_only {
+                    perms.push(ToolPermission::Write);
+                    perms.push(ToolPermission::Execute);
+                    perms.push(ToolPermission::Delete);
+                }
+                if filter.allow_web_tools {
+                    perms.push(ToolPermission::Network);
+                }
+                if !filter.read_only && filter.allow_git_push {
+                    perms.push(ToolPermission::External);
+                }
+                perms
+            };
+
         let mut selected: Vec<ToolDefinition> = self
             .tools
             .values()
@@ -125,21 +176,15 @@ impl ToolRegistry {
                         return false;
                     }
                 }
-                if filter.read_only && !t.read_only {
-                    return false;
-                }
-                if !filter.allow_web_tools && t.category == ToolCategory::Web {
-                    return false;
-                }
-                if !filter.allow_git_push
-                    && matches!(t.name.as_str(), "git_push" | "create_pull_request")
-                {
-                    return false;
-                }
                 if !filter.allow_delegation && t.category == ToolCategory::Orchestration {
                     return false;
                 }
-                true
+                // Plan / read-only mode (when no explicit permission override is set) allows
+                // `save_memory` so planning/research agents can persist working notes and plans.
+                let plan_mode_memory_note = filter.allowed_permissions.is_none()
+                    && filter.read_only
+                    && t.name == "save_memory";
+                plan_mode_memory_note || t.has_required_permissions(&effective_permissions)
             })
             .cloned()
             .collect();
@@ -228,6 +273,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -244,6 +290,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -262,6 +309,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -283,6 +331,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -299,6 +348,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -329,6 +379,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -346,6 +397,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -362,6 +414,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Delete],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -379,6 +432,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -397,6 +451,11 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
+            permissions: vec![
+                ToolPermission::Write,
+                ToolPermission::Execute,
+                ToolPermission::Delete,
+            ],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -414,6 +473,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
+            permissions: vec![ToolPermission::Execute],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -431,6 +491,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
+            permissions: vec![ToolPermission::Execute],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -441,6 +502,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             category: ToolCategory::Git,
             parameters_schema: json!({ "type": "object", "properties": {} }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -458,6 +520,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -475,6 +538,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -491,6 +555,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -509,6 +574,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
             mcp_server: None,
@@ -525,6 +591,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -542,6 +609,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Write, ToolPermission::External],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -561,6 +629,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: writer_roles(),
+            permissions: vec![ToolPermission::Write, ToolPermission::External],
             read_only: false,
             requires_code_exec: true,
             mcp_server: None,
@@ -578,6 +647,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read, ToolPermission::Network],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -595,6 +665,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read, ToolPermission::Network],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -612,6 +683,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read, ToolPermission::Network],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -628,6 +700,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -651,6 +724,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: false,
             mcp_server: None,
@@ -671,6 +745,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -692,6 +767,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Delete],
             read_only: false,
             requires_code_exec: false,
             mcp_server: None,
@@ -715,6 +791,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -745,6 +822,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -763,6 +841,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -789,6 +868,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -807,6 +887,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -860,6 +941,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
             mcp_server: None,
@@ -879,6 +961,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: false,
             mcp_server: None,
@@ -906,6 +989,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: false,
             mcp_server: None,
@@ -919,6 +1003,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {}
             }),
             allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: false,
             mcp_server: None,

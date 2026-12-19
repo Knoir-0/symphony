@@ -12,7 +12,7 @@ pub use loader::{
     save_custom_skill, set_skill_enabled, SkillCatalog, SkillDocument, SkillScope, SkillSummary,
 };
 pub use mcp::{McpClientManager, McpServerConfig, McpServerStatus, McpTransport};
-pub use registry::{ToolCategory, ToolDefinition, ToolFilter, ToolRegistry};
+pub use registry::{ToolCategory, ToolDefinition, ToolFilter, ToolPermission, ToolRegistry};
 
 #[cfg(test)]
 mod tests {
@@ -96,7 +96,10 @@ mod tests {
         assert!(reg.get("delete_memory").is_some());
 
         let researcher_tools = reg.tools_for_role(AgentRole::Researcher, true);
-        assert!(researcher_tools.iter().all(|t| t.read_only));
+        assert!(researcher_tools
+            .iter()
+            .all(|t| t.read_only || t.name == "save_memory"));
+        assert!(researcher_tools.iter().any(|t| t.name == "save_memory"));
         assert!(researcher_tools.iter().any(|t| t.name == "grep_search"));
         assert!(researcher_tools.iter().any(|t| t.name == "git_show"));
         assert!(!researcher_tools.iter().any(|t| t.name == "edit_file"));
@@ -118,6 +121,7 @@ mod tests {
             allow_web_tools: true,
             allow_git_push: true,
             allow_delegation: false,
+            allowed_permissions: None,
             preferred_tools: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web_search"));
@@ -425,7 +429,8 @@ mod tests {
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("git-pr-author"));
 
-        // Memory tools survive preferred_tools trimming for writers, while read-only still excludes writes.
+        // Memory tools survive preferred_tools trimming for writers; read-only / Plan mode allows
+        // recall_memory and save_memory (for plans/notes) while still excluding delete_memory.
         let reg = ToolRegistry::with_builtins();
         let trimmed_writer = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Coder),
@@ -433,6 +438,7 @@ mod tests {
             allow_web_tools: false,
             allow_git_push: false,
             allow_delegation: false,
+            allowed_permissions: None,
             preferred_tools: Some(vec!["read_file".into()]),
         });
         assert!(trimmed_writer.iter().any(|t| t.name == "save_memory"));
@@ -445,11 +451,78 @@ mod tests {
             allow_web_tools: false,
             allow_git_push: false,
             allow_delegation: false,
+            allowed_permissions: None,
             preferred_tools: Some(vec!["read_file".into()]),
         });
         assert!(trimmed_ro.iter().any(|t| t.name == "recall_memory"));
-        assert!(!trimmed_ro.iter().any(|t| t.name == "save_memory"));
+        assert!(trimmed_ro.iter().any(|t| t.name == "save_memory"));
         assert!(!trimmed_ro.iter().any(|t| t.name == "delete_memory"));
+    }
+
+    #[test]
+    fn granular_permissions_filter_read_write_execute_delete_network_external() {
+        let reg = ToolRegistry::with_builtins();
+
+        // Every built-in tool must declare non-empty permissions consistent with `read_only`.
+        for tool in reg.list_all() {
+            assert!(
+                !tool.permissions.is_empty(),
+                "tool '{}' must declare at least one permission",
+                tool.name
+            );
+            assert_eq!(
+                tool.read_only,
+                tool.is_read_only(),
+                "tool '{}' read_only flag must match permissions {:?}",
+                tool.name,
+                tool.permissions
+            );
+        }
+
+        // Strict Read-only explicit permission filter excludes save_memory and all mutating/exec tools.
+        let strict_read = reg.tools_for_filter(&ToolFilter {
+            role: Some(AgentRole::Coder),
+            read_only: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            allow_delegation: true,
+            allowed_permissions: Some(vec![ToolPermission::Read]),
+            preferred_tools: None,
+        });
+        assert!(strict_read.iter().any(|t| t.name == "read_file"));
+        assert!(strict_read.iter().any(|t| t.name == "recall_memory"));
+        assert!(!strict_read.iter().any(|t| t.name == "save_memory"));
+        assert!(!strict_read.iter().any(|t| t.name == "edit_file"));
+        assert!(!strict_read.iter().any(|t| t.name == "delete_file"));
+        assert!(!strict_read.iter().any(|t| t.name == "run_tests"));
+        assert!(!strict_read.iter().any(|t| t.name == "run_shell"));
+        assert!(!strict_read.iter().any(|t| t.name == "web_search"));
+        assert!(!strict_read.iter().any(|t| t.name == "git_push"));
+
+        // Read + Write + Execute allows edits and test/lint runners, but blocks Delete (`delete_file`,
+        // `delete_memory`, `run_shell`), Network (`web_search`), and External (`git_push`).
+        let no_delete = reg.tools_for_filter(&ToolFilter {
+            role: Some(AgentRole::Coder),
+            read_only: false,
+            allow_web_tools: false,
+            allow_git_push: false,
+            allow_delegation: true,
+            allowed_permissions: Some(vec![
+                ToolPermission::Read,
+                ToolPermission::Write,
+                ToolPermission::Execute,
+            ]),
+            preferred_tools: None,
+        });
+        assert!(no_delete.iter().any(|t| t.name == "edit_file"));
+        assert!(no_delete.iter().any(|t| t.name == "save_memory"));
+        assert!(no_delete.iter().any(|t| t.name == "run_tests"));
+        assert!(no_delete.iter().any(|t| t.name == "run_linter"));
+        assert!(!no_delete.iter().any(|t| t.name == "delete_file"));
+        assert!(!no_delete.iter().any(|t| t.name == "delete_memory"));
+        assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
+        assert!(!no_delete.iter().any(|t| t.name == "web_search"));
+        assert!(!no_delete.iter().any(|t| t.name == "git_push"));
     }
 
     #[test]
