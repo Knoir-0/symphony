@@ -159,7 +159,6 @@ impl ToolRegistry {
                     "delete_memory",
                     "compact_context",
                     "recall_context",
-                    "manage_job",
                 ];
                 selected.retain(|t| {
                     ALWAYS_KEEP.contains(&t.name.as_str())
@@ -434,34 +433,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
             read_only: false,
             requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "manage_job".into(),
-            description: "Inspect, wait on, or cancel background tool jobs started during this session.".into(),
-            category: ToolCategory::Shell,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["list", "status", "wait", "cancel"],
-                        "description": "Operation to perform: 'list' all jobs, check 'status' of a job, 'wait' for a job (or next completing job) to finish, or 'cancel' a running job."
-                    },
-                    "job_id": {
-                        "type": "string",
-                        "description": "Background job ID (e.g. 'job-1'). Required for 'status' and 'cancel'; optional for 'wait'."
-                    },
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": "Max seconds to wait for 'wait' action (default 30, max 600)."
-                    }
-                }
-            }),
-            allowed_roles: all_roles(),
-            read_only: true,
-            requires_code_exec: false,
             mcp_server: None,
         },
         ToolDefinition {

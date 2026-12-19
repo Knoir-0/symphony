@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -565,9 +565,12 @@ where
         }
     }
 
-    if allowed_tool_names.contains("manage_job") {
+    if allowed_tool_names
+        .iter()
+        .any(|name| is_background_eligible(name, true, 0))
+    {
         enriched_system.push_str(
-            "\n\nBackground Tool Execution: Long-running tools (`run_tests`, `run_linter`, `run_shell`, `delegate_subtasks`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are automatically delivered on subsequent turns, or call `manage_job` (`list`, `status`, `wait`, `cancel`) when you need a result before continuing. Avoid editing files in the workspace while a background `run_tests` or `run_linter` job is still running.",
+            "\n\nBackground Tool Execution: Long-running tools (`run_tests`, `run_linter`, `run_shell`, `delegate_subtasks`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes. Avoid editing files in the workspace while a background `run_tests` or `run_linter` job is still running.",
         );
     }
 
@@ -681,7 +684,6 @@ where
     let mut recent_call_signatures: HashSet<String> = HashSet::new();
     let mut consecutive_duplicate_turns = 0usize;
     let mut context_warned = false;
-    let mut bg_exit_waited = false;
     let mut token_scale: f64 = 1.0;
     let mut overflow_recoveries = 0usize;
     let mut truncated_empty_recoveries = 0usize;
@@ -718,7 +720,6 @@ where
             res = await_with_subagent_progress(
                 llm_port.complete_turn(messages.clone(), openai_tools.clone()),
                 &mut subagent_progress_rx,
-                Some(&mut job_manager),
                 &mut on_event,
             ) => res,
         } {
@@ -892,7 +893,6 @@ where
                         context_warned = false;
                         recent_call_signatures.clear();
                         consecutive_duplicate_turns = 0;
-                        bg_exit_waited = false;
                         tracing::warn!(
                             goal_id = %config.goal_id,
                             turn,
@@ -934,8 +934,7 @@ where
                     "Agent final response was truncated by the model's context/output limit"
                 );
             }
-            if job_manager.has_running_jobs() && can_continue && !bg_exit_waited {
-                bg_exit_waited = true;
+            if job_manager.has_running_jobs() && can_continue {
                 let prose = strip_xml_tool_calls(&out.content);
                 if !prose.is_empty() {
                     on_event(AgentLoopEvent::TextDelta {
@@ -953,7 +952,6 @@ where
                         break;
                     }
                     notices = job_manager.wait_for_any_completion(
-                        Duration::from_secs(30),
                         config,
                         store,
                         &mut modified_files,
@@ -964,22 +962,13 @@ where
                 };
                 if !completed_notices.is_empty() {
                     push_user_notice(&mut messages, completed_notices.join("\n\n"));
-                } else {
-                    let still_running = job_manager.running_job_summaries().join(", ");
-                    push_user_notice(
-                        &mut messages,
-                        format!(
-                            "[System Notice] Background job(s) are still running: {still_running}. Call `manage_job` (`wait` or `cancel`) if you need their result, or provide your final answer now (remaining background jobs will be cancelled on exit)."
-                        ),
-                    );
+                    continue;
                 }
-                continue;
             }
             final_content = out.content;
             break;
         }
 
-        bg_exit_waited = false;
         let prose = strip_xml_tool_calls(&out.content);
         if !prose.is_empty() {
             on_event(AgentLoopEvent::TextDelta {
@@ -1087,12 +1076,8 @@ where
                             delegation_port.as_ref(),
                             Some(subagent_progress_tx.clone()),
                         ) {
-                            let pending = job_manager.start_task(
-                                call.id.clone(),
-                                call.name.clone(),
-                                args_json,
-                                bg_fut,
-                            );
+                            let pending =
+                                job_manager.start_task(call.name.clone(), args_json, bg_fut);
                             batch_futs.push(Box::pin(async move {
                                 match pending.await_with_grace(explicit_bg, grace_ms).await {
                                     PendingResolution::Finished(out) => {
@@ -1238,7 +1223,6 @@ where
                     res = await_with_subagent_progress(
                         join_all(batch_futs),
                         &mut subagent_progress_rx,
-                        Some(&mut job_manager),
                         &mut on_event,
                     ) => res,
                 };
@@ -1271,15 +1255,12 @@ where
                         cancelled_in_tools = true;
                         break;
                     }
-                    let is_manage_job = call.name == "manage_job";
                     let sig = format!(
                         "{}:{}",
                         call.name,
                         serde_json::to_string(&call.arguments).unwrap_or_default()
                     );
-                    if (is_manage_job && job_manager.has_running_jobs())
-                        || recent_call_signatures.insert(sig.clone())
-                    {
+                    if recent_call_signatures.insert(sig.clone()) {
                         all_duplicates = false;
                     }
 
@@ -1379,41 +1360,6 @@ where
                             }
                         };
                         BatchCallOutcome::Finished(out)
-                    } else if is_manage_job {
-                        let out = if !allowed_tool_names.contains("manage_job") {
-                            ToolExecutionOutput::err(
-                                "manage_job",
-                                "tool 'manage_job' is not permitted in this session",
-                                0,
-                            )
-                        } else {
-                            tokio::select! {
-                                biased;
-                                _ = cancel_token.cancelled() => {
-                                    on_event(AgentLoopEvent::ToolEnd {
-                                        turn,
-                                        call_id: call.id.clone(),
-                                        tool_name: call.name.clone(),
-                                        success: false,
-                                        duration_ms: 0,
-                                        output_preview: "Cancelled by user.".to_string(),
-                                        modified_files: Vec::new(),
-                                    });
-                                    cancelled_in_tools = true;
-                                    break;
-                                }
-                                res = job_manager.handle_manage_job(
-                                    &call.arguments,
-                                    config,
-                                    store,
-                                    &mut modified_files,
-                                    &mut tool_calls_executed,
-                                    &mut subagent_progress_rx,
-                                    &mut on_event,
-                                ) => res,
-                            }
-                        };
-                        BatchCallOutcome::Finished(out)
                     } else {
                         let explicit_bg = extract_background_flag(&call.arguments);
                         if allowed_tool_names.contains(&call.name)
@@ -1429,12 +1375,8 @@ where
                             ) {
                                 let args_json = serde_json::to_string(&call.arguments)
                                     .unwrap_or_else(|_| "{}".into());
-                                let pending = job_manager.start_task(
-                                    call.id.clone(),
-                                    call.name.clone(),
-                                    args_json,
-                                    bg_fut,
-                                );
+                                let pending =
+                                    job_manager.start_task(call.name.clone(), args_json, bg_fut);
                                 let resolution = tokio::select! {
                                     biased;
                                     _ = cancel_token.cancelled() => {
@@ -1453,7 +1395,6 @@ where
                                     res = await_with_subagent_progress(
                                         pending.await_with_grace(explicit_bg, grace_ms),
                                         &mut subagent_progress_rx,
-                                        Some(&mut job_manager),
                                         &mut on_event,
                                     ) => res,
                                 };
@@ -1604,10 +1545,7 @@ where
                             && ((!is_concurrent_safe_tool(&call.name)
                                 && !matches!(
                                     call.name.as_str(),
-                                    "manage_job"
-                                        | "compact_context"
-                                        | "recall_context"
-                                        | "load_skill"
+                                    "compact_context" | "recall_context" | "load_skill"
                                 ))
                                 || !exec_out.modified_files.is_empty());
                         if is_mutating_success {
@@ -1856,7 +1794,6 @@ where
                 res = await_with_subagent_progress(
                     llm_port.complete_turn(messages.clone(), vec![]),
                     &mut subagent_progress_rx,
-                    Some(&mut job_manager),
                     &mut on_event,
                 ) => res,
             };
@@ -1894,7 +1831,6 @@ where
                             res = await_with_subagent_progress(
                                 llm_port.complete_turn(messages.clone(), vec![]),
                                 &mut subagent_progress_rx,
-                                Some(&mut job_manager),
                                 &mut on_event,
                             ) => res,
                         } {

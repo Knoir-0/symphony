@@ -15,7 +15,7 @@ use crate::engine::{
     ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest, WorkspaceExecPort,
 };
 
-use super::background_jobs::{strip_background_arg, BackgroundJobManager};
+use super::background_jobs::strip_background_arg;
 use super::context::{
     normalize_rel_path, parse_target_file_spec, render_subagent_user_prompt, strip_think_blocks,
     tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
@@ -1272,12 +1272,10 @@ pub(super) fn file_header_indicates_more_lines(read_file_output: &str, max_lines
         .unwrap_or(false)
 }
 
-/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`
-/// (and recording them in `job_manager` so `manage_job(status/wait)` can report live subagent progress).
+/// Awaits `fut` while forwarding any live [`SubagentProgressUpdate`] events to `on_event`.
 pub(super) async fn await_with_subagent_progress<Fut, T, F>(
     fut: Fut,
     progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
-    mut job_manager: Option<&mut BackgroundJobManager>,
     on_event: &mut F,
 ) -> T
 where
@@ -1289,16 +1287,10 @@ where
         tokio::select! {
             biased;
             Some(update) = progress_rx.recv() => {
-                if let Some(ref mut jm) = job_manager {
-                    jm.observe_subagent_progress(&update);
-                }
                 on_event(AgentLoopEvent::SubagentProgress(update));
             }
             res = &mut fut => {
                 while let Ok(update) = progress_rx.try_recv() {
-                    if let Some(ref mut jm) = job_manager {
-                        jm.observe_subagent_progress(&update);
-                    }
                     on_event(AgentLoopEvent::SubagentProgress(update));
                 }
                 return res;
@@ -1575,7 +1567,7 @@ pub(super) async fn execute_delegate_subtasks(
         Ok(results) => {
             // Align combined subagent output budget with `cap_tool_output_for_context` and
             // `MAX_TOOL_OUTPUT_CHARS` (minus per-subagent header/routing/truncation-footer and
-            // `manage_job` wrapper overhead) so trailing subagents are never amputated.
+            // background job notice wrapper overhead) so trailing subagents are never amputated.
             let parent_ceiling = tool_output_context_char_limit(parent_context_length)
                 .unwrap_or(24_000)
                 .min(symphony_exec::MAX_TOOL_OUTPUT_CHARS);

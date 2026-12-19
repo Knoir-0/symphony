@@ -51,7 +51,7 @@ name: mesh-delegation
 description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`) and Autonomous Coding Goals (`escalate_to_coding_goal`).
 domain: core_engineering
 roles: [conductor, researcher, coder]
-tools: [get_mesh_status, get_goal_status, get_workspace_context, delegate_subtasks, escalate_to_coding_goal, revise_coding_goal, run_queued_goals, manage_job, find_files, grep_search, read_file]
+tools: [get_mesh_status, get_goal_status, get_workspace_context, delegate_subtasks, escalate_to_coding_goal, revise_coding_goal, run_queued_goals, find_files, grep_search, read_file]
 auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet, coding goal, queued goal]
 min_model_tier: small
 ---
@@ -66,7 +66,7 @@ min_model_tier: small
    - Call `get_mesh_status` for capacity, models, context, and thermals; attach exact `target_files` and output format.
    - **Uncalibrated peers** (0 turns): send 1 canary (`<=200` lines) first.
    - **Edge peers** (`<=12K` ctx / `<15 tok/s`): chunk >200-line files with ~15-line overlap (`file.js:1-200`, `file.js:186-399`), cap output, and ask for 1-line invariant checks (avoid "find bugs or say NO BUGS").
-   - **Writes & Async**: For `role: "coder"` (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` + `manage_job` to work locally in parallel.
+   - **Writes & Async**: For `role: "coder"` (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` to work locally in parallel (results arrive automatically when finished).
 3. **Goals & Synthesis**:
    - Scout paths/symbols first, pass `test_command_override` if faster, manage via `get_goal_status`/`run_queued_goals`, and merge into one deduplicated answer with `file:line` refs.
 "#,

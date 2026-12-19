@@ -2,6 +2,7 @@ use super::context::build_tool_output_preview;
 use super::*;
 use chrono::Utc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use symphony_core::domain::{
     ComputeTelemetry, CpuArch, NodeCapability, NodeId, NodeLifecycleState, OsFamily,
     PowerTelemetry, ThermalStatus,
@@ -1125,7 +1126,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
 }
 
 #[tokio::test]
-async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
+async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -1137,8 +1138,8 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
     let goal = store
         .create_goal(
             Some(ws.id),
-            "Manage job test",
-            "Start and manage background jobs",
+            "Reactive background job test",
+            "Start and reactively await background jobs",
             None,
         )
         .unwrap();
@@ -1220,23 +1221,23 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 if cmd == "short-bg" {
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                    Ok(ToolExecutionOutput::ok(tool_name, "short-bg done!", 80))
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    Ok(ToolExecutionOutput::ok(tool_name, "short-bg done!", 30))
                 } else {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                    Ok(ToolExecutionOutput::ok(tool_name, "never", 30_000))
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                    Ok(ToolExecutionOutput::ok(tool_name, "second-bg done!", 90))
                 }
             })
         }
     }
 
-    struct ManageJobLlm {
+    struct ReactiveWaitLlm {
         step: AtomicUsize,
-        saw_wait_output: std::sync::atomic::AtomicBool,
-        saw_cancel_output: std::sync::atomic::AtomicBool,
+        saw_first_output: std::sync::atomic::AtomicBool,
+        saw_second_output: std::sync::atomic::AtomicBool,
     }
 
-    impl AgentLlmPort for ManageJobLlm {
+    impl AgentLlmPort for ReactiveWaitLlm {
         fn complete_turn<'a>(
             &'a self,
             messages: Vec<AgentChatMessage>,
@@ -1244,6 +1245,21 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
         ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
             Box::pin(async move {
                 let s = self.step.fetch_add(1, Ordering::SeqCst);
+                let has_notice = |needle: &str| {
+                    messages.iter().any(|m| {
+                        m.role == "user"
+                            && m.content
+                                .as_deref()
+                                .map(|c| c.contains(needle))
+                                .unwrap_or(false)
+                    })
+                };
+                if has_notice("short-bg done!") {
+                    self.saw_first_output.store(true, Ordering::SeqCst);
+                }
+                if has_notice("second-bg done!") {
+                    self.saw_second_output.store(true, Ordering::SeqCst);
+                }
                 match s {
                     0 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
@@ -1257,34 +1273,7 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
                             ToolCallRequest {
                                 id: "bg2".into(),
                                 name: "run_shell".into(),
-                                arguments: json!({ "command": "forever-bg", "background": true }),
-                                thought_signature: None,
-                            },
-                        ],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    1 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![
-                            ToolCallRequest {
-                                id: "m1".into(),
-                                name: "manage_job".into(),
-                                arguments: json!({ "action": "list" }),
-                                thought_signature: None,
-                            },
-                            ToolCallRequest {
-                                id: "m2".into(),
-                                name: "manage_job".into(),
-                                arguments: json!({ "action": "wait", "job_id": "job-1", "timeout_secs": 5 }),
-                                thought_signature: None,
-                            },
-                            ToolCallRequest {
-                                id: "m3".into(),
-                                name: "manage_job".into(),
-                                arguments: json!({ "action": "cancel", "job_id": "job-2" }),
+                                arguments: json!({ "command": "second-bg", "background": true }),
                                 thought_signature: None,
                             },
                         ],
@@ -1294,20 +1283,14 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
                         ..Default::default()
                     }),
                     _ => {
-                        for m in &messages {
-                            if m.role == "tool" {
-                                if let Some(c) = m.content.as_deref() {
-                                    if c.contains("short-bg done!") {
-                                        self.saw_wait_output.store(true, Ordering::SeqCst);
-                                    }
-                                    if c.contains("Cancelled job `job-2`") {
-                                        self.saw_cancel_output.store(true, Ordering::SeqCst);
-                                    }
-                                }
-                            }
-                        }
+                        let both_done = self.saw_first_output.load(Ordering::SeqCst)
+                            && self.saw_second_output.load(Ordering::SeqCst);
                         Ok(ToolChatCompletionOutput {
-                            content: "Managed both jobs cleanly.".into(),
+                            content: if both_done {
+                                "Both background jobs completed cleanly.".into()
+                            } else {
+                                "Waiting for remaining background job.".into()
+                            },
                             tool_calls: vec![],
                             tokens_generated: 10,
                             tok_per_sec: 50.0,
@@ -1339,10 +1322,10 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(VariableShellExecPort);
-    let llm = ManageJobLlm {
+    let llm = ReactiveWaitLlm {
         step: AtomicUsize::new(0),
-        saw_wait_output: std::sync::atomic::AtomicBool::new(false),
-        saw_cancel_output: std::sync::atomic::AtomicBool::new(false),
+        saw_first_output: std::sync::atomic::AtomicBool::new(false),
+        saw_second_output: std::sync::atomic::AtomicBool::new(false),
     };
     let registry = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(&repo));
@@ -1350,7 +1333,7 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
     let res = run_agent_loop(
         &cfg,
         "You are a coder.",
-        "Manage background jobs",
+        "Run background jobs",
         vec![],
         AgentLoopContext {
             store: &store,
@@ -1367,9 +1350,11 @@ async fn explicit_background_flag_and_manage_job_list_wait_cancel() {
     .await
     .unwrap();
 
-    assert!(llm.saw_wait_output.load(Ordering::SeqCst));
-    assert!(llm.saw_cancel_output.load(Ordering::SeqCst));
-    assert!(res.final_content.contains("Managed both jobs cleanly"));
+    assert!(llm.saw_first_output.load(Ordering::SeqCst));
+    assert!(llm.saw_second_output.load(Ordering::SeqCst));
+    assert!(res
+        .final_content
+        .contains("Both background jobs completed cleanly"));
 }
 
 #[tokio::test]
@@ -1455,13 +1440,8 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                         ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "w1".into(),
-                            name: "manage_job".into(),
-                            arguments: json!({ "action": "wait", "job_id": "job-1" }),
-                            thought_signature: None,
-                        }],
+                        content: "Waiting for background delegation...".into(),
+                        tool_calls: vec![],
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
@@ -1469,7 +1449,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                     }),
                     _ => {
                         if messages.iter().any(|m| {
-                            m.role == "tool"
+                            m.role == "user"
                                 && m.content
                                     .as_deref()
                                     .map(|c| c.contains("Peer analysis complete"))
@@ -1707,7 +1687,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
 }
 
 #[tokio::test]
-async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit() {
+async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_messages() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -1856,13 +1836,8 @@ async fn manage_job_wait_preserves_other_completed_job_notice_and_waits_on_exit(
                         ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "w1".into(),
-                            name: "manage_job".into(),
-                            arguments: json!({ "action": "wait", "job_id": "job-1", "timeout_secs": 5 }),
-                            thought_signature: None,
-                        }],
+                        content: "Waiting for job-1 and job-2...".into(),
+                        tool_calls: vec![],
                         tokens_generated: 10,
                         tok_per_sec: 50.0,
                         model_id: "test-model".into(),
@@ -3575,7 +3550,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
 }
 
 #[tokio::test]
-async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage_job() {
+async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactively() {
     let dir = tempfile::tempdir().unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
@@ -3743,17 +3718,8 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
                         ..Default::default()
                     }),
                     1 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "call_wait".into(),
-                            name: "manage_job".into(),
-                            arguments: json!({
-                                "action": "wait",
-                                "job_id": "job-1",
-                                "timeout_secs": 5
-                            }),
-                            thought_signature: None,
-                        }],
+                        content: "Waiting for delegated audit...".into(),
+                        tool_calls: Vec::new(),
                         tokens_generated: 8,
                         tok_per_sec: 40.0,
                         model_id: "test-model".into(),
@@ -3831,14 +3797,14 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_in_manage
             AgentLoopEvent::SubagentProgress(u)
                 if u.status == "tool_call" && u.tool_name.as_deref() == Some("read_file")
         )),
-        "expected post-detach SubagentProgress tool_call event to stream during manage_job wait"
+        "expected post-detach SubagentProgress tool_call event to stream during reactive wait"
     );
     assert!(
         events.iter().any(|ev| matches!(
             ev,
             AgentLoopEvent::SubagentProgress(u) if u.status == "completed"
         )),
-        "expected post-detach SubagentProgress completed event to stream during manage_job wait"
+        "expected post-detach SubagentProgress completed event to stream during reactive wait"
     );
 }
 
@@ -3927,292 +3893,6 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
     assert!(
         !capped.contains("to fit 65536-token context window"),
         "delegate_subtasks output should already fit within cap_tool_output_for_context"
-    );
-}
-
-#[tokio::test]
-async fn manage_job_status_and_wait_timeout_report_live_subagent_progress() {
-    struct SlowProgressDelegationPort;
-    impl SubagentDelegationPort for SlowProgressDelegationPort {
-        fn delegate_subtasks(
-            &self,
-            _subtasks: Vec<SubagentTaskSpec>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn delegate_subtasks_with_progress(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-            call_id: String,
-            progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                if let Some(ref tx) = progress_tx {
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 0,
-                        total_subagents: 3,
-                        title: "Bug scan: breakout".into(),
-                        role: AgentRole::Researcher,
-                        status: "completed".into(),
-                        worker_display_name: Some("macOS".into()),
-                        model_id: Some("qwen4-35b".into()),
-                        tok_per_sec: Some(48.2),
-                        duration_ms: Some(1_200),
-                        tool_name: None,
-                        tool_detail: None,
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: None,
-                        max_turns: None,
-                        tokens_generated: None,
-                    });
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 1,
-                        total_subagents: 3,
-                        title: "Bug scan: 2048".into(),
-                        role: AgentRole::Researcher,
-                        status: "tool_call".into(),
-                        worker_display_name: Some("Android".into()),
-                        model_id: Some("gemma-4-e4b".into()),
-                        tok_per_sec: None,
-                        duration_ms: None,
-                        tool_name: Some("read_file".into()),
-                        tool_detail: Some("games/2048/script.js (132–289)".into()),
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: None,
-                        max_turns: None,
-                        tokens_generated: None,
-                    });
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 2,
-                        total_subagents: 3,
-                        title: "Bug scan: snake".into(),
-                        role: AgentRole::Researcher,
-                        status: "queued".into(),
-                        worker_display_name: None,
-                        model_id: None,
-                        tok_per_sec: None,
-                        duration_ms: None,
-                        tool_name: None,
-                        tool_detail: None,
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: None,
-                        max_turns: None,
-                        tokens_generated: None,
-                    });
-                }
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        role: s.role,
-                        content: "done".into(),
-                        responder_display_name: "Android".into(),
-                        model_id: "gemma-4-e4b".into(),
-                        tok_per_sec: 10.0,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
-        }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Orchestration("unused".into())) })
-        }
-    }
-
-    struct InspectProgressLlm {
-        turn: std::sync::atomic::AtomicUsize,
-        saw_status_progress: std::sync::atomic::AtomicBool,
-        saw_wait_timeout_progress: std::sync::atomic::AtomicBool,
-    }
-    impl AgentLlmPort for InspectProgressLlm {
-        fn complete_turn<'a>(
-            &'a self,
-            messages: Vec<AgentChatMessage>,
-            _openai_tools: Vec<Value>,
-        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            Box::pin(async move {
-                let t = self.turn.fetch_add(1, Ordering::SeqCst);
-                match t {
-                    0 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "del-prog".into(),
-                            name: "delegate_subtasks".into(),
-                            arguments: json!({
-                                "background": true,
-                                "subtasks": [
-                                    { "title": "Bug scan: breakout", "prompt": "Scan breakout" },
-                                    { "title": "Bug scan: 2048", "prompt": "Scan 2048" },
-                                    { "title": "Bug scan: snake", "prompt": "Scan snake" }
-                                ]
-                            }),
-                            thought_signature: None,
-                        }],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                    1 => {
-                        tokio::time::sleep(Duration::from_millis(60)).await;
-                        Ok(ToolChatCompletionOutput {
-                            content: String::new(),
-                            tool_calls: vec![
-                                ToolCallRequest {
-                                    id: "st-1".into(),
-                                    name: "manage_job".into(),
-                                    arguments: json!({ "action": "status", "job_id": "job-1" }),
-                                    thought_signature: None,
-                                },
-                                ToolCallRequest {
-                                    id: "wt-1".into(),
-                                    name: "manage_job".into(),
-                                    arguments: json!({
-                                        "action": "wait",
-                                        "job_id": "job-1",
-                                        "timeout_secs": 1
-                                    }),
-                                    thought_signature: None,
-                                },
-                            ],
-                            tokens_generated: 10,
-                            tok_per_sec: 50.0,
-                            model_id: "test-model".into(),
-                            ..Default::default()
-                        })
-                    }
-                    2 => {
-                        for m in &messages {
-                            if m.role == "tool" {
-                                let text = m.content.as_deref().unwrap_or("");
-                                if m.tool_call_id.as_deref() == Some("st-1")
-                                    && text.contains("Subagents: 1/3 completed, 1 active, 1 queued")
-                                    && text.contains("Bug scan: 2048")
-                                    && text.contains("read_file: games/2048/script.js")
-                                {
-                                    self.saw_status_progress.store(true, Ordering::SeqCst);
-                                }
-                                if m.tool_call_id.as_deref() == Some("wt-1")
-                                    && text.contains("still running after waiting 1s")
-                                    && text.contains("Subagents: 1/3 completed, 1 active, 1 queued")
-                                    && text.contains("Bug scan: breakout (macOS, 48.2 tok/s)")
-                                {
-                                    self.saw_wait_timeout_progress.store(true, Ordering::SeqCst);
-                                }
-                            }
-                        }
-                        Ok(ToolChatCompletionOutput {
-                            content: String::new(),
-                            tool_calls: vec![ToolCallRequest {
-                                id: "cn-1".into(),
-                                name: "manage_job".into(),
-                                arguments: json!({ "action": "cancel", "job_id": "job-1" }),
-                                thought_signature: None,
-                            }],
-                            tokens_generated: 10,
-                            tok_per_sec: 50.0,
-                            model_id: "test-model".into(),
-                            ..Default::default()
-                        })
-                    }
-                    _ => Ok(ToolChatCompletionOutput {
-                        content: "Cancelled straggler.".into(),
-                        tool_calls: Vec::new(),
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
-                }
-            })
-        }
-    }
-
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let store = SymphonyStore::open_in_memory().unwrap();
-    let ws = store
-        .register_workspace("demo", repo.display().to_string(), "main")
-        .unwrap();
-    let goal = store
-        .create_goal(Some(ws.id), "Progress test", "Delegate and inspect", None)
-        .unwrap();
-
-    let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
-        max_turns: Some(6),
-        context_length: Some(32_768),
-        read_only: false,
-        goal_id: goal.id,
-        task_id: None,
-        workspace: ws,
-        worktree_path: repo.display().to_string(),
-        include_xml_tool_guide: false,
-        allow_web_tools: false,
-        allow_git_push: false,
-        trim_tools_to_skills: false,
-        model_tier: None,
-        background_tool_grace_ms: Some(50),
-    };
-
-    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(SlowProgressDelegationPort);
-    let llm = InspectProgressLlm {
-        turn: std::sync::atomic::AtomicUsize::new(0),
-        saw_status_progress: std::sync::atomic::AtomicBool::new(false),
-        saw_wait_timeout_progress: std::sync::atomic::AtomicBool::new(false),
-    };
-    let registry = ToolRegistry::with_builtins();
-    let catalog = SkillCatalog::discover(None, None);
-
-    let res = run_agent_loop(
-        &cfg,
-        "You are a test agent.",
-        "Delegate audit",
-        Vec::new(),
-        AgentLoopContext {
-            store: &store,
-            exec_port: &exec_port,
-            llm_port: &llm,
-            tool_registry: &registry,
-            skill_catalog: &catalog,
-            mcp_manager: None,
-            delegation_port: Some(delegation_port),
-            cancel_token: None,
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(res.final_content, "Cancelled straggler.");
-    assert!(
-        llm.saw_status_progress.load(Ordering::SeqCst),
-        "expected manage_job(status) to report live per-subagent progress"
-    );
-    assert!(
-        llm.saw_wait_timeout_progress.load(Ordering::SeqCst),
-        "expected manage_job(wait) timeout to include live per-subagent progress"
     );
 }
 
@@ -4330,7 +4010,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
 }
 
 #[tokio::test]
-async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_battery_temp() {
+async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
     struct RichProgressAndMeshPort;
     impl SubagentDelegationPort for RichProgressAndMeshPort {
         fn delegate_subtasks(
@@ -4338,77 +4018,6 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
             _subtasks: Vec<SubagentTaskSpec>,
         ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
             Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn delegate_subtasks_with_progress(
-            &self,
-            subtasks: Vec<SubagentTaskSpec>,
-            call_id: String,
-            progress_tx: Option<tokio::sync::mpsc::UnboundedSender<SubagentProgressUpdate>>,
-        ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
-            Box::pin(async move {
-                if let Some(ref tx) = progress_tx {
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 0,
-                        total_subagents: 1,
-                        title: "Bug-scan Pong".into(),
-                        role: AgentRole::Researcher,
-                        status: "tool_call".into(),
-                        worker_display_name: Some("Android".into()),
-                        model_id: Some("gemma-4-e4b".into()),
-                        tok_per_sec: None,
-                        duration_ms: None,
-                        tool_name: Some("read_file".into()),
-                        tool_detail: Some("games/pong/script.js (113–373)".into()),
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: Some(1),
-                        max_turns: Some(6),
-                        tokens_generated: Some(42),
-                    });
-                    // Subsequent running update on turn 2 must NOT erase previous tool history!
-                    let _ = tx.send(SubagentProgressUpdate {
-                        call_id: call_id.clone(),
-                        subagent_index: 0,
-                        total_subagents: 1,
-                        title: "Bug-scan Pong".into(),
-                        role: AgentRole::Researcher,
-                        status: "running".into(),
-                        worker_display_name: Some("Android".into()),
-                        model_id: Some("gemma-4-e4b".into()),
-                        tok_per_sec: None,
-                        duration_ms: None,
-                        tool_name: None,
-                        tool_detail: None,
-                        handoff_note: None,
-                        output_preview: None,
-                        turn: Some(2),
-                        max_turns: Some(6),
-                        tokens_generated: Some(218),
-                    });
-                }
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                Ok(subtasks
-                    .into_iter()
-                    .map(|s| SubagentTaskResult {
-                        title: s.title,
-                        role: s.role,
-                        content: "done".into(),
-                        responder_display_name: "Android".into(),
-                        model_id: "gemma-4-e4b".into(),
-                        tok_per_sec: 7.8,
-                        modified_files: Vec::new(),
-                        routing_notes: Vec::new(),
-                        turn_history: Vec::new(),
-                        attachment_summary: Vec::new(),
-                        yielded_partial_output: None,
-                        prompt_tokens: None,
-                        prefill_ms: None,
-                        truncated: false,
-                    })
-                    .collect())
-            })
         }
 
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
@@ -4457,7 +4066,6 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
         turn: std::sync::atomic::AtomicUsize,
         saw_guidance_specs: std::sync::atomic::AtomicBool,
         saw_battery_temp: std::sync::atomic::AtomicBool,
-        saw_rich_progress: std::sync::atomic::AtomicBool,
     }
     impl AgentLlmPort for InspectTelemetryLlm {
         fn complete_turn<'a>(
@@ -4482,37 +4090,10 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                     }
                     return Ok(ToolChatCompletionOutput {
                         content: String::new(),
-                        tool_calls: vec![
-                            ToolCallRequest {
-                                id: "mesh-1".into(),
-                                name: "get_mesh_status".into(),
-                                arguments: json!({}),
-                                thought_signature: None,
-                            },
-                            ToolCallRequest {
-                                id: "del-1".into(),
-                                name: "delegate_subtasks".into(),
-                                arguments: json!({
-                                    "background": true,
-                                    "subtasks": [{ "title": "Bug-scan Pong", "prompt": "Scan pong" }]
-                                }),
-                                thought_signature: None,
-                            },
-                        ],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    });
-                }
-                if t == 1 {
-                    tokio::time::sleep(Duration::from_millis(60)).await;
-                    return Ok(ToolChatCompletionOutput {
-                        content: String::new(),
                         tool_calls: vec![ToolCallRequest {
-                            id: "st-rich".into(),
-                            name: "manage_job".into(),
-                            arguments: json!({ "action": "status", "job_id": "job-1" }),
+                            id: "mesh-1".into(),
+                            name: "get_mesh_status".into(),
+                            arguments: json!({}),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,
@@ -4521,37 +4102,15 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
                         ..Default::default()
                     });
                 }
-                if t == 2 {
-                    for m in &messages {
-                        if m.role == "tool" {
-                            let text = m.content.as_deref().unwrap_or("");
-                            if m.tool_call_id.as_deref() == Some("mesh-1")
-                                && text.contains("Fair (battery 38.4°C)")
-                            {
-                                self.saw_battery_temp.store(true, Ordering::SeqCst);
-                            }
-                            if m.tool_call_id.as_deref() == Some("st-rich")
-                                && text.contains("turn 2/6")
-                                && text.contains("218 tok")
-                                && text.contains("read_file: games/pong/script.js (113–373)")
-                            {
-                                self.saw_rich_progress.store(true, Ordering::SeqCst);
-                            }
+                for m in &messages {
+                    if m.role == "tool" {
+                        let text = m.content.as_deref().unwrap_or("");
+                        if m.tool_call_id.as_deref() == Some("mesh-1")
+                            && text.contains("Fair (battery 38.4°C)")
+                        {
+                            self.saw_battery_temp.store(true, Ordering::SeqCst);
                         }
                     }
-                    return Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "cn-rich".into(),
-                            name: "manage_job".into(),
-                            arguments: json!({ "action": "cancel", "job_id": "job-1" }),
-                            thought_signature: None,
-                        }],
-                        tokens_generated: 10,
-                        tok_per_sec: 50.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    });
                 }
                 Ok(ToolChatCompletionOutput {
                     content: "Telemetry verified.".into(),
@@ -4599,7 +4158,6 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
         turn: std::sync::atomic::AtomicUsize::new(0),
         saw_guidance_specs: std::sync::atomic::AtomicBool::new(false),
         saw_battery_temp: std::sync::atomic::AtomicBool::new(false),
-        saw_rich_progress: std::sync::atomic::AtomicBool::new(false),
     };
     let registry = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, None);
@@ -4632,10 +4190,6 @@ async fn manage_job_retains_tools_turn_tokens_and_mesh_status_shows_android_batt
     assert!(
         llm.saw_battery_temp.load(Ordering::SeqCst),
         "expected get_mesh_status to show Android battery_temp_c"
-    );
-    assert!(
-        llm.saw_rich_progress.load(Ordering::SeqCst),
-        "expected manage_job(status) to retain turn, tokens, and prior tool call across running updates"
     );
 }
 
