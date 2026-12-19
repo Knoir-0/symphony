@@ -726,7 +726,7 @@ fn tool_read_file_range(
     let total = all_lines.len();
     let start = start_line.unwrap_or(1).max(1);
     let end = end_line
-        .unwrap_or((start + 249).min(total.max(1)))
+        .unwrap_or((start + 399).min(total.max(1)))
         .min(total)
         .max(start.saturating_sub(1));
 

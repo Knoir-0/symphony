@@ -4,7 +4,7 @@ mod context;
 mod tests;
 mod tool_dispatch;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -39,7 +39,6 @@ use context::{
     context_warn_trigger_tokens, mechanical_compact_target_tokens,
     mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
     strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
-    CompactedOutputArchive,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
@@ -184,6 +183,10 @@ const WRAP_UP_TRIM_RATIO: f64 = 0.70;
 const MAX_CONTEXT_OVERFLOW_RECOVERIES: usize = 2;
 const MAX_TRUNCATED_EMPTY_RECOVERIES: usize = 2;
 const MAX_CONSECUTIVE_DUPLICATE_TURNS: usize = 3;
+const SAME_FILE_READ_NUDGE_THRESHOLD: usize = 8;
+const SAME_FILE_READ_WRAP_UP_THRESHOLD: usize = 14;
+const WRITE_SESSION_READ_ONLY_NUDGE_THRESHOLD: usize = 14;
+const WRITE_SESSION_READ_ONLY_WRAP_UP_THRESHOLD: usize = 22;
 
 /// Final summary returned when the multi-turn ReAct agent loop completes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -684,12 +687,13 @@ where
     let mut modified_files: Vec<String> = Vec::new();
     let mut recent_call_signatures: HashSet<String> = HashSet::new();
     let mut consecutive_duplicate_turns = 0usize;
+    let mut reads_per_file_since_mutation: HashMap<String, usize> = HashMap::new();
+    let mut read_calls_since_mutation = 0usize;
+    let mut read_thrash_nudged = false;
     let mut context_warned = false;
     let mut token_scale: f64 = 1.0;
     let mut overflow_recoveries = 0usize;
     let mut truncated_empty_recoveries = 0usize;
-    let can_recall_context = allowed_tool_names.contains("recall_context");
-    let mut output_archive = CompactedOutputArchive::default();
     let final_content;
 
     loop {
@@ -751,7 +755,6 @@ where
                             &openai_tools,
                             eff_ctx,
                             true,
-                            can_recall_context.then_some(&mut output_archive),
                         );
                         let after_tools_est =
                             calibrated_messages_tokens(&messages, &openai_tools, token_scale);
@@ -771,7 +774,6 @@ where
                                 &running_jobs,
                                 raw_msg_budget,
                                 "The previous request exceeded the model's context window.",
-                                can_recall_context.then_some(&mut output_archive),
                             );
                         }
                         context_warned = false;
@@ -856,7 +858,6 @@ where
                             &openai_tools,
                             eff_ctx,
                             true,
-                            can_recall_context.then_some(&mut output_archive),
                         );
                         let after_tools_est =
                             calibrated_messages_tokens(&messages, &openai_tools, token_scale);
@@ -877,7 +878,6 @@ where
                                 &running_jobs,
                                 raw_msg_budget,
                                 "Your previous response was truncated by the model's context/output limit before producing a visible answer or tool call.",
-                                can_recall_context.then_some(&mut output_archive),
                             );
                             true
                         } else {
@@ -1316,47 +1316,6 @@ where
                             }
                         };
                         BatchCallOutcome::Finished(out)
-                    } else if call.name == "recall_context" {
-                        let started = Instant::now();
-                        let out = if !can_recall_context {
-                            ToolExecutionOutput::err(
-                                "recall_context",
-                                "tool 'recall_context' is not permitted in this session",
-                                0,
-                            )
-                        } else {
-                            let ref_id = call.arguments.get("ref_id").and_then(Value::as_str);
-                            let query = call.arguments.get("query").and_then(Value::as_str);
-                            let start_line = call
-                                .arguments
-                                .get("start_line")
-                                .and_then(Value::as_u64)
-                                .and_then(|n| usize::try_from(n).ok());
-                            let end_line = call
-                                .arguments
-                                .get("end_line")
-                                .and_then(Value::as_u64)
-                                .and_then(|n| usize::try_from(n).ok());
-                            match output_archive.recall(
-                                ref_id,
-                                query,
-                                start_line,
-                                end_line,
-                                config.context_length,
-                            ) {
-                                Ok(text) => ToolExecutionOutput::ok(
-                                    "recall_context",
-                                    text,
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                                Err(err) => ToolExecutionOutput::err(
-                                    "recall_context",
-                                    err,
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                            }
-                        };
-                        BatchCallOutcome::Finished(out)
                     } else {
                         let explicit_bg = extract_background_flag(&call.arguments);
                         if allowed_tool_names.contains(&call.name)
@@ -1543,12 +1502,26 @@ where
                             && ((!is_concurrent_safe_tool(&call.name)
                                 && !matches!(
                                     call.name.as_str(),
-                                    "compact_context" | "recall_context" | "load_skill"
+                                    "compact_context" | "load_skill"
                                 ))
                                 || !exec_out.modified_files.is_empty());
                         if is_mutating_success {
                             recent_call_signatures.clear();
                             recent_call_signatures.insert(sig);
+                            reads_per_file_since_mutation.clear();
+                            read_calls_since_mutation = 0;
+                            read_thrash_nudged = false;
+                        } else if exec_out.success && call.name == "read_file" {
+                            read_calls_since_mutation += 1;
+                            if let Some(raw_path) =
+                                call.arguments.get("path").and_then(Value::as_str)
+                            {
+                                let key = normalize_rel_path(raw_path)
+                                    .unwrap_or_else(|| raw_path.trim().to_string());
+                                if !key.is_empty() {
+                                    *reads_per_file_since_mutation.entry(key).or_insert(0) += 1;
+                                }
+                            }
                         }
                         if call.name != "compact_context" {
                             let status = if exec_out.success { "ok" } else { "error" };
@@ -1611,7 +1584,6 @@ where
                 &working_memories,
                 before_tokens,
                 &openai_tools,
-                can_recall_context.then_some(&mut output_archive),
             );
             recent_call_signatures.clear();
             consecutive_duplicate_turns = 0;
@@ -1636,7 +1608,6 @@ where
                 &openai_tools,
                 eff_ctx,
                 true,
-                can_recall_context.then_some(&mut output_archive),
             );
             let after_tools_est = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
             let trimmed_history = if after_tools_est > ((eff_ctx as f64) * 0.68) as usize
@@ -1653,7 +1624,6 @@ where
                     &running_jobs,
                     raw_msg_budget,
                     "Your `compact_context` call was truncated by the model's context limit.",
-                    can_recall_context.then_some(&mut output_archive),
                 );
                 true
             } else {
@@ -1687,7 +1657,6 @@ where
                     &openai_tools,
                     ctx_len,
                     false,
-                    can_recall_context.then_some(&mut output_archive),
                 );
             }
         }
@@ -1729,7 +1698,6 @@ where
                     &openai_tools,
                     ctx_len,
                     false,
-                    can_recall_context.then_some(&mut output_archive),
                 );
                 if compacted_tools > 0 {
                     est_tokens = calibrated_messages_tokens(&messages, &openai_tools, token_scale);
@@ -1768,6 +1736,57 @@ where
             wrap_up_reason = Some(
                 "Detected repeated identical tool calls across consecutive turns.".to_string(),
             );
+        }
+
+        if wrap_up_reason.is_none() {
+            let has_write_tools = allowed_tool_names.contains("edit_file")
+                || allowed_tool_names.contains("write_file");
+            let max_file_read = reads_per_file_since_mutation
+                .iter()
+                .max_by_key(|(_, count)| **count)
+                .map(|(path, count)| (path.clone(), *count));
+
+            if let Some((ref path, count)) = max_file_read {
+                if count >= SAME_FILE_READ_WRAP_UP_THRESHOLD {
+                    wrap_up_reason = Some(format!(
+                        "Detected cyclic re-reading of `{path}` ({count} `read_file` calls without making any edits)."
+                    ));
+                }
+            }
+            if wrap_up_reason.is_none()
+                && has_write_tools
+                && read_calls_since_mutation >= WRITE_SESSION_READ_ONLY_WRAP_UP_THRESHOLD
+            {
+                wrap_up_reason = Some(format!(
+                    "Executed {read_calls_since_mutation} `read_file` calls without making any edits."
+                ));
+            }
+            if wrap_up_reason.is_none() && !read_thrash_nudged {
+                let nudge_msg = if let Some((ref path, count)) = max_file_read {
+                    if count >= SAME_FILE_READ_NUDGE_THRESHOLD {
+                        Some(format!(
+                            "[System Notice] You have called `read_file` on `{path}` {count} times without making any edits. Stop re-reading the entire file — make targeted, incremental `edit_file` changes using the section already in context, or stop calling tools and summarize what is blocking you."
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    (has_write_tools
+                        && read_calls_since_mutation >= WRITE_SESSION_READ_ONLY_NUDGE_THRESHOLD)
+                        .then(|| {
+                            format!(
+                                "[System Notice] You have executed {read_calls_since_mutation} `read_file` calls without making any edits. Stop reading additional files and begin applying targeted `edit_file` / `write_file` changes now, or summarize if you are blocked."
+                            )
+                        })
+                });
+                if let Some(notice) = nudge_msg {
+                    read_thrash_nudged = true;
+                    push_user_notice(&mut messages, notice);
+                }
+            }
         }
 
         if let Some(reason) = wrap_up_reason {

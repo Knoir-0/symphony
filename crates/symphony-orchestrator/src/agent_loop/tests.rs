@@ -4836,7 +4836,7 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
     let cfg = AgentLoopConfig {
         role: AgentRole::Researcher,
         max_turns: Some(5),
-        context_length: Some(8_000),
+        context_length: Some(7_600),
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -5645,16 +5645,26 @@ fn compaction_curve_scales_sublinearly_above_16k() {
         );
     }
 
-    // Spot-check p = 0.36 at 1M context (~57k trigger, ~37k target).
+    // Spot-check p = 0.50 at 64K (~25.6k trigger, ~18.4k target) and 1M (~102.2k trigger, ~73.6k target).
+    let t_64k = mechanical_compact_trigger_tokens(65_536);
+    assert!(
+        (25_200..=26_000).contains(&t_64k),
+        "expected ~25,559 trigger at 64K, got {t_64k}"
+    );
+    let target_64k = mechanical_compact_target_tokens(65_536);
+    assert!(
+        (18_000..=18_800).contains(&target_64k),
+        "expected ~18,402 target at 64K, got {target_64k}"
+    );
     let t_1m = mechanical_compact_trigger_tokens(1_048_576);
     assert!(
-        (56_500..=57_500).contains(&t_1m),
-        "expected ~57,053 trigger at 1M, got {t_1m}"
+        (101_500..=103_000).contains(&t_1m),
+        "expected ~102,236 trigger at 1M, got {t_1m}"
     );
     let target_1m = mechanical_compact_target_tokens(1_048_576);
     assert!(
-        (36_500..=37_600).contains(&target_1m),
-        "expected ~37,084 target at 1M, got {target_1m}"
+        (73_000..=74_200).contains(&target_1m),
+        "expected ~73,610 target at 1M, got {target_1m}"
     );
 }
 
@@ -5715,8 +5725,7 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
         AgentChatMessage::tool_result("call_edit_3", "Applied latest edit."),
     ];
 
-    let compacted =
-        compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 1_048_576, false, None);
+    let compacted = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 1_048_576, false);
     assert_eq!(
         compacted, 2,
         "expected turn 1 write_file + turn 2 edit_file compacted"
@@ -5933,8 +5942,7 @@ fn compact_older_tool_outputs_preserves_unsuperseded_writes_until_after_reads() 
     // Pick a target that requires evicting old_string (Pass 1) + the large read_file (Pass 2),
     // but leaves enough room to keep un-superseded write_file.content and edit_file.new_string.
     let mid_target = initial_tokens.saturating_sub(1_200);
-    let compacted =
-        compact_older_tool_outputs(&mut messages, mid_target, 1.0, &[], 16_384, false, None);
+    let compacted = compact_older_tool_outputs(&mut messages, mid_target, 1.0, &[], 16_384, false);
     assert!(compacted >= 2);
 
     // Read output (Pass 2) and edit_file.old_string (Pass 1) should be compacted.
@@ -5965,7 +5973,7 @@ fn compact_older_tool_outputs_preserves_unsuperseded_writes_until_after_reads() 
 
     // Under extreme pressure (Pass 3), un-superseded write payloads DO compact — including
     // edit_file.new_string even though edit_file.old_string was already compacted earlier.
-    let pass3 = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 16_384, false, None);
+    let pass3 = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 16_384, false);
     assert_eq!(pass3, 2);
     let edit_args_after: Value = serde_json::from_str(
         messages[6].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
@@ -6030,9 +6038,7 @@ fn small_context_tool_output_limit_and_tool_aware_capping() {
 
 #[test]
 fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_reads() {
-    use super::context::{
-        compact_older_tool_outputs, estimate_messages_tokens, CompactedOutputArchive,
-    };
+    use super::context::{compact_older_tool_outputs, estimate_messages_tokens};
 
     let make_file_output = |path: &str, start: usize, end: usize, body: &str| {
         let mut lines = vec![format!("File: {path} (lines {start}-{end} of 200)")];
@@ -6115,17 +6121,8 @@ fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_re
     // are stubbed, without needing to touch Turn 1's still-valid read of src/a.rs.
     let total_before = estimate_messages_tokens(&messages, &[]);
     let target = total_before.saturating_sub(600);
-    let mut archive = CompactedOutputArchive::default();
 
-    let compacted = compact_older_tool_outputs(
-        &mut messages,
-        target,
-        1.0,
-        &[],
-        16_384,
-        false,
-        Some(&mut archive),
-    );
+    let compacted = compact_older_tool_outputs(&mut messages, target, 1.0, &[], 16_384, false);
     assert!(compacted >= 1);
 
     // Turn 1's still-valid read of src/a.rs must remain intact!
@@ -6135,32 +6132,15 @@ fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_re
         "still-valid read of src/a.rs should be preserved when superseded items free enough space"
     );
 
-    // Turn 2's stale read of src/b.rs must be compacted first with supersession + archive handle.
+    // Turn 2's stale read of src/b.rs must be compacted first with supersession notice.
     let b_content = messages[5].content.as_deref().unwrap();
     assert!(b_content.contains("superseded by later edit to `src/b.rs`"));
-    assert!(b_content.contains("archived as ref=\"o1\""));
-
-    // Verify archived content can be paged back via `recall`.
-    let recalled_query = archive
-        .recall(Some("o1"), Some("stale_b_042"), None, None, Some(16_384))
-        .expect("recall by query");
-    assert!(recalled_query.contains("stale_b_042"));
-
-    let recalled_slice = archive
-        .recall(Some("o1"), None, Some(1), Some(3), Some(16_384))
-        .expect("recall by line range");
-    assert!(recalled_slice.contains("File: src/b.rs"));
-    assert!(recalled_slice.contains("more lines available"));
-
-    let listed = archive
-        .recall(None, None, None, None, Some(16_384))
-        .expect("list archive");
-    assert!(listed.contains("o1: read_file (src/b.rs)"));
+    assert!(b_content.contains("call `read_file` with `start_line`/`end_line`"));
 }
 
 #[test]
-fn compact_conversation_messages_archives_uncompacted_tool_outputs() {
-    use super::context::{compact_conversation_messages, CompactedOutputArchive};
+fn compact_conversation_messages_preserves_working_memory_notes() {
+    use super::context::compact_conversation_messages;
 
     let big_grep = (1..=80)
         .map(|i| format!("src/mod_{i}.rs:{i}: fn auth_check_{i}()"))
@@ -6182,7 +6162,6 @@ fn compact_conversation_messages_archives_uncompacted_tool_outputs() {
         AgentChatMessage::tool_result("call_grep_1", big_grep),
     ];
 
-    let mut archive = CompactedOutputArchive::default();
     let working_notes = vec!["- `active-plan`: Audit auth helpers first".to_string()];
     compact_conversation_messages(
         &mut messages,
@@ -6195,38 +6174,155 @@ fn compact_conversation_messages_archives_uncompacted_tool_outputs() {
         &working_notes,
         2_000,
         &[],
-        Some(&mut archive),
     );
 
     let compacted_msg = messages[1].content.as_deref().unwrap();
     assert!(compacted_msg.contains("Conversation working memory notes:"));
     assert!(compacted_msg.contains("`active-plan`: Audit auth helpers first"));
-    assert!(compacted_msg.contains("Archived tool outputs available via `recall_context"));
-    assert!(compacted_msg.contains("o1 (grep_search:"));
-
-    let recalled = archive
-        .recall(Some("o1"), Some("auth_check_55"), None, None, Some(16_384))
-        .expect("recall archived grep");
-    assert!(recalled.contains("src/mod_55.rs:55: fn auth_check_55()"));
+    assert!(!compacted_msg.contains("recall_context"));
 }
 
 #[test]
-fn recall_context_tool_is_registered_and_always_kept() {
+fn recall_context_tool_is_removed_from_registry() {
     let reg = ToolRegistry::with_builtins();
-    assert!(reg.get("recall_context").is_some());
-    let filtered = reg.tools_for_filter(&ToolFilter {
-        role: Some(AgentRole::Researcher),
-        read_only: true,
+    assert!(
+        reg.get("recall_context").is_none(),
+        "recall_context should not be registered as a built-in tool"
+    );
+}
+
+#[tokio::test]
+async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let script = (1..=500)
+        .map(|i| format!("var line_{i} = {i};\n"))
+        .collect::<String>();
+    std::fs::write(repo.join("script.js"), &script).unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Cyclic reads", "Improve script.js", None)
+        .unwrap();
+
+    struct CyclicReadLlm {
+        step: AtomicUsize,
+        saw_nudge: std::sync::atomic::AtomicBool,
+        saw_wrap_up_without_tools: std::sync::atomic::AtomicBool,
+    }
+
+    impl AgentLlmPort for CyclicReadLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let turn = self.step.fetch_add(1, Ordering::SeqCst);
+            if messages.iter().any(|m| {
+                m.role == "user"
+                    && m.content
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("without making any edits. Stop re-reading")
+            }) {
+                self.saw_nudge.store(true, Ordering::SeqCst);
+            }
+            if openai_tools.is_empty() {
+                self.saw_wrap_up_without_tools.store(true, Ordering::SeqCst);
+                return Box::pin(async move {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Wrapped up after cyclic read guard.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                });
+            }
+            // Vary start_line/end_line every turn so consecutive_duplicate_turns never fires.
+            let start_line = 1 + (turn * 25);
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: String::new(),
+                    tool_calls: vec![ToolCallRequest {
+                        id: format!("r_{turn}"),
+                        name: "read_file".into(),
+                        arguments: json!({
+                            "path": "script.js",
+                            "start_line": start_line,
+                            "end_line": start_line + 20,
+                        }),
+                        thought_signature: None,
+                    }],
+                    tokens_generated: 10,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let llm = CyclicReadLlm {
+        step: AtomicUsize::new(0),
+        saw_nudge: std::sync::atomic::AtomicBool::new(false),
+        saw_wrap_up_without_tools: std::sync::atomic::AtomicBool::new(false),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Conductor,
+        max_turns: Some(30),
+        context_length: Some(65_536),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        allow_delegation: false,
-        allowed_permissions: None,
-        preferred_tools: Some(vec!["read_file".into()]),
-    });
+        trim_tools_to_skills: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+    };
+
+    let res = run_agent_loop(
+        &cfg,
+        "You are a coding assistant.",
+        "Improve script.js",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .expect("loop should wrap up cleanly");
+
     assert!(
-        filtered.iter().any(|t| t.name == "recall_context"),
-        "recall_context must stay in ALWAYS_KEEP for read-only small-model filters"
+        llm.saw_nudge.load(Ordering::SeqCst),
+        "expected cyclic read nudge after 8 reads of the same file"
     );
+    assert!(
+        llm.saw_wrap_up_without_tools.load(Ordering::SeqCst),
+        "expected graceful wrap-up turn with tools disabled after 14 reads of the same file"
+    );
+    assert_eq!(res.tool_calls_executed, SAME_FILE_READ_WRAP_UP_THRESHOLD);
+    assert_eq!(res.final_content, "Wrapped up after cyclic read guard.");
 }
 
 #[test]
