@@ -117,21 +117,51 @@ export async function recordErrorLog(
   const details = input.details?.trim() || null;
 
   const appendFallback = (): ErrorLogEntry => {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const existing = readFallbackEntries();
+    const repeatWindowMs = 15 * 60 * 1000;
+    const matchIdx = existing.findIndex(
+      (item, idx) =>
+        idx < 32 &&
+        item.level === level &&
+        item.source === source &&
+        item.message === message &&
+        nowMs - Date.parse(item.timestamp) <= repeatWindowMs,
+    );
+
+    if (matchIdx >= 0) {
+      const prev = existing[matchIdx];
+      const updated: ErrorLogEntry = {
+        ...prev,
+        first_timestamp: prev.first_timestamp ?? prev.timestamp,
+        timestamp: nowIso,
+        occurrences: Math.max(1, prev.occurrences ?? 1) + 1,
+        ...(details ? { details } : {}),
+      };
+      const next = [
+        updated,
+        ...existing.slice(0, matchIdx),
+        ...existing.slice(matchIdx + 1),
+      ].slice(0, MAX_FALLBACK_ENTRIES);
+      writeFallbackEntries(next);
+      notifyListeners();
+      return updated;
+    }
+
     const entry: ErrorLogEntry = {
       id:
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       level,
       source,
       message,
       ...(details ? { details } : {}),
+      occurrences: 1,
     };
-    const next = [entry, ...readFallbackEntries()].slice(
-      0,
-      MAX_FALLBACK_ENTRIES,
-    );
+    const next = [entry, ...existing].slice(0, MAX_FALLBACK_ENTRIES);
     writeFallbackEntries(next);
     notifyListeners();
     return entry;
@@ -164,7 +194,14 @@ export async function clearErrorLogs(): Promise<void> {
 }
 
 export function formatErrorLogEntryForCopy(entry: ErrorLogEntry): string {
-  const header = `[${entry.timestamp}] [${entry.level.toUpperCase()}] [${entry.source}]`;
+  const occurrences = entry.occurrences ?? 1;
+  const repeatSuffix =
+    occurrences > 1
+      ? entry.first_timestamp && entry.first_timestamp !== entry.timestamp
+        ? ` [×${occurrences}, first: ${entry.first_timestamp}]`
+        : ` [×${occurrences}]`
+      : "";
+  const header = `[${entry.timestamp}] [${entry.level.toUpperCase()}] [${entry.source}]${repeatSuffix}`;
   const lines = [header, entry.message];
   if (entry.details && entry.details.trim()) {
     lines.push(`Details:\n${entry.details.trim()}`);

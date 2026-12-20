@@ -774,6 +774,8 @@ impl MeshInner {
             let prev_models = prev.map(|p| p.cached_models.clone()).unwrap_or_default();
             let prev_completed_at = prev.and_then(|p| p.last_subtask_completed_at);
             let prev_state = prev.map(|p| p.manifest.state);
+            let prev_outbound_probe_failing =
+                prev.map(|p| p.outbound_probe_failing).unwrap_or(false);
 
             let (effective_state, next_completed_at) =
                 reconcile_incoming_peer_state(prev_state, prev_completed_at, manifest.state, now);
@@ -799,6 +801,7 @@ impl MeshInner {
                     last_seen_at: now,
                     last_inbound_at: prev_inbound,
                     last_subtask_completed_at: next_completed_at,
+                    outbound_probe_failing: prev_outbound_probe_failing,
                 },
             );
         }
@@ -1296,6 +1299,11 @@ impl MeshManager {
         let now = Utc::now();
         let mut went_offline: Vec<NodeId> = Vec::new();
         if let Ok(mut guard) = self.inner.live_peers.write() {
+            for pid in &succeeded_peers {
+                if let Some(entry) = guard.get_mut(pid) {
+                    entry.outbound_probe_failing = false;
+                }
+            }
             for (pid, (failed_addr, err_msg)) in failed_peers {
                 if !succeeded_peers.contains(&pid) {
                     if let Some(entry) = guard.get_mut(&pid) {
@@ -1303,19 +1311,31 @@ impl MeshManager {
                             now.signed_duration_since(ts).num_seconds() < INBOUND_ALIVE_GRACE_SECS
                         });
                         if entry.online {
-                            warn!(
-                                peer_id = %pid,
-                                peer_addr = %failed_addr,
-                                inbound_alive = recently_announced_inbound,
-                                error = %err_msg,
-                                "outbound mTLS probe to online peer failed"
-                            );
+                            if !entry.outbound_probe_failing || !recently_announced_inbound {
+                                warn!(
+                                    peer_id = %pid,
+                                    peer_addr = %failed_addr,
+                                    inbound_alive = recently_announced_inbound,
+                                    error = %err_msg,
+                                    "outbound mTLS probe to online peer failed"
+                                );
+                                entry.outbound_probe_failing = true;
+                            } else {
+                                debug!(
+                                    peer_id = %pid,
+                                    peer_addr = %failed_addr,
+                                    inbound_alive = true,
+                                    error = %err_msg,
+                                    "outbound mTLS probe to inbound-alive peer still failing"
+                                );
+                            }
                         }
                         if !recently_announced_inbound {
                             if entry.online {
                                 went_offline.push(pid.clone());
                             }
                             entry.online = false;
+                            entry.outbound_probe_failing = false;
                         }
                     }
                 }

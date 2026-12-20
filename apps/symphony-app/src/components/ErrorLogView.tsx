@@ -48,6 +48,16 @@ function formatLocalTimestamp(iso: string): string {
   });
 }
 
+function formatShortLocalTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 function isLongDetails(details: string): boolean {
   if (details.length > LONG_DETAILS_CHAR_LIMIT) return true;
   return details.split("\n").length > LONG_DETAILS_LINE_LIMIT;
@@ -358,6 +368,11 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
         <div className="space-y-2.5">
           {filteredEntries.map((entry) => {
             const isError = entry.level === "error";
+            const occurrences = entry.occurrences ?? 1;
+            const hasFirstTimestamp =
+              occurrences > 1 &&
+              Boolean(entry.first_timestamp) &&
+              entry.first_timestamp !== entry.timestamp;
             const details = entry.details?.trim() || "";
             const longDetails = details.length > 0 && isLongDetails(details);
             const isExpanded = Boolean(expandedDetails[entry.id]);
@@ -382,17 +397,37 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                       {isError ? "ERROR" : "WARN"}
                     </StatusPill>
 
+                    {occurrences > 1 && (
+                      <MetaTag
+                        tone={isError ? "rose" : "amber"}
+                        mono
+                        title={`Occurred ${occurrences} times`}
+                      >
+                        ×{occurrences}
+                      </MetaTag>
+                    )}
+
                     <MetaTag tone="neutral" mono className="max-w-full truncate">
                       {entry.source}
                     </MetaTag>
 
-                    <time
-                      dateTime={entry.timestamp}
-                      title={entry.timestamp}
-                      className="text-[0.6875rem] font-mono text-zinc-400"
-                    >
-                      {formatLocalTimestamp(entry.timestamp)}
-                    </time>
+                    <span className="inline-flex flex-wrap items-center gap-1.5 text-[0.6875rem] font-mono text-zinc-400">
+                      <time
+                        dateTime={entry.timestamp}
+                        title={
+                          hasFirstTimestamp && entry.first_timestamp
+                            ? `Latest: ${entry.timestamp}\nFirst: ${entry.first_timestamp}`
+                            : entry.timestamp
+                        }
+                      >
+                        {formatLocalTimestamp(entry.timestamp)}
+                      </time>
+                      {hasFirstTimestamp && entry.first_timestamp && (
+                        <span className="text-zinc-500">
+                          (first: {formatShortLocalTime(entry.first_timestamp)})
+                        </span>
+                      )}
+                    </span>
                   </div>
 
                   <CopyButton

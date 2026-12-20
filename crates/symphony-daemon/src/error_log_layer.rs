@@ -14,24 +14,51 @@ pub struct ErrorLogTracingLayer;
 
 struct FieldCollector {
     message: Option<String>,
+    log_target: Option<String>,
     fields: Vec<String>,
+    is_log_bridge: bool,
 }
 
 impl FieldCollector {
-    fn new() -> Self {
+    fn new(is_log_bridge: bool) -> Self {
         Self {
             message: None,
+            log_target: None,
             fields: Vec::new(),
+            is_log_bridge,
         }
     }
 
     fn record_pair(&mut self, name: &str, value: String) {
         if name == "message" {
             self.message = Some(value);
+        } else if self.is_log_bridge && name == "log.target" {
+            self.log_target = Some(value.trim_matches('"').to_string());
+        } else if self.is_log_bridge && matches!(name, "log.module_path" | "log.file" | "log.line")
+        {
+            // Skip tracing-log bridge metadata once log.target is promoted to source.
         } else {
             self.fields.push(format!("{name}={value}"));
         }
     }
+}
+
+/// Returns `true` for known benign third-party log spam that should not pollute the Error Log.
+fn is_suppressed_noisy_event(effective_target: &str, message: &str) -> bool {
+    if effective_target == "mdns_sd" || effective_target.starts_with("mdns_sd::") {
+        // `mdns-sd` emits `log::error!` for every unroutable/virtual interface (`utun*`,
+        // `awdl0`, `llw0`, `lo0`, IPv6 link-local) when multicast send/bind fails with
+        // `No route to host` or similar OS errors. Symphony logs its own mDNS startup/register
+        // warnings in `symphony_mesh::discovery`.
+        if message.starts_with("Failed to send to ")
+            || message.starts_with("bind a socket to ")
+            || message.contains("No route to host")
+            || message.contains("Skipped.")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl Visit for FieldCollector {
@@ -64,14 +91,25 @@ impl<S: Subscriber> Layer<S> for ErrorLogTracingLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
         let target = meta.target();
+        let is_log_bridge = target == "log";
         let level = match *meta.level() {
             Level::ERROR => ErrorLogLevel::Error,
-            Level::WARN if target.starts_with("symphony") => ErrorLogLevel::Warn,
+            Level::WARN if is_log_bridge || target.starts_with("symphony") => ErrorLogLevel::Warn,
             _ => return,
         };
 
-        let mut collector = FieldCollector::new();
+        let mut collector = FieldCollector::new(is_log_bridge);
         event.record(&mut collector);
+
+        let effective_target = if is_log_bridge {
+            collector.log_target.as_deref().unwrap_or(target)
+        } else {
+            target
+        };
+
+        if level == ErrorLogLevel::Warn && !effective_target.starts_with("symphony") {
+            return;
+        }
 
         let (message, details) = match collector.message {
             Some(msg) => {
@@ -88,7 +126,11 @@ impl<S: Subscriber> Layer<S> for ErrorLogTracingLayer {
             }
         };
 
-        record_error_log(level, target, message, details);
+        if is_suppressed_noisy_event(effective_target, &message) {
+            return;
+        }
+
+        record_error_log(level, effective_target, message, details);
     }
 }
 
@@ -150,5 +192,52 @@ mod tests {
             .details
             .as_deref()
             .is_some_and(|d| d.contains("model_id=gemma4")));
+    }
+
+    #[test]
+    fn tracing_layer_resolves_log_target_and_suppresses_mdns_multicast_noise() {
+        let subscriber = Registry::default().with(ErrorLogTracingLayer);
+        let dispatch = Dispatch::new(subscriber);
+        let mdns_tag = format!("mdns-noise-{}", uuid::Uuid::new_v4());
+        let real_tag = format!("real-log-err-{}", uuid::Uuid::new_v4());
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::event!(
+                target: "log",
+                Level::ERROR,
+                {
+                    "log.target" = "mdns_sd::service_daemon",
+                    "log.file" = "/registry/mdns-sd/src/service_daemon.rs",
+                    "log.line" = 2581u64
+                },
+                "Failed to send to [ff02::fb%18]:5353 via Interface utun0: No route to host ({mdns_tag})"
+            );
+            tracing::event!(
+                target: "log",
+                Level::ERROR,
+                {
+                    "log.target" = "some_other_crate::net",
+                    "log.file" = "/registry/some_other_crate/src/net.rs",
+                    "log.line" = 42u64
+                },
+                "unexpected failure: {real_tag}"
+            );
+        });
+
+        let entries = symphony_core::error_log::list_error_logs();
+        assert!(
+            !entries.iter().any(|e| e.message.contains(&mdns_tag)),
+            "expected mdns_sd multicast send noise to be suppressed"
+        );
+        let real = entries
+            .iter()
+            .find(|e| e.message == format!("unexpected failure: {real_tag}"))
+            .expect("expected non-noisy log-bridged error to be captured");
+        assert_eq!(real.source, "some_other_crate::net");
+        assert!(
+            real.details.is_none(),
+            "expected log.* bridge metadata to be stripped from details, got: {:?}",
+            real.details
+        );
     }
 }

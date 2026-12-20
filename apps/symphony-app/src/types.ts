@@ -1010,10 +1010,12 @@ export type ErrorLogLevel = "error" | "warn";
 export interface ErrorLogEntry {
   id: string;
   timestamp: string;
+  first_timestamp?: string | null;
   level: ErrorLogLevel;
   source: string;
   message: string;
   details?: string | null;
+  occurrences?: number;
 }
 
 export type ExternalProviderProtocol =

@@ -1226,7 +1226,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         Err(err) => {
             let err_msg = err.to_string();
             if !err_msg.eq_ignore_ascii_case("generation cancelled") {
-                tracing::error!(goal_id = %goal_id, "{err_msg}");
+                // `run_agent_loop` and the top-level caller (HTTP/scheduler) already log the failure.
+                tracing::debug!(goal_id = %goal_id, "{err_msg}");
             }
             live_turn_guard.finish(Some(err_msg));
             return Err(err);

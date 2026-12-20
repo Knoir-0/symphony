@@ -16,6 +16,12 @@ const MAX_MESSAGE_CHARS: usize = 4_096;
 const MAX_DETAILS_CHARS: usize = 16_384;
 const DEDUP_WINDOW_MS: i64 = 2_000;
 const DEDUP_SCAN_TAIL: usize = 8;
+const REPEAT_COLLAPSE_WINDOW_SECS: i64 = 15 * 60;
+const REPEAT_SCAN_TAIL: usize = 32;
+
+fn default_occurrences() -> u32 {
+    1
+}
 
 /// Severity level for captured diagnostic error log entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,11 +36,15 @@ pub enum ErrorLogLevel {
 pub struct ErrorLogEntry {
     pub id: String,
     pub timestamp: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_timestamp: Option<DateTime<Utc>>,
     pub level: ErrorLogLevel,
     pub source: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    #[serde(default = "default_occurrences")]
+    pub occurrences: u32,
 }
 
 type FileStamp = (u64, Option<SystemTime>);
@@ -70,14 +80,57 @@ impl ErrorLogState {
 
     fn merge_disk_entries_locked(&mut self, disk_entries: Vec<ErrorLogEntry>) {
         let existing_in_mem: Vec<ErrorLogEntry> = self.entries.drain(..).collect();
-        let mut merged = Vec::with_capacity(disk_entries.len() + existing_in_mem.len());
-        merged.extend(disk_entries);
-        for item in existing_in_mem {
-            if !merged.iter().any(|e| e.id == item.id) {
+        let mut by_id: std::collections::HashMap<String, ErrorLogEntry> =
+            std::collections::HashMap::with_capacity(disk_entries.len() + existing_in_mem.len());
+        for item in disk_entries.into_iter().chain(existing_in_mem) {
+            by_id
+                .entry(item.id.clone())
+                .and_modify(|existing| {
+                    if item.occurrences > existing.occurrences
+                        || (item.occurrences == existing.occurrences
+                            && item.timestamp > existing.timestamp)
+                    {
+                        *existing = item.clone();
+                    }
+                })
+                .or_insert(item);
+        }
+        let mut sorted: Vec<ErrorLogEntry> = by_id.into_values().collect();
+        sorted.sort_by_key(|e| e.timestamp);
+
+        let collapse_window = Duration::seconds(REPEAT_COLLAPSE_WINDOW_SECS);
+        let mut merged: Vec<ErrorLogEntry> = Vec::with_capacity(sorted.len());
+        for item in sorted {
+            let item_first = item.first_timestamp.unwrap_or(item.timestamp);
+            let scan_start = merged.len().saturating_sub(REPEAT_SCAN_TAIL);
+            if let Some(pos) = merged[scan_start..].iter().rposition(|e| {
+                e.level == item.level
+                    && e.source == item.source
+                    && e.message == item.message
+                    && item_first.signed_duration_since(e.timestamp) <= collapse_window
+            }) {
+                let mut existing = merged.remove(scan_start + pos);
+                let earliest = existing
+                    .first_timestamp
+                    .unwrap_or(existing.timestamp)
+                    .min(item_first);
+                existing.first_timestamp = Some(earliest);
+                if item.timestamp >= existing.timestamp {
+                    existing.timestamp = item.timestamp;
+                    if item.details.is_some() {
+                        existing.details = item.details;
+                    }
+                }
+                existing.occurrences = existing
+                    .occurrences
+                    .max(1)
+                    .saturating_add(item.occurrences.max(1));
+                merged.push(existing);
+            } else {
                 merged.push(item);
             }
         }
-        merged.sort_by_key(|e| e.timestamp);
+
         if merged.len() > MAX_ERROR_LOG_ENTRIES {
             let trim = merged.len() - MAX_ERROR_LOG_ENTRIES;
             merged.drain(..trim);
@@ -247,6 +300,7 @@ impl ErrorLogBuffer {
         let entry = ErrorLogEntry {
             id: Uuid::now_v7().to_string(),
             timestamp: now,
+            first_timestamp: None,
             level,
             source: if source_clean.is_empty() {
                 "symphony".to_string()
@@ -255,12 +309,37 @@ impl ErrorLogBuffer {
             },
             message: normalized_message,
             details: details_clean,
+            occurrences: 1,
         };
 
         let mut recorded_new = false;
         let result_entry = if let Ok(mut state) = self.inner.lock() {
             let dedup_cutoff = now - Duration::milliseconds(DEDUP_WINDOW_MS);
-            if let Some(existing) = state
+            let repeat_cutoff = now - Duration::seconds(REPEAT_COLLAPSE_WINDOW_SECS);
+            let len = state.entries.len();
+            let repeat_scan_start = len.saturating_sub(REPEAT_SCAN_TAIL);
+
+            if let Some(rel_idx) = state.entries.iter().skip(repeat_scan_start).rposition(|e| {
+                e.level == entry.level
+                    && e.source == entry.source
+                    && e.message == entry.message
+                    && e.timestamp >= repeat_cutoff
+            }) {
+                let idx = repeat_scan_start + rel_idx;
+                let mut existing = state.entries.remove(idx).expect("index in bounds");
+                if existing.first_timestamp.is_none() {
+                    existing.first_timestamp = Some(existing.timestamp);
+                }
+                existing.timestamp = now;
+                existing.occurrences = existing.occurrences.max(1).saturating_add(1);
+                if entry.details.is_some() {
+                    existing.details = entry.details;
+                }
+                state.push_bounded(existing.clone());
+                state.append_file_locked(&existing);
+                recorded_new = true;
+                existing
+            } else if let Some(existing) = state
                 .entries
                 .iter()
                 .rev()
@@ -513,5 +592,84 @@ mod tests {
         // Clearing from the sibling process should also clear on next list().
         daemon_buf.clear();
         assert!(app_buf.list().is_empty());
+    }
+
+    #[test]
+    fn buffer_collapses_same_source_repeats_and_persists_occurrence_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("error-log.jsonl");
+
+        let buf = ErrorLogBuffer::new();
+        buf.attach_file(log_path.clone());
+
+        let first = buf.record(
+            ErrorLogLevel::Warn,
+            "symphony_mesh::peer_sync",
+            "outbound mTLS probe to online peer failed",
+            Some("attempt=1".into()),
+        );
+        assert_eq!(first.occurrences, 1);
+        assert!(first.first_timestamp.is_none());
+
+        // Interleave a different entry so the repeat is not strictly adjacent.
+        buf.record(
+            ErrorLogLevel::Error,
+            "symphony_inference::supervisor",
+            "llama-server exited",
+            None,
+        );
+
+        let second = buf.record(
+            ErrorLogLevel::Warn,
+            "symphony_mesh::peer_sync",
+            "outbound mTLS probe to online peer failed",
+            Some("attempt=2".into()),
+        );
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.occurrences, 2);
+        assert_eq!(second.first_timestamp, Some(first.timestamp));
+        assert_eq!(second.details.as_deref(), Some("attempt=2"));
+
+        let listed = buf.list();
+        assert_eq!(listed.len(), 2);
+        // Most recently repeated entry moves to newest-first position.
+        assert_eq!(listed[0].id, first.id);
+        assert_eq!(listed[0].occurrences, 2);
+
+        // Reloading from disk preserves the collapsed occurrence count without duplicating.
+        let reloaded = ErrorLogBuffer::new();
+        reloaded.attach_file(log_path);
+        let reloaded_list = reloaded.list();
+        assert_eq!(reloaded_list.len(), 2);
+        assert_eq!(reloaded_list[0].id, first.id);
+        assert_eq!(reloaded_list[0].occurrences, 2);
+    }
+
+    #[test]
+    fn buffer_deserializes_legacy_entries_without_occurrences_and_collapses_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("error-log.jsonl");
+
+        let legacy_lines = [
+            r#"{"id":"legacy-1","timestamp":"2026-12-20T18:12:06Z","level":"warn","source":"symphony_mesh::peer_sync","message":"outbound mTLS probe to online peer failed"}"#,
+            r#"{"id":"legacy-2","timestamp":"2026-12-20T18:12:16Z","level":"warn","source":"symphony_mesh::peer_sync","message":"outbound mTLS probe to online peer failed"}"#,
+            r#"{"id":"legacy-3","timestamp":"2026-12-20T18:12:26Z","level":"warn","source":"symphony_mesh::peer_sync","message":"outbound mTLS probe to online peer failed"}"#,
+        ]
+        .join("\n");
+        fs::write(&log_path, format!("{legacy_lines}\n")).expect("write legacy jsonl");
+
+        let buf = ErrorLogBuffer::new();
+        buf.attach_file(log_path);
+        let listed = buf.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].occurrences, 3);
+        assert_eq!(
+            listed[0].first_timestamp.map(|t| t.to_rfc3339()),
+            Some("2026-12-20T18:12:06+00:00".to_string())
+        );
+        assert_eq!(
+            listed[0].timestamp.to_rfc3339(),
+            "2026-12-20T18:12:26+00:00"
+        );
     }
 }

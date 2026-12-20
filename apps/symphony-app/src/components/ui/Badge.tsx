@@ -131,16 +131,19 @@ export function StatusPill({
 export function MetaTag({
   tone = "neutral",
   mono = false,
+  title,
   children,
   className = "",
 }: {
   tone?: SemanticTone;
   mono?: boolean;
+  title?: string;
   children: ReactNode;
   className?: string;
 }) {
   return (
     <span
+      title={title}
       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[0.625rem] font-medium shrink-0 ${
         mono ? "font-mono" : ""
       } ${TAG_TONES[tone]} ${className}`}

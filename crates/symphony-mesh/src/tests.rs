@@ -1267,6 +1267,7 @@ async fn remote_tool_subtask_rpc_surfaces_endpoint_and_root_cause_chain() {
                 last_seen_at: Utc::now(),
                 last_inbound_at: Some(Utc::now()),
                 last_subtask_completed_at: None,
+                outbound_probe_failing: false,
             },
         );
     }
@@ -1533,6 +1534,7 @@ async fn subtask_completion_reconciles_stale_computing_state_and_blocks_late_pol
                 last_seen_at: Utc::now(),
                 last_inbound_at: Some(Utc::now()),
                 last_subtask_completed_at: None,
+                outbound_probe_failing: false,
             },
         );
     }
