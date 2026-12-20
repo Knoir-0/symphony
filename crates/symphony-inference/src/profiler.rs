@@ -81,8 +81,12 @@ fn profile_macos(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
             CpuArch::X86_64 => "Intel Mac".to_string(),
         });
 
-    // Apple Silicon unified memory allows Metal to address ~75% of physical RAM safely.
-    let usable_mem_mb = ((total_ram_mb * 75) / 100).max(2048);
+    // Honor an explicit `iogpu.wired_limit_mb` override when configured; otherwise
+    // fall back to Apple Silicon's default ~75% Metal ceiling.
+    let wired_limit_mb = run_cmd_trimmed("sysctl", &["-n", "iogpu.wired_limit_mb"])
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0);
+    let usable_mem_mb = size_macos_usable_mem_mb(total_ram_mb, wired_limit_mb);
     let gpu_name = if arch == CpuArch::Arm64 {
         format!("{cpu_brand} Unified GPU (Metal)")
     } else {
@@ -233,6 +237,20 @@ fn read_linux_meminfo_mb() -> Option<(u64, u64)> {
 
 fn parse_kb_value(s: &str) -> Option<u64> {
     s.split_whitespace().next()?.parse::<u64>().ok()
+}
+
+/// Computes safe usable Metal memory (MB) on macOS.
+///
+/// When `iogpu.wired_limit_mb` is explicitly configured (non-zero), honors it
+/// while reserving at least 2,048 MiB for macOS and `symphony-daemon`.
+/// Otherwise falls back to Apple Silicon's default ~75% Metal ceiling.
+pub fn size_macos_usable_mem_mb(total_ram_mb: u64, wired_limit_mb: Option<u64>) -> u64 {
+    let default_mb = ((total_ram_mb * 75) / 100).max(2048);
+    let max_safe_mb = total_ram_mb.saturating_sub(2048).max(2048);
+    match wired_limit_mb.filter(|&v| v > 0) {
+        Some(limit_mb) => limit_mb.clamp(2048, max_safe_mb),
+        None => default_mb,
+    }
 }
 
 /// Computes safe usable GGUF memory (MB) on NVIDIA discrete GPUs,

@@ -37,7 +37,7 @@ pub use jni_backend::{
 };
 pub use profiler::{
     parse_linux_cpu_brand_text, profile_local_hardware, size_linux_arm64_usable_mem_mb,
-    size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
+    size_macos_usable_mem_mb, size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
     build_chat_title_messages, effective_context_for_hardware, is_default_chat_title,
@@ -214,7 +214,7 @@ mod tests {
         assert!(profile.cpu_cores >= 1);
 
         let catalog = curated_gguf_catalog();
-        assert!(catalog.len() >= 16);
+        assert!(catalog.len() >= 15);
         for item in &catalog {
             assert!(is_valid_sha256_hex(&item.sha256));
             assert!(item.size_bytes > 500_000_000);
@@ -232,6 +232,25 @@ mod tests {
             normalize_gguf_url("https://huggingface.co/Qwen/Test/blob/main/qwen-7b-q4_k_m.gguf"),
             "https://huggingface.co/Qwen/Test/resolve/main/qwen-7b-q4_k_m.gguf"
         );
+    }
+
+    #[test]
+    fn macos_profiler_honors_iogpu_wired_limit_with_safe_clamping() {
+        let ram_48gb_mb = 48 * 1024;
+        // Unset or 0 falls back to macOS default ~75% Metal ceiling.
+        assert_eq!(size_macos_usable_mem_mb(ram_48gb_mb, None), 36 * 1024);
+        assert_eq!(size_macos_usable_mem_mb(ram_48gb_mb, Some(0)), 36 * 1024);
+        // Explicit 40 GiB wired limit is honored directly.
+        assert_eq!(
+            size_macos_usable_mem_mb(ram_48gb_mb, Some(40 * 1024)),
+            40 * 1024
+        );
+        // Excessive or tiny values are clamped safely.
+        assert_eq!(
+            size_macos_usable_mem_mb(ram_48gb_mb, Some(48 * 1024)),
+            46 * 1024
+        );
+        assert_eq!(size_macos_usable_mem_mb(ram_48gb_mb, Some(512)), 2048);
     }
 
     #[test]
@@ -305,7 +324,6 @@ CPU revision\t: 1
                 .unwrap()
                 .evaluate_fit(usable_8gb)
         };
-        assert_eq!(fit_for("qwen3.5-2b-ud-q4_k_xl"), HardwareFitBadge::Fast);
         assert_eq!(
             fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::Fast
@@ -321,15 +339,7 @@ CPU revision\t: 1
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
-            fit_for("gpt-oss-20b-ud-q4_k_xl"),
-            HardwareFitBadge::TooLarge
-        );
-        assert_eq!(
             fit_for("gemma-4-26b-a4b-it-qat-ud-q4_k_xl"),
-            HardwareFitBadge::TooLarge
-        );
-        assert_eq!(
-            fit_for("devstral-small-2-24b-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
@@ -350,6 +360,14 @@ CPU revision\t: 1
         );
         assert_eq!(
             fit_for("qwen4-35b-a3b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("qwen4-35b-a3b-ud-q5_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("qwen3-coder-next-ud-q3_k_xl"),
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
@@ -416,19 +434,32 @@ CPU revision\t: 1
             HardwareFitBadge::Balanced
         );
 
-        // On a 24 GB machine (~18 GB usable RAM), gpt-oss 20B (~11.9 GB) and
-        // Devstral Small 2 24B (~14.5 GB) fit as Balanced.
-        let gpt_oss_20b = catalog
+        // On a 24 GB machine (~18 GB usable RAM), Gemma 4 26B-A4B (~14.2 GB) and
+        // Muse Glimmer 1.5 30B (~15.7 GB) fit as Balanced.
+        let gemma_26b = catalog
             .iter()
-            .find(|m| m.model_id == "gpt-oss-20b-ud-q4_k_xl")
-            .expect("gpt-oss-20b catalog entry present");
-        assert_eq!(gpt_oss_20b.evaluate_fit(18_000), HardwareFitBadge::Balanced);
-        let devstral = catalog
+            .find(|m| m.model_id == "gemma-4-26b-a4b-it-qat-ud-q4_k_xl")
+            .expect("gemma-4-26b-a4b catalog entry present");
+        assert_eq!(gemma_26b.evaluate_fit(18_000), HardwareFitBadge::Balanced);
+        let muse = catalog
             .iter()
-            .find(|m| m.model_id == "devstral-small-2-24b-ud-q4_k_xl")
-            .expect("devstral-small-2-24b catalog entry present");
-        assert_eq!(devstral.evaluate_fit(18_000), HardwareFitBadge::Balanced);
-        assert!(devstral.supports_vision && devstral.mmproj.is_some());
+            .find(|m| m.model_id == "muse-glimmer-1.5-30b-ud-q4_k_xl")
+            .expect("muse-glimmer-1.5-30b catalog entry present");
+        assert_eq!(muse.evaluate_fit(18_000), HardwareFitBadge::Balanced);
+        assert!(muse.supports_vision && muse.mmproj.is_some());
+
+        // On a 48 GB Mac with a 40 GiB wired Metal cap, both Qwen4 Q5 (~25.9 GiB resident)
+        // and Qwen 3 Coder Next Q3 (~33.8 GiB) fit as Balanced.
+        let qwen4_q5 = catalog
+            .iter()
+            .find(|m| m.model_id == "qwen4-35b-a3b-ud-q5_k_xl")
+            .expect("qwen4-35b-a3b-ud-q5_k_xl catalog entry present");
+        assert_eq!(qwen4_q5.evaluate_fit(40 * 1024), HardwareFitBadge::Balanced);
+        let coder_q3 = catalog
+            .iter()
+            .find(|m| m.model_id == "qwen3-coder-next-ud-q3_k_xl")
+            .expect("qwen3-coder-next-ud-q3_k_xl catalog entry present");
+        assert_eq!(coder_q3.evaluate_fit(40 * 1024), HardwareFitBadge::Balanced);
     }
 
     #[test]
@@ -451,7 +482,6 @@ CPU revision\t: 1
                 .unwrap()
                 .evaluate_fit(usable_4gb)
         };
-        assert_eq!(fit_for("qwen3.5-2b-ud-q4_k_xl"), HardwareFitBadge::Fast);
         assert_eq!(
             fit_for("gemma-4-e2b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::Fast
