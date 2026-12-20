@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,22 @@ use symphony_core::{Result, SymphonyError};
 use crate::builtin_skills::embedded_builtin_skills;
 
 const DISABLED_SKILLS_FILE: &str = "disabled.json";
+const MAX_MANIFEST_SCAN_DEPTH: usize = 3;
+const MAX_MANIFEST_DIRS: usize = 512;
+const IGNORED_MANIFEST_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "vendor",
+    "venv",
+    "__pycache__",
+    "third_party",
+    "Pods",
+    "coverage",
+    "tmp",
+];
 
 fn default_true() -> bool {
     true
@@ -80,20 +96,96 @@ impl From<&SkillDocument> for SkillSummary {
     }
 }
 
+/// Cached manifest names discovered in a workspace up to `MAX_MANIFEST_SCAN_DEPTH`.
+#[derive(Debug, Clone, Default)]
+struct WorkspaceManifestIndex {
+    has_git: bool,
+    entry_names: HashSet<String>,
+}
+
+impl WorkspaceManifestIndex {
+    fn scan(ws_root: &Path) -> Self {
+        let has_git = ws_root.ancestors().any(|a| a.join(".git").exists());
+        let mut entry_names = HashSet::new();
+        let mut queue = VecDeque::new();
+        queue.push_back((ws_root.to_path_buf(), 0usize));
+        let mut visited_dirs = 0usize;
+
+        while let Some((dir, depth)) = queue.pop_front() {
+            if visited_dirs >= MAX_MANIFEST_DIRS {
+                break;
+            }
+            visited_dirs += 1;
+
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let Some(name_str) = file_name.to_str() else {
+                    continue;
+                };
+                entry_names.insert(name_str.to_string());
+
+                if depth < MAX_MANIFEST_SCAN_DEPTH
+                    && !name_str.starts_with('.')
+                    && !IGNORED_MANIFEST_DIRS.contains(&name_str)
+                {
+                    if let Ok(ft) = entry.file_type() {
+                        if ft.is_dir() {
+                            queue.push_back((entry.path(), depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            has_git,
+            entry_names,
+        }
+    }
+
+    fn matches_pattern(&self, ws_root: &Path, pattern: &str) -> bool {
+        if pattern == ".git" {
+            return self.has_git;
+        }
+        if let Some(ext) = pattern.strip_prefix("*.") {
+            if ext.is_empty() {
+                return false;
+            }
+            let dot_ext = &pattern[1..];
+            return self
+                .entry_names
+                .iter()
+                .any(|name| name.len() > dot_ext.len() && name.ends_with(dot_ext));
+        }
+        if pattern.contains('/') {
+            return ws_root.join(pattern).exists();
+        }
+        self.entry_names.contains(pattern)
+    }
+}
+
 /// Layered catalog of discovered `SKILL.md` playbooks across Builtin, Global, and Workspace scopes.
 #[derive(Debug, Clone, Default)]
 pub struct SkillCatalog {
     skills: BTreeMap<String, SkillDocument>,
     workspace_root: Option<PathBuf>,
+    manifest_index: Option<WorkspaceManifestIndex>,
 }
 
 impl SkillCatalog {
     /// Loads built-in skills, then overlays global (`<global_dir>/<name>/SKILL.md`) and
     /// optional workspace (`<workspace_root>/.symphony/skills/<name>/SKILL.md`) skills.
     pub fn discover(global_skills_dir: Option<&Path>, workspace_root: Option<&Path>) -> Self {
+        let manifest_index = workspace_root
+            .filter(|root| root.is_dir())
+            .map(WorkspaceManifestIndex::scan);
         let mut catalog = Self {
             skills: BTreeMap::new(),
             workspace_root: workspace_root.map(Path::to_path_buf),
+            manifest_index,
         };
 
         // 1. Built-in embedded skills
@@ -180,45 +272,13 @@ impl SkillCatalog {
         if skill.detect_files.is_empty() {
             return true;
         }
-        let Some(ws_root) = &self.workspace_root else {
+        let (Some(ws_root), Some(index)) = (&self.workspace_root, &self.manifest_index) else {
             return true;
         };
-        if !ws_root.is_dir() {
-            return true;
-        }
-        skill.detect_files.iter().any(|rel| {
-            if rel == ".git" && ws_root.ancestors().any(|a| a.join(".git").exists()) {
-                return true;
-            }
-            if dir_matches_manifest(ws_root, rel) {
-                return true;
-            }
-            // Also check one level down inside common monorepo subdirs (and Tauri backends under `apps/*/src-tauri`).
-            for sub in [
-                "apps", "packages", "crates", "services", "backend", "frontend", "libs", "cmd",
-                "mobile", "ios", "android",
-            ] {
-                let sub_dir = ws_root.join(sub);
-                if let Ok(entries) = std::fs::read_dir(sub_dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if !path.is_dir() {
-                            continue;
-                        }
-                        if dir_matches_manifest(&path, rel) {
-                            return true;
-                        }
-                        if sub == "apps" {
-                            let tauri_dir = path.join("src-tauri");
-                            if tauri_dir.is_dir() && dir_matches_manifest(&tauri_dir, rel) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-            false
-        })
+        skill
+            .detect_files
+            .iter()
+            .any(|rel| index.matches_pattern(ws_root, rel))
     }
 
     /// Returns `true` if `skill`'s `min_model_tier` requirement is satisfied by `model_tier`.
@@ -297,6 +357,27 @@ impl SkillCatalog {
                 break;
             }
         }
+
+        // Single-language workspace fallback: when at least one workflow playbook matched,
+        // no `language_stack` matched explicitly, and the workspace has exactly one active
+        // language stack for this role/tier, attach it automatically.
+        if stack_count == 0 && max_stack > 0 && workflow_count > 0 && self.manifest_index.is_some()
+        {
+            let mut active_stacks = self.skills.values().filter(|s| {
+                s.enabled
+                    && s.domain == "language_stack"
+                    && !excluded_names.contains(&s.name.as_str())
+                    && (s.roles.is_empty() || s.roles.contains(&role))
+                    && self.matches_workspace(s)
+                    && Self::matches_model_tier(s, model_tier)
+            });
+            if let Some(only_stack) = active_stacks.next() {
+                if active_stacks.next().is_none() {
+                    selected.push(only_stack.clone());
+                }
+            }
+        }
+
         selected
     }
 
@@ -527,22 +608,102 @@ pub fn parse_skill_markdown(
     let mut detect_files = Vec::new();
     let mut min_model_tier = None;
 
-    for line in frontmatter.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    let lines: Vec<&str> = frontmatter.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw_line = lines[i];
+        let trimmed_line = raw_line.trim();
+        i += 1;
+        if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
             continue;
         }
-        let Some((k, v)) = line.split_once(':') else {
+        let Some((k, v)) = trimmed_line.split_once(':') else {
             continue;
         };
         let key = k.trim();
-        let val = v.trim().trim_matches('"').trim_matches('\'');
+        let raw_val = v.trim();
+
+        let (scalar_val, list_vals) = if raw_val.is_empty() {
+            // Collect YAML block list items (`- item`) following `key:`.
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let next_trimmed = lines[i].trim();
+                if next_trimmed.is_empty() || next_trimmed.starts_with('#') {
+                    i += 1;
+                    continue;
+                }
+                if let Some(rest) = next_trimmed.strip_prefix('-') {
+                    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                        let item = rest.trim().trim_matches('"').trim_matches('\'');
+                        if !item.is_empty() {
+                            items.push(item.to_string());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            (String::new(), Some(items))
+        } else if matches!(raw_val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+            // Collect YAML literal (`|`) or folded (`>`) multiline scalar.
+            let folded = raw_val.starts_with('>');
+            let mut block_lines: Vec<String> = Vec::new();
+            let mut base_indent: Option<usize> = None;
+            while i < lines.len() {
+                let l = lines[i];
+                if l.trim().is_empty() {
+                    block_lines.push(String::new());
+                    i += 1;
+                    continue;
+                }
+                let indent = l.len() - l.trim_start_matches([' ', '\t']).len();
+                if indent == 0 {
+                    break;
+                }
+                let min_indent = *base_indent.get_or_insert(indent);
+                let stripped = if indent >= min_indent {
+                    &l[min_indent..]
+                } else {
+                    l.trim_start()
+                };
+                block_lines.push(stripped.trim_end().to_string());
+                i += 1;
+            }
+            while block_lines.last().is_some_and(String::is_empty) {
+                block_lines.pop();
+            }
+            let joined = if folded {
+                let mut out = String::new();
+                for (idx, bl) in block_lines.iter().enumerate() {
+                    if bl.is_empty() {
+                        out.push('\n');
+                    } else {
+                        if idx > 0 && !out.ends_with('\n') {
+                            out.push(' ');
+                        }
+                        out.push_str(bl);
+                    }
+                }
+                out
+            } else {
+                block_lines.join("\n")
+            };
+            (joined.trim().to_string(), None)
+        } else {
+            (
+                raw_val.trim_matches('"').trim_matches('\'').to_string(),
+                None,
+            )
+        };
+
+        let items = || list_vals.unwrap_or_else(|| parse_inline_list(raw_val));
         match key {
-            "name" => name = val.to_string(),
-            "description" => description = val.to_string(),
-            "domain" => domain = val.to_string(),
+            "name" => name = scalar_val,
+            "description" => description = scalar_val,
+            "domain" => domain = scalar_val,
             "roles" => {
-                roles = parse_inline_list(val)
+                roles = items()
                     .into_iter()
                     .filter_map(|r| match r.to_ascii_lowercase().as_str() {
                         "conductor" => Some(AgentRole::Conductor),
@@ -554,16 +715,16 @@ pub fn parse_skill_markdown(
                     .collect();
             }
             "tools" | "recommended_tools" => {
-                recommended_tools = parse_inline_list(val);
+                recommended_tools = items();
             }
             "auto_match" => {
-                auto_match = parse_inline_list(val);
+                auto_match = items();
             }
             "detect_files" => {
-                detect_files = parse_inline_list(val);
+                detect_files = items();
             }
             "min_model_tier" => {
-                min_model_tier = match val.to_ascii_lowercase().as_str() {
+                min_model_tier = match scalar_val.to_ascii_lowercase().as_str() {
                     "small" => Some(ModelTier::Small),
                     "medium" => Some(ModelTier::Medium),
                     "large" => Some(ModelTier::Large),
@@ -617,25 +778,6 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn dir_matches_manifest(dir: &Path, pattern: &str) -> bool {
-    if let Some(ext) = pattern.strip_prefix("*.") {
-        if ext.is_empty() {
-            return false;
-        }
-        let dot_ext = &pattern[1..];
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        return entries.flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.len() > dot_ext.len() && name.ends_with(dot_ext))
-        });
-    }
-    dir.join(pattern).exists()
-}
-
 fn scope_priority(scope: SkillScope) -> u8 {
     match scope {
         SkillScope::Workspace => 2,
@@ -686,17 +828,34 @@ fn matches_keyword_phrase(haystack: &str, needle: &str) -> bool {
 
 /// Checks whether `needle` appears in `haystack` bounded by non-alphanumeric characters
 /// (so short keywords like `"ui"` or `"ci"` do not match `"build"` or `"specific"`).
+///
+/// Dot-prefixed file-extension tokens (e.g. `".rs"`, `".tsx"`) match when attached to a filename
+/// (e.g. `supervisor.rs`) or standalone (e.g. `all .rs files`), while rejecting double dots
+/// (`..rs`) and URL path segments (`example.rs/path`) or chained extensions (`foo.rs.bak`).
 fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
+    let is_ext_token = needle.starts_with('.')
+        && needle.len() >= 2
+        && needle[1..].bytes().all(|b| b.is_ascii_alphanumeric());
     let bytes = haystack.as_bytes();
     let mut offset = 0usize;
     while let Some(pos) = haystack[offset..].find(needle) {
         let start = offset + pos;
         let end = start + needle.len();
-        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        let (before_ok, after_ok) = if is_ext_token {
+            let before = start == 0 || bytes[start - 1] != b'.';
+            let after = end == bytes.len()
+                || (!bytes[end].is_ascii_alphanumeric()
+                    && bytes[end] != b'/'
+                    && bytes[end] != b'.');
+            (before, after)
+        } else {
+            let before = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let after = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            (before, after)
+        };
         if before_ok && after_ok {
             return true;
         }

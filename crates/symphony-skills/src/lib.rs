@@ -583,4 +583,180 @@ mod tests {
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("bug-hunter-debugger"));
     }
+
+    #[test]
+    fn depth3_manifest_discovery_finds_nested_projects_and_skips_vendor_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Depth-3 nested project: packages/web/client/package.json
+        std::fs::create_dir_all(tmp.path().join("packages/web/client")).unwrap();
+        std::fs::write(tmp.path().join("packages/web/client/package.json"), "{}").unwrap();
+        // Ignored vendor/build dirs must not activate unrelated language playbooks.
+        std::fs::create_dir_all(tmp.path().join("third_party/llama")).unwrap();
+        std::fs::write(
+            tmp.path().join("third_party/llama/CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.20)\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("target/debug")).unwrap();
+        std::fs::write(tmp.path().join("target/debug/Cargo.toml"), "[package]\n").unwrap();
+        std::fs::create_dir_all(tmp.path().join("node_modules/somepkg")).unwrap();
+        std::fs::write(
+            tmp.path().join("node_modules/somepkg/pyproject.toml"),
+            "[project]\n",
+        )
+        .unwrap();
+
+        let catalog = SkillCatalog::discover(None, Some(tmp.path()));
+        let idx = catalog.format_skill_index_for_role(AgentRole::Coder);
+        assert!(idx.contains("typescript-js-engineer"));
+        assert!(!idx.contains("cpp-systems-engineer"));
+        assert!(!idx.contains("rust-systems-engineer"));
+        assert!(!idx.contains("python-backend-engineer"));
+    }
+
+    #[test]
+    fn file_extension_matching_and_single_language_fallback_work_cleanly() {
+        // Single-language Rust workspace
+        let rust_tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            rust_tmp.path().join("Cargo.toml"),
+            "[package]\nname = \"solo\"\n",
+        )
+        .unwrap();
+        let rust_catalog = SkillCatalog::discover(None, Some(rust_tmp.path()));
+
+        // Workflow match without explicit "rust" keyword falls back to the sole workspace stack.
+        let implicit = rust_catalog.auto_match_with_stack(
+            "add a unit test for the parser",
+            AgentRole::Coder,
+            2,
+            2,
+            None,
+        );
+        let implicit_names: Vec<&str> = implicit.iter().map(|s| s.name.as_str()).collect();
+        assert!(
+            implicit_names.contains(&"tdd-and-testing"),
+            "names: {implicit_names:?}"
+        );
+        assert!(
+            implicit_names.contains(&"rust-systems-engineer"),
+            "single-language workspace should fall back to rust-systems-engineer: {implicit_names:?}"
+        );
+
+        // Non-coding / unmatched prompt should NOT trigger the fallback.
+        let unmatched =
+            rust_catalog.auto_match_with_stack("hello there", AgentRole::Coder, 2, 2, None);
+        assert!(unmatched.is_empty(), "unexpected matches: {unmatched:?}");
+
+        // Informational question about error handling should not pull in bug-hunter-debugger.
+        let info_q = rust_catalog.auto_match_with_stack(
+            "how does error handling work in this repo?",
+            AgentRole::Researcher,
+            2,
+            1,
+            None,
+        );
+        let info_names: Vec<&str> = info_q.iter().map(|s| s.name.as_str()).collect();
+        assert!(info_names.contains(&"codebase-explorer"));
+        assert!(
+            !info_names.contains(&"bug-hunter-debugger"),
+            "informational question should not match bug-hunter-debugger: {info_names:?}"
+        );
+
+        // Polyglot workspace (Rust + TS): no blind fallback, but file extensions pick the right stack.
+        let poly_tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            poly_tmp.path().join("Cargo.toml"),
+            "[package]\nname = \"poly\"\n",
+        )
+        .unwrap();
+        std::fs::write(poly_tmp.path().join("package.json"), "{}").unwrap();
+        let poly_catalog = SkillCatalog::discover(None, Some(poly_tmp.path()));
+
+        let poly_generic = poly_catalog.auto_match_with_stack(
+            "add a unit test for the parser",
+            AgentRole::Coder,
+            2,
+            2,
+            None,
+        );
+        let poly_generic_names: Vec<&str> = poly_generic.iter().map(|s| s.name.as_str()).collect();
+        assert!(poly_generic_names.contains(&"tdd-and-testing"));
+        assert!(!poly_generic_names.contains(&"rust-systems-engineer"));
+        assert!(!poly_generic_names.contains(&"typescript-js-engineer"));
+
+        let rs_ext = poly_catalog.auto_match_with_stack(
+            "refactor supervisor.rs:42 to simplify lock handling",
+            AgentRole::Coder,
+            2,
+            2,
+            None,
+        );
+        let rs_names: Vec<&str> = rs_ext.iter().map(|s| s.name.as_str()).collect();
+        assert!(rs_names.contains(&"rust-systems-engineer"), "{rs_names:?}");
+        assert!(!rs_names.contains(&"typescript-js-engineer"));
+
+        let tsx_ext = poly_catalog.auto_match_with_stack(
+            "clean up `SkillsView.tsx` state updates",
+            AgentRole::Coder,
+            2,
+            2,
+            None,
+        );
+        let tsx_names: Vec<&str> = tsx_ext.iter().map(|s| s.name.as_str()).collect();
+        assert!(
+            tsx_names.contains(&"typescript-js-engineer"),
+            "{tsx_names:?}"
+        );
+        assert!(!tsx_names.contains(&"rust-systems-engineer"));
+
+        // URL path segment like https://example.rs/docs should not false-match `.rs`.
+        let url_only = poly_catalog.auto_match_with_stack(
+            "check https://example.rs/docs for details",
+            AgentRole::Researcher,
+            2,
+            2,
+            None,
+        );
+        assert!(!url_only.iter().any(|s| s.name == "rust-systems-engineer"));
+    }
+
+    #[test]
+    fn parse_skill_markdown_supports_multiline_yaml_lists_and_scalars() {
+        let raw = r#"---
+name: custom-yaml-skill
+description: >
+  Multi-line folded description
+  for a custom playbook.
+domain: custom
+roles:
+  - conductor
+  - coder
+tools:
+  - read_file
+  - "edit_file"
+auto_match:
+  - custom workflow
+  - '.xyz'
+detect_files:
+  - custom.toml
+min_model_tier: medium
+---
+# Custom Playbook
+1. Follow the steps.
+"#;
+        let doc = parse_skill_markdown(raw, SkillScope::Workspace, None).unwrap();
+        assert_eq!(doc.name, "custom-yaml-skill");
+        assert_eq!(
+            doc.description,
+            "Multi-line folded description for a custom playbook."
+        );
+        assert_eq!(doc.domain, "custom");
+        assert_eq!(doc.roles, vec![AgentRole::Conductor, AgentRole::Coder]);
+        assert_eq!(doc.recommended_tools, vec!["read_file", "edit_file"]);
+        assert_eq!(doc.auto_match, vec!["custom workflow", ".xyz"]);
+        assert_eq!(doc.detect_files, vec!["custom.toml"]);
+        assert_eq!(doc.min_model_tier, Some(ModelTier::Medium));
+        assert!(doc.instructions.contains("Follow the steps."));
+    }
 }

@@ -79,7 +79,7 @@ description: Systematically reproduce, root-cause, and fix software bugs, CI bui
 domain: core_engineering
 roles: [researcher, coder, conductor, verifier]
 tools: [grep_search, read_file, git_read, run_shell, edit_file]
-auto_match: [bug, fix, crash, panic, error, failing, broken, regression, debug, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
+auto_match: [bug, fix, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
@@ -199,7 +199,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [Cargo.toml]
-auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde, rustc, rustfmt]
+auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde, rustc, rustfmt, ".rs"]
 min_model_tier: small
 ---
 # Rust Systems Engineer Playbook
@@ -221,7 +221,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [package.json, tsconfig.json]
-auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, frontend, component, css]
+auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, frontend, component, css, ".ts", ".tsx", ".js", ".jsx"]
 min_model_tier: small
 ---
 # TypeScript & JavaScript Engineer Playbook
@@ -241,7 +241,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [pyproject.toml, requirements.txt, setup.py, Pipfile, uv.lock]
-auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip]
+auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip, ".py"]
 min_model_tier: small
 ---
 # Python Backend Engineer Playbook
@@ -260,7 +260,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [go.mod]
-auto_match: [golang, go.mod, goroutine, channel, go test, go vet, go build, go run, go mod, gofmt]
+auto_match: [golang, go.mod, goroutine, channel, go test, go vet, go build, go run, go mod, gofmt, ".go"]
 min_model_tier: small
 ---
 # Go Backend Engineer Playbook
@@ -281,7 +281,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [CMakeLists.txt, meson.build, compile_commands.json, vcpkg.json, conanfile.py, conanfile.txt]
-auto_match: [cmake, meson, c++, cpp, clang, gcc, ctest, segfault, valgrind, sanitizer, header file]
+auto_match: [cmake, meson, c++, cpp, clang, gcc, ctest, segfault, valgrind, sanitizer, header file, ".c", ".cc", ".cpp", ".h", ".hpp"]
 min_model_tier: small
 ---
 # C & C++ Systems Engineer Playbook
@@ -302,7 +302,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [pom.xml, build.gradle, build.gradle.kts, settings.gradle, settings.gradle.kts]
-auto_match: [java, kotlin, gradle, maven, jvm, spring boot, junit, android, coroutine, ktlint, checkstyle]
+auto_match: [java, kotlin, gradle, maven, jvm, spring boot, junit, android, coroutine, ktlint, checkstyle, ".java", ".kt", ".kts"]
 min_model_tier: small
 ---
 # Java & Kotlin (JVM / Android) Engineer Playbook
@@ -323,7 +323,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: [Package.swift, "*.xcodeproj", "*.xcworkspace"]
-auto_match: [swift, swiftpm, swiftui, xcode, xctest, cocoa, appkit, uikit, sendable, mainactor]
+auto_match: [swift, swiftpm, swiftui, xcode, xctest, cocoa, appkit, uikit, sendable, mainactor, ".swift"]
 min_model_tier: small
 ---
 # Swift & Apple Platforms Engineer Playbook
@@ -344,7 +344,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [read_file, grep_search, edit_file, write_file, run_shell]
 detect_files: ["*.csproj", "*.sln", Directory.Build.props, global.json]
-auto_match: [csharp, "c#", dotnet, aspnet, nuget, csproj, xunit, nunit, mstest, blazor, linq]
+auto_match: [csharp, "c#", dotnet, aspnet, nuget, csproj, xunit, nunit, mstest, blazor, linq, ".cs"]
 min_model_tier: small
 ---
 # C# & .NET Engineer Playbook
