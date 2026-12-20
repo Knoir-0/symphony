@@ -511,19 +511,19 @@ export function SkillsView({
               {
                 value: "playbooks",
                 label: "Playbooks",
-                icon: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
+                icon: <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
                 badge: skills.length,
               },
               {
                 value: "tools",
                 label: "Tools",
-                icon: <Wrench className="h-3.5 w-3.5 shrink-0" />,
+                icon: <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
                 badge: tools.length,
               },
               {
                 value: "mcp",
                 label: "MCP",
-                icon: <Plug className="h-3.5 w-3.5 shrink-0" />,
+                icon: <Plug className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
                 badge: mcpServers.length,
               },
             ]}
@@ -533,8 +533,12 @@ export function SkillsView({
           <div className="flex items-center gap-2">
             {tab !== "mcp" && (
               <div className="relative flex-1 lg:w-64 lg:flex-none">
-                <Search className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <label htmlFor="skills-filter-input" className="sr-only">
+                  Filter {tab}
+                </label>
+                <Search className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
                 <input
+                  id="skills-filter-input"
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -548,7 +552,7 @@ export function SkillsView({
                     aria-label="Clear filter"
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -560,7 +564,7 @@ export function SkillsView({
                 onClick={() => setShowNewSkill(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition shrink-0"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">New Playbook</span>
                 <span className="sm:hidden">New</span>
               </button>
@@ -572,7 +576,7 @@ export function SkillsView({
                 onClick={() => setShowAddMcp(true)}
                 className="flex-1 lg:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition shrink-0"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Connect MCP Server
               </button>
             )}
@@ -741,9 +745,9 @@ export function SkillsView({
                         className="text-zinc-500 lg:hidden"
                       >
                         {isLoadingThis ? (
-                          <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+                          <Loader2 className="h-4 w-4 animate-spin text-violet-400" aria-hidden="true" />
                         ) : (
-                          <ChevronRight className="h-4 w-4" />
+                          <ChevronRight className="h-4 w-4" aria-hidden="true" />
                         )}
                       </button>
                     </div>
@@ -771,7 +775,7 @@ export function SkillsView({
                     }}
                     className="inline-flex items-center gap-1 text-xs font-medium text-violet-300 hover:text-violet-200 py-0.5"
                   >
-                    <ChevronLeft className="h-4 w-4" />
+                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                     Playbooks
                   </button>
                   <SegmentedControl
@@ -864,7 +868,7 @@ export function SkillsView({
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 transition"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           Delete
                         </button>
                       ))}
@@ -922,7 +926,7 @@ export function SkillsView({
                   {/* Disabled Status Note */}
                   {!selectedSkill.enabled && (
                     <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400 flex items-center gap-2">
-                      <Info className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+                      <Info className="h-3.5 w-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
                       <span>
                         Disabled — excluded from auto-matching and agent system
                         prompts.
@@ -997,7 +1001,7 @@ export function SkillsView({
                           }
                           className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium text-rose-300 border border-rose-500/30 bg-rose-500/10"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           Delete Custom Playbook
                         </button>
                       )}
@@ -1007,7 +1011,7 @@ export function SkillsView({
               </>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center text-center text-zinc-500 p-10">
-                <BookOpen className="h-8 w-8 mb-2 opacity-50" />
+                <BookOpen className="h-8 w-8 mb-2 opacity-50" aria-hidden="true" />
                 <p className="text-xs max-w-xs">
                   Select any playbook to inspect its SKILL.md workflow, roles,
                   and recommended tools.
@@ -1087,7 +1091,7 @@ export function SkillsView({
                       )}
                       {tool.requires_code_exec && (
                         <span className="inline-flex items-center gap-1 text-amber-300">
-                          <Terminal className="h-3 w-3" />
+                          <Terminal className="h-3 w-3" aria-hidden="true" />
                           exec
                         </span>
                       )}
@@ -1105,7 +1109,7 @@ export function SkillsView({
         <div className="space-y-2.5">
           {mcpServers.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center space-y-3">
-              <Plug className="h-7 w-7 mx-auto text-zinc-600" />
+              <Plug className="h-7 w-7 mx-auto text-zinc-600" aria-hidden="true" />
               <div className="space-y-1">
                 <p className="text-xs font-medium text-zinc-300">
                   No MCP servers configured yet
@@ -1120,7 +1124,7 @@ export function SkillsView({
                 onClick={() => setShowAddMcp(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Connect MCP Server
               </button>
             </div>
@@ -1133,9 +1137,9 @@ export function SkillsView({
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     {status.connected ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                     ) : (
-                      <XCircle className="h-4 w-4 text-rose-400 shrink-0" />
+                      <XCircle className="h-4 w-4 text-rose-400 shrink-0" aria-hidden="true" />
                     )}
                     <span className="font-mono text-xs font-semibold text-zinc-100">
                       {config.name}
@@ -1182,7 +1186,7 @@ export function SkillsView({
                       onClick={() => setConfirmDeleteMcp(config.name)}
                       className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border border-rose-500/30 text-rose-300 hover:bg-rose-500/10 transition"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       Remove
                     </button>
                   )}
@@ -1206,7 +1210,7 @@ export function SkillsView({
             <div className="md:hidden w-10 h-1 rounded-full bg-zinc-700 mx-auto mt-2.5 shrink-0" />
             <div className="px-4 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
               <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
-                <Sparkles className="h-4 w-4 text-violet-400" />
+                <Sparkles className="h-4 w-4 text-violet-400" aria-hidden="true" />
                 New SKILL.md Playbook
               </h3>
               <button
@@ -1215,16 +1219,20 @@ export function SkillsView({
                 aria-label="Close new playbook sheet"
                 className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             <div className="p-4 space-y-3.5 overflow-y-auto flex-1">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-zinc-400">
+                <label
+                  htmlFor="new-playbook-slug"
+                  className="text-xs font-medium text-zinc-400"
+                >
                   Playbook slug
                 </label>
                 <input
+                  id="new-playbook-slug"
                   type="text"
                   value={newSkillName}
                   onChange={(e) => {
@@ -1242,10 +1250,14 @@ export function SkillsView({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-zinc-400">
+                <label
+                  htmlFor="new-playbook-body"
+                  className="text-xs font-medium text-zinc-400"
+                >
                   SKILL.md contents
                 </label>
                 <textarea
+                  id="new-playbook-body"
                   rows={12}
                   value={newSkillBody}
                   onChange={(e) => setNewSkillBody(e.target.value)}
@@ -1269,7 +1281,7 @@ export function SkillsView({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition"
               >
                 {busyKey === "save-skill" && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 )}
                 Save Playbook
               </button>
@@ -1291,7 +1303,7 @@ export function SkillsView({
             <div className="md:hidden w-10 h-1 rounded-full bg-zinc-700 mx-auto mt-2.5 shrink-0" />
             <div className="px-4 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
               <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
-                <Plug className="h-4 w-4 text-violet-400" />
+                <Plug className="h-4 w-4 text-violet-400" aria-hidden="true" />
                 Connect MCP Server
               </h3>
               <button
@@ -1300,16 +1312,20 @@ export function SkillsView({
                 aria-label="Close connect MCP sheet"
                 className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             <div className="p-4 space-y-3.5 overflow-y-auto flex-1">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-zinc-400">
+                <label
+                  htmlFor="mcp-server-name"
+                  className="text-xs font-medium text-zinc-400"
+                >
                   Server name
                 </label>
                 <input
+                  id="mcp-server-name"
                   type="text"
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
@@ -1319,10 +1335,14 @@ export function SkillsView({
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-zinc-400">
+                <label
+                  htmlFor="mcp-transport"
+                  className="text-xs font-medium text-zinc-400"
+                >
                   Transport
                 </label>
                 <select
+                  id="mcp-transport"
                   value={mcpType}
                   onChange={(e) =>
                     setMcpType(e.target.value as "stdio" | "http")
@@ -1337,10 +1357,14 @@ export function SkillsView({
               {mcpType === "stdio" ? (
                 <>
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-zinc-400">
+                    <label
+                      htmlFor="mcp-command"
+                      className="text-xs font-medium text-zinc-400"
+                    >
                       Command
                     </label>
                     <input
+                      id="mcp-command"
                       type="text"
                       value={mcpCommand}
                       onChange={(e) => setMcpCommand(e.target.value)}
@@ -1349,10 +1373,14 @@ export function SkillsView({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-zinc-400">
+                    <label
+                      htmlFor="mcp-args"
+                      className="text-xs font-medium text-zinc-400"
+                    >
                       Arguments (space separated)
                     </label>
                     <input
+                      id="mcp-args"
                       type="text"
                       value={mcpArgs}
                       onChange={(e) => setMcpArgs(e.target.value)}
@@ -1363,10 +1391,14 @@ export function SkillsView({
                 </>
               ) : (
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-zinc-400">
+                  <label
+                    htmlFor="mcp-endpoint-url"
+                    className="text-xs font-medium text-zinc-400"
+                  >
                     Endpoint URL
                   </label>
                   <input
+                    id="mcp-endpoint-url"
                     type="text"
                     value={mcpUrl}
                     onChange={(e) => setMcpUrl(e.target.value)}
@@ -1392,9 +1424,9 @@ export function SkillsView({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition"
               >
                 {busyKey === "add-mcp" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 Connect Server
               </button>

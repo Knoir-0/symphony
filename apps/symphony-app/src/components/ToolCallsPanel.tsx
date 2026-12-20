@@ -229,11 +229,11 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             {isRunning ? (
-              <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" />
+              <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
             ) : failedCount > 0 ? (
-              <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
             )}
             <span className="font-medium text-zinc-200 truncate">
               {doneCount} of {total} subagent{total === 1 ? "" : "s"} done
@@ -329,17 +329,17 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
               >
                 <div className="flex items-center gap-2 min-w-0">
                   {s.status === "completed" ? (
-                    <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />
                   ) : s.status === "failed" ? (
-                    <XCircle className="h-3 w-3 text-rose-400 shrink-0" />
+                    <XCircle className="h-3 w-3 text-rose-400 shrink-0" aria-hidden="true" />
                   ) : s.status === "running" || s.status === "yielded" ? (
-                    <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" />
+                    <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
                   ) : (
                     <span className="inline-block h-2.5 w-2.5 rounded-full border border-zinc-600 shrink-0" />
                   )}
                   <span className="font-medium text-zinc-200 truncate">{s.title}</span>
                   {(s.handoff_note || s.status === "yielded") && (
-                    <ArrowRightLeft className="h-3 w-3 text-amber-400 shrink-0" />
+                    <ArrowRightLeft className="h-3 w-3 text-amber-400 shrink-0" aria-hidden="true" />
                   )}
                 </div>
 
@@ -352,9 +352,9 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
                   )}
                   {hasDetails &&
                     (isOpen ? (
-                      <ChevronDown className="h-3 w-3 text-zinc-500" />
+                      <ChevronDown className="h-3 w-3 text-zinc-500" aria-hidden="true" />
                     ) : (
-                      <ChevronRight className="h-3 w-3 text-zinc-500" />
+                      <ChevronRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
                     ))}
                 </div>
               </button>
@@ -480,11 +480,11 @@ export function ToolCallsPanel({
       >
         <div className="flex items-center gap-2 min-w-0">
           {runningItem || isRunning ? (
-            <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" />
+            <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
           ) : failedCount > 0 ? (
-            <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
           )}
           <span className="font-medium text-zinc-300 shrink-0">
             {summaryText}
@@ -509,9 +509,9 @@ export function ToolCallsPanel({
         <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
           {totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>}
           {open ? (
-            <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+            <ChevronDown className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
+            <ChevronRight className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
           )}
         </div>
       </button>
@@ -556,13 +556,13 @@ export function ToolCallsPanel({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {item.is_skill ? (
-                      <Sparkles className="h-3 w-3 text-violet-400 shrink-0" />
+                      <Sparkles className="h-3 w-3 text-violet-400 shrink-0" aria-hidden="true" />
                     ) : item.status === "running" ? (
-                      <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" />
+                      <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
                     ) : item.status === "succeeded" ? (
-                      <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" />
+                      <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />
                     ) : (
-                      <XCircle className="h-3 w-3 text-rose-400 shrink-0" />
+                      <XCircle className="h-3 w-3 text-rose-400 shrink-0" aria-hidden="true" />
                     )}
                     <span className="font-mono text-[0.6875rem] font-medium text-zinc-200 shrink-0">
                       {item.tool_name}
@@ -580,9 +580,9 @@ export function ToolCallsPanel({
                     )}
                     {hasDetails &&
                       (isExpanded ? (
-                        <ChevronDown className="h-3 w-3 text-zinc-500" />
+                        <ChevronDown className="h-3 w-3 text-zinc-500" aria-hidden="true" />
                       ) : (
-                        <ChevronRight className="h-3 w-3 text-zinc-500" />
+                        <ChevronRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
                       ))}
                   </div>
                 </button>

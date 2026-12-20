@@ -895,6 +895,46 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     wasOutputtingRef.current = false;
   }, [activeGoalId]);
 
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const prevGeneratingRef = useRef(false);
+  const announcedToolIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    announcedToolIdsRef.current.clear();
+    prevGeneratingRef.current = isGenerating;
+    setLiveAnnouncement("");
+  }, [activeGoalId]);
+
+  useEffect(() => {
+    const wasGenerating = prevGeneratingRef.current;
+    if (isGenerating && !wasGenerating) {
+      announcedToolIdsRef.current.clear();
+      setLiveAnnouncement("Generating response…");
+    } else if (isGenerating) {
+      let newestToolName: string | null = null;
+      for (const block of liveStreamBlocks) {
+        if (block.kind !== "tools") continue;
+        for (const item of block.items) {
+          if (!announcedToolIdsRef.current.has(item.id)) {
+            announcedToolIdsRef.current.add(item.id);
+            newestToolName = item.tool_name;
+          }
+        }
+      }
+      if (newestToolName) {
+        setLiveAnnouncement(`Running tool: ${newestToolName}…`);
+      }
+    } else if (!isGenerating && wasGenerating) {
+      announcedToolIdsRef.current.clear();
+      setLiveAnnouncement(
+        activeSession?.status === "failed"
+          ? "Response failed."
+          : "Response complete.",
+      );
+    }
+    prevGeneratingRef.current = isGenerating;
+  }, [isGenerating, liveStreamBlocks, activeSession?.status]);
+
   const hasChatContent =
     timeline.length > 0 || liveStreamBlocks.length > 0 || isGenerating;
 
@@ -1218,7 +1258,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       return (
         <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-4 text-center space-y-3">
           <div className="mx-auto h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
-            <FolderGit2 className="h-4 w-4" />
+            <FolderGit2 className="h-4 w-4" aria-hidden="true" />
           </div>
           {canCreateProjects ? (
             <>
@@ -1239,9 +1279,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                 >
                   {isProjectBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <FolderOpen className="h-3.5 w-3.5" />
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   Select Folder
                 </button>
@@ -1251,7 +1291,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   onClick={() => onSetProjectAddMode("clone")}
                   className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
                 >
-                  <GitBranch className="h-3.5 w-3.5 text-violet-300" />
+                  <GitBranch className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
                   Clone Repository
                 </button>
               </div>
@@ -1286,7 +1326,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   </>
                 ) : (
                   <>
-                    <QrCode className="h-3.5 w-3.5" />
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
                     Connect in Network
                   </>
                 )}
@@ -1311,7 +1351,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-xs text-zinc-200 transition"
           >
-            <Plus className="h-3.5 w-3.5 text-violet-300" />
+            <Plus className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
             New chat
           </button>
         </div>
@@ -1358,7 +1398,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     pulse={statusIndicator.pulse}
                   />
                 ) : (
-                  <MessageSquare className="h-3 w-3 shrink-0 opacity-50" />
+                  <MessageSquare className="h-3 w-3 shrink-0 opacity-50" aria-hidden="true" />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate leading-snug">{sess.title}</div>
@@ -1418,7 +1458,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     aria-label={`Delete chat ${sess.title}`}
                     title="Delete chat"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </div>
               )}
@@ -1444,15 +1484,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         >
           <span className="flex items-center gap-1.5 min-w-0">
             {filteredProject ? (
-              <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+              <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" aria-hidden="true" />
             ) : (
-              <Layers className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+              <Layers className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
             )}
             <span className="truncate">
               {filteredProject ? filteredProject.name : "All Projects"}
             </span>
           </span>
-          <ChevronDown className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+          <ChevronDown className="h-3.5 w-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
         </button>
 
         <button
@@ -1465,7 +1505,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           aria-label="New chat"
           title={`New chat${filteredProject ? ` in ${filteredProject.name}` : ""}`}
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-4 w-4" aria-hidden="true" />
         </button>
 
         {projectMenuOpen && (
@@ -1483,7 +1523,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               }`}
             >
               <span className="flex items-center gap-1.5">
-                <Layers className="h-3.5 w-3.5 text-zinc-400" />
+                <Layers className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                 <span>All Projects</span>
               </span>
               <span className="font-mono text-[0.6875rem] text-zinc-500">
@@ -1527,7 +1567,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
                       title={proj.root_path}
                     >
-                      <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                      <FolderGit2 className="h-3.5 w-3.5 text-violet-400 shrink-0" aria-hidden="true" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate">{proj.name}</div>
                         {!isLocalOwner && proj.owner_display_name && (
@@ -1578,7 +1618,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             aria-label={`Remove project ${proj.name}`}
                             title={`Remove project ${proj.name}`}
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
                           </button>
                         ))}
                     </div>
@@ -1620,6 +1660,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   return (
     <section className="flex-1 flex flex-col min-h-0">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {liveAnnouncement}
+      </div>
       <div className="flex-1 flex min-h-0 overflow-hidden bg-zinc-950">
         {/* Desktop Flat Thread Rail */}
         {orchestrateRailOpen && (
@@ -1642,7 +1690,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50"
                     title="Select folder from this device"
                   >
-                    <FolderOpen className="h-3.5 w-3.5 text-zinc-400" />
+                    <FolderOpen className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                     Folder
                   </button>
                   <button
@@ -1660,7 +1708,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     }`}
                     title="Clone a Git repository"
                   >
-                    <GitBranch className="h-3.5 w-3.5" />
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
                     Clone
                   </button>
                 </div>
@@ -1691,7 +1739,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               aria-label="Open navigation menu"
               className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
               {hasMobileNavActivity && (
                 <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
               )}
@@ -1703,7 +1751,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               aria-label="Open projects and threads"
               className="hidden md:flex lg:hidden h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 items-center justify-center shrink-0 transition"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <button
@@ -1717,7 +1765,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   {activeSession?.title ??
                     (activeProject ? activeProject.name : "Symphony")}
                 </span>
-                <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
                 {activeSessionIndicator && (
                   <StatusDot
                     tone={activeSessionIndicator.tone}
@@ -1758,7 +1806,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
                 title="New chat"
               >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>New</span>
               </button>
             </div>
@@ -1783,16 +1831,16 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 }
               >
                 {orchestrateRailOpen ? (
-                  <PanelLeftClose className="h-3.5 w-3.5" />
+                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
-                  <PanelLeftOpen className="h-3.5 w-3.5" />
+                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
 
               {!orchestrateRailOpen && activeProject && (
                 <>
                   <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
-                    <FolderGit2 className="h-3.5 w-3.5 text-violet-400" />
+                    <FolderGit2 className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
                     <span>{activeProject.name}</span>
                   </span>
                   <span className="text-zinc-600 text-xs">/</span>
@@ -1834,7 +1882,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   onClick={() => onCreateSession(activeProject?.id ?? null)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   New
                 </button>
               )}
@@ -1864,9 +1912,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-10 space-y-4">
                   <div className="h-10 w-10 rounded-2xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center text-violet-300">
                     {projects.length === 0 ? (
-                      <FolderGit2 className="h-5 w-5" />
+                      <FolderGit2 className="h-5 w-5" aria-hidden="true" />
                     ) : (
-                      <TerminalSquare className="h-5 w-5" />
+                      <TerminalSquare className="h-5 w-5" aria-hidden="true" />
                     )}
                   </div>
 
@@ -1903,7 +1951,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={onSelectProjectFolder}
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                       >
-                        <FolderOpen className="h-4 w-4" />
+                        <FolderOpen className="h-4 w-4" aria-hidden="true" />
                         Select Folder
                       </button>
                       <button
@@ -1912,7 +1960,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={() => onSetProjectAddMode("clone")}
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
                       >
-                        <GitBranch className="h-4 w-4 text-violet-300" />
+                        <GitBranch className="h-4 w-4 text-violet-300" aria-hidden="true" />
                         Clone Repository
                       </button>
                     </div>
@@ -2028,7 +2076,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   {isGenerating && (
                     <div className="flex flex-col gap-2.5">
                       <div className="flex items-center gap-2 text-xs text-violet-300">
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                         <span>Streaming…</span>
                       </div>
                       {liveStreamBlocks.length === 0 ? (
@@ -2140,7 +2188,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <div className="mb-1.5 rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
                     <div className="flex items-center gap-1.5 text-zinc-400 font-medium">
-                      <Clock className="h-3 w-3 text-violet-400" />
+                      <Clock className="h-3 w-3 text-violet-400" aria-hidden="true" />
                       <span>Queued ({queuedPrompts.length})</span>
                       {!isGenerating && (
                         <span className="text-amber-300/90">· Paused</span>
@@ -2153,7 +2201,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           onClick={onRunNextQueuedPrompt}
                           className="inline-flex items-center gap-1 text-violet-300 hover:text-violet-200 font-medium transition"
                         >
-                          <Play className="h-2.5 w-2.5" />
+                          <Play className="h-2.5 w-2.5" aria-hidden="true" />
                           Run next
                         </button>
                       )}
@@ -2207,7 +2255,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           onClick={() => onSendQueuedPromptNow(item.id)}
                           className="inline-flex items-center gap-1 p-1 sm:px-1.5 sm:py-0.5 rounded-md text-[0.6875rem] font-medium text-violet-300 hover:text-violet-200 hover:bg-violet-500/15 transition shrink-0"
                         >
-                          <Send className="h-3 w-3" />
+                          <Send className="h-3 w-3" aria-hidden="true" />
                           <span className="hidden sm:inline">Send now</span>
                         </button>
                         <button
@@ -2217,7 +2265,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           onClick={() => onEditQueuedPrompt(item.id)}
                           className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition shrink-0"
                         >
-                          <Pencil className="h-3 w-3" />
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -2226,7 +2274,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           onClick={() => onRemoveQueuedPrompt(item.id)}
                           className="p-0.5 rounded text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
                         >
-                          <X className="h-3 w-3" />
+                          <X className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </div>
                     ))}
@@ -2251,9 +2299,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               className="h-7 w-7 rounded-md object-cover shrink-0 border border-zinc-700"
                             />
                           ) : att.kind === "audio" ? (
-                            <FileAudio className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                            <FileAudio className="h-3.5 w-3.5 text-emerald-300 shrink-0" aria-hidden="true" />
                           ) : (
-                            <FileText className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                            <FileText className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
                           )}
                           <div className="min-w-0 leading-tight">
                             <div className="truncate text-[0.6875rem] font-medium">
@@ -2269,15 +2317,19 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             aria-label={`Remove ${att.filename}`}
                             className="p-0.5 rounded-md text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
                           >
-                            <X className="h-3 w-3" />
+                            <X className="h-3 w-3" aria-hidden="true" />
                           </button>
                         </div>
                       ))}
                     </div>
                   )}
                   {(attachmentError || hasPendingMediaUnsupported) && (
-                    <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[0.6875rem] text-amber-200">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <div
+                      id="composer-attachment-alert"
+                      role="alert"
+                      className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[0.6875rem] text-amber-200"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
                       <span className="truncate">
                         {attachmentError ?? hasPendingMediaUnsupported}
                       </span>
@@ -2290,6 +2342,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <textarea
                 ref={promptTextareaRef}
                 rows={2}
+                aria-label="Message input"
+                aria-describedby={
+                  attachmentError || hasPendingMediaUnsupported
+                    ? "composer-attachment-alert"
+                    : undefined
+                }
                 value={promptInput}
                 onChange={(e) => onSetPromptInput(e.target.value)}
                 onPaste={handleComposerPaste}
@@ -2368,7 +2426,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       onClick={() => onSetSection("models")}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium"
                     >
-                      <Download className="h-3 w-3" />
+                      <Download className="h-3 w-3" aria-hidden="true" />
                       Get Model
                     </button>
                     <button
@@ -2376,7 +2434,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       onClick={() => onSetSection("network")}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium"
                     >
-                      <QrCode className="h-3 w-3" />
+                      <QrCode className="h-3 w-3" aria-hidden="true" />
                       Pair
                     </button>
                   </div>
@@ -2413,7 +2471,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         · {thinkingShortLabel}
                       </span>
                     )}
-                    <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
+                    <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" aria-hidden="true" />
                   </button>
                 )}
 
@@ -2427,7 +2485,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         title="Queue follow-up message"
                         className="h-8 px-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
                       >
-                        <Clock className="h-3.5 w-3.5" />
+                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         Queue
                       </button>
                     )}
@@ -2437,7 +2495,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       aria-label="Stop generation"
                       className="h-8 w-8 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
                     >
-                      <Square className="h-3.5 w-3.5" />
+                      <Square className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 ) : (
@@ -2454,7 +2512,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       title="Manage conversation & workspace memory (/memory)"
                       className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
                     >
-                      <Brain className="h-3.5 w-3.5" />
+                      <Brain className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -2467,7 +2525,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       }
                       className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
                     >
-                      <Paperclip className="h-3.5 w-3.5" />
+                      <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -2476,7 +2534,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       aria-label="Send message"
                       className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition"
                     >
-                      <Send className="h-3.5 w-3.5" />
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 )}
@@ -2504,7 +2562,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <span className={modeAccentTextClass}>
                           {modeDisplayLabel}
                         </span>
-                        <ChevronDown className="h-3 w-3 text-zinc-400" />
+                        <ChevronDown className="h-3 w-3 text-zinc-400" aria-hidden="true" />
                       </button>
 
                       {modePopoverOpen && (
@@ -2530,7 +2588,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                                 </div>
                               </div>
                               {composeMode === opt.id && (
-                                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
                               )}
                             </button>
                           ))}
@@ -2547,7 +2605,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={() => onSetSection("models")}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium hover:bg-violet-500/25 transition"
                       >
-                        <Download className="h-3 w-3" />
+                        <Download className="h-3 w-3" aria-hidden="true" />
                         Get Model
                       </button>
                       <button
@@ -2555,7 +2613,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={() => onSetSection("network")}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium hover:bg-zinc-800 transition"
                       >
-                        <QrCode className="h-3 w-3" />
+                        <QrCode className="h-3 w-3" aria-hidden="true" />
                         Pair Peer
                       </button>
                     </div>
@@ -2603,7 +2661,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             · {activeTps.toFixed(1)} t/s
                           </span>
                         )}
-                        <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" />
+                        <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" aria-hidden="true" />
                       </button>
 
                       {/* Unified Desktop Runtime Popover (Route + Model + Thinking) */}
@@ -2621,7 +2679,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           onClick={onSendPrompt}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
                         >
-                          <Clock className="h-3.5 w-3.5" />
+                          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                           Queue
                         </button>
                       )}
@@ -2630,7 +2688,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={onStopGeneration}
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition"
                       >
-                        <Square className="h-3.5 w-3.5" />
+                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
                         Stop
                       </button>
                     </>
@@ -2648,7 +2706,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         title="Manage conversation & workspace memory (/memory)"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
                       >
-                        <Brain className="h-3.5 w-3.5" />
+                        <Brain className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Memory</span>
                       </button>
                       <button
@@ -2664,7 +2722,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
                       >
-                        <Paperclip className="h-3.5 w-3.5" />
+                        <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Attach</span>
                       </button>
                       <button
@@ -2673,7 +2731,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={handleSubmitComposer}
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
                       >
-                        <Send className="h-3.5 w-3.5" />
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
                         Send
                       </button>
                     </div>
@@ -2699,7 +2757,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                    <Radio className="h-4 w-4" />
+                    <Radio className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
@@ -2717,7 +2775,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   aria-label="Close threads drawer"
                   className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
 
@@ -2738,7 +2796,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     onClick={onSelectProjectFolder}
                     className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-xs font-medium text-zinc-200 disabled:opacity-50 transition"
                   >
-                    <FolderOpen className="h-3.5 w-3.5 text-violet-300" />
+                    <FolderOpen className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
                     Folder
                   </button>
                   <button
@@ -2755,7 +2813,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         : "border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-zinc-200"
                     }`}
                   >
-                    <GitBranch className="h-3.5 w-3.5 text-violet-300" />
+                    <GitBranch className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
                     Clone Repo
                   </button>
                 </div>
@@ -2814,7 +2872,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 aria-label="Close runtime and routing sheet"
                 className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -2909,7 +2967,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </div>
                   </div>
                   {targetNodeId === "auto" && (
-                    <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                    <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
                   )}
                 </button>
 
@@ -2939,7 +2997,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </div>
                   </div>
                   {targetNodeId === "local" && (
-                    <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                    <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
                   )}
                 </button>
 
@@ -2967,7 +3025,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       </div>
                     </div>
                     {targetNodeId === peer.node_id && (
-                      <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                      <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
                     )}
                   </button>
                 ))}
@@ -3020,9 +3078,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           </div>
                         </div>
                         {isWarm ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                         ) : isSelected ? (
-                          <Check className="h-4 w-4 text-violet-300 shrink-0" />
+                          <Check className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
                         ) : null}
                       </button>
                     );
@@ -3040,9 +3098,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     className="w-full mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                   >
                     {isModelBusy === selectedLocalModel.model_id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     ) : (
-                      <Play className="h-3.5 w-3.5" />
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                     Load {selectedLocalModel.display_name} Locally
                   </button>

@@ -271,6 +271,7 @@ export function SlashCommandMenu({
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <Icon
+                  aria-hidden="true"
                   className={`h-3.5 w-3.5 shrink-0 ${
                     active ? "text-violet-300" : "text-zinc-400"
                   }`}
@@ -287,7 +288,7 @@ export function SlashCommandMenu({
                 </div>
               </div>
               {active && (
-                <CornerDownLeft className="h-3 w-3 shrink-0 text-violet-300 hidden sm:block" />
+                <CornerDownLeft className="h-3 w-3 shrink-0 text-violet-300 hidden sm:block" aria-hidden="true" />
               )}
             </button>
           );

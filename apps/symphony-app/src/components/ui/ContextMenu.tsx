@@ -520,6 +520,7 @@ export function ContextMenuProvider({
                     >
                       <span className="flex items-center gap-2.5">
                         <Icon
+                          aria-hidden="true"
                           className={`h-3.5 w-3.5 shrink-0 ${
                             item.disabled ? "text-zinc-600" : "text-zinc-400"
                           }`}

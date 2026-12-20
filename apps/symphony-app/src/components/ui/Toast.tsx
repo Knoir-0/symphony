@@ -223,7 +223,7 @@ function ToastCard({
           aria-label={`Dismiss ${item.variant} notification`}
           className="h-6 w-6 rounded-md shrink-0 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
       {item.durationMs !== null && (

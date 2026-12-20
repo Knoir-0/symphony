@@ -34,7 +34,7 @@ export function InlineConfirm({
             onClick={onConfirm}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
           >
-            {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+            {busy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
             {confirmLabel}
           </button>
           <button
@@ -59,7 +59,7 @@ export function InlineConfirm({
         onClick={onConfirm}
         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
       >
-        {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+        {busy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
         {confirmLabel}
       </button>
       <button

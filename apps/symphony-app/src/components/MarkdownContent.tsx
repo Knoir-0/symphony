@@ -106,7 +106,7 @@ function CodeBlock({
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 text-[0.625rem]"
               title="Sandboxed iframe (no Tauri IPC, offline CSP)"
             >
-              <ShieldCheck className="h-3 w-3 text-emerald-400 shrink-0" />
+              <ShieldCheck className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />
               <span>sandboxed</span>
             </span>
           )}
@@ -136,7 +136,7 @@ function CodeBlock({
                     : "text-zinc-400 hover:text-zinc-100 disabled:opacity-45 disabled:cursor-not-allowed"
                 }`}
               >
-                <Eye className="h-3 w-3" />
+                <Eye className="h-3 w-3" aria-hidden="true" />
                 <span>Preview</span>
               </button>
               <button
@@ -151,7 +151,7 @@ function CodeBlock({
                     : "text-zinc-400 hover:text-zinc-100"
                 }`}
               >
-                <Code2 className="h-3 w-3" />
+                <Code2 className="h-3 w-3" aria-hidden="true" />
                 <span>Code</span>
               </button>
             </div>
@@ -164,7 +164,7 @@ function CodeBlock({
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
               title="Expand to Canvas Focus"
             >
-              <Maximize2 className="h-3 w-3" />
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
               <span>Expand</span>
             </button>
           )}
@@ -177,7 +177,7 @@ function CodeBlock({
               title="Reset interactive preview"
               aria-label="Reset interactive preview"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
             </button>
           )}
 
@@ -189,12 +189,12 @@ function CodeBlock({
           >
             {copied ? (
               <>
-                <Check className="h-3 w-3 text-emerald-400" />
+                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
                 <span className="text-emerald-300">Copied</span>
               </>
             ) : (
               <>
-                <Copy className="h-3 w-3" />
+                <Copy className="h-3 w-3" aria-hidden="true" />
                 <span>Copy</span>
               </>
             )}
@@ -447,9 +447,9 @@ function ThinkingBlock({
         className="w-full flex items-center gap-1.5 px-3 py-1.5 text-left text-[0.6875rem] font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 transition"
       >
         {isOpen ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
         )}
         <Sparkles
           className={`h-3 w-3 shrink-0 ${

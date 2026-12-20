@@ -43,7 +43,7 @@ export function PersistedAttachmentChip({
           />
         ) : (
           <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-[0.6875rem] text-white/90">
-            <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+            <ImageIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate max-w-[140px]">{attachment.filename}</span>
           </div>
         )}
@@ -57,9 +57,9 @@ export function PersistedAttachmentChip({
       className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-white/20 bg-black/20 text-[0.6875rem] text-white/95 max-w-[200px]"
     >
       {attachment.kind === "audio" ? (
-        <FileAudio className="h-3.5 w-3.5 shrink-0" />
+        <FileAudio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       ) : (
-        <FileText className="h-3.5 w-3.5 shrink-0" />
+        <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       )}
       <span className="truncate">{attachment.filename}</span>
       <span className="text-[0.625rem] text-white/70 font-mono shrink-0">

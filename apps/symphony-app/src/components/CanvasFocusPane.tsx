@@ -106,7 +106,7 @@ export function CanvasFocusPane({
         <div className="shrink-0 border-t border-zinc-800/80 bg-zinc-900/90 px-3 sm:px-6 py-1.5">
           <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-2 text-violet-300 font-medium min-w-0">
-              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
               <span className="truncate">
                 Generating update… canvas will refresh automatically
               </span>
@@ -133,7 +133,7 @@ export function CanvasFocusPane({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-100 font-medium transition shrink-0"
               title="Return to chat stream (Esc)"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Chat</span>
             </button>
 
@@ -147,7 +147,7 @@ export function CanvasFocusPane({
                   title="Previous mockup"
                   aria-label="Previous mockup"
                 >
-                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
                 <span className="px-1.5 font-mono text-[0.6875rem] text-zinc-400 tabular-nums">
                   {safeIndex + 1}/{items.length}
@@ -160,7 +160,7 @@ export function CanvasFocusPane({
                   title="Next mockup"
                   aria-label="Next mockup"
                 >
-                  <ChevronRight className="h-3.5 w-3.5" />
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -176,7 +176,7 @@ export function CanvasFocusPane({
               className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800/80 text-zinc-400 text-[0.625rem] shrink-0"
               title="Sandboxed iframe (no Tauri IPC, offline CSP)"
             >
-              <ShieldCheck className="h-3 w-3 text-emerald-400" />
+              <ShieldCheck className="h-3 w-3 text-emerald-400" aria-hidden="true" />
               <span>sandboxed</span>
             </span>
           </div>
@@ -198,7 +198,7 @@ export function CanvasFocusPane({
                 }`}
                 title="Full width"
               >
-                <Monitor className="h-3 w-3" />
+                <Monitor className="h-3 w-3" aria-hidden="true" />
                 <span>Full</span>
               </button>
               <button
@@ -211,7 +211,7 @@ export function CanvasFocusPane({
                 }`}
                 title="Mobile width (390px)"
               >
-                <Smartphone className="h-3 w-3" />
+                <Smartphone className="h-3 w-3" aria-hidden="true" />
                 <span>390px</span>
               </button>
             </div>
@@ -230,12 +230,12 @@ export function CanvasFocusPane({
             >
               {viewMode === "preview" ? (
                 <>
-                  <Code2 className="h-3.5 w-3.5" />
+                  <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Code</span>
                 </>
               ) : (
                 <>
-                  <Eye className="h-3.5 w-3.5" />
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Preview</span>
                 </>
               )}
@@ -249,9 +249,9 @@ export function CanvasFocusPane({
               aria-label="Copy HTML"
             >
               {copied ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
               ) : (
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </button>
 
@@ -263,7 +263,7 @@ export function CanvasFocusPane({
                 title="Reset interactive preview"
                 aria-label="Reset interactive preview"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>

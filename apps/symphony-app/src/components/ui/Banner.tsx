@@ -50,7 +50,10 @@ export function Banner({
       className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start justify-between gap-3 ${styles.container} ${className}`}
     >
       <div className="flex items-start gap-2 min-w-0">
-        <Icon className={`h-4 w-4 shrink-0 mt-0.5 ${styles.icon}`} />
+        <Icon
+          className={`h-4 w-4 shrink-0 mt-0.5 ${styles.icon}`}
+          aria-hidden="true"
+        />
         <span className="leading-relaxed break-words">{message}</span>
       </div>
       {onDismiss && (
@@ -60,7 +63,7 @@ export function Banner({
           aria-label={`Dismiss ${variant} message`}
           className={`p-1 -m-0.5 rounded-md shrink-0 transition ${styles.dismiss}`}
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       )}
     </div>

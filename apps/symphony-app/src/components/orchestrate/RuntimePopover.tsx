@@ -234,7 +234,7 @@ export function RuntimePopover({
               </div>
             </div>
             {targetNodeId === "auto" && (
-              <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+              <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
             )}
           </button>
 
@@ -262,7 +262,7 @@ export function RuntimePopover({
               </div>
             </div>
             {targetNodeId === "local" && (
-              <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+              <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
             )}
           </button>
 
@@ -290,7 +290,7 @@ export function RuntimePopover({
                 </div>
               </div>
               {targetNodeId === peer.node_id && (
-                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
               )}
             </button>
           ))}
@@ -341,9 +341,9 @@ export function RuntimePopover({
                     </div>
                   </div>
                   {isWarm ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
                   ) : isSelected ? (
-                    <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                    <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
                   ) : null}
                 </button>
               );
@@ -360,9 +360,9 @@ export function RuntimePopover({
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
             >
               {isModelBusy === selectedLocalModel.model_id ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <Play className="h-3.5 w-3.5" />
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               Load {selectedLocalModel.display_name} Locally
             </button>
@@ -411,7 +411,7 @@ export function RuntimePopover({
                 >
                   <div className="min-w-0">
                     <div className="font-medium truncate flex items-center gap-1.5">
-                      <Cloud className="h-3 w-3 text-violet-300 shrink-0" />
+                      <Cloud className="h-3 w-3 text-violet-300 shrink-0" aria-hidden="true" />
                       <span className="truncate">{opt.modelLabel}</span>
                     </div>
                     <div className="text-[0.6875rem] text-zinc-400 font-mono truncate">
@@ -424,7 +424,7 @@ export function RuntimePopover({
                       API
                     </span>
                     {isSelected && (
-                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                      <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
                     )}
                   </div>
                 </button>

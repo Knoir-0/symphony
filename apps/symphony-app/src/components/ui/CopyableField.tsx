@@ -30,9 +30,9 @@ export function CopyableField({
       >
         <span className="truncate">{value}</span>
         {copied ? (
-          <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+          <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
         ) : (
-          <Copy className="h-3 w-3 text-zinc-400 shrink-0" />
+          <Copy className="h-3 w-3 text-zinc-400 shrink-0" aria-hidden="true" />
         )}
       </button>
     </div>
@@ -68,9 +68,9 @@ export function CopyButton({
       }
     >
       {copied ? (
-        <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+        <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
       ) : (
-        <Copy className="h-3.5 w-3.5 shrink-0" />
+        <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       )}
       {label !== undefined && <span>{copied ? copiedLabel : label}</span>}
     </button>

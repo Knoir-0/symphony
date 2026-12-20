@@ -223,7 +223,7 @@ export function ModelsView({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
                 title={isAndroid ? "Stop LiteRT-LM and free RAM" : "Stop llama-server and free RAM/VRAM"}
               >
-                <Power className="h-3.5 w-3.5 text-rose-400" />
+                <Power className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                 Unload
               </button>
             )}
@@ -252,9 +252,9 @@ export function ModelsView({
             <span className="inline-flex items-center gap-1 text-zinc-400 shrink-0">
               {modelsRuntimeOpen ? "Hide" : "Inspect"}
               {modelsRuntimeOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </span>
           </button>
@@ -350,7 +350,7 @@ export function ModelsView({
                     <MetaTag mono>{dl.state.replace(/_/g, " ")}</MetaTag>
                     {dl.source_peer && (
                       <StatusPill tone="emerald" bordered={false}>
-                        <Wifi className="h-3 w-3" />
+                        <Wifi className="h-3 w-3" aria-hidden="true" />
                         LAN Pull · {dl.source_peer}
                       </StatusPill>
                     )}
@@ -373,7 +373,7 @@ export function ModelsView({
                         onClick={() => onCancelDownload(dl.model_id)}
                         className="inline-flex items-center gap-1 text-rose-300 hover:text-rose-200 transition"
                       >
-                        <XCircle className="h-3.5 w-3.5" />
+                        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                         Cancel
                       </button>
                     )}
@@ -417,7 +417,7 @@ export function ModelsView({
               onClick={onOpenChat}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-300 transition shrink-0"
             >
-              <TerminalSquare className="h-3 w-3 text-violet-400" />
+              <TerminalSquare className="h-3 w-3 text-violet-400" aria-hidden="true" />
               Open Chat
             </button>
           )}
@@ -426,7 +426,7 @@ export function ModelsView({
         {sortedInstalled.length === 0 ? (
           <div className="p-6 text-center space-y-2">
             <div className="mx-auto h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-950/70 flex items-center justify-center text-zinc-400">
-              <HardDriveDownload className="h-4 w-4" />
+              <HardDriveDownload className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="text-xs font-medium text-zinc-200">
               {isAndroid
@@ -473,14 +473,14 @@ export function ModelsView({
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition shrink-0"
                         title={isAndroid ? "Stop LiteRT-LM and free RAM" : "Stop llama-server and free RAM/VRAM"}
                       >
-                        <Power className="h-3.5 w-3.5 text-rose-400" />
+                        <Power className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                         Unload
                       </button>
                     </div>
 
                     <div className="flex items-start gap-3 min-w-0">
                       <div className="hidden sm:flex h-8 w-8 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 items-center justify-center shrink-0 mt-0.5">
-                        <Cpu className="h-4 w-4" />
+                        <Cpu className="h-4 w-4" aria-hidden="true" />
                       </div>
 
                       <div className="min-w-0 flex-1 space-y-1.5">
@@ -516,7 +516,7 @@ export function ModelsView({
                         }`}
                         title="Remove installed model"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         Remove
                       </button>
 
@@ -527,9 +527,9 @@ export function ModelsView({
                       >
                         {isExpanded ? "Hide details" : "Model details"}
                         {isExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                         ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
                       </button>
                     </div>
@@ -538,7 +538,7 @@ export function ModelsView({
                   <div className="p-4 flex items-center justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0 flex-1">
                       <div className="hidden sm:flex h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/70 text-zinc-400 items-center justify-center shrink-0 mt-0.5">
-                        <Cpu className="h-4 w-4" />
+                        <Cpu className="h-4 w-4" aria-hidden="true" />
                       </div>
 
                       <div className="min-w-0 flex-1 space-y-1">
@@ -554,13 +554,13 @@ export function ModelsView({
                           )}
                           {m.supports_vision && (
                             <MetaTag tone="violet">
-                              <Eye className="h-3 w-3 inline mr-0.5" />
+                              <Eye className="h-3 w-3 inline mr-0.5" aria-hidden="true" />
                               Vision
                             </MetaTag>
                           )}
                           {m.supports_audio && (
                             <MetaTag tone="emerald">
-                              <Mic className="h-3 w-3 inline mr-0.5" />
+                              <Mic className="h-3 w-3 inline mr-0.5" aria-hidden="true" />
                               Audio
                             </MetaTag>
                           )}
@@ -590,7 +590,7 @@ export function ModelsView({
                             title="Download multimodal vision/audio projector (keeps existing weights)"
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-medium transition"
                           >
-                            <Eye className="h-3.5 w-3.5" />
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                             <span className="hidden sm:inline">Add Vision</span>
                           </button>
                         )}
@@ -601,9 +601,9 @@ export function ModelsView({
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                       >
                         {isModelBusy === m.model_id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                         ) : (
-                          <Play className="h-3.5 w-3.5" />
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
                         Load
                       </button>
@@ -624,7 +624,7 @@ export function ModelsView({
                         title="Remove installed model"
                         aria-label="Remove installed model"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span className="hidden sm:inline">Remove</span>
                       </button>
 
@@ -647,9 +647,9 @@ export function ModelsView({
                           {isExpanded ? "Hide" : "Details"}
                         </span>
                         {isExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                         ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
                       </button>
                     </div>
@@ -777,19 +777,19 @@ export function ModelsView({
                       <FitBadgePill badge={fit_badge} />
                       {entry.supports_vision && (
                         <MetaTag tone="violet">
-                          <Eye className="h-3 w-3 inline mr-0.5" />
+                          <Eye className="h-3 w-3 inline mr-0.5" aria-hidden="true" />
                           Vision
                         </MetaTag>
                       )}
                       {entry.supports_audio && (
                         <MetaTag tone="emerald">
-                          <Mic className="h-3 w-3 inline mr-0.5" />
+                          <Mic className="h-3 w-3 inline mr-0.5" aria-hidden="true" />
                           Audio
                         </MetaTag>
                       )}
                       {hasLanPeer && !is_installed && (
                         <StatusPill tone="emerald" className="text-[0.625rem]">
-                          <Wifi className="h-3 w-3" />
+                          <Wifi className="h-3 w-3" aria-hidden="true" />
                           LAN: {lan_peers.join(", ")}
                         </StatusPill>
                       )}
@@ -805,12 +805,12 @@ export function ModelsView({
                   <div className="shrink-0">
                     {is_installed ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-xs text-emerald-300 font-medium">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                         Installed
                       </span>
                     ) : isDownloading ? (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 text-violet-200 text-xs font-medium">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                         Downloading
                       </span>
                     ) : hasLanPeer ? (
@@ -819,7 +819,7 @@ export function ModelsView({
                         onClick={() => onCatalogDownload(entry.model_id)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition"
                       >
-                        <Wifi className="h-3.5 w-3.5" />
+                        <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
                         Pull from LAN
                       </button>
                     ) : (
@@ -828,7 +828,7 @@ export function ModelsView({
                         onClick={() => onCatalogDownload(entry.model_id)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-violet-600 text-zinc-100 text-xs font-medium transition"
                       >
-                        <Download className="h-3.5 w-3.5" />
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
                         Download
                       </button>
                     )}
@@ -864,9 +864,9 @@ export function ModelsView({
             <span className="inline-flex items-center gap-1 text-xs text-zinc-400 shrink-0">
               {customUrlOpen ? "Hide" : "Add URL"}
               {customUrlOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </span>
           </button>
@@ -914,9 +914,9 @@ export function ModelsView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
               >
                 {isModelBusy === "__custom_dl__" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Download className="h-3.5 w-3.5" />
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 {isAndroid
                   ? "Verify & Download Custom Model"
@@ -948,9 +948,9 @@ export function ModelsView({
             <span className="inline-flex items-center gap-1 text-xs text-zinc-400 shrink-0">
               {importLocalOpen ? "Hide" : "Import"}
               {importLocalOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </span>
           </button>
@@ -969,9 +969,9 @@ export function ModelsView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
                 >
                   {isModelBusy === "__import__" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <FolderOpen className="h-3.5 w-3.5" />
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   {isModelBusy === "__import__"
                     ? "Copying & Hashing…"
@@ -1005,9 +1005,9 @@ export function ModelsView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition shrink-0"
                 >
                   {isModelBusy === "__import__" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <FolderOpen className="h-3.5 w-3.5" />
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   Hash &amp; Register
                 </button>

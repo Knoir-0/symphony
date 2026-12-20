@@ -463,7 +463,7 @@ export function SharingView({
                   onClick={() => void onTriggerFastYield()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-medium transition"
                 >
-                  <Square className="h-3 w-3" />
+                  <Square className="h-3 w-3" aria-hidden="true" />
                   Stop Task
                 </button>
               )}
@@ -709,7 +709,7 @@ export function SharingView({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2">
-                  <Smartphone className="h-3.5 w-3.5 text-violet-400" />
+                  <Smartphone className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
                   <span className="text-xs font-medium text-zinc-100">
                     Background Service
                   </span>
@@ -750,7 +750,7 @@ export function SharingView({
                   onClick={() => void onToggleAndroidFgs()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                 >
-                  <Activity className="h-3.5 w-3.5" />
+                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
                   {status.android_runtime?.service_running
                     ? "Stop Service"
                     : "Start Service"}
@@ -762,7 +762,7 @@ export function SharingView({
                     onClick={() => void onRequestDozeExemption()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-medium transition"
                   >
-                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                     Exempt Doze
                   </button>
                 )}
@@ -773,7 +773,7 @@ export function SharingView({
           <div className="p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <Server className="h-3.5 w-3.5 text-violet-400" />
+                <Server className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
                 <span className="text-xs font-medium text-zinc-100">
                   Launch at Login
                 </span>
@@ -815,9 +815,9 @@ export function SharingView({
             <span className="inline-flex items-center gap-1 text-xs text-zinc-400 shrink-0">
               {advancedOpen ? "Hide" : "Show"}
               {advancedOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </span>
           </button>

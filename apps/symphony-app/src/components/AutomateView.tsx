@@ -689,7 +689,7 @@ export function AutomateView({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
               <span className="inline-flex items-center gap-1.5 font-medium text-zinc-300">
-                <Clock className="h-3.5 w-3.5 text-violet-400" />
+                <Clock className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
                 Local Scheduler
               </span>
               <span>·</span>
@@ -746,7 +746,7 @@ export function AutomateView({
               onClick={() => openCreateDrawer()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               New Automation
             </button>
           </div>
@@ -757,7 +757,7 @@ export function AutomateView({
       {!loading && automations.length === 0 ? (
         <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6 md:p-8 text-center space-y-5">
           <div className="mx-auto h-11 w-11 rounded-xl border border-violet-500/35 bg-violet-500/15 flex items-center justify-center text-violet-300">
-            <Zap className="h-5 w-5" />
+            <Zap className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="space-y-1 max-w-md mx-auto">
             <h4 className="text-sm font-semibold text-zinc-100">
@@ -780,7 +780,7 @@ export function AutomateView({
                   <span className="text-xs font-semibold text-zinc-100 group-hover:text-violet-200 transition truncate">
                     {tpl.name}
                   </span>
-                  <Plus className="h-3.5 w-3.5 text-zinc-500 group-hover:text-violet-300 shrink-0" />
+                  <Plus className="h-3.5 w-3.5 text-zinc-500 group-hover:text-violet-300 shrink-0" aria-hidden="true" />
                 </div>
                 <p className="text-[0.6875rem] font-mono text-zinc-500">
                   {tpl.summary}
@@ -802,8 +802,12 @@ export function AutomateView({
           >
             <div className="flex flex-col gap-2">
               <div className="relative">
-                <Search className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <label htmlFor="automations-filter-input" className="sr-only">
+                  Filter automations
+                </label>
+                <Search className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
                 <input
+                  id="automations-filter-input"
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -898,12 +902,12 @@ export function AutomateView({
 
                         <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-zinc-400">
                           <span className="inline-flex items-center gap-1 font-mono text-[0.625rem] text-zinc-300">
-                            <Repeat className="h-3 w-3 text-zinc-500" />
+                            <Repeat className="h-3 w-3 text-zinc-500" aria-hidden="true" />
                             {describeSchedule(auto.schedule)}
                           </span>
                           {ws && (
                             <MetaTag tone="neutral">
-                              <FolderGit2 className="h-2.5 w-2.5" />
+                              <FolderGit2 className="h-2.5 w-2.5" aria-hidden="true" />
                               {ws.name}
                             </MetaTag>
                           )}
@@ -969,7 +973,7 @@ export function AutomateView({
                             }`}
                           />
                         </button>
-                        <ChevronRight className="h-4 w-4 text-zinc-600 lg:hidden" />
+                        <ChevronRight className="h-4 w-4 text-zinc-600 lg:hidden" aria-hidden="true" />
                       </div>
                     </div>
                   );
@@ -991,7 +995,7 @@ export function AutomateView({
                   onClick={() => setMobileDetailOpen(false)}
                   className="lg:hidden inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 transition"
                 >
-                  <ChevronLeft className="h-4 w-4" />
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                   Back to Automations
                 </button>
 
@@ -1018,7 +1022,7 @@ export function AutomateView({
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-mono tabular-nums">
                           <span className="inline-flex items-center gap-1">
-                            <Calendar className="h-3.5 w-3.5 text-zinc-500" />
+                            <Calendar className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
                             {describeSchedule(selectedAutomation.schedule)}
                           </span>
                           {selectedAutomation.enabled && selectedAutomation.next_run_at && (
@@ -1041,9 +1045,9 @@ export function AutomateView({
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
                           >
                             {busyKey === `cancel:${selectedAutomation.id}` ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             ) : (
-                              <Square className="h-3 w-3 fill-current" />
+                              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
                             )}
                             Stop
                           </button>
@@ -1055,9 +1059,9 @@ export function AutomateView({
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                           >
                             {busyKey === `run:${selectedAutomation.id}` ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             ) : (
-                              <Play className="h-3 w-3 fill-current" />
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                             )}
                             Run Now
                           </button>
@@ -1067,7 +1071,7 @@ export function AutomateView({
                           onClick={() => openEditDrawer(selectedAutomation)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           Edit
                         </button>
                         <button
@@ -1083,7 +1087,7 @@ export function AutomateView({
                           title="Delete automation"
                           aria-label="Delete automation"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -1160,7 +1164,7 @@ export function AutomateView({
                       </span>
                     </div>
                     {loadingRuns && (
-                      <Loader2 className="h-3.5 w-3.5 text-zinc-400 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 text-zinc-400 animate-spin" aria-hidden="true" />
                     )}
                   </div>
 
@@ -1172,7 +1176,7 @@ export function AutomateView({
                         onClick={() => void handleRunNow(selectedAutomation)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
                       >
-                        <Play className="h-3 w-3 fill-current" />
+                        <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                         Run First Execution
                       </button>
                     </div>
@@ -1192,13 +1196,13 @@ export function AutomateView({
                                 dotColor={meta.dot}
                               >
                                 {run.status === "running" ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                                 ) : run.status === "succeeded" ? (
-                                  <CheckCircle2 className="h-3 w-3" />
+                                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                                 ) : run.status === "failed" ? (
-                                  <XCircle className="h-3 w-3" />
+                                  <XCircle className="h-3 w-3" aria-hidden="true" />
                                 ) : (
-                                  <AlertCircle className="h-3 w-3" />
+                                  <AlertCircle className="h-3 w-3" aria-hidden="true" />
                                 )}
                                 {meta.label}
                               </StatusPill>
@@ -1209,7 +1213,7 @@ export function AutomateView({
 
                               {run.tool_calls_count > 0 && (
                                 <MetaTag tone="violet" mono>
-                                  <Wrench className="h-2.5 w-2.5" />
+                                  <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
                                   {run.tool_calls_count} tool
                                   {run.tool_calls_count > 1 ? "s" : ""}
                                 </MetaTag>
@@ -1254,7 +1258,7 @@ export function AutomateView({
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[0.6875rem] font-medium transition"
                                 >
                                   Open in Orchestrate
-                                  <ArrowUpRight className="h-3 w-3" />
+                                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                                 </button>
                               )}
                             </div>
@@ -1303,7 +1307,7 @@ export function AutomateView({
 
             <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-violet-400" />
+                <Sparkles className="h-4 w-4 text-violet-400" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-zinc-100">
                   {editingId ? "Edit Automation" : "New Automation"}
                 </h3>
@@ -1314,7 +1318,7 @@ export function AutomateView({
                 className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition"
                 aria-label="Close drawer"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -1324,10 +1328,14 @@ export function AutomateView({
             >
               {/* Name */}
               <div className="space-y-1.5">
-                <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                <label
+                  htmlFor="automation-draft-name"
+                  className="block text-[0.6875rem] font-medium text-zinc-300"
+                >
                   Name
                 </label>
                 <input
+                  id="automation-draft-name"
                   type="text"
                   value={draft.name}
                   onChange={(e) =>
@@ -1341,10 +1349,14 @@ export function AutomateView({
 
               {/* Prompt */}
               <div className="space-y-1.5">
-                <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                <label
+                  htmlFor="automation-draft-prompt"
+                  className="block text-[0.6875rem] font-medium text-zinc-300"
+                >
                   Prompt
                 </label>
                 <textarea
+                  id="automation-draft-prompt"
                   rows={4}
                   value={draft.prompt}
                   onChange={(e) =>
@@ -1407,11 +1419,18 @@ export function AutomateView({
                       ))}
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[0.6875rem] text-zinc-400">Every</span>
+                      <label
+                        htmlFor="automation-every-minutes"
+                        className="text-[0.6875rem] text-zinc-400"
+                      >
+                        Every
+                      </label>
                       <input
+                        id="automation-every-minutes"
                         type="number"
                         min={1}
                         max={43200}
+                        aria-describedby="automation-every-minutes-unit"
                         value={draft.everyMinutes}
                         onChange={(e) =>
                           setDraft((prev) => ({
@@ -1421,7 +1440,12 @@ export function AutomateView({
                         }
                         className="w-24 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
                       />
-                      <span className="text-[0.6875rem] text-zinc-400">minutes</span>
+                      <span
+                        id="automation-every-minutes-unit"
+                        className="text-[0.6875rem] text-zinc-400"
+                      >
+                        minutes
+                      </span>
                     </div>
                   </div>
                 )}
@@ -1452,10 +1476,14 @@ export function AutomateView({
                     )}
 
                     <div className="flex items-center gap-2">
-                      <span className="text-[0.6875rem] text-zinc-400">
+                      <label
+                        htmlFor="automation-local-time"
+                        className="text-[0.6875rem] text-zinc-400"
+                      >
                         Local time
-                      </span>
+                      </label>
                       <input
+                        id="automation-local-time"
                         type="time"
                         value={formatTimeHm(draft.hour, draft.minute)}
                         onChange={(e) => {
@@ -1476,8 +1504,13 @@ export function AutomateView({
 
                 {draft.scheduleKind === "cron" && (
                   <div className="space-y-1.5">
+                    <label htmlFor="automation-cron-expression" className="sr-only">
+                      Cron expression
+                    </label>
                     <input
+                      id="automation-cron-expression"
                       type="text"
+                      aria-describedby="automation-cron-help"
                       value={draft.cronExpression}
                       onChange={(e) =>
                         setDraft((prev) => ({
@@ -1488,7 +1521,10 @@ export function AutomateView({
                       placeholder="0 9 * * 1-5"
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
                     />
-                    <p className="text-[0.6875rem] text-zinc-500">
+                    <p
+                      id="automation-cron-help"
+                      className="text-[0.6875rem] text-zinc-500"
+                    >
                       5 fields in local time:{" "}
                       <code className="font-mono text-zinc-400">
                         minute hour day-of-month month day-of-week
@@ -1501,10 +1537,14 @@ export function AutomateView({
               {/* Execution Settings */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                  <label
+                    htmlFor="automation-workspace"
+                    className="block text-[0.6875rem] font-medium text-zinc-300"
+                  >
                     Workspace
                   </label>
                   <select
+                    id="automation-workspace"
                     value={draft.workspaceId}
                     onChange={(e) =>
                       setDraft((prev) => ({
@@ -1524,10 +1564,14 @@ export function AutomateView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                  <label
+                    htmlFor="automation-execution-mode"
+                    className="block text-[0.6875rem] font-medium text-zinc-300"
+                  >
                     Execution Mode
                   </label>
                   <select
+                    id="automation-execution-mode"
                     value={draft.agentMode}
                     onChange={(e) =>
                       setDraft((prev) => ({
@@ -1544,10 +1588,14 @@ export function AutomateView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                  <label
+                    htmlFor="automation-thinking-level"
+                    className="block text-[0.6875rem] font-medium text-zinc-300"
+                  >
                     Thinking Level
                   </label>
                   <select
+                    id="automation-thinking-level"
                     value={draft.thinkingLevel}
                     onChange={(e) =>
                       setDraft((prev) => ({
@@ -1570,10 +1618,14 @@ export function AutomateView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                  <label
+                    htmlFor="automation-target-node"
+                    className="block text-[0.6875rem] font-medium text-zinc-300"
+                  >
                     Target Node
                   </label>
                   <select
+                    id="automation-target-node"
                     value={draft.targetNodeId}
                     onChange={(e) =>
                       setDraft((prev) => ({
@@ -1598,10 +1650,14 @@ export function AutomateView({
 
               {installedModels.length > 0 && (
                 <div className="space-y-1.5">
-                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
+                  <label
+                    htmlFor="automation-model-override"
+                    className="block text-[0.6875rem] font-medium text-zinc-300"
+                  >
                     Model Override (Optional)
                   </label>
                   <select
+                    id="automation-model-override"
                     value={draft.modelId}
                     onChange={(e) =>
                       setDraft((prev) => ({ ...prev, modelId: e.target.value }))
@@ -1664,7 +1720,7 @@ export function AutomateView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                 >
                   {busyKey === "save" && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   )}
                   {editingId ? "Save Changes" : "Create Automation"}
                 </button>

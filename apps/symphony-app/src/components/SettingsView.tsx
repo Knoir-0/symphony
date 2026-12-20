@@ -139,7 +139,7 @@ export function SettingsView({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
-              <Palette className="h-4 w-4" />
+              <Palette className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
@@ -187,6 +187,7 @@ export function SettingsView({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Icon
+                      aria-hidden="true"
                       className={`h-4 w-4 ${
                         active
                           ? "text-violet-300"
@@ -426,7 +427,7 @@ export function SettingsView({
       {/* Environment Summary Card */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3">
         <div className="flex items-center gap-2.5">
-          <ShieldCheck className="h-4 w-4 text-violet-300" />
+          <ShieldCheck className="h-4 w-4 text-violet-300" aria-hidden="true" />
           <h3 className="text-sm font-semibold text-zinc-100">
             Application & Runtime
           </h3>
@@ -466,7 +467,7 @@ export function SettingsView({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="h-9 w-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300 shrink-0">
-              <ScrollText className="h-4 w-4" />
+              <ScrollText className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -496,7 +497,7 @@ export function SettingsView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-700 bg-zinc-950/80 hover:border-violet-500/50 hover:bg-violet-500/15 text-zinc-100 text-xs font-medium transition shrink-0"
           >
             Open Error Log
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
           </button>
         </div>
       </div>

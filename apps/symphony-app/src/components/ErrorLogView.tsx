@@ -196,7 +196,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
           onClick={onBack}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Back to Settings
         </button>
 
@@ -230,7 +230,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
               onClick={() => setConfirmClear(true)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 text-xs font-medium transition"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Clear
             </button>
           )}
@@ -262,7 +262,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
           <div className="relative flex-1 min-w-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" aria-hidden="true" />
             <input
               type="search"
               value={searchQuery}
@@ -278,7 +278,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                 aria-label="Clear search filter"
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/80 transition"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -325,7 +325,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
       ) : entries.length === 0 ? (
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-8 text-center space-y-2">
           <div className="mx-auto h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
-            <CheckCircle2 className="h-5 w-5" />
+            <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
           </div>
           <h3 className="text-sm font-semibold text-zinc-100">
             No errors recorded
@@ -375,9 +375,9 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <StatusPill tone={isError ? "rose" : "amber"}>
                       {isError ? (
-                        <AlertCircle className="h-3 w-3 shrink-0" />
+                        <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
                       ) : (
-                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                       )}
                       {isError ? "ERROR" : "WARN"}
                     </StatusPill>
@@ -430,12 +430,12 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                       >
                         {isExpanded ? (
                           <>
-                            <ChevronUp className="h-3.5 w-3.5" />
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                             Show less
                           </>
                         ) : (
                           <>
-                            <ChevronDown className="h-3.5 w-3.5" />
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                             Show full details
                           </>
                         )}

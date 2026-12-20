@@ -423,7 +423,7 @@ export function ProvidersView({
               </span>
               <span>·</span>
               <MetaTag tone="violet">
-                <ShieldCheck className="h-3 w-3" />
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                 Local-first
               </MetaTag>
             </div>
@@ -481,7 +481,7 @@ export function ProvidersView({
               onClick={() => openAddModal("anthropic")}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Add Provider
             </button>
           </div>
@@ -495,7 +495,7 @@ export function ProvidersView({
             className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-zinc-900/50 transition"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <ShieldCheck className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+              <ShieldCheck className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
               <span className="font-medium text-zinc-200">
                 Routing &amp; Privacy Guardrails
               </span>
@@ -508,9 +508,9 @@ export function ProvidersView({
               </span>
             </div>
             {policyOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+              <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
             ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+              <ChevronRight className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
             )}
           </button>
 
@@ -659,7 +659,7 @@ export function ProvidersView({
         {filteredProviders.length === 0 ? (
           <div className="p-8 text-center space-y-2.5">
             <div className="h-10 w-10 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center mx-auto text-zinc-500">
-              <Cloud className="h-5 w-5" />
+              <Cloud className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="space-y-1">
               <p className="text-xs font-medium text-zinc-200">
@@ -679,7 +679,7 @@ export function ProvidersView({
                 onClick={() => openAddModal("anthropic")}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Provider
               </button>
             ) : (
@@ -746,7 +746,7 @@ export function ProvidersView({
                           <>
                             <span className="hidden sm:inline">·</span>
                             <span className="hidden sm:inline-flex items-center gap-1">
-                              <KeyRound className="h-3 w-3" />
+                              <KeyRound className="h-3 w-3" aria-hidden="true" />
                               {provider.key_mask}
                             </span>
                           </>
@@ -809,9 +809,9 @@ export function ProvidersView({
                       className="text-zinc-400 hover:text-zinc-200 p-1 rounded-lg transition"
                     >
                       {expanded ? (
-                        <ChevronDown className="h-3.5 w-3.5" />
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                       ) : (
-                        <ChevronRight className="h-3.5 w-3.5" />
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
                     </button>
                   </div>
@@ -822,7 +822,7 @@ export function ProvidersView({
                   provider.last_error && (
                     <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
                       <span className="inline-flex items-center gap-1.5 min-w-0">
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span className="truncate">{provider.last_error}</span>
                       </span>
                       <button
@@ -856,7 +856,7 @@ export function ProvidersView({
                         {provider.models.some((m) => m.available === false) && (
                           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-amber-200">
                             <span className="inline-flex items-center gap-1.5">
-                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                               <span>
                                 {
                                   provider.models.filter(
@@ -963,7 +963,7 @@ export function ProvidersView({
                           onClick={() => openEditModal(provider)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           Edit
                         </button>
                       </div>
@@ -990,7 +990,7 @@ export function ProvidersView({
                           onClick={() => setConfirmDeleteId(provider.id)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-200 text-xs font-medium transition"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           Remove
                         </button>
                       )}
@@ -1027,7 +1027,7 @@ export function ProvidersView({
                 <span className="text-xs font-semibold text-zinc-100">
                   {preset.name}
                 </span>
-                <Plus className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                <Plus className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
               </div>
               <span className="text-[0.6875rem] text-zinc-400 leading-snug">
                 {preset.description}
@@ -1071,7 +1071,7 @@ export function ProvidersView({
                 aria-label="Close modal"
                 className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 flex items-center justify-center transition"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -1168,7 +1168,10 @@ export function ProvidersView({
                   >
                     API Key
                   </label>
-                  <span className="text-[0.625rem] text-zinc-500">
+                  <span
+                    id="provider-api-key-help"
+                    className="text-[0.625rem] text-zinc-500"
+                  >
                     {formHasExistingKey && !formClearKey
                       ? "Leave blank to keep existing key"
                       : formProtocol === "open_ai_compatible"
@@ -1180,6 +1183,7 @@ export function ProvidersView({
                   <input
                     id="provider-api-key"
                     type={formShowKey ? "text" : "password"}
+                    aria-describedby="provider-api-key-help"
                     value={formApiKey}
                     onChange={(e) => {
                       setFormApiKey(e.target.value);
@@ -1199,9 +1203,9 @@ export function ProvidersView({
                     className="absolute right-2.5 top-2 text-zinc-400 hover:text-zinc-200"
                   >
                     {formShowKey ? (
-                      <EyeOff className="h-3.5 w-3.5" />
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
                     ) : (
-                      <Eye className="h-3.5 w-3.5" />
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -1220,7 +1224,11 @@ export function ProvidersView({
 
               {/* Test & Fetch Bar */}
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[0.6875rem] text-zinc-400 min-w-0 flex-1">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="text-[0.6875rem] text-zinc-400 min-w-0 flex-1"
+                >
                   {isTestingDraft ? (
                     <span>Verifying endpoint &amp; fetching models…</span>
                   ) : draftTestResult ? (
@@ -1282,7 +1290,7 @@ export function ProvidersView({
                 {unavailableFormModelsCount > 0 && (
                   <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-amber-200">
                     <span className="inline-flex items-center gap-1.5">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
                         {unavailableFormModelsCount} model(s) no longer listed
                         by this provider
@@ -1303,13 +1311,19 @@ export function ProvidersView({
                 )}
 
                 {formModels.length > 6 && (
-                  <input
-                    type="text"
-                    value={modelSearch}
-                    onChange={(e) => setModelSearch(e.target.value)}
-                    placeholder="Filter fetched models…"
-                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-                  />
+                  <>
+                    <label htmlFor="provider-model-search" className="sr-only">
+                      Filter fetched models
+                    </label>
+                    <input
+                      id="provider-model-search"
+                      type="text"
+                      value={modelSearch}
+                      onChange={(e) => setModelSearch(e.target.value)}
+                      placeholder="Filter fetched models…"
+                      className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                    />
+                  </>
                 )}
 
                 {formModels.length === 0 ? (
@@ -1386,7 +1400,7 @@ export function ProvidersView({
                               aria-label={`Remove ${model.id}`}
                               className="text-zinc-500 hover:text-rose-300 p-0.5 ml-0.5"
                             >
-                              <X className="h-3.5 w-3.5" />
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                           </div>
                         </div>
@@ -1401,7 +1415,11 @@ export function ProvidersView({
                 )}
 
                 <div className="flex items-center gap-2 pt-1">
+                  <label htmlFor="provider-custom-model-id" className="sr-only">
+                    Custom model ID
+                  </label>
                   <input
+                    id="provider-custom-model-id"
                     type="text"
                     value={customModelId}
                     onChange={(e) => setCustomModelId(e.target.value)}
@@ -1439,7 +1457,7 @@ export function ProvidersView({
                 disabled={isSaving || !formName.trim() || !formBaseUrl.trim()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
               >
-                {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                 {editingId ? "Save Changes" : "Save Provider"}
               </button>
             </div>

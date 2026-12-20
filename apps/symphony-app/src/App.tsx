@@ -2058,13 +2058,13 @@ export default function App() {
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
               >
-                <PanelLeftOpen className="h-4 w-4" />
+                <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2 pl-3 pr-1 py-1 mb-4">
               <div className="flex items-center gap-2.5 min-w-0">
-                <Radio className="h-4 w-4 text-violet-400 shrink-0" />
+                <Radio className="h-4 w-4 text-violet-400 shrink-0" aria-hidden="true" />
                 <h1 className="font-semibold tracking-tight text-sm text-zinc-100 truncate">
                   Symphony
                 </h1>
@@ -2076,7 +2076,7 @@ export default function App() {
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
               >
-                <PanelLeftClose className="h-4 w-4" />
+                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           )}
@@ -2089,14 +2089,14 @@ export default function App() {
             <NavButton
               active={section === "orchestrate"}
               onClick={() => setSection("orchestrate")}
-              icon={<TerminalSquare className="h-4 w-4 shrink-0" />}
+              icon={<TerminalSquare className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Orchestrate"
               collapsed={effectiveSidebarCollapsed}
             />
             <NavButton
               active={section === "automate"}
               onClick={() => setSection("automate")}
-              icon={<Clock className="h-4 w-4 shrink-0" />}
+              icon={<Clock className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Automate"
               collapsed={effectiveSidebarCollapsed}
               badgePulse={automationsSummary.running > 0}
@@ -2111,7 +2111,7 @@ export default function App() {
             <NavButton
               active={section === "models"}
               onClick={() => setSection("models")}
-              icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
+              icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Models"
               collapsed={effectiveSidebarCollapsed}
               badgePulse={hasActiveDownloads}
@@ -2126,7 +2126,7 @@ export default function App() {
             <NavButton
               active={section === "providers"}
               onClick={() => setSection("providers")}
-              icon={<Cloud className="h-4 w-4 shrink-0" />}
+              icon={<Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Providers"
               collapsed={effectiveSidebarCollapsed}
               badge={
@@ -2138,7 +2138,7 @@ export default function App() {
             <NavButton
               active={section === "skills"}
               onClick={() => setSection("skills")}
-              icon={<Sparkles className="h-4 w-4 shrink-0" />}
+              icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Intelligence"
               collapsed={effectiveSidebarCollapsed}
               badge={
@@ -2150,7 +2150,7 @@ export default function App() {
             <NavButton
               active={section === "sharing"}
               onClick={() => setSection("sharing")}
-              icon={<Share2 className="h-4 w-4 shrink-0" />}
+              icon={<Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Sharing"
               collapsed={effectiveSidebarCollapsed}
               badgePulse={isServingRemoteCompute}
@@ -2159,7 +2159,7 @@ export default function App() {
             <NavButton
               active={section === "network"}
               onClick={() => setSection("network")}
-              icon={<Cpu className="h-4 w-4 shrink-0" />}
+              icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Network"
               collapsed={effectiveSidebarCollapsed}
               badge={
@@ -2174,7 +2174,7 @@ export default function App() {
                 setSection("settings");
                 setSettingsSubView("root");
               }}
-              icon={<Settings className="h-4 w-4 shrink-0" />}
+              icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Settings"
               collapsed={effectiveSidebarCollapsed}
             />
@@ -2334,7 +2334,7 @@ export default function App() {
             aria-label="Open navigation menu"
             className="relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
           >
-            <Menu className="h-4 w-4" />
+            <Menu className="h-4 w-4" aria-hidden="true" />
             {hasMobileNavActivity && (
               <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
             )}
@@ -2377,7 +2377,7 @@ export default function App() {
           <header className="hidden md:flex shrink-0 flex-wrap items-center justify-between gap-3 md:px-7 md:pt-7 md:pb-5 border-b border-zinc-800/80">
             <div>
               <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
-                <ShieldCheck className="h-4 w-4" />
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                 <span>
                   {electedConductor
                     ? `Conductor: ${electedConductor.display_name}${electedConductor.loaded_model ? ` · ${electedConductor.loaded_model}` : ""} (mTLS 1.3)`
@@ -2405,7 +2405,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 transition"
                   title="Stop llama-server and free RAM/VRAM"
                 >
-                  <Power className="h-3.5 w-3.5 text-rose-400" />
+                  <Power className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                   Unload Model
                 </button>
               )}
@@ -2729,7 +2729,7 @@ export default function App() {
               <div className="flex items-center justify-between gap-2 pb-3.5 mb-2 border-b border-zinc-800/80">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                    <Radio className="h-4 w-4" />
+                    <Radio className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
@@ -2746,7 +2746,7 @@ export default function App() {
                   aria-label="Close navigation menu"
                   className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
 
@@ -2755,13 +2755,13 @@ export default function App() {
                 <NavButton
                   active={section === "orchestrate"}
                   onClick={() => navigateFromMobileDrawer("orchestrate")}
-                  icon={<TerminalSquare className="h-4 w-4 shrink-0" />}
+                  icon={<TerminalSquare className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Orchestrate"
                 />
                 <NavButton
                   active={section === "automate"}
                   onClick={() => navigateFromMobileDrawer("automate")}
-                  icon={<Clock className="h-4 w-4 shrink-0" />}
+                  icon={<Clock className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Automate"
                   badgePulse={automationsSummary.running > 0}
                   badge={
@@ -2775,7 +2775,7 @@ export default function App() {
                 <NavButton
                   active={section === "models"}
                   onClick={() => navigateFromMobileDrawer("models")}
-                  icon={<HardDriveDownload className="h-4 w-4 shrink-0" />}
+                  icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Models"
                   badgePulse={hasActiveDownloads}
                   badge={
@@ -2789,7 +2789,7 @@ export default function App() {
                 <NavButton
                   active={section === "providers"}
                   onClick={() => navigateFromMobileDrawer("providers")}
-                  icon={<Cloud className="h-4 w-4 shrink-0" />}
+                  icon={<Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Providers"
                   badge={
                     externalProviders.filter((p) => p.enabled).length > 0
@@ -2800,7 +2800,7 @@ export default function App() {
                 <NavButton
                   active={section === "skills"}
                   onClick={() => navigateFromMobileDrawer("skills")}
-                  icon={<Sparkles className="h-4 w-4 shrink-0" />}
+                  icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Intelligence"
                   badge={
                     skillsCount != null && skillsCount > 0
@@ -2811,7 +2811,7 @@ export default function App() {
                 <NavButton
                   active={section === "sharing"}
                   onClick={() => navigateFromMobileDrawer("sharing")}
-                  icon={<Share2 className="h-4 w-4 shrink-0" />}
+                  icon={<Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Sharing"
                   badgePulse={isServingRemoteCompute}
                   badge={sharingBadge}
@@ -2819,7 +2819,7 @@ export default function App() {
                 <NavButton
                   active={section === "network"}
                   onClick={() => navigateFromMobileDrawer("network")}
-                  icon={<Cpu className="h-4 w-4 shrink-0" />}
+                  icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Network"
                   badge={
                     fleet.paired_peers.length > 0
@@ -2830,7 +2830,7 @@ export default function App() {
                 <NavButton
                   active={section === "settings"}
                   onClick={() => navigateFromMobileDrawer("settings")}
-                  icon={<Settings className="h-4 w-4 shrink-0" />}
+                  icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Settings"
                 />
               </nav>
