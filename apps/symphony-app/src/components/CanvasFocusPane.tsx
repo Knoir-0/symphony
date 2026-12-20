@@ -149,7 +149,7 @@ export function CanvasFocusPane({
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="px-1.5 font-mono text-[11px] text-zinc-400 tabular-nums">
+                <span className="px-1.5 font-mono text-[0.6875rem] text-zinc-400 tabular-nums">
                   {safeIndex + 1}/{items.length}
                 </span>
                 <button
@@ -173,7 +173,7 @@ export function CanvasFocusPane({
             </span>
 
             <span
-              className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800/80 text-zinc-400 text-[10px] shrink-0"
+              className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800/80 text-zinc-400 text-[0.625rem] shrink-0"
               title="Sandboxed iframe (no Tauri IPC, offline CSP)"
             >
               <ShieldCheck className="h-3 w-3 text-emerald-400" />
@@ -191,7 +191,7 @@ export function CanvasFocusPane({
               <button
                 type="button"
                 onClick={() => setViewport("full")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
                   viewport === "full"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -204,7 +204,7 @@ export function CanvasFocusPane({
               <button
                 type="button"
                 onClick={() => setViewport("mobile")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
                   viewport === "mobile"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -221,7 +221,7 @@ export function CanvasFocusPane({
               onClick={() =>
                 setViewMode((m) => (m === "preview" ? "code" : "preview"))
               }
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[0.6875rem] font-medium transition ${
                 viewMode === "code"
                   ? "border-violet-500/60 bg-violet-600 text-white"
                   : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800"

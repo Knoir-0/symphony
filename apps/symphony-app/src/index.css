@@ -20,6 +20,19 @@
     color-scheme: dark;
   }
 
+  /* Accessible UI Text Scale (scales rem-based typography and spacing cleanly) */
+  html[data-text-scale="small"] {
+    font-size: 87.5%;
+  }
+
+  html[data-text-scale="large"] {
+    font-size: 112.5%;
+  }
+
+  html[data-text-scale="xlarge"] {
+    font-size: 125%;
+  }
+
   /* Accessible keyboard focus rings across buttons, links, tabs, switches, and radio cards */
   button:focus-visible,
   a:focus-visible,

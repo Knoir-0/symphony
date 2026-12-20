@@ -88,20 +88,25 @@ import { SettingsView } from "./components/SettingsView";
 import { ErrorLogView } from "./components/ErrorLogView";
 import { SharingView, resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
+import { StatusDot } from "./components/ui/Badge";
 import { useToast } from "./components/ui/Toast";
 import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
 import {
   applyPaletteToDocument,
+  applyTextScaleToDocument,
   applyThemeToDocument,
   loadPalettePreference,
+  loadTextScalePreference,
   loadThemePreference,
   resolveTheme,
   savePalettePreference,
+  saveTextScalePreference,
   saveThemePreference,
   type ColorPalettePreference,
   type ResolvedTheme,
+  type TextScalePreference,
   type ThemePreference,
 } from "./theme";
 
@@ -195,11 +200,18 @@ export default function App() {
   );
   const [palettePreference, setPalettePreference] =
     useState<ColorPalettePreference>(() => loadPalettePreference());
+  const [textScalePreference, setTextScalePreference] =
+    useState<TextScalePreference>(() => loadTextScalePreference());
 
   useEffect(() => {
     savePalettePreference(palettePreference);
     applyPaletteToDocument(palettePreference);
   }, [palettePreference]);
+
+  useEffect(() => {
+    saveTextScalePreference(textScalePreference);
+    applyTextScaleToDocument(textScalePreference);
+  }, [textScalePreference]);
 
   useEffect(() => {
     saveThemePreference(themePreference);
@@ -2207,14 +2219,9 @@ export default function App() {
               ].join("\n")}
               aria-label="Expand sidebar to view runtime status"
             >
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  isServingRemoteCompute
-                    ? "bg-violet-400 animate-pulse"
-                    : isComputingLocally
-                      ? "bg-emerald-400 animate-pulse"
-                      : "bg-emerald-400"
-                }`}
+              <StatusDot
+                tone={isServingRemoteCompute ? "violet" : "emerald"}
+                pulse={isServingRemoteCompute || isComputingLocally}
               />
             </button>
           </div>
@@ -2233,13 +2240,13 @@ export default function App() {
               {isServingRemoteCompute ? (
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
-                    <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                    <StatusDot tone="violet" pulse />
                     Serving peer
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleTriggerFastYield()}
-                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-medium transition"
+                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium transition"
                     title="Stop serving remote compute on this device"
                   >
                     Stop
@@ -2247,13 +2254,13 @@ export default function App() {
                 </div>
               ) : isComputingLocally ? (
                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <StatusDot tone="emerald" pulse />
                   Active local
                 </span>
               ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
                 status.lifecycle_state === "MODEL_WARM" ? (
                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <StatusDot tone="emerald" />
                   Ready to share
                 </span>
               ) : (
@@ -2264,7 +2271,7 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <span className="text-zinc-400">Engine</span>
               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <StatusDot tone="emerald" />
                 Active · :{status.daemon_port}
               </span>
             </div>
@@ -2337,7 +2344,7 @@ export default function App() {
             <h2 className="text-sm font-semibold text-zinc-100 leading-tight truncate">
               {mobileSectionTitle}
             </h2>
-            <div className="text-[11px] text-zinc-400 truncate leading-tight mt-0.5">
+            <div className="text-[0.6875rem] text-zinc-400 truncate leading-tight mt-0.5">
               {mobileSectionSubtitle}
             </div>
           </div>
@@ -2348,16 +2355,15 @@ export default function App() {
               onClick={() =>
                 setSection(isServingRemoteCompute ? "sharing" : "orchestrate")
               }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium shrink-0 transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
                 isServingRemoteCompute
                   ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                   : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
               }`}
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full animate-pulse ${
-                  isServingRemoteCompute ? "bg-violet-400" : "bg-emerald-400"
-                }`}
+              <StatusDot
+                tone={isServingRemoteCompute ? "violet" : "emerald"}
+                pulse
               />
               {isServingRemoteCompute ? "Serving" : "Computing"}
             </button>
@@ -2696,6 +2702,8 @@ export default function App() {
               onChangeTheme={setThemePreference}
               palettePreference={palettePreference}
               onChangePalette={setPalettePreference}
+              textScalePreference={textScalePreference}
+              onChangeTextScale={setTextScalePreference}
               status={status}
               errorLogCount={errorLogCount}
               onOpenErrorLog={() => setSettingsSubView("error-log")}
@@ -2727,7 +2735,7 @@ export default function App() {
                     <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
                       Symphony
                     </div>
-                    <div className="text-[11px] text-violet-300 truncate">
+                    <div className="text-[0.6875rem] text-violet-300 truncate">
                       {mobileSectionSubtitle}
                     </div>
                   </div>
@@ -2844,13 +2852,13 @@ export default function App() {
                   {isServingRemoteCompute ? (
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
-                        <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                        <StatusDot tone="violet" pulse />
                         Serving peer
                       </span>
                       <button
                         type="button"
                         onClick={() => void handleTriggerFastYield()}
-                        className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-medium transition"
+                        className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium transition"
                         title="Stop serving remote compute on this device"
                       >
                         Stop
@@ -2858,13 +2866,13 @@ export default function App() {
                     </div>
                   ) : isComputingLocally ? (
                     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <StatusDot tone="emerald" pulse />
                       Active local
                     </span>
                   ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
                     status.lifecycle_state === "MODEL_WARM" ? (
                     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      <StatusDot tone="emerald" />
                       Ready to share
                     </span>
                   ) : (
@@ -2875,7 +2883,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-400">Engine</span>
                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    <StatusDot tone="emerald" />
                     Active · :{status.daemon_port}
                   </span>
                 </div>
@@ -2967,7 +2975,7 @@ function NavButton({
           {icon}
           {badge && (
             <span
-              className={`pointer-events-none absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-zinc-900 border border-violet-400/40 text-[9px] leading-none font-mono text-violet-200 shadow-sm ${
+              className={`pointer-events-none absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-zinc-900 border border-violet-400/40 text-[0.5625rem] leading-none font-mono text-violet-200 shadow-sm ${
                 badgePulse ? "animate-pulse" : ""
               }`}
             >
@@ -2983,7 +2991,7 @@ function NavButton({
           </span>
           {badge && (
             <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono ${
+              className={`px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono ${
                 active
                   ? "bg-violet-500/25 text-violet-200"
                   : "bg-zinc-800 text-zinc-300"

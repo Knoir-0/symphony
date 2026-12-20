@@ -510,7 +510,7 @@ export function ContextMenuProvider({
                         closeMenu();
                         void item.onSelect();
                       }}
-                      className={`flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                      className={`flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-1.5 text-left text-[0.8125rem] transition-colors ${
                         item.disabled
                           ? "cursor-default text-zinc-600"
                           : isActive
@@ -528,7 +528,7 @@ export function ContextMenuProvider({
                       </span>
                       {item.shortcut && (
                         <span
-                          className={`text-[11px] tracking-wide ${
+                          className={`text-[0.6875rem] tracking-wide ${
                             item.disabled ? "text-zinc-700" : "text-zinc-500"
                           }`}
                         >

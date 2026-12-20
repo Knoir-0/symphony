@@ -1,5 +1,6 @@
 import { Check, CheckCircle2, Cloud, Loader2, Play } from "lucide-react";
 import { formatExternalModelId } from "../../api";
+import { StatusDot } from "../ui/Badge";
 import type {
   ElectedConductorView,
   ExternalProviderConfig,
@@ -208,7 +209,7 @@ export function RuntimePopover({
     <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
       {/* Route Execution */}
       <div className="space-y-1">
-        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+        <div className="px-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
           Route Execution
         </div>
         <div className="space-y-0.5">
@@ -223,10 +224,10 @@ export function RuntimePopover({
           >
             <div className="min-w-0">
               <div className="font-medium flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <StatusDot tone="emerald" />
                 <span>Auto (Best Node)</span>
               </div>
-              <div className="text-[11px] text-zinc-400 truncate">
+              <div className="text-[0.6875rem] text-zinc-400 truncate">
                 {electedConductor
                   ? `Conductor: ${electedConductor.display_name}`
                   : "Local or fastest idle LAN peer"}
@@ -248,14 +249,13 @@ export function RuntimePopover({
           >
             <div className="min-w-0">
               <div className="font-medium flex items-center gap-1.5">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                    sup.state === "ready" ? "bg-emerald-400" : "bg-zinc-500"
-                  }`}
+                <StatusDot
+                  tone={sup.state === "ready" ? "emerald" : "neutral"}
+                  className={sup.state === "ready" ? "" : "text-zinc-500"}
                 />
                 <span className="truncate">{status.display_name} (Local)</span>
               </div>
-              <div className="text-[11px] text-zinc-400 truncate">
+              <div className="text-[0.6875rem] text-zinc-400 truncate">
                 {sup.loaded_model_name ||
                   selectedLocalModel?.display_name ||
                   "No local model loaded"}
@@ -279,10 +279,10 @@ export function RuntimePopover({
             >
               <div className="min-w-0">
                 <div className="font-medium flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  <StatusDot tone="emerald" />
                   <span className="truncate">{peer.display_name}</span>
                 </div>
-                <div className="text-[11px] text-zinc-400 truncate font-mono">
+                <div className="text-[0.6875rem] text-zinc-400 truncate font-mono">
                   {peer.manifest?.compute.loaded_model || "LAN Peer"}
                   {peer.manifest?.compute.bench_tok_per_sec
                     ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
@@ -301,7 +301,7 @@ export function RuntimePopover({
       {showLocalModelControl && (
         <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
           <div className="flex items-center justify-between px-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
               Local Model
             </span>
             <button
@@ -310,7 +310,7 @@ export function RuntimePopover({
                 onSetRoutePopoverOpen(false);
                 onOpenModelsSection();
               }}
-              className="text-[11px] text-violet-300 hover:text-violet-200"
+              className="text-[0.6875rem] text-violet-300 hover:text-violet-200"
             >
               Manage →
             </button>
@@ -335,7 +335,7 @@ export function RuntimePopover({
                     <div className="font-medium truncate">
                       {m.display_name}
                     </div>
-                    <div className="text-[11px] text-zinc-400 font-mono">
+                    <div className="text-[0.6875rem] text-zinc-400 font-mono">
                       {m.quantization}
                       {isWarm ? ` · Warm (${sup.backend})` : " · Cold"}
                     </div>
@@ -373,7 +373,7 @@ export function RuntimePopover({
       {/* External Providers */}
       <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
         <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
             External Providers
           </span>
           <button
@@ -382,13 +382,13 @@ export function RuntimePopover({
               onSetRoutePopoverOpen(false);
               onOpenProvidersSection();
             }}
-            className="text-[11px] text-violet-300 hover:text-violet-200"
+            className="text-[0.6875rem] text-violet-300 hover:text-violet-200"
           >
             Manage →
           </button>
         </div>
         {externalOptions.length === 0 ? (
-          <div className="px-2 py-1 text-[11px] text-zinc-500">
+          <div className="px-2 py-1 text-[0.6875rem] text-zinc-500">
             No external models enabled.
           </div>
         ) : (
@@ -414,13 +414,13 @@ export function RuntimePopover({
                       <Cloud className="h-3 w-3 text-violet-300 shrink-0" />
                       <span className="truncate">{opt.modelLabel}</span>
                     </div>
-                    <div className="text-[11px] text-zinc-400 font-mono truncate">
+                    <div className="text-[0.6875rem] text-zinc-400 font-mono truncate">
                       {opt.providerName}
                       {opt.latencyMs != null ? ` · ${opt.latencyMs} ms` : ""}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-violet-500/15 text-violet-300">
+                    <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono bg-violet-500/15 text-violet-300">
                       API
                     </span>
                     {isSelected && (
@@ -438,11 +438,11 @@ export function RuntimePopover({
       {thinkingCaps.options.length > 0 && (
         <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
           <div className="px-1 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
               Thinking
             </span>
             {thinkingCaps.unprobed && (
-              <span className="text-[10px] text-zinc-500">Load to detect</span>
+              <span className="text-[0.625rem] text-zinc-500">Load to detect</span>
             )}
           </div>
           <div

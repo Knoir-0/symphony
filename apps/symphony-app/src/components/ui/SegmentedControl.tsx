@@ -60,7 +60,7 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             className={`inline-flex items-center justify-center gap-1.5 transition min-w-0 ${
               size === "sm"
-                ? "px-2 py-0.5 rounded-lg text-[11px]"
+                ? "px-2 py-0.5 rounded-lg text-[0.6875rem]"
                 : "px-2.5 py-1 rounded-lg text-xs"
             } ${mono ? "font-mono" : ""} ${
               active
@@ -72,7 +72,7 @@ export function SegmentedControl<T extends string>({
             <span className="truncate">{opt.label}</span>
             {opt.badge !== undefined && (
               <span
-                className={`text-[11px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                className={`text-[0.6875rem] px-1.5 py-0.5 rounded-full font-mono leading-none ${
                   active
                     ? "bg-violet-500/25 text-violet-100"
                     : "bg-zinc-800 text-zinc-400"

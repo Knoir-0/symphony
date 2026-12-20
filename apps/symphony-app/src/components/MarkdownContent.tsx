@@ -96,14 +96,14 @@ function CodeBlock({
 
   return (
     <div className="my-3 first:mt-0 last:mb-0 rounded-xl border border-zinc-800 bg-zinc-900/90 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-950/60 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-950/60 text-[0.6875rem]">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-mono text-zinc-400 lowercase">
             {language || "code"}
           </span>
           {isPreviewable && (
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 text-[10px]"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 text-[0.625rem]"
               title="Sandboxed iframe (no Tauri IPC, offline CSP)"
             >
               <ShieldCheck className="h-3 w-3 text-emerald-400 shrink-0" />
@@ -130,7 +130,7 @@ function CodeBlock({
                     ? "Preview becomes available once streaming finishes"
                     : "Render interactive preview"
                 }
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
                   activeMode === "preview"
                     ? "bg-violet-600 text-white"
                     : "text-zinc-400 hover:text-zinc-100 disabled:opacity-45 disabled:cursor-not-allowed"
@@ -145,7 +145,7 @@ function CodeBlock({
                 aria-selected={activeMode === "code"}
                 onClick={() => setUserMode("code")}
                 title="View raw source"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
                   activeMode === "code"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-100"
@@ -232,7 +232,7 @@ function buildComponents(compact: boolean, isStreaming: boolean): Components {
     h2: ({ children }) => (
       <h2
         className={`${
-          compact ? "text-[13px] mt-3.5 mb-1.5" : "text-base mt-4 mb-2"
+          compact ? "text-[0.8125rem] mt-3.5 mb-1.5" : "text-base mt-4 mb-2"
         } first:mt-0 font-semibold tracking-tight text-zinc-50 pb-1 border-b border-zinc-800/60`}
       >
         {children}
@@ -444,7 +444,7 @@ function ThinkingBlock({
       <button
         type="button"
         onClick={() => setUserExpanded(!isOpen)}
-        className="w-full flex items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 transition"
+        className="w-full flex items-center gap-1.5 px-3 py-1.5 text-left text-[0.6875rem] font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 transition"
       >
         {isOpen ? (
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
@@ -461,7 +461,7 @@ function ThinkingBlock({
       {isOpen && (
         <div
           className={`px-3 pb-2.5 pt-1 border-t border-zinc-800/60 whitespace-pre-wrap leading-relaxed text-zinc-400 ${
-            compact ? "text-[11px]" : "text-xs"
+            compact ? "text-[0.6875rem]" : "text-xs"
           }`}
         >
           {text}

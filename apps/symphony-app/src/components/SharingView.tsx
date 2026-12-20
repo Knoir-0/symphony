@@ -14,7 +14,7 @@ import type {
   FoundationStatus,
   IdlePolicyConfig,
 } from "../types";
-import { MetaTag } from "./ui/Badge";
+import { MetaTag, StatusDot } from "./ui/Badge";
 import { CopyableField } from "./ui/CopyableField";
 import { SegmentedControl } from "./ui/SegmentedControl";
 
@@ -448,10 +448,10 @@ export function SharingView({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono font-medium ${statePillClass}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-mono font-medium ${statePillClass}`}
             >
               {nodeState === "COMPUTING" && !isOff && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <StatusDot tone="emerald" pulse />
               )}
               {statePillLabel}
             </span>
@@ -510,7 +510,7 @@ export function SharingView({
                     className={`h-2.5 w-2.5 rounded-full border ${dotClass}`}
                   />
                 </div>
-                <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                <div className="text-[0.6875rem] text-zinc-400 mt-0.5 truncate">
                   {opt.sub}
                 </div>
               </button>
@@ -521,7 +521,7 @@ export function SharingView({
         {!isOff && holdingChecks.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-amber-200/90">
             <span className="inline-flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0" />
+              <StatusDot tone="amber" />
               Holding on {holdingChecks.map((c) => c.label).join(", ")}
             </span>
             <button
@@ -544,7 +544,7 @@ export function SharingView({
                 <div className="text-xs font-medium text-zinc-100">
                   Wait Until Idle
                 </div>
-                <div className="text-[11px] text-zinc-400">
+                <div className="text-[0.6875rem] text-zinc-400">
                   {isAndroidHost
                     ? "Time with screen off before accepting peer tasks"
                     : "Start sharing after this much inactivity"}
@@ -572,7 +572,7 @@ export function SharingView({
                 <div className="text-xs font-medium text-zinc-100">
                   Only While Plugged In
                 </div>
-                <div className="text-[11px] text-zinc-400">
+                <div className="text-[0.6875rem] text-zinc-400">
                   Pause sharing automatically whenever running on battery
                 </div>
               </div>
@@ -587,7 +587,7 @@ export function SharingView({
 
             {!idlePolicy.require_ac_power && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-zinc-800/70">
-                <div className="text-[11px] text-zinc-400">
+                <div className="text-[0.6875rem] text-zinc-400">
                   Stop below battery level
                 </div>
                 <SegmentedControl
@@ -615,7 +615,7 @@ export function SharingView({
                 <div className="text-xs font-medium text-zinc-100">
                   Schedule
                 </div>
-                <div className="text-[11px] text-zinc-400">
+                <div className="text-[0.6875rem] text-zinc-400">
                   {scheduleSummary}
                 </div>
               </div>
@@ -714,7 +714,7 @@ export function SharingView({
                     Background Service
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                    className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-medium ${
                       status.android_runtime?.service_running
                         ? "bg-emerald-500/15 text-emerald-300"
                         : "bg-zinc-800 text-zinc-400"
@@ -725,7 +725,7 @@ export function SharingView({
                       : "Standby"}
                   </span>
                 </div>
-                <div className="text-[11px] text-zinc-400">
+                <div className="text-[0.6875rem] text-zinc-400">
                   Locks:{" "}
                   <span className="font-mono text-zinc-300">
                     {status.android_runtime?.wake_lock_held
@@ -777,11 +777,11 @@ export function SharingView({
                 <span className="text-xs font-medium text-zinc-100">
                   Launch at Login
                 </span>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300">
+                <span className="px-2 py-0.5 rounded-full text-[0.6875rem] font-medium bg-emerald-500/15 text-emerald-300">
                   In-Process · :{status.daemon_port}
                 </span>
               </div>
-              <div className="text-[11px] text-zinc-400">
+              <div className="text-[0.6875rem] text-zinc-400">
                 Closing the window keeps Symphony running in the system tray.
               </div>
             </div>
@@ -806,7 +806,7 @@ export function SharingView({
               <div className="text-xs font-medium text-zinc-100">
                 Advanced &amp; Diagnostics
               </div>
-              <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+              <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
                 {thermalAutoSummary} · {speedCapLabel} ·{" "}
                 {(status.hardware.usable_mem_mb / 1024).toFixed(1)}/
                 {(status.hardware.total_ram_mb / 1024).toFixed(1)} GB · Mesh ID
@@ -830,7 +830,7 @@ export function SharingView({
                   <div className="text-xs font-medium text-zinc-100">
                     Fan &amp; Speed Cap
                   </div>
-                  <div className="text-[11px] text-zinc-400">
+                  <div className="text-[0.6875rem] text-zinc-400">
                     Optional tok/s cap to keep fans quiet
                   </div>
                 </div>
@@ -855,10 +855,10 @@ export function SharingView({
               {/* Live Guardrails */}
               <div className="space-y-2.5 pt-3 border-t border-zinc-800/70">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-zinc-400">
+                  <span className="text-[0.6875rem] font-medium text-zinc-400">
                     Live Safety &amp; Guardrails
                   </span>
-                  <span className="text-[11px] text-zinc-500">
+                  <span className="text-[0.6875rem] text-zinc-500">
                     {isAndroidHost
                       ? "Screen guard follows Idle mode"
                       : "Game guard & thermal limits active automatically"}
@@ -870,7 +870,7 @@ export function SharingView({
                       key={check.label}
                       className="rounded-lg bg-zinc-950/70 border border-zinc-800/80 px-2.5 py-2"
                     >
-                      <div className="text-[11px] text-zinc-400">
+                      <div className="text-[0.6875rem] text-zinc-400">
                         {check.label}
                       </div>
                       <div
@@ -887,13 +887,13 @@ export function SharingView({
 
                 {(fleet.recent_yield_events?.length ?? 0) > 0 && (
                   <div className="space-y-1.5 pt-1">
-                    <div className="text-[11px] font-medium text-zinc-400">
+                    <div className="text-[0.6875rem] font-medium text-zinc-400">
                       Recent Task Handoffs (&lt;500ms)
                     </div>
                     {fleet.recent_yield_events!.slice(0, 3).map((ev) => (
                       <div
                         key={`${ev.lease_id}-${ev.occurred_at}`}
-                        className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-300 bg-zinc-950/70 rounded-lg px-2.5 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] font-mono text-zinc-300 bg-zinc-950/70 rounded-lg px-2.5 py-1.5"
                       >
                         <span>
                           {nodeDisplayLookup.get(ev.worker_node_id) ??
@@ -926,7 +926,7 @@ export function SharingView({
                     style={{ width: `${usablePct}%` }}
                   />
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-zinc-400">
                   <span>{localNode.cached_models.length} LAN cached GGUF(s)</span>
                   <span>
                     Conductor:{" "}
@@ -1040,7 +1040,7 @@ function InlineToggle({
 function MiniStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="space-y-1 min-w-0">
-      <div className="text-[11px] text-zinc-400">{label}</div>
+      <div className="text-[0.6875rem] text-zinc-400">{label}</div>
       <div className="text-xs font-semibold text-zinc-100 truncate font-mono">
         {value}
       </div>

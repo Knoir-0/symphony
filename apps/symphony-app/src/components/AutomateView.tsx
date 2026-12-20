@@ -49,7 +49,7 @@ import type {
   UpsertAutomationRequest,
 } from "../types";
 import { useToast } from "./ui/Toast";
-import { MetaTag, StatusPill } from "./ui/Badge";
+import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 
@@ -782,10 +782,10 @@ export function AutomateView({
                   </span>
                   <Plus className="h-3.5 w-3.5 text-zinc-500 group-hover:text-violet-300 shrink-0" />
                 </div>
-                <p className="text-[11px] font-mono text-zinc-500">
+                <p className="text-[0.6875rem] font-mono text-zinc-500">
                   {tpl.summary}
                 </p>
-                <p className="text-[11px] text-zinc-400 line-clamp-2 leading-relaxed">
+                <p className="text-[0.6875rem] text-zinc-400 line-clamp-2 leading-relaxed">
                   {tpl.prompt}
                 </p>
               </button>
@@ -831,14 +831,14 @@ export function AutomateView({
                       key={chip.id}
                       type="button"
                       onClick={() => setFilter(chip.id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition shrink-0 ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[0.6875rem] font-medium border transition shrink-0 ${
                         active
                           ? "bg-violet-500/20 border-violet-400/40 text-violet-200"
                           : "bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200"
                       }`}
                     >
                       <span>{chip.label}</span>
-                      <span className="font-mono text-[10px] opacity-80">
+                      <span className="font-mono text-[0.625rem] opacity-80">
                         {chip.count}
                       </span>
                     </button>
@@ -878,24 +878,26 @@ export function AutomateView({
                     >
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`h-2 w-2 rounded-full shrink-0 ${
+                          <StatusDot
+                            tone={
                               auto.is_running
-                                ? "bg-violet-400 animate-pulse"
+                                ? "violet"
                                 : !auto.enabled
-                                  ? "bg-zinc-600"
+                                  ? "neutral"
                                   : lastMeta
-                                    ? lastMeta.dot
-                                    : "bg-emerald-400"
-                            }`}
+                                    ? lastMeta.tone
+                                    : "emerald"
+                            }
+                            pulse={auto.is_running}
+                            className={!auto.is_running && !auto.enabled ? "text-zinc-600" : ""}
                           />
                           <span className="text-xs font-semibold text-zinc-100 truncate">
                             {auto.name}
                           </span>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
-                          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-300">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-zinc-400">
+                          <span className="inline-flex items-center gap-1 font-mono text-[0.625rem] text-zinc-300">
                             <Repeat className="h-3 w-3 text-zinc-500" />
                             {describeSchedule(auto.schedule)}
                           </span>
@@ -919,7 +921,7 @@ export function AutomateView({
                           </MetaTag>
                         </div>
 
-                        <div className="flex items-center gap-2 text-[11px] text-zinc-500 font-mono tabular-nums">
+                        <div className="flex items-center gap-2 text-[0.6875rem] text-zinc-500 font-mono tabular-nums">
                           {auto.is_running ? (
                             <span className="text-violet-300">Running now…</span>
                           ) : auto.enabled ? (
@@ -1088,7 +1090,7 @@ export function AutomateView({
 
                     {/* Prompt Well */}
                     <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-3.5 space-y-2">
-                      <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
+                      <div className="text-[0.625rem] uppercase tracking-wider font-semibold text-zinc-500">
                         Prompt
                       </div>
                       <p className="text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed">
@@ -1099,7 +1101,7 @@ export function AutomateView({
                     {/* Metadata Grid */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2.5">
-                        <div className="text-[10px] text-zinc-500">Workspace</div>
+                        <div className="text-[0.625rem] text-zinc-500">Workspace</div>
                         <div className="text-zinc-200 font-medium truncate mt-0.5">
                           {selectedAutomation.workspace_id
                             ? workspaceMap.get(selectedAutomation.workspace_id)?.name ??
@@ -1108,19 +1110,19 @@ export function AutomateView({
                         </div>
                       </div>
                       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2.5">
-                        <div className="text-[10px] text-zinc-500">Mode</div>
+                        <div className="text-[0.625rem] text-zinc-500">Mode</div>
                         <div className="text-zinc-200 font-mono uppercase mt-0.5">
                           {selectedAutomation.agent_mode}
                         </div>
                       </div>
                       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2.5">
-                        <div className="text-[10px] text-zinc-500">Thinking</div>
+                        <div className="text-[0.625rem] text-zinc-500">Thinking</div>
                         <div className="text-zinc-200 font-mono uppercase mt-0.5">
                           {selectedAutomation.thinking_level}
                         </div>
                       </div>
                       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2.5">
-                        <div className="text-[10px] text-zinc-500">Route</div>
+                        <div className="text-[0.625rem] text-zinc-500">Route</div>
                         <div className="text-zinc-200 truncate mt-0.5">
                           {selectedAutomation.target_node_id
                             ? selectedAutomation.target_node_id === localNodeId
@@ -1153,7 +1155,7 @@ export function AutomateView({
                       <h4 className="text-xs font-semibold text-zinc-200">
                         Run History
                       </h4>
-                      <span className="text-[11px] font-mono text-zinc-500">
+                      <span className="text-[0.6875rem] font-mono text-zinc-500">
                         {runs.length}
                       </span>
                     </div>
@@ -1213,7 +1215,7 @@ export function AutomateView({
                                 </MetaTag>
                               )}
 
-                              <span className="text-[11px] font-mono tabular-nums text-zinc-500">
+                              <span className="text-[0.6875rem] font-mono tabular-nums text-zinc-500">
                                 {formatRelativeTime(run.started_at, nowMs)} ·{" "}
                                 {formatDuration(run.started_at, run.ended_at, nowMs)}
                               </span>
@@ -1229,7 +1231,7 @@ export function AutomateView({
                                       [run.id]: !prev[run.id],
                                     }))
                                   }
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
                                 >
                                   <ChevronDown
                                     className={`h-3.5 w-3.5 transition-transform ${
@@ -1249,7 +1251,7 @@ export function AutomateView({
                                       selectedAutomation.workspace_id,
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[11px] font-medium transition"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[0.6875rem] font-medium transition"
                                 >
                                   Open in Orchestrate
                                   <ArrowUpRight className="h-3 w-3" />
@@ -1322,7 +1324,7 @@ export function AutomateView({
             >
               {/* Name */}
               <div className="space-y-1.5">
-                <label className="block text-[11px] font-medium text-zinc-300">
+                <label className="block text-[0.6875rem] font-medium text-zinc-300">
                   Name
                 </label>
                 <input
@@ -1339,7 +1341,7 @@ export function AutomateView({
 
               {/* Prompt */}
               <div className="space-y-1.5">
-                <label className="block text-[11px] font-medium text-zinc-300">
+                <label className="block text-[0.6875rem] font-medium text-zinc-300">
                   Prompt
                 </label>
                 <textarea
@@ -1357,10 +1359,10 @@ export function AutomateView({
               {/* Schedule Builder */}
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-zinc-200">
+                  <span className="text-[0.6875rem] font-semibold text-zinc-200">
                     Schedule
                   </span>
-                  <span className="text-[11px] font-mono text-violet-300">
+                  <span className="text-[0.6875rem] font-mono text-violet-300">
                     {previewScheduleLabel}
                   </span>
                 </div>
@@ -1394,7 +1396,7 @@ export function AutomateView({
                               everyMinutes: p.minutes,
                             }))
                           }
-                          className={`px-2 py-1 rounded-lg text-[11px] font-mono border transition ${
+                          className={`px-2 py-1 rounded-lg text-[0.6875rem] font-mono border transition ${
                             draft.everyMinutes === p.minutes
                               ? "bg-violet-500/20 border-violet-400/40 text-violet-200"
                               : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
@@ -1405,7 +1407,7 @@ export function AutomateView({
                       ))}
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-zinc-400">Every</span>
+                      <span className="text-[0.6875rem] text-zinc-400">Every</span>
                       <input
                         type="number"
                         min={1}
@@ -1419,7 +1421,7 @@ export function AutomateView({
                         }
                         className="w-24 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
                       />
-                      <span className="text-[11px] text-zinc-400">minutes</span>
+                      <span className="text-[0.6875rem] text-zinc-400">minutes</span>
                     </div>
                   </div>
                 )}
@@ -1436,7 +1438,7 @@ export function AutomateView({
                               key={label}
                               type="button"
                               onClick={() => toggleWeekday(idx)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                              className={`px-2.5 py-1 rounded-lg text-[0.6875rem] font-medium border transition ${
                                 active
                                   ? "bg-violet-500/20 border-violet-400/40 text-violet-200"
                                   : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
@@ -1450,7 +1452,7 @@ export function AutomateView({
                     )}
 
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-zinc-400">
+                      <span className="text-[0.6875rem] text-zinc-400">
                         Local time
                       </span>
                       <input
@@ -1486,7 +1488,7 @@ export function AutomateView({
                       placeholder="0 9 * * 1-5"
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
                     />
-                    <p className="text-[11px] text-zinc-500">
+                    <p className="text-[0.6875rem] text-zinc-500">
                       5 fields in local time:{" "}
                       <code className="font-mono text-zinc-400">
                         minute hour day-of-month month day-of-week
@@ -1499,7 +1501,7 @@ export function AutomateView({
               {/* Execution Settings */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium text-zinc-300">
+                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
                     Workspace
                   </label>
                   <select
@@ -1522,7 +1524,7 @@ export function AutomateView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium text-zinc-300">
+                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
                     Execution Mode
                   </label>
                   <select
@@ -1542,7 +1544,7 @@ export function AutomateView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium text-zinc-300">
+                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
                     Thinking Level
                   </label>
                   <select
@@ -1568,7 +1570,7 @@ export function AutomateView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium text-zinc-300">
+                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
                     Target Node
                   </label>
                   <select
@@ -1596,7 +1598,7 @@ export function AutomateView({
 
               {installedModels.length > 0 && (
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium text-zinc-300">
+                  <label className="block text-[0.6875rem] font-medium text-zinc-300">
                     Model Override (Optional)
                   </label>
                   <select
@@ -1622,7 +1624,7 @@ export function AutomateView({
                   <div className="text-xs font-medium text-zinc-200">
                     Arm schedule immediately
                   </div>
-                  <div className="text-[11px] text-zinc-500">
+                  <div className="text-[0.6875rem] text-zinc-500">
                     Paused automations can still be triggered manually.
                   </div>
                 </div>

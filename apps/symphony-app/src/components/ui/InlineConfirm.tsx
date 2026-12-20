@@ -52,7 +52,7 @@ export function InlineConfirm({
 
   return (
     <div className={`inline-flex items-center gap-1.5 ${className}`}>
-      {prompt && <span className="text-[11px] text-rose-300">{prompt}</span>}
+      {prompt && <span className="text-[0.6875rem] text-rose-300">{prompt}</span>}
       <button
         type="button"
         disabled={busy}

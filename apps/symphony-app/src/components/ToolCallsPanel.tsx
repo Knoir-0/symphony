@@ -239,13 +239,13 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
               {doneCount} of {total} subagent{total === 1 ? "" : "s"} done
             </span>
             {failedCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-mono">
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[0.625rem] font-mono">
                 {failedCount} failed
               </span>
             )}
           </div>
           {deviceChips.size > 0 && (
-            <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+            <div className="flex flex-wrap items-center gap-1 font-mono text-[0.625rem]">
               {Array.from(deviceChips.entries()).map(([dev, tps]) => (
                 <span
                   key={dev}
@@ -272,7 +272,7 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+        <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-mono text-zinc-400">
           <span className="truncate">
             {liveToolSubagent
               ? `Live: ${liveToolSubagent.worker_display_name ?? "Worker"} → ${liveToolSubagent.current_tool}`
@@ -287,7 +287,7 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
       </div>
 
       {/* Filter Bar */}
-      <div className="px-2.5 py-1.5 border-t border-zinc-800/80 bg-zinc-950/35 flex items-center gap-1 overflow-x-auto whitespace-nowrap text-[11px]">
+      <div className="px-2.5 py-1.5 border-t border-zinc-800/80 bg-zinc-950/35 flex items-center gap-1 overflow-x-auto whitespace-nowrap text-[0.6875rem]">
         {(
           [
             ["all", `All (${total})`],
@@ -343,7 +343,7 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-400 shrink-0">
+                <div className="flex items-center gap-1.5 font-mono text-[0.6875rem] text-zinc-400 shrink-0">
                   <span className="truncate max-w-[110px]">
                     {s.worker_display_name ?? (s.status === "queued" ? "queued" : "")}
                   </span>
@@ -360,13 +360,13 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
               </button>
 
               {s.current_tool && !isOpen && (
-                <div className="mt-0.5 pl-5 font-mono text-[11px] text-zinc-400 truncate">
+                <div className="mt-0.5 pl-5 font-mono text-[0.6875rem] text-zinc-400 truncate">
                   ↳ {s.current_tool}
                 </div>
               )}
 
               {isOpen && hasDetails && (
-                <div className="mt-1.5 pl-5 space-y-1.5 text-[11px]">
+                <div className="mt-1.5 pl-5 space-y-1.5 text-[0.6875rem]">
                   {s.handoff_note && (
                     <div className="font-mono text-amber-300/90">
                       Handoff: {s.handoff_note}
@@ -382,7 +382,7 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
                     </div>
                   )}
                   {s.output_preview && (
-                    <pre className="rounded border border-zinc-800/80 bg-zinc-950/50 p-2 font-mono text-[11px] text-zinc-300 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+                    <pre className="rounded border border-zinc-800/80 bg-zinc-950/50 p-2 font-mono text-[0.6875rem] text-zinc-300 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
                       {s.output_preview}
                     </pre>
                   )}
@@ -490,23 +490,23 @@ export function ToolCallsPanel({
             {summaryText}
           </span>
           {!runningItem && toolNamePreview && (
-            <span className="font-mono text-[11px] text-zinc-500 truncate">
+            <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
               — {toolNamePreview}
             </span>
           )}
           {runningItem && toolCount > 1 && (
-            <span className="text-[11px] font-mono text-zinc-400 shrink-0">
+            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
               ({toolCount} calls)
             </span>
           )}
           {failedCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-mono shrink-0">
+            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[0.625rem] font-mono shrink-0">
               {failedCount} failed
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-zinc-500">
+        <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
           {totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>}
           {open ? (
             <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
@@ -564,17 +564,17 @@ export function ToolCallsPanel({
                     ) : (
                       <XCircle className="h-3 w-3 text-rose-400 shrink-0" />
                     )}
-                    <span className="font-mono text-[11px] font-medium text-zinc-200 shrink-0">
+                    <span className="font-mono text-[0.6875rem] font-medium text-zinc-200 shrink-0">
                       {item.tool_name}
                     </span>
                     {argSummary && (
-                      <span className="font-mono text-[11px] text-zinc-400 truncate">
+                      <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
                         {argSummary}
                       </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-zinc-500">
+                  <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
                     {item.duration_ms != null && item.duration_ms > 0 && (
                       <span>{formatDuration(item.duration_ms)}</span>
                     )}
@@ -591,20 +591,20 @@ export function ToolCallsPanel({
                   <div className="mt-1.5 mb-1 ml-6 space-y-1.5">
                     {item.arguments_json && item.arguments_json !== "{}" && (
                       <div>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-0.5">
+                        <div className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mb-0.5">
                           Arguments
                         </div>
-                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">
+                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">
                           {formatArgsPretty(item.arguments_json)}
                         </pre>
                       </div>
                     )}
                     {item.output_preview && (
                       <div>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-0.5">
+                        <div className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mb-0.5">
                           Output
                         </div>
-                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap break-words">
+                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap break-words">
                           {item.output_preview}
                         </pre>
                       </div>

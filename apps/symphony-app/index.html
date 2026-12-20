@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <title>Symphony</title>
     <link rel="icon" type="image/png" href="/icon.png" />
@@ -34,6 +34,16 @@
             root.dataset.palette = palette;
           } else {
             delete root.dataset.palette;
+          }
+          var textScale = localStorage.getItem("symphony.textScale");
+          if (
+            textScale === "small" ||
+            textScale === "large" ||
+            textScale === "xlarge"
+          ) {
+            root.dataset.textScale = textScale;
+          } else {
+            delete root.dataset.textScale;
           }
         } catch (e) {}
       })();

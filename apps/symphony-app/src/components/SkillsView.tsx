@@ -707,7 +707,7 @@ export function SkillsView({
                           {sk.name}
                         </span>
                         <span
-                          className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
+                          className={`px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase tracking-wider ${
                             sk.scope === "global"
                               ? "bg-violet-500/15 text-violet-300"
                               : "bg-zinc-800 text-zinc-400"
@@ -716,7 +716,7 @@ export function SkillsView({
                           {sk.scope === "global" ? "custom" : sk.scope}
                         </span>
                         {!sk.enabled && (
-                          <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
+                          <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
                             disabled
                           </span>
                         )}
@@ -794,7 +794,7 @@ export function SkillsView({
                         {selectedSkill.name}
                       </h3>
                       <span
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
+                        className={`px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase tracking-wider ${
                           selectedSkill.scope === "global"
                             ? "bg-violet-500/15 text-violet-300"
                             : "bg-zinc-800 text-zinc-300"
@@ -804,11 +804,11 @@ export function SkillsView({
                           ? "custom"
                           : selectedSkill.scope}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800/80 text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] bg-zinc-800/80 text-zinc-400">
                         {formatDomainLabel(selectedSkill.domain)}
                       </span>
                       {!selectedSkill.enabled && (
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
+                        <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
                           disabled
                         </span>
                       )}
@@ -829,7 +829,7 @@ export function SkillsView({
                       ]}
                     />
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-zinc-400">
+                      <span className="text-[0.6875rem] text-zinc-400">
                         {selectedSkill.enabled ? "Enabled" : "Disabled"}
                       </span>
                       <PlaybookSwitch
@@ -894,11 +894,11 @@ export function SkillsView({
                       />
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800 text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] bg-zinc-800 text-zinc-400">
                         {formatDomainLabel(selectedSkill.domain)}
                       </span>
                       <span
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider ${
+                        className={`px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase tracking-wider ${
                           selectedSkill.scope === "global"
                             ? "bg-violet-500/15 text-violet-300"
                             : "bg-zinc-800 text-zinc-300"
@@ -909,7 +909,7 @@ export function SkillsView({
                           : selectedSkill.scope}
                       </span>
                       {!selectedSkill.enabled && (
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
+                        <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase tracking-wider bg-zinc-800/90 text-zinc-500">
                           disabled
                         </span>
                       )}
@@ -935,7 +935,7 @@ export function SkillsView({
                     {selectedSkill.roles.map((r) => (
                       <span
                         key={r}
-                        className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[11px]"
+                        className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[0.6875rem]"
                       >
                         role:{r}
                       </span>
@@ -943,7 +943,7 @@ export function SkillsView({
                     {selectedSkill.recommended_tools.map((t) => (
                       <span
                         key={t}
-                        className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px]"
+                        className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[0.6875rem]"
                       >
                         {t}
                       </span>
@@ -1052,7 +1052,7 @@ export function SkillsView({
                         {tool.name}
                       </span>
                       <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] uppercase bg-zinc-800 text-zinc-300">
+                        <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase bg-zinc-800 text-zinc-300">
                           {tool.category}
                         </span>
                         {(tool.permissions && tool.permissions.length > 0
@@ -1061,7 +1061,7 @@ export function SkillsView({
                         ).map((perm) => (
                           <span
                             key={perm}
-                            className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                            className={`px-1.5 py-0.5 rounded-md text-[0.625rem] ${
                               TOOL_PERMISSION_BADGE_STYLES[perm] ??
                               "bg-zinc-800 text-zinc-300"
                             }`}
@@ -1075,7 +1075,7 @@ export function SkillsView({
                       {tool.description}
                     </p>
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800/70 text-[11px] text-zinc-500">
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800/70 text-[0.6875rem] text-zinc-500">
                     <span className="truncate">
                       Roles: {tool.allowed_roles.join(", ")}
                     </span>
@@ -1140,15 +1140,15 @@ export function SkillsView({
                     <span className="font-mono text-xs font-semibold text-zinc-100">
                       {config.name}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-zinc-800 text-zinc-300">
+                    <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] bg-zinc-800 text-zinc-300">
                       {config.transport.type} · {status.tools_count} tools
                     </span>
                   </div>
-                  <p className="font-mono text-[11px] text-zinc-500 truncate">
+                  <p className="font-mono text-[0.6875rem] text-zinc-500 truncate">
                     {formatTransportSummary(config.transport)}
                   </p>
                   {status.last_error && (
-                    <p className="text-[11px] text-rose-300">
+                    <p className="text-[0.6875rem] text-rose-300">
                       {status.last_error}
                     </p>
                   )}

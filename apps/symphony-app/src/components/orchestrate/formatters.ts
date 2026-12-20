@@ -1,3 +1,21 @@
+import type { SemanticTone } from "../ui/Badge";
+
+export interface SessionStatusIndicator {
+  tone: SemanticTone;
+  pulse?: boolean;
+}
+
+export function sessionStatusIndicator(
+  status: string,
+): SessionStatusIndicator | null {
+  if (status === "ready_for_review") return { tone: "amber" };
+  if (status === "running" || status === "planning")
+    return { tone: "violet", pulse: true };
+  if (status === "merged") return { tone: "emerald" };
+  if (status === "failed") return { tone: "rose" };
+  return null;
+}
+
 export function sessionStatusDot(status: string): string | null {
   if (status === "ready_for_review") return "bg-amber-400";
   if (status === "running" || status === "planning")

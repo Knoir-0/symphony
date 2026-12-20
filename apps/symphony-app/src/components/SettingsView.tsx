@@ -11,8 +11,10 @@ import type { FoundationStatus } from "../types";
 import type {
   ColorPalettePreference,
   ResolvedTheme,
+  TextScalePreference,
   ThemePreference,
 } from "../theme";
+import { StatusDot } from "./ui/Badge";
 
 interface SettingsViewProps {
   themePreference: ThemePreference;
@@ -20,6 +22,8 @@ interface SettingsViewProps {
   onChangeTheme: (preference: ThemePreference) => void;
   palettePreference: ColorPalettePreference;
   onChangePalette: (preference: ColorPalettePreference) => void;
+  textScalePreference: TextScalePreference;
+  onChangeTextScale: (preference: TextScalePreference) => void;
   status: FoundationStatus;
   errorLogCount: number;
   onOpenErrorLog: () => void;
@@ -79,12 +83,51 @@ const PALETTE_OPTIONS: Array<{
   },
 ];
 
+const TEXT_SCALE_OPTIONS: Array<{
+  value: TextScalePreference;
+  label: string;
+  scaleLabel: string;
+  description: string;
+  previewClass: string;
+}> = [
+  {
+    value: "small",
+    label: "Small",
+    scaleLabel: "87.5%",
+    description: "Compact density",
+    previewClass: "text-[12px]",
+  },
+  {
+    value: "default",
+    label: "Default",
+    scaleLabel: "100%",
+    description: "Standard scale",
+    previewClass: "text-[14px]",
+  },
+  {
+    value: "large",
+    label: "Large",
+    scaleLabel: "112.5%",
+    description: "Easier reading",
+    previewClass: "text-[16px]",
+  },
+  {
+    value: "xlarge",
+    label: "Extra Large",
+    scaleLabel: "125%",
+    description: "Maximum legibility",
+    previewClass: "text-[18px]",
+  },
+];
+
 export function SettingsView({
   themePreference,
   resolvedTheme,
   onChangeTheme,
   palettePreference,
   onChangePalette,
+  textScalePreference,
+  onChangeTextScale,
   status,
   errorLogCount,
   onOpenErrorLog,
@@ -108,7 +151,7 @@ export function SettingsView({
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[0.6875rem] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 resolvedTheme === "dark" ? "bg-violet-400" : "bg-amber-400"
@@ -190,7 +233,7 @@ export function SettingsView({
                 and Light modes.
               </p>
             </div>
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[0.6875rem] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
               {PALETTE_OPTIONS.find((p) => p.value === palettePreference)
                 ?.label ?? "Default"}
             </span>
@@ -230,9 +273,21 @@ export function SettingsView({
                         className="palette-preview inline-flex items-center gap-1 shrink-0"
                         aria-hidden="true"
                       >
-                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                        <span className="h-2 w-2 rounded-full bg-amber-500" />
-                        <span className="h-2 w-2 rounded-full bg-rose-500" />
+                        <StatusDot
+                          tone="emerald"
+                          size="sm"
+                          className="text-emerald-500"
+                        />
+                        <StatusDot
+                          tone="amber"
+                          size="sm"
+                          className="text-amber-500"
+                        />
+                        <StatusDot
+                          tone="rose"
+                          size="sm"
+                          className="text-rose-500"
+                        />
                       </span>
                     </div>
                     <span
@@ -256,6 +311,86 @@ export function SettingsView({
           </div>
         </div>
 
+        {/* Text Size Accessibility Selector */}
+        <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-zinc-200">
+                Text Size
+              </h4>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Adjust interface text and control scale across all views.
+              </p>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[0.6875rem] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
+              {TEXT_SCALE_OPTIONS.find((t) => t.value === textScalePreference)
+                ?.label ?? "Default"}{" "}
+              (
+              {TEXT_SCALE_OPTIONS.find((t) => t.value === textScalePreference)
+                ?.scaleLabel ?? "100%"}
+              )
+            </span>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Text size"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+          >
+            {TEXT_SCALE_OPTIONS.map((option) => {
+              const active = textScalePreference === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onChangeTextScale(option.value)}
+                  className={`group text-left rounded-xl border p-3 transition flex flex-col justify-between gap-1.5 ${
+                    active
+                      ? "border-violet-500/60 bg-violet-500/15 ring-1 ring-violet-500/30"
+                      : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700 hover:bg-zinc-900/80"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`font-semibold leading-none ${option.previewClass} ${
+                        active ? "text-violet-200" : "text-zinc-300"
+                      }`}
+                    >
+                      Aa
+                    </span>
+                    <span
+                      className={`h-4 w-4 rounded-full border flex items-center justify-center shrink-0 ${
+                        active
+                          ? "border-violet-400 bg-violet-600"
+                          : "border-zinc-700 bg-zinc-900"
+                      }`}
+                    >
+                      {active && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                      )}
+                    </span>
+                  </div>
+                  <div>
+                    <div
+                      className={`text-sm font-medium ${
+                        active ? "text-violet-100" : "text-zinc-200"
+                      }`}
+                    >
+                      {option.label}
+                    </div>
+                    <p className="text-[0.6875rem] text-zinc-400 mt-0.5 leading-snug">
+                      {option.scaleLabel} · {option.description}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Palette Swatches */}
         <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
           <span className="text-zinc-400">Active palette tokens</span>
@@ -265,19 +400,23 @@ export function SettingsView({
               Surface
             </span>
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
-              <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
+              <StatusDot tone="violet" size="md" className="text-violet-500" />
               Accent
             </span>
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+              <StatusDot
+                tone="emerald"
+                size="md"
+                className="text-emerald-500"
+              />
               Success
             </span>
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+              <StatusDot tone="amber" size="md" className="text-amber-500" />
               Warning
             </span>
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
-              <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
+              <StatusDot tone="rose" size="md" className="text-rose-500" />
               Error
             </span>
           </div>
@@ -335,7 +474,7 @@ export function SettingsView({
                   Error Log
                 </h3>
                 <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-medium border ${
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border ${
                     errorLogCount > 0
                       ? "border-rose-500/35 bg-rose-500/15 text-rose-200"
                       : "border-zinc-800 bg-zinc-950/70 text-zinc-400"

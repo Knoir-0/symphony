@@ -296,7 +296,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
           />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-zinc-400">
           <span>
             {hasActiveFilters
               ? `Showing ${filteredEntries.length} of ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`
@@ -389,7 +389,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                     <time
                       dateTime={entry.timestamp}
                       title={entry.timestamp}
-                      className="text-[11px] font-mono text-zinc-400"
+                      className="text-[0.6875rem] font-mono text-zinc-400"
                     >
                       {formatLocalTimestamp(entry.timestamp)}
                     </time>
@@ -411,7 +411,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                 {details && (
                   <div className="space-y-1.5">
                     <pre
-                      className={`rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-3 py-2.5 text-[11px] font-mono text-zinc-300 whitespace-pre-wrap break-all overflow-x-auto ${
+                      className={`rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-3 py-2.5 text-[0.6875rem] font-mono text-zinc-300 whitespace-pre-wrap break-all overflow-x-auto ${
                         longDetails && !isExpanded ? "max-h-32 overflow-hidden" : ""
                       }`}
                     >
@@ -426,7 +426,7 @@ export function ErrorLogView({ onBack, onCountChange }: ErrorLogViewProps) {
                             [entry.id]: !prev[entry.id],
                           }))
                         }
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-300 hover:text-violet-200 transition"
+                        className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-violet-300 hover:text-violet-200 transition"
                       >
                         {isExpanded ? (
                           <>

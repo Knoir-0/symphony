@@ -302,7 +302,7 @@ export function MemoryManagerModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-zinc-100">Memory</h2>
-              <p className="text-[11px] text-zinc-400">
+              <p className="text-[0.6875rem] text-zinc-400">
                 Notes injected into agent context at turn start and across compaction.
               </p>
             </div>
@@ -384,7 +384,7 @@ export function MemoryManagerModal({
         {editorOpen && (
           <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950/60 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-violet-300">
+              <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-violet-300">
                 {editingOriginalKey ? "Edit Note" : "New Note"} ·{" "}
                 {scope === "conversation" ? "This Chat" : "Workspace"}
               </span>
@@ -473,7 +473,7 @@ export function MemoryManagerModal({
                     ? "No working memory notes in this chat yet."
                     : "No saved workspace memory notes yet."}
               </p>
-              <p className="text-[11px] text-zinc-500 max-w-sm mx-auto">
+              <p className="text-[0.6875rem] text-zinc-500 max-w-sm mx-auto">
                 {scope === "conversation"
                   ? "Working notes persist across turns and compaction in this chat, and are removed automatically when the chat is deleted."
                   : "Workspace notes persist across all chats and goals in this project."}
@@ -494,12 +494,12 @@ export function MemoryManagerModal({
                       {item.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px] font-mono"
+                          className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[0.625rem] font-mono"
                         >
                           {tag}
                         </span>
                       ))}
-                      <span className="text-[11px] text-zinc-500">
+                      <span className="text-[0.6875rem] text-zinc-500">
                         {formatRelativeTime(item.updated_at)}
                       </span>
                     </div>
@@ -553,7 +553,7 @@ export function MemoryManagerModal({
             onCancel={() => setConfirmClear(false)}
           />
         ) : (
-          <div className="px-4 py-2.5 border-t border-zinc-800 bg-zinc-950/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+          <div className="px-4 py-2.5 border-t border-zinc-800 bg-zinc-950/35 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-zinc-400">
             <span>
               {totalInScope} note{totalInScope === 1 ? "" : "s"} ·{" "}
               {scope === "conversation"

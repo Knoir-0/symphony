@@ -235,7 +235,7 @@ export function SlashCommandMenu({
       aria-label="Slash actions"
       className="mb-1.5 rounded-xl border border-zinc-800 bg-zinc-900/95 backdrop-blur shadow-xl overflow-hidden"
     >
-      <div className="px-3 py-1.5 border-b border-zinc-800/80 flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500">
+      <div className="px-3 py-1.5 border-b border-zinc-800/80 flex items-center justify-between text-[0.625rem] uppercase tracking-wider text-zinc-500">
         <span>Actions</span>
         <span className="hidden sm:inline font-mono normal-case text-zinc-500">
           ↑↓ select · Enter run · Esc close
@@ -278,7 +278,7 @@ export function SlashCommandMenu({
                 <div className="min-w-0">
                   <div className="font-mono text-xs truncate">{opt.command}</div>
                   <div
-                    className={`text-[11px] truncate ${
+                    className={`text-[0.6875rem] truncate ${
                       active ? "text-violet-200/80" : "text-zinc-400"
                     }`}
                   >

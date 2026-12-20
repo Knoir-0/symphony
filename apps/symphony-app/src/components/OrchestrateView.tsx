@@ -73,6 +73,7 @@ import type {
 } from "../types";
 import { formatBytes } from "../api";
 import { AddProjectForms } from "./orchestrate/AddProjectForms";
+import { StatusDot, type SemanticTone } from "./ui/Badge";
 import { useToast } from "./ui/Toast";
 import {
   MAX_ATTACHMENTS_PER_TURN,
@@ -90,7 +91,7 @@ import {
 import {
   formatRelativeTime,
   formatShortTime,
-  sessionStatusDot,
+  sessionStatusIndicator,
 } from "./orchestrate/formatters";
 import {
   MarkdownContent,
@@ -1114,19 +1115,19 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           ? selectedPeer.display_name
           : "Auto";
 
-  const routeStatusDotClass = selectedExternalEntry
+  const routeStatusTone: SemanticTone = selectedExternalEntry
     ? selectedExternalEntry.isUnavailable
-      ? "bg-amber-400"
-      : "bg-violet-400"
+      ? "amber"
+      : "violet"
     : targetNodeId === "local"
       ? sup.state === "ready"
-        ? "bg-emerald-400"
-        : "bg-zinc-400"
+        ? "emerald"
+        : "neutral"
       : selectedPeer
-        ? "bg-emerald-400"
+        ? "emerald"
         : sup.state === "ready" || canServeRemotely
-          ? "bg-emerald-400"
-          : "bg-amber-400";
+          ? "emerald"
+          : "amber";
 
   const modeDisplayLabel =
     composeMode === "agent"
@@ -1187,10 +1188,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     return parts.join(" · ");
   })();
 
-  const activeSessionDotClass = activeSession
+  const activeSessionIndicator = activeSession
     ? generatingGoalIds[activeSession.id]
-      ? "bg-violet-400 animate-pulse"
-      : sessionStatusDot(activeSession.status)
+      ? { tone: "violet" as const, pulse: true }
+      : sessionStatusIndicator(activeSession.status)
     : null;
 
   const renderAddProjectForms = () => (
@@ -1319,15 +1320,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
     return (
       <div className="space-y-0.5">
-        <div className="px-2 py-1 text-[11px] font-medium text-zinc-500 flex items-center justify-between">
+        <div className="px-2 py-1 text-[0.6875rem] font-medium text-zinc-500 flex items-center justify-between">
           <span>Recent Threads</span>
-          <span className="font-mono text-[10px]">{visibleThreads.length}</span>
+          <span className="font-mono text-[0.625rem]">{visibleThreads.length}</span>
         </div>
         {visibleThreads.map((sess) => {
           const isActive = activeGoalId === sess.id;
-          const dotClass = generatingGoalIds[sess.id]
-            ? "bg-violet-400 animate-pulse"
-            : sessionStatusDot(sess.status);
+          const statusIndicator = generatingGoalIds[sess.id]
+            ? { tone: "violet" as const, pulse: true }
+            : sessionStatusIndicator(sess.status);
           const relTime = formatRelativeTime(sess.updated_at || sess.created_at);
           const projName =
             projectFilter === "all" && sess.workspace_id
@@ -1351,9 +1352,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               }`}
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                {dotClass ? (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`}
+                {statusIndicator ? (
+                  <StatusDot
+                    tone={statusIndicator.tone}
+                    pulse={statusIndicator.pulse}
                   />
                 ) : (
                   <MessageSquare className="h-3 w-3 shrink-0 opacity-50" />
@@ -1361,7 +1363,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <div className="min-w-0 flex-1">
                   <div className="truncate leading-snug">{sess.title}</div>
                   {projName && (
-                    <div className="text-[10px] text-zinc-500 truncate">
+                    <div className="text-[0.625rem] text-zinc-500 truncate">
                       {projName}
                     </div>
                   )}
@@ -1379,14 +1381,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       setConfirmDeleteSessionId(null);
                       onDeleteSession(sess.id);
                     }}
-                    className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium transition"
+                    className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[0.625rem] font-medium transition"
                   >
                     Delete
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteSessionId(null)}
-                    className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[10px] transition"
+                    className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[0.625rem] transition"
                   >
                     Cancel
                   </button>
@@ -1395,7 +1397,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <div className="flex items-center gap-1 shrink-0">
                   {relTime && (
                     <span
-                      className={`text-[10px] font-mono text-zinc-500 ${
+                      className={`text-[0.625rem] font-mono text-zinc-500 ${
                         compactMobile ? "" : "group-hover:hidden"
                       }`}
                     >
@@ -1484,7 +1486,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <Layers className="h-3.5 w-3.5 text-zinc-400" />
                 <span>All Projects</span>
               </span>
-              <span className="font-mono text-[11px] text-zinc-500">
+              <span className="font-mono text-[0.6875rem] text-zinc-500">
                 {sessions.length}
               </span>
             </button>
@@ -1529,7 +1531,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       <div className="min-w-0 flex-1">
                         <div className="truncate">{proj.name}</div>
                         {!isLocalOwner && proj.owner_display_name && (
-                          <div className="text-[10px] text-zinc-500 truncate">
+                          <div className="text-[0.625rem] text-zinc-500 truncate">
                             on {proj.owner_display_name}
                           </div>
                         )}
@@ -1537,7 +1539,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </button>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <span className="font-mono text-[11px] text-zinc-500 px-0.5">
+                      <span className="font-mono text-[0.6875rem] text-zinc-500 px-0.5">
                         {count}
                       </span>
                       {canRemove &&
@@ -1553,14 +1555,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                                 setProjectMenuOpen(false);
                                 onRemoveProject(proj);
                               }}
-                              className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium"
+                              className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[0.625rem] font-medium"
                             >
                               Remove
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmRemoveProjectId(null)}
-                              className="px-1 py-0.5 rounded text-zinc-400 hover:text-zinc-200 text-[10px]"
+                              className="px-1 py-0.5 rounded text-zinc-400 hover:text-zinc-200 text-[0.625rem]"
                             >
                               Cancel
                             </button>
@@ -1664,7 +1666,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-zinc-500 font-mono">
+              <div className="flex items-center justify-between gap-2 px-1 text-[0.6875rem] text-zinc-500 font-mono">
                 <span className="truncate">mTLS Sync</span>
                 {status.online_peers_count > 0 ? (
                   <span className="inline-flex items-center gap-1.5 text-emerald-400 shrink-0">
@@ -1716,13 +1718,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     (activeProject ? activeProject.name : "Symphony")}
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                {activeSessionDotClass && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${activeSessionDotClass}`}
+                {activeSessionIndicator && (
+                  <StatusDot
+                    tone={activeSessionIndicator.tone}
+                    pulse={activeSessionIndicator.pulse}
                   />
                 )}
               </div>
-              <div className="text-[11px] font-mono text-zinc-400 truncate leading-tight mt-0.5">
+              <div className="text-[0.6875rem] font-mono text-zinc-400 truncate leading-tight mt-0.5">
                 {mobileStatusSubtitle}
               </div>
             </button>
@@ -1736,16 +1739,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       isServingRemoteCompute ? "sharing" : "orchestrate",
                     )
                   }
-                  className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[11px] font-medium shrink-0 transition ${
+                  className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
                     isServingRemoteCompute
                       ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                       : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
                   }`}
                 >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full animate-pulse ${
-                      isServingRemoteCompute ? "bg-violet-400" : "bg-emerald-400"
-                    }`}
+                  <StatusDot
+                    tone={isServingRemoteCompute ? "violet" : "emerald"}
+                    pulse
                   />
                   {isServingRemoteCompute ? "Serving" : "Computing"}
                 </button>
@@ -1802,9 +1804,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   (activeProject ? "New Chat" : "Symphony")}
               </span>
 
-              {activeSessionDotClass && (
-                <span
-                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${activeSessionDotClass}`}
+              {activeSessionIndicator && (
+                <StatusDot
+                  tone={activeSessionIndicator.tone}
+                  pulse={activeSessionIndicator.pulse}
                 />
               )}
             </div>
@@ -1812,12 +1815,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             <div className="flex items-center gap-2 shrink-0">
               {isServingRemoteCompute && (
                 <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border border-violet-400/40 bg-violet-500/15 text-violet-200 text-xs font-medium">
-                  <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
+                  <StatusDot tone="violet" pulse />
                   Serving peer
                   <button
                     type="button"
                     onClick={onTriggerFastYield}
-                    className="ml-1 px-1.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[10px] font-medium transition"
+                    className="ml-1 px-1.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[0.625rem] font-medium transition"
                     title="Stop serving remote compute on this device"
                   >
                     Stop
@@ -1981,12 +1984,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               {senderLabel}
                             </span>
                             {entry.sender_role !== "conductor" && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-zinc-800 text-[10px] font-mono text-zinc-300 uppercase">
+                              <span className="px-1.5 py-0.5 rounded-md bg-zinc-800 text-[0.625rem] font-mono text-zinc-300 uppercase">
                                 {entry.sender_role}
                               </span>
                             )}
                             {timeLabel && (
-                              <span className="ml-auto text-[11px] text-zinc-500 font-mono shrink-0">
+                              <span className="ml-auto text-[0.6875rem] text-zinc-500 font-mono shrink-0">
                                 {timeLabel}
                               </span>
                             )}
@@ -2135,7 +2138,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               {/* Queued Follow-Up Prompts Tray */}
               {queuedPrompts.length > 0 && (
                 <div className="mb-1.5 rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
                     <div className="flex items-center gap-1.5 text-zinc-400 font-medium">
                       <Clock className="h-3 w-3 text-violet-400" />
                       <span>Queued ({queuedPrompts.length})</span>
@@ -2169,7 +2172,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         key={item.id}
                         className="group flex items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-900/70 px-2 py-1 text-xs"
                       >
-                        <span className="text-[10px] font-mono text-zinc-500 shrink-0 w-4 text-right">
+                        <span className="text-[0.625rem] font-mono text-zinc-500 shrink-0 w-4 text-right">
                           {idx + 1}.
                         </span>
                         <span
@@ -2180,7 +2183,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         </span>
                         {item.composeMode !== "chat" && (
                           <span
-                            className={`text-[10px] uppercase tracking-wide font-semibold shrink-0 ${
+                            className={`text-[0.625rem] uppercase tracking-wide font-semibold shrink-0 ${
                               item.composeMode === "agent"
                                 ? "text-emerald-400"
                                 : "text-violet-400"
@@ -2202,7 +2205,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               : "Send queued prompt now"
                           }
                           onClick={() => onSendQueuedPromptNow(item.id)}
-                          className="inline-flex items-center gap-1 p-1 sm:px-1.5 sm:py-0.5 rounded-md text-[11px] font-medium text-violet-300 hover:text-violet-200 hover:bg-violet-500/15 transition shrink-0"
+                          className="inline-flex items-center gap-1 p-1 sm:px-1.5 sm:py-0.5 rounded-md text-[0.6875rem] font-medium text-violet-300 hover:text-violet-200 hover:bg-violet-500/15 transition shrink-0"
                         >
                           <Send className="h-3 w-3" />
                           <span className="hidden sm:inline">Send now</span>
@@ -2253,10 +2256,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             <FileText className="h-3.5 w-3.5 text-violet-300 shrink-0" />
                           )}
                           <div className="min-w-0 leading-tight">
-                            <div className="truncate text-[11px] font-medium">
+                            <div className="truncate text-[0.6875rem] font-medium">
                               {att.filename}
                             </div>
-                            <div className="text-[10px] text-zinc-500 font-mono">
+                            <div className="text-[0.625rem] text-zinc-500 font-mono">
                               {formatBytes(att.sizeBytes)}
                             </div>
                           </div>
@@ -2273,7 +2276,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </div>
                   )}
                   {(attachmentError || hasPendingMediaUnsupported) && (
-                    <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+                    <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[0.6875rem] text-amber-200">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                       <span className="truncate">
                         {attachmentError ?? hasPendingMediaUnsupported}
@@ -2393,12 +2396,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <span className="text-zinc-600 shrink-0">·</span>
                       </>
                     )}
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
-                    />
+                    <StatusDot tone={routeStatusTone} />
                     <span className="truncate">{routeShortLabel}</span>
                     {selectedExternalEntry?.isUnavailable && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-medium shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[0.625rem] font-medium shrink-0">
                         Unavailable
                       </span>
                     )}
@@ -2524,7 +2525,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             >
                               <div className="min-w-0">
                                 <div className="font-medium">{opt.label}</div>
-                                <div className="text-[11px] text-zinc-400 truncate">
+                                <div className="text-[0.6875rem] text-zinc-400 truncate">
                                   {opt.description}
                                 </div>
                               </div>
@@ -2573,9 +2574,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100"
                         }`}
                       >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${routeStatusDotClass}`}
-                        />
+                        <StatusDot tone={routeStatusTone} />
                         <span className="truncate font-mono">
                           {routeShortLabel}
                           {showLocalModelControl && selectedLocalModel
@@ -2583,24 +2582,24 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             : ""}
                         </span>
                         {selectedExternalEntry?.isUnavailable && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-medium shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[0.625rem] font-medium shrink-0">
                             Unavailable
                           </span>
                         )}
                         {showLocalModelControl &&
                           selectedLocalModel &&
                           !isLocalModelWarm && (
-                            <span className="text-[11px] text-amber-300 shrink-0">
+                            <span className="text-[0.6875rem] text-amber-300 shrink-0">
                               Cold
                             </span>
                           )}
                         {thinkingShortLabel && (
-                          <span className="text-[11px] text-violet-300 shrink-0">
+                          <span className="text-[0.6875rem] text-violet-300 shrink-0">
                             · {thinkingShortLabel}
                           </span>
                         )}
                         {activeTps != null && (
-                          <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+                          <span className="text-[0.6875rem] font-mono text-emerald-400 shrink-0">
                             · {activeTps.toFixed(1)} t/s
                           </span>
                         )}
@@ -2706,7 +2705,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
                       Threads
                     </div>
-                    <div className="text-[11px] text-zinc-400 truncate">
+                    <div className="text-[0.6875rem] text-zinc-400 truncate">
                       mTLS Sync · {sessions.length} thread
                       {sessions.length === 1 ? "" : "s"}
                     </div>
@@ -2764,13 +2763,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
               <div className="flex items-center justify-between gap-2">
                 {status.online_peers_count > 0 ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-[11px] font-mono">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-[0.6875rem] font-mono">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                     {status.online_peers_count} LAN peer
                     {status.online_peers_count > 1 ? "s" : ""}
                   </span>
                 ) : (
-                  <span className="text-[11px] font-mono text-zinc-500">
+                  <span className="text-[0.6875rem] font-mono text-zinc-500">
                     Local Mesh
                   </span>
                 )}
@@ -2821,7 +2820,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
             {projects.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
                   Execution Mode
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -2846,11 +2845,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             {thinkingCaps.options.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
                     Thinking
                   </span>
                   {thinkingCaps.unprobed && (
-                    <span className="text-[10px] text-zinc-500">
+                    <span className="text-[0.625rem] text-zinc-500">
                       Load to detect
                     </span>
                   )}
@@ -2885,7 +2884,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             )}
 
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
                 Route Execution To
               </div>
               <div className="space-y-1">
@@ -2900,10 +2899,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 >
                   <div className="min-w-0">
                     <div className="font-medium flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                      <StatusDot tone="emerald" />
                       <span>Auto (Best Node)</span>
                     </div>
-                    <div className="text-[11px] text-zinc-400 truncate">
+                    <div className="text-[0.6875rem] text-zinc-400 truncate">
                       {electedConductor
                         ? `Conductor: ${electedConductor.display_name}`
                         : "Local or fastest idle LAN peer"}
@@ -2925,18 +2924,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 >
                   <div className="min-w-0">
                     <div className="font-medium flex items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                          sup.state === "ready"
-                            ? "bg-emerald-400"
-                            : "bg-zinc-500"
-                        }`}
+                      <StatusDot
+                        tone={sup.state === "ready" ? "emerald" : "neutral"}
+                        className={sup.state === "ready" ? "" : "text-zinc-500"}
                       />
                       <span className="truncate">
                         {status.display_name} (Local)
                       </span>
                     </div>
-                    <div className="text-[11px] text-zinc-400 truncate">
+                    <div className="text-[0.6875rem] text-zinc-400 truncate">
                       {sup.loaded_model_name ||
                         selectedLocalModel?.display_name ||
                         "No local model loaded"}
@@ -2960,10 +2956,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   >
                     <div className="min-w-0">
                       <div className="font-medium flex items-center gap-1.5">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <StatusDot tone="emerald" />
                         <span className="truncate">{peer.display_name}</span>
                       </div>
-                      <div className="text-[11px] text-zinc-400 truncate font-mono">
+                      <div className="text-[0.6875rem] text-zinc-400 truncate font-mono">
                         {peer.manifest?.compute.loaded_model || "LAN Peer"}
                         {peer.manifest?.compute.bench_tok_per_sec
                           ? ` · ${peer.manifest.compute.bench_tok_per_sec.toFixed(0)} t/s`
@@ -2981,7 +2977,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             {showLocalModelControl && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
                     Local Model
                   </span>
                   <button
@@ -3018,7 +3014,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           <div className="font-medium truncate">
                             {m.display_name}
                           </div>
-                          <div className="text-[11px] text-zinc-400 font-mono">
+                          <div className="text-[0.6875rem] text-zinc-400 font-mono">
                             {m.quantization}
                             {isWarm ? ` · Warm (${sup.backend})` : ""}
                           </div>

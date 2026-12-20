@@ -20,7 +20,7 @@ import {
 import { formatBytes } from "../api";
 import type { ModelsInventorySnapshot, SupervisorStatus } from "../types";
 import { Banner } from "./ui/Banner";
-import { FitBadgePill, MetaTag, StatusPill } from "./ui/Badge";
+import { FitBadgePill, MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { CopyableField } from "./ui/CopyableField";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
@@ -240,10 +240,8 @@ export function ModelsView({
             className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-zinc-900/50 transition"
           >
             <span className="inline-flex items-center gap-2 font-medium text-zinc-200 text-left">
-              <span
-                className={`h-2 w-2 rounded-full shrink-0 ${
-                  inventory.llama_server ? "bg-emerald-400" : "bg-amber-400"
-                }`}
+              <StatusDot
+                tone={inventory.llama_server ? "emerald" : "amber"}
               />
               {inventory.llama_server
                 ? `${runtimeName} ready (${isAndroid ? "In-process" : inventory.llama_server.is_managed ? "Managed" : "System"}) · ${sup.context_length ? `${Math.round(sup.context_length / 1024)}k ctx` : `${hw.recommended_tier} tier`}${sup.pid ? ` · PID ${sup.pid}` : ""}`
@@ -265,13 +263,13 @@ export function ModelsView({
             <div className="px-3.5 pb-3.5 pt-2.5 border-t border-zinc-800/80 space-y-2.5 text-xs">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                  <div className="text-[11px] text-zinc-400">Accelerator</div>
+                  <div className="text-[0.6875rem] text-zinc-400">Accelerator</div>
                   <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
                     {hw.gpu_name}
                   </div>
                 </div>
                 <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                  <div className="text-[11px] text-zinc-400">
+                  <div className="text-[0.6875rem] text-zinc-400">
                     Usable / Total
                   </div>
                   <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
@@ -280,7 +278,7 @@ export function ModelsView({
                   </div>
                 </div>
                 <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                  <div className="text-[11px] text-zinc-400">
+                  <div className="text-[0.6875rem] text-zinc-400">
                     Backend &amp; Tier
                   </div>
                   <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
@@ -288,7 +286,7 @@ export function ModelsView({
                   </div>
                 </div>
                 <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                  <div className="text-[11px] text-zinc-400">Supervisor</div>
+                  <div className="text-[0.6875rem] text-zinc-400">Supervisor</div>
                   <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
                     {sup.endpoint ?? sup.state}
                   </div>
@@ -327,7 +325,7 @@ export function ModelsView({
               <span className="text-xs font-semibold text-violet-200">
                 Download Queue &amp; SHA-256 Verification
               </span>
-              <span className="text-[11px] font-mono text-zinc-400">
+              <span className="text-[0.6875rem] font-mono text-zinc-400">
                 {activeDownloadIds.size} active
               </span>
             </div>
@@ -359,7 +357,7 @@ export function ModelsView({
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
-                    <span className="font-mono text-[11px] text-zinc-300">
+                    <span className="font-mono text-[0.6875rem] text-zinc-300">
                       {formatBytes(dl.bytes_downloaded)}
                       {dl.total_bytes
                         ? ` / ${formatBytes(dl.total_bytes)}`
@@ -409,7 +407,7 @@ export function ModelsView({
             <span className="text-xs font-semibold text-zinc-200 truncate">
               Installed Models
             </span>
-            <span className="text-[11px] font-mono text-zinc-400 shrink-0">
+            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
               {inventory.installed.length} local · {formatBytes(totalDiskBytes)}
             </span>
           </div>
@@ -435,7 +433,7 @@ export function ModelsView({
                 ? "No LiteRT-LM models installed on this device"
                 : "No GGUF models installed on this device"}
             </div>
-            <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
+            <p className="text-[0.6875rem] text-zinc-400 max-w-md mx-auto">
               Pull from a paired LAN peer or download from the curated catalog
               below, or import an existing local{" "}
               <span className="font-mono">
@@ -460,8 +458,8 @@ export function ModelsView({
                 {isLoaded ? (
                   <div className="p-4 bg-emerald-500/[0.04] space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-medium text-emerald-300">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                      <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-mono font-medium text-emerald-300">
+                        <StatusDot tone="emerald" pulse />
                         LOADED
                         {activeTokPerSec != null
                           ? ` · ${activeTokPerSec.toFixed(1)} tok/s`
@@ -489,7 +487,7 @@ export function ModelsView({
                         <div className="text-sm font-semibold leading-snug text-zinc-100 break-words">
                           {m.display_name}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-zinc-400">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] font-mono text-zinc-400">
                           <MetaTag mono>{m.quantization}</MetaTag>
                           <span>
                             {m.param_billions}B · {formatBytes(m.size_bytes)} ·{" "}
@@ -567,7 +565,7 @@ export function ModelsView({
                             </MetaTag>
                           )}
                         </div>
-                        <div className="text-[11px] text-zinc-400 font-mono">
+                        <div className="text-[0.6875rem] text-zinc-400 font-mono">
                           <span className="sm:hidden">{m.quantization} · </span>
                           {m.param_billions}B · {formatBytes(m.size_bytes)} ·{" "}
                           {Math.round(m.recommended_context / 1024)}k ctx
@@ -714,7 +712,7 @@ export function ModelsView({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/60">
-                      <span className="text-[11px] text-zinc-500">
+                      <span className="text-[0.6875rem] text-zinc-500">
                         Installed{" "}
                         {new Date(m.installed_at).toLocaleDateString()}
                       </span>
@@ -734,7 +732,7 @@ export function ModelsView({
             <span className="text-xs font-semibold text-zinc-200">
               Curated Catalog
             </span>
-            <span className="text-[11px] font-mono text-zinc-400">
+            <span className="text-[0.6875rem] font-mono text-zinc-400">
               {filteredCatalog.length} models
               {lanAvailableCount > 0 ? ` · ${lanAvailableCount} on LAN` : ""}
             </span>
@@ -790,13 +788,13 @@ export function ModelsView({
                         </MetaTag>
                       )}
                       {hasLanPeer && !is_installed && (
-                        <StatusPill tone="emerald" className="text-[10px]">
+                        <StatusPill tone="emerald" className="text-[0.625rem]">
                           <Wifi className="h-3 w-3" />
                           LAN: {lan_peers.join(", ")}
                         </StatusPill>
                       )}
                     </div>
-                    <div className="text-[11px] text-zinc-400 font-mono truncate">
+                    <div className="text-[0.6875rem] text-zinc-400 font-mono truncate">
                       {entry.param_billions}B · {entry.quantization} ·{" "}
                       {formatBytes(entry.size_bytes)} ·{" "}
                       {Math.round(entry.recommended_context / 1024)}k ctx · SHA{" "}
@@ -857,7 +855,7 @@ export function ModelsView({
                   ? "Download Custom Hugging Face LiteRT-LM"
                   : "Download Custom Hugging Face GGUF"}
               </div>
-              <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+              <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
                 {isAndroid
                   ? "Paste any .litertlm or .task link · Automatically checks paired LAN peers by SHA-256 first"
                   : "Paste any .gguf link · Automatically checks paired LAN peers by SHA-256 first"}
@@ -941,7 +939,7 @@ export function ModelsView({
                   ? "Import Local LiteRT-LM File"
                   : "Import Local GGUF File"}
               </div>
-              <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+              <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
                 {isAndroid
                   ? "Pick a .litertlm or .task file from device storage"
                   : "Register an existing .gguf file on disk and share its SHA-256 with your LAN mesh"}
@@ -979,7 +977,7 @@ export function ModelsView({
                     ? "Copying & Hashing…"
                     : "Choose .litertlm / .task File"}
                 </button>
-                <p className="text-[11px] text-zinc-400">
+                <p className="text-[0.6875rem] text-zinc-400">
                   Selected files are copied into app storage and verified by
                   SHA-256.
                 </p>

@@ -297,7 +297,7 @@ export function NetworkView({
                 }`}
               />
             </div>
-            <div className="text-[11px] text-zinc-400 mt-0.5">
+            <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
               Show a 2-minute enrollment QR code &amp; 6-digit PIN
             </div>
           </button>
@@ -337,7 +337,7 @@ export function NetworkView({
                 />
               </div>
             </div>
-            <div className="text-[11px] text-zinc-400 mt-0.5">
+            <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
               Connect using a host PIN, pairing URI, or LAN discovery
             </div>
           </button>
@@ -379,7 +379,7 @@ export function NetworkView({
                         <div className="font-mono text-zinc-200 truncate">
                           {d.txt.node_id}
                         </div>
-                        <div className="font-mono text-[11px] text-zinc-400 truncate">
+                        <div className="font-mono text-[0.6875rem] text-zinc-400 truncate">
                           {addr} · CA {d.txt.mesh_fingerprint.slice(0, 10)}…
                         </div>
                       </div>
@@ -391,7 +391,7 @@ export function NetworkView({
                           onSetWizardTab("join");
                           onSetPairingPanelOpen(true);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium shrink-0 transition"
+                        className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[0.6875rem] font-medium shrink-0 transition"
                       >
                         Pair
                       </button>
@@ -419,7 +419,7 @@ export function NetworkView({
                   ? "Add Device to This Mesh"
                   : "Join an Existing Mesh"}
               </h4>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
+              <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
                 Mutual TLS 1.3 + Ed25519 certificate exchange over local Wi-Fi
                 or Ethernet.
               </p>
@@ -451,7 +451,7 @@ export function NetworkView({
                     ? "Regenerate QR & 6-Digit PIN"
                     : "Generate 2-Min QR & 6-Digit PIN"}
                 </button>
-                <span className="text-[11px] text-zinc-400">
+                <span className="text-[0.6875rem] text-zinc-400">
                   Single-use ticket bound to your Mesh Root CA
                 </span>
               </div>
@@ -469,7 +469,7 @@ export function NetworkView({
                   <div className="space-y-3 min-w-0 flex-1 w-full">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
-                        <div className="text-[11px] uppercase tracking-wider text-violet-300 font-semibold">
+                        <div className="text-[0.6875rem] uppercase tracking-wider text-violet-300 font-semibold">
                           6-Digit Pairing PIN
                         </div>
                         <div className="flex items-center gap-2 mt-0.5">
@@ -509,7 +509,7 @@ export function NetworkView({
                         type="text"
                         readOnly
                         value={pairing.qr_uri}
-                        className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-mono text-zinc-300 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                        className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-[0.6875rem] font-mono text-zinc-300 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                       />
                       <CopyButton
                         copied={copiedDeviceField === "pair_uri"}
@@ -528,7 +528,7 @@ export function NetworkView({
             <div className="space-y-4">
               {discoveredUnpaired.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-zinc-400">
+                  <div className="text-[0.6875rem] font-medium text-zinc-400">
                     Nearby LAN Nodes (click to pre-fill)
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -584,7 +584,7 @@ export function NetworkView({
                     className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs font-mono tracking-widest text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                   />
                   {joinExpectedFp && (
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-violet-300 bg-violet-500/10 border border-violet-400/25 rounded-lg px-2.5 py-1">
+                    <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-mono text-violet-300 bg-violet-500/10 border border-violet-400/25 rounded-lg px-2.5 py-1">
                       <span className="truncate">
                         Pinned CA {joinExpectedFp.slice(0, 12)}…
                       </span>
@@ -656,7 +656,7 @@ export function NetworkView({
             <span className="text-xs font-semibold text-zinc-200">
               Paired Devices
             </span>
-            <span className="text-[11px] font-mono text-zinc-400">
+            <span className="text-[0.6875rem] font-mono text-zinc-400">
               {onlinePeers.length}/{pairedPeers.length} online
               {onlinePeers.length > 0 &&
                 sharingPeers.length < onlinePeers.length &&
@@ -684,7 +684,7 @@ export function NetworkView({
               <div className="text-xs font-medium text-zinc-200">
                 No paired peer devices yet
               </div>
-              <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
+              <p className="text-[0.6875rem] text-zinc-400 max-w-md mx-auto">
                 Pair macOS, Linux (x86_64 / arm64), or Android devices over
                 local Wi-Fi or Ethernet to share idle inference and cached GGUF
                 models.
@@ -770,7 +770,7 @@ export function NetworkView({
                           <MetaTag tone="emerald">Root CA</MetaTag>
                         )}
                       </div>
-                      <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                      <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
                         {summaryLine}
                       </div>
                     </div>
@@ -835,7 +835,7 @@ export function NetworkView({
                     {m && (
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                          <div className="text-[11px] text-zinc-400">
+                          <div className="text-[0.6875rem] text-zinc-400">
                             Lifecycle
                           </div>
                           <div
@@ -852,7 +852,7 @@ export function NetworkView({
                           </div>
                         </div>
                         <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                          <div className="text-[11px] text-zinc-400">
+                          <div className="text-[0.6875rem] text-zinc-400">
                             Power &amp; Thermal
                           </div>
                           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
@@ -875,7 +875,7 @@ export function NetworkView({
                           </div>
                         </div>
                         <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                          <div className="text-[11px] text-zinc-400">
+                          <div className="text-[0.6875rem] text-zinc-400">
                             Memory &amp; Arch
                           </div>
                           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
@@ -884,7 +884,7 @@ export function NetworkView({
                           </div>
                         </div>
                         <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
-                          <div className="text-[11px] text-zinc-400">
+                          <div className="text-[0.6875rem] text-zinc-400">
                             LAN Model Cache
                           </div>
                           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 truncate">
@@ -951,13 +951,13 @@ export function NetworkView({
 
                     {peer.cached_models.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-zinc-400 mr-1">
+                        <span className="text-[0.6875rem] text-zinc-400 mr-1">
                           Cached Models:
                         </span>
                         {peer.cached_models.map((blob) => (
                           <span
                             key={blob.sha256}
-                            className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-300"
+                            className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[0.6875rem] font-mono text-zinc-300"
                           >
                             {blob.display_name} ({blob.quantization})
                           </span>
@@ -1017,7 +1017,7 @@ export function NetworkView({
                 _symphony._tcp.local
               </MetaTag>
             </div>
-            <div className="text-[11px] text-zinc-400 font-mono truncate">
+            <div className="text-[0.6875rem] text-zinc-400 font-mono truncate">
               {localNode.primary_lan_endpoint} · CA{" "}
               {localNode.mesh_fingerprint.slice(0, 14)}…
             </div>
@@ -1053,7 +1053,7 @@ export function NetworkView({
               <div className="text-xs font-medium text-zinc-100">
                 Static Peer Endpoints
               </div>
-              <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+              <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
                 {staticPeers.length > 0
                   ? `${staticPeers.length} configured · Probed over mTLS 1.3 alongside mDNS`
                   : "Optional VLAN / Tailscale / AP isolation fallback when mDNS is blocked"}

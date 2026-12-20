@@ -414,11 +414,11 @@ export function ProvidersView({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-              <span className="text-[11px] uppercase tracking-wider font-medium">
+              <span className="text-[0.6875rem] uppercase tracking-wider font-medium">
                 External Inference
               </span>
               <span>·</span>
-              <span className="font-mono text-[11px]">
+              <span className="font-mono text-[0.6875rem]">
                 {providers.length} configured
               </span>
               <span>·</span>
@@ -499,7 +499,7 @@ export function ProvidersView({
               <span className="font-medium text-zinc-200">
                 Routing &amp; Privacy Guardrails
               </span>
-              <span className="text-[11px] text-zinc-500 truncate hidden sm:inline">
+              <span className="text-[0.6875rem] text-zinc-500 truncate hidden sm:inline">
                 ·{" "}
                 {policy.routing_mode === "explicit"
                   ? "Explicit selection only"
@@ -546,7 +546,7 @@ export function ProvidersView({
                       }`}
                     />
                   </div>
-                  <p className="text-[11px] text-zinc-400 mt-1">
+                  <p className="text-[0.6875rem] text-zinc-400 mt-1">
                     Prompts stay on local / LAN models unless you pick an
                     external model in Orchestrate.
                   </p>
@@ -577,7 +577,7 @@ export function ProvidersView({
                       }`}
                     />
                   </div>
-                  <p className="text-[11px] text-zinc-400 mt-1">
+                  <p className="text-[0.6875rem] text-zinc-400 mt-1">
                     Allow falling back to an active external provider when local
                     nodes are busy or unavailable.
                   </p>
@@ -589,7 +589,7 @@ export function ProvidersView({
                   <div className="text-xs font-medium text-zinc-200">
                     Show external indicator for workspace chats
                   </div>
-                  <div className="text-[11px] text-zinc-500">
+                  <div className="text-[0.6875rem] text-zinc-500">
                     Highlight when an external API model is active in the
                     composer.
                   </div>
@@ -611,7 +611,7 @@ export function ProvidersView({
                   <div className="text-xs font-medium text-zinc-200">
                     Proxy external providers to paired LAN peers
                   </div>
-                  <div className="text-[11px] text-zinc-500">
+                  <div className="text-[0.6875rem] text-zinc-500">
                     Disabled by default. API keys never leave this device.
                   </div>
                 </div>
@@ -638,7 +638,7 @@ export function ProvidersView({
             <h3 className="text-xs font-semibold text-zinc-100">
               Configured Providers
             </h3>
-            <span className="text-[11px] font-mono text-zinc-500">
+            <span className="text-[0.6875rem] font-mono text-zinc-500">
               {filteredProviders.length}
             </span>
           </div>
@@ -667,7 +667,7 @@ export function ProvidersView({
                   ? "No external providers configured yet"
                   : "No providers match this filter"}
               </p>
-              <p className="text-[11px] text-zinc-500 max-w-sm mx-auto">
+              <p className="text-[0.6875rem] text-zinc-500 max-w-sm mx-auto">
                 {providers.length === 0
                   ? "Symphony runs 100% locally by default. Add an API provider below whenever you want optional cloud or remote endpoints."
                   : "Switch back to All to see every configured provider."}
@@ -729,12 +729,12 @@ export function ProvidersView({
                         {provider.latency_ms != null &&
                           provider.enabled &&
                           provider.status === "connected" && (
-                            <span className="text-[11px] font-mono text-zinc-500">
+                            <span className="text-[0.6875rem] font-mono text-zinc-500">
                               {provider.latency_ms} ms
                             </span>
                           )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] text-zinc-400 font-mono">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[0.6875rem] text-zinc-400 font-mono">
                         <span className="truncate max-w-[240px] sm:max-w-none">
                           {provider.base_url}
                         </span>
@@ -838,10 +838,10 @@ export function ProvidersView({
                 {expanded && (
                   <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] uppercase tracking-wider font-medium text-zinc-400">
+                      <span className="text-[0.6875rem] uppercase tracking-wider font-medium text-zinc-400">
                         Exposed Models in Orchestrate
                       </span>
-                      <span className="text-[11px] text-zinc-500">
+                      <span className="text-[0.6875rem] text-zinc-500">
                         Checked models appear in the model picker
                       </span>
                     </div>
@@ -854,7 +854,7 @@ export function ProvidersView({
                     ) : (
                       <div className="space-y-2">
                         {provider.models.some((m) => m.available === false) && (
-                          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-amber-200">
                             <span className="inline-flex items-center gap-1.5">
                               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                               <span>
@@ -916,7 +916,7 @@ export function ProvidersView({
                                     {model.label}
                                   </span>
                                   {model.label !== model.id && (
-                                    <span className="text-[11px] font-mono text-zinc-500 truncate hidden sm:inline">
+                                    <span className="text-[0.6875rem] font-mono text-zinc-500 truncate hidden sm:inline">
                                       {model.id}
                                     </span>
                                   )}
@@ -1009,7 +1009,7 @@ export function ProvidersView({
           <h3 className="text-xs font-semibold text-zinc-100">
             Quick-Add Provider
           </h3>
-          <p className="text-[11px] text-zinc-400 mt-0.5">
+          <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
             Choose a preset or connect any OpenAI-compatible server (Ollama,
             vLLM, LiteLLM).
           </p>
@@ -1029,7 +1029,7 @@ export function ProvidersView({
                 </span>
                 <Plus className="h-3.5 w-3.5 text-violet-300 shrink-0" />
               </div>
-              <span className="text-[11px] text-zinc-400 leading-snug">
+              <span className="text-[0.6875rem] text-zinc-400 leading-snug">
                 {preset.description}
               </span>
             </button>
@@ -1061,7 +1061,7 @@ export function ProvidersView({
                 >
                   {editingId ? "Edit Provider" : "Add External Provider"}
                 </h3>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
+                <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
                   API keys stay stored locally on this device.
                 </p>
               </div>
@@ -1079,7 +1079,7 @@ export function ProvidersView({
             <div className="p-5 space-y-4 overflow-y-auto flex-1">
               {!editingId && (
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-medium text-zinc-300">
+                  <span className="text-[0.6875rem] font-medium text-zinc-300">
                     Provider Preset
                   </span>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -1088,7 +1088,7 @@ export function ProvidersView({
                         key={preset.id}
                         type="button"
                         onClick={() => applyPresetInModal(preset.id)}
-                        className={`px-2 py-1.5 rounded-lg border text-[11px] transition truncate ${
+                        className={`px-2 py-1.5 rounded-lg border text-[0.6875rem] transition truncate ${
                           formPreset === preset.id
                             ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
                             : "border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 font-medium"
@@ -1105,7 +1105,7 @@ export function ProvidersView({
                 <div className="space-y-1.5">
                   <label
                     htmlFor="provider-name"
-                    className="text-[11px] font-medium text-zinc-300"
+                    className="text-[0.6875rem] font-medium text-zinc-300"
                   >
                     Display Name
                   </label>
@@ -1123,7 +1123,7 @@ export function ProvidersView({
                 <div className="space-y-1.5">
                   <label
                     htmlFor="provider-protocol"
-                    className="text-[11px] font-medium text-zinc-300"
+                    className="text-[0.6875rem] font-medium text-zinc-300"
                   >
                     Protocol
                   </label>
@@ -1145,7 +1145,7 @@ export function ProvidersView({
               <div className="space-y-1.5">
                 <label
                   htmlFor="provider-base-url"
-                  className="text-[11px] font-medium text-zinc-300"
+                  className="text-[0.6875rem] font-medium text-zinc-300"
                 >
                   Base URL
                 </label>
@@ -1164,11 +1164,11 @@ export function ProvidersView({
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="provider-api-key"
-                    className="text-[11px] font-medium text-zinc-300"
+                    className="text-[0.6875rem] font-medium text-zinc-300"
                   >
                     API Key
                   </label>
-                  <span className="text-[10px] text-zinc-500">
+                  <span className="text-[0.625rem] text-zinc-500">
                     {formHasExistingKey && !formClearKey
                       ? "Leave blank to keep existing key"
                       : formProtocol === "open_ai_compatible"
@@ -1206,7 +1206,7 @@ export function ProvidersView({
                   </button>
                 </div>
                 {formHasExistingKey && !formApiKey && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 text-[0.6875rem] text-zinc-400 cursor-pointer pt-0.5">
                     <input
                       type="checkbox"
                       checked={formClearKey}
@@ -1220,7 +1220,7 @@ export function ProvidersView({
 
               {/* Test & Fetch Bar */}
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[11px] text-zinc-400 min-w-0 flex-1">
+                <div className="text-[0.6875rem] text-zinc-400 min-w-0 flex-1">
                   {isTestingDraft ? (
                     <span>Verifying endpoint &amp; fetching models…</span>
                   ) : draftTestResult ? (
@@ -1262,14 +1262,14 @@ export function ProvidersView({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-medium text-zinc-300">
+                    <span className="text-[0.6875rem] font-medium text-zinc-300">
                       Models to Expose
                     </span>
-                    <span className="text-[10px] text-zinc-500">
+                    <span className="text-[0.625rem] text-zinc-500">
                       Tool-calling models only
                     </span>
                   </div>
-                  <span className="text-[10px] font-mono text-zinc-500">
+                  <span className="text-[0.625rem] font-mono text-zinc-500">
                     {
                       formModels.filter(
                         (m) => m.enabled && m.available !== false,
@@ -1280,7 +1280,7 @@ export function ProvidersView({
                 </div>
 
                 {unavailableFormModelsCount > 0 && (
-                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-amber-200">
                     <span className="inline-flex items-center gap-1.5">
                       <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                       <span>
@@ -1313,7 +1313,7 @@ export function ProvidersView({
                 )}
 
                 {formModels.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/50 px-3 py-4 text-center text-[11px] text-zinc-400">
+                  <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/50 px-3 py-4 text-center text-[0.6875rem] text-zinc-400">
                     Click <strong className="text-zinc-200">Test &amp; Fetch</strong>{" "}
                     after entering your API key to load available tool-calling
                     models.
@@ -1359,7 +1359,7 @@ export function ProvidersView({
                                 {model.label}
                               </div>
                               {model.label !== model.id && (
-                                <div className="text-[10px] font-mono text-zinc-500 truncate">
+                                <div className="text-[0.625rem] font-mono text-zinc-500 truncate">
                                   {model.id}
                                 </div>
                               )}
@@ -1393,7 +1393,7 @@ export function ProvidersView({
                       );
                     })}
                     {visibleFormModels.length === 0 && (
-                      <p className="text-center text-[11px] text-zinc-500 py-2">
+                      <p className="text-center text-[0.6875rem] text-zinc-500 py-2">
                         No models match "{modelSearch}".
                       </p>
                     )}
