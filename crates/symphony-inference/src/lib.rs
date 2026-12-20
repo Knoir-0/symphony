@@ -214,7 +214,7 @@ mod tests {
         assert!(profile.cpu_cores >= 1);
 
         let catalog = curated_gguf_catalog();
-        assert!(catalog.len() >= 14);
+        assert!(catalog.len() >= 16);
         for item in &catalog {
             assert!(is_valid_sha256_hex(&item.sha256));
             assert!(item.size_bytes > 500_000_000);
@@ -333,7 +333,15 @@ CPU revision\t: 1
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
+            fit_for("muse-glimmer-1.5-30b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
             fit_for("gemma-4-31b-it-qat-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            fit_for("inkling-2-mini-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
@@ -1174,7 +1182,9 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         let entries = catalog::curated_android_litert_catalog();
         assert_eq!(entries.len(), 5);
         assert!(entries.iter().any(|e| e.model_id == "qwen3.5-0.8b-litert"));
+        assert!(entries.iter().any(|e| e.model_id == "qwen3.5-2b-litert"));
         assert!(entries.iter().any(|e| e.model_id == "qwen3.5-4b-litert"));
+        assert!(!entries.iter().any(|e| e.model_id == "qwen3-1.7b-litert"));
         assert!(!entries
             .iter()
             .any(|e| e.model_id == "phi-4-mini-instruct-litert"));

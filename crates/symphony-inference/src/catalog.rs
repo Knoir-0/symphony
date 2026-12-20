@@ -16,6 +16,28 @@ fn effort_thinking_levels() -> Option<Vec<ThinkingLevel>> {
     ])
 }
 
+#[cfg(not(target_os = "android"))]
+fn effort_xhigh_thinking_levels() -> Option<Vec<ThinkingLevel>> {
+    Some(vec![
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Xhigh,
+    ])
+}
+
+#[cfg(not(target_os = "android"))]
+fn inkling_thinking_levels() -> Option<Vec<ThinkingLevel>> {
+    Some(vec![
+        ThinkingLevel::Off,
+        ThinkingLevel::Minimal,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Xhigh,
+    ])
+}
+
 /// Enriched catalog entry with host-specific hardware compatibility and installation state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogModelView {
@@ -61,16 +83,16 @@ pub fn curated_android_litert_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
-            model_id: "qwen3-1.7b-litert".to_string(),
-            display_name: "Qwen 3 1.7B (LiteRT-LM)".to_string(),
-            quantization: "INT4-LiteRT".to_string(),
+            model_id: "qwen3.5-2b-litert".to_string(),
+            display_name: "Qwen 3.5 2B (LiteRT-LM)".to_string(),
+            quantization: "INT8-LiteRT".to_string(),
             param_billions: 2,
-            size_bytes: 977_184_032,
-            sha256: "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8".to_string(),
+            size_bytes: 2_119_843_840,
+            sha256: "c2438cb9c050220e667366b4beeca4daac56e693b226420674f53fc40f007c49".to_string(),
             recommended_context: 4_096,
-            download_url: "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm".to_string(),
+            download_url: "https://huggingface.co/litert-community/Qwen3.5-2B/resolve/main/Qwen3.5-2B_int8.litertlm".to_string(),
             resident_size_bytes: None,
-            primary_filename: Some("qwen3-1.7b-litert.litertlm".to_string()),
+            primary_filename: Some("qwen3.5-2b-litert.litertlm".to_string()),
             extra_shards: Vec::new(),
             mmproj: None,
             supports_vision: false,
@@ -330,6 +352,28 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: Some(Vec::new()),
         },
         ModelCatalogEntry {
+            model_id: "muse-glimmer-1.5-30b-ud-q4_k_xl".to_string(),
+            display_name: "Muse Glimmer 1.5 30B".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 30,
+            size_bytes: 15_686_273_120,
+            sha256: "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "muse-glimmer-1.5-30b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 2_055_298_080,
+                sha256: "c4710bf65bd1434e801932207a8912944b0b00153c748949fd76b266f7e5eb48".to_string(),
+                download_url: "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: effort_xhigh_thinking_levels(),
+        },
+        ModelCatalogEntry {
             model_id: "gemma-4-31b-it-qat-ud-q4_k_xl".to_string(),
             display_name: "Gemma 4 31B Instruct (QAT)".to_string(),
             quantization: "UD-Q4_K_XL".to_string(),
@@ -350,6 +394,28 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_vision: true,
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
+        },
+        ModelCatalogEntry {
+            model_id: "inkling-2-mini-ud-q4_k_xl".to_string(),
+            display_name: "Inkling 2 Mini (26B-A5.4B MoE)".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 26,
+            size_bytes: 17_629_760_736,
+            sha256: "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-Q4_K_XL.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+            mmproj: Some(ModelShardSpec {
+                filename: "inkling-2-mini-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 639_348_160,
+                sha256: "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f".to_string(),
+                download_url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: inkling_thinking_levels(),
         },
         ModelCatalogEntry {
             model_id: "qwen3.8-27b-ud-q4_k_xl".to_string(),
