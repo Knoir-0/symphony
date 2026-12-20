@@ -8,12 +8,18 @@ import {
   Sun,
 } from "lucide-react";
 import type { FoundationStatus } from "../types";
-import type { ResolvedTheme, ThemePreference } from "../theme";
+import type {
+  ColorPalettePreference,
+  ResolvedTheme,
+  ThemePreference,
+} from "../theme";
 
 interface SettingsViewProps {
   themePreference: ThemePreference;
   resolvedTheme: ResolvedTheme;
   onChangeTheme: (preference: ThemePreference) => void;
+  palettePreference: ColorPalettePreference;
+  onChangePalette: (preference: ColorPalettePreference) => void;
   status: FoundationStatus;
   errorLogCount: number;
   onOpenErrorLog: () => void;
@@ -45,10 +51,40 @@ const THEME_OPTIONS: Array<{
   },
 ];
 
+const PALETTE_OPTIONS: Array<{
+  value: ColorPalettePreference;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "default",
+    label: "Default",
+    description: "Standard Emerald, Amber, and Rose status colors.",
+  },
+  {
+    value: "rg-safe",
+    label: "Red–Green Safe",
+    description:
+      "Protanopia & Deuteranopia friendly (Sky, Gold, and Vermilion).",
+  },
+  {
+    value: "by-safe",
+    label: "Blue–Yellow Safe",
+    description: "Tritanopia friendly (Teal, Coral, and Crimson).",
+  },
+  {
+    value: "mono",
+    label: "Monochrome",
+    description: "Luminance-stepped neutral palette for Achromatopsia.",
+  },
+];
+
 export function SettingsView({
   themePreference,
   resolvedTheme,
   onChangeTheme,
+  palettePreference,
+  onChangePalette,
   status,
   errorLogCount,
   onOpenErrorLog,
@@ -142,21 +178,107 @@ export function SettingsView({
           })}
         </div>
 
+        {/* Color Palette Accessibility Selector */}
+        <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-zinc-200">
+                Color Palette
+              </h4>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Remap status colors for color vision accessibility across Dark
+                and Light modes.
+              </p>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
+              {PALETTE_OPTIONS.find((p) => p.value === palettePreference)
+                ?.label ?? "Default"}
+            </span>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Color palette"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+          >
+            {PALETTE_OPTIONS.map((option) => {
+              const active = palettePreference === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onChangePalette(option.value)}
+                  className={`group text-left rounded-xl border p-3.5 transition ${
+                    active
+                      ? "border-violet-500/60 bg-violet-500/15 ring-1 ring-violet-500/30"
+                      : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700 hover:bg-zinc-900/80"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`text-sm font-medium truncate ${
+                          active ? "text-violet-100" : "text-zinc-200"
+                        }`}
+                      >
+                        {option.label}
+                      </span>
+                      <span
+                        data-palette={option.value}
+                        className="palette-preview inline-flex items-center gap-1 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                        <span className="h-2 w-2 rounded-full bg-amber-500" />
+                        <span className="h-2 w-2 rounded-full bg-rose-500" />
+                      </span>
+                    </div>
+                    <span
+                      className={`h-4 w-4 rounded-full border flex items-center justify-center shrink-0 ${
+                        active
+                          ? "border-violet-400 bg-violet-600"
+                          : "border-zinc-700 bg-zinc-900"
+                      }`}
+                    >
+                      {active && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
+                    {option.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Palette Swatches */}
         <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
           <span className="text-zinc-400">Active palette tokens</span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
               <span className="h-2.5 w-2.5 rounded-full bg-zinc-950 border border-zinc-600" />
               Surface
             </span>
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
               <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
-              Violet
+              Accent
             </span>
             <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-              Status
+              Success
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+              Warning
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
+              Error
             </span>
           </div>
         </div>

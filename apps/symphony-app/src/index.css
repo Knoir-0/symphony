@@ -35,49 +35,299 @@
     color-scheme: light;
 
     /* Neutral Zinc surfaces & ink (softened low-glare light mode) */
-    --color-zinc-950: #e0e0e4;
-    --color-zinc-900: #ececef;
-    --color-zinc-800: #d2d2d8;
-    --color-zinc-700: #bcbcc4;
-    --color-zinc-600: #8e8e98;
-    --color-zinc-500: #5a5a64;
-    --color-zinc-400: #45454e;
+    --color-zinc-950: #d3d3d9;
+    --color-zinc-900: #e0e0e5;
+    --color-zinc-800: #c4c4cc;
+    --color-zinc-700: #aeaeb8;
+    --color-zinc-600: #82828e;
+    --color-zinc-500: #52525c;
+    --color-zinc-400: #3c3c45;
     --color-zinc-300: #34343c;
     --color-zinc-200: #232329;
     --color-zinc-100: #151519;
     --color-zinc-50: #09090b;
 
     /* Nightshade accent: keep 500/600 rich for solid buttons, deepen light text & soften 900/950 tints */
-    --color-violet-950: #e8e0f7;
-    --color-violet-900: #dcd1f3;
+    --color-violet-950: #dcd3ee;
+    --color-violet-900: #cfc2e8;
     --color-violet-400: #6726aa;
     --color-violet-300: #53178c;
     --color-violet-200: #40116d;
     --color-violet-100: #2e0b50;
 
     /* Semantic Emerald */
-    --color-emerald-950: #dcf0e6;
-    --color-emerald-900: #c5e6d6;
+    --color-emerald-950: #cde3d8;
+    --color-emerald-900: #b8d8c8;
     --color-emerald-400: #047857;
     --color-emerald-300: #065f46;
     --color-emerald-200: #064e3b;
     --color-emerald-100: #022c22;
 
     /* Semantic Amber */
-    --color-amber-950: #f2ead8;
-    --color-amber-900: #e8d9bc;
+    --color-amber-950: #e4dac6;
+    --color-amber-900: #d9c9aa;
     --color-amber-400: #b45309;
     --color-amber-300: #92400e;
     --color-amber-200: #78350f;
     --color-amber-100: #451a03;
 
     /* Semantic Rose */
-    --color-rose-950: #f3e0e4;
-    --color-rose-900: #ebd0d6;
+    --color-rose-950: #e6d1d6;
+    --color-rose-900: #dcc0c7;
     --color-rose-400: #be123c;
     --color-rose-300: #9f1239;
     --color-rose-200: #881337;
     --color-rose-100: #4c0519;
+  }
+
+  /* =====================================================================
+     Accessibility Color Palettes (orthogonal to Dark / Light theme)
+     Scoped to both html[data-palette] and .palette-preview[data-palette]
+     so Settings swatch previews always render each preset accurately.
+     ===================================================================== */
+
+  /* Reset default swatch preview when another palette is active on <html> */
+  .palette-preview[data-palette="default"] {
+    --color-violet-500: oklch(47% 0.208 301);
+    --color-emerald-500: #10b981;
+    --color-amber-500: #f59e0b;
+    --color-rose-500: #f43f5e;
+  }
+
+  html:not(.dark) .palette-preview[data-palette="default"] {
+    --color-violet-500: oklch(47% 0.208 301);
+    --color-emerald-500: #059669;
+    --color-amber-500: #d97706;
+    --color-rose-500: #e11d48;
+  }
+
+  /* Red-Green Safe (Protanopia / Deuteranopia — Okabe-Ito inspired)
+     Success -> Sky/Cyan-Blue | Warning -> Gold | Error -> Vermilion Orange */
+  html[data-palette="rg-safe"],
+  .palette-preview[data-palette="rg-safe"] {
+    /* Success (emerald -> Sky/Cyan-Blue) */
+    --color-emerald-950: #082f49;
+    --color-emerald-900: #0c4a6e;
+    --color-emerald-600: #0284c7;
+    --color-emerald-500: #0ea5e9;
+    --color-emerald-400: #38bdf8;
+    --color-emerald-300: #7dd3fc;
+    --color-emerald-200: #bae6fd;
+    --color-emerald-100: #e0f2fe;
+
+    /* Warning (amber -> High-luminance Yellow-Gold) */
+    --color-amber-950: #422006;
+    --color-amber-900: #713f12;
+    --color-amber-600: #ca8a04;
+    --color-amber-500: #eab308;
+    --color-amber-400: #facc15;
+    --color-amber-300: #fde047;
+    --color-amber-200: #fef08a;
+    --color-amber-100: #fef9c3;
+
+    /* Error (rose -> Vermilion Orange) */
+    --color-rose-950: #431407;
+    --color-rose-900: #7c2d12;
+    --color-rose-600: #c2410c;
+    --color-rose-500: #ea580c;
+    --color-rose-400: #f97316;
+    --color-rose-300: #fb923c;
+    --color-rose-200: #fdba74;
+    --color-rose-100: #ffedd5;
+  }
+
+  html:not(.dark)[data-palette="rg-safe"],
+  html:not(.dark) .palette-preview[data-palette="rg-safe"] {
+    /* Success -> Deep Sky / Cerulean */
+    --color-emerald-950: #cce2ee;
+    --color-emerald-900: #b7d6e8;
+    --color-emerald-600: #0369a1;
+    --color-emerald-500: #0284c7;
+    --color-emerald-400: #0369a1;
+    --color-emerald-300: #075985;
+    --color-emerald-200: #0c4a6e;
+    --color-emerald-100: #082f49;
+
+    /* Warning -> Ochre / Mustard Gold */
+    --color-amber-950: #e4dec6;
+    --color-amber-900: #d9cfa8;
+    --color-amber-600: #854d0e;
+    --color-amber-500: #a16207;
+    --color-amber-400: #854d0e;
+    --color-amber-300: #713f12;
+    --color-amber-200: #5c310d;
+    --color-amber-100: #422006;
+
+    /* Error -> Burnt Vermilion */
+    --color-rose-950: #e7d5cc;
+    --color-rose-900: #dcc3b6;
+    --color-rose-600: #c2410c;
+    --color-rose-500: #d55e00;
+    --color-rose-400: #c2410c;
+    --color-rose-300: #9a3412;
+    --color-rose-200: #7c2d12;
+    --color-rose-100: #431407;
+  }
+
+  /* Blue-Yellow Safe (Tritanopia)
+     Success -> Cyan/Teal | Warning -> Warm Peach/Coral | Error -> Deep Crimson */
+  html[data-palette="by-safe"],
+  .palette-preview[data-palette="by-safe"] {
+    /* Success (emerald -> Crisp Cyan-Teal) */
+    --color-emerald-950: #042f2e;
+    --color-emerald-900: #134e4a;
+    --color-emerald-600: #0d9488;
+    --color-emerald-500: #14b8a6;
+    --color-emerald-400: #2dd4bf;
+    --color-emerald-300: #5eead4;
+    --color-emerald-200: #99f6e4;
+    --color-emerald-100: #ccfbf1;
+
+    /* Warning (amber -> Warm Peach/Coral) */
+    --color-amber-950: #431407;
+    --color-amber-900: #7c2d12;
+    --color-amber-600: #c2410c;
+    --color-amber-500: #f97316;
+    --color-amber-400: #fb923c;
+    --color-amber-300: #fdba74;
+    --color-amber-200: #fed7aa;
+    --color-amber-100: #ffedd5;
+
+    /* Error (rose -> Vivid Crimson) */
+    --color-rose-950: #4c0519;
+    --color-rose-900: #881337;
+    --color-rose-600: #be123c;
+    --color-rose-500: #e11d48;
+    --color-rose-400: #f43f5e;
+    --color-rose-300: #fb7185;
+    --color-rose-200: #fda4af;
+    --color-rose-100: #ffe4e6;
+  }
+
+  html:not(.dark)[data-palette="by-safe"],
+  html:not(.dark) .palette-preview[data-palette="by-safe"] {
+    /* Success -> Deep Teal */
+    --color-emerald-950: #cbe1df;
+    --color-emerald-900: #b5d5d2;
+    --color-emerald-600: #0f766e;
+    --color-emerald-500: #0d9488;
+    --color-emerald-400: #0f766e;
+    --color-emerald-300: #115e59;
+    --color-emerald-200: #134e4a;
+    --color-emerald-100: #042f2e;
+
+    /* Warning -> Terracotta / Warm Coral */
+    --color-amber-950: #e7d5cc;
+    --color-amber-900: #dcc3b6;
+    --color-amber-600: #b45309;
+    --color-amber-500: #c2410c;
+    --color-amber-400: #c2410c;
+    --color-amber-300: #9a3412;
+    --color-amber-200: #7c2d12;
+    --color-amber-100: #431407;
+
+    /* Error -> Deep Crimson */
+    --color-rose-950: #e6d1d6;
+    --color-rose-900: #dcc0c7;
+    --color-rose-600: #9f1239;
+    --color-rose-500: #be123c;
+    --color-rose-400: #9f1239;
+    --color-rose-300: #881337;
+    --color-rose-200: #4c0519;
+    --color-rose-100: #380412;
+  }
+
+  /* Monochrome (Achromatopsia / Luminance-stepped) */
+  html[data-palette="mono"],
+  .palette-preview[data-palette="mono"] {
+    /* Brand (violet -> Neutral Zinc luminance) */
+    --color-violet-950: #18181b;
+    --color-violet-900: #27272a;
+    --color-violet-800: #3f3f46;
+    --color-violet-700: #52525b;
+    --color-violet-600: #52525b;
+    --color-violet-500: #71717a;
+    --color-violet-400: #a1a1aa;
+    --color-violet-300: #e4e4e7;
+    --color-violet-200: #f4f4f5;
+    --color-violet-100: #fafafa;
+    --color-violet-50: #ffffff;
+
+    /* Success -> Bright White-Silver */
+    --color-emerald-950: #27272a;
+    --color-emerald-900: #3f3f46;
+    --color-emerald-600: #d4d4d8;
+    --color-emerald-500: #e4e4e7;
+    --color-emerald-400: #f4f4f5;
+    --color-emerald-300: #fafafa;
+    --color-emerald-200: #ffffff;
+    --color-emerald-100: #ffffff;
+
+    /* Warning -> Mid-Light Silver */
+    --color-amber-950: #27272a;
+    --color-amber-900: #3f3f46;
+    --color-amber-600: #71717a;
+    --color-amber-500: #a1a1aa;
+    --color-amber-400: #d4d4d8;
+    --color-amber-300: #d4d4d8;
+    --color-amber-200: #e4e4e7;
+    --color-amber-100: #f4f4f5;
+
+    /* Error -> High-contrast Slate/Charcoal */
+    --color-rose-950: #18181b;
+    --color-rose-900: #27272a;
+    --color-rose-600: #3f3f46;
+    --color-rose-500: #71717a;
+    --color-rose-400: #a1a1aa;
+    --color-rose-300: #e4e4e7;
+    --color-rose-200: #fafafa;
+    --color-rose-100: #ffffff;
+  }
+
+  html:not(.dark)[data-palette="mono"],
+  html:not(.dark) .palette-preview[data-palette="mono"] {
+    /* Brand */
+    --color-violet-950: #d3d3d9;
+    --color-violet-900: #c4c4cc;
+    --color-violet-800: #aeaeb8;
+    --color-violet-700: #82828e;
+    --color-violet-600: #27272a;
+    --color-violet-500: #3f3f46;
+    --color-violet-400: #3f3f46;
+    --color-violet-300: #27272a;
+    --color-violet-200: #18181b;
+    --color-violet-100: #09090b;
+    --color-violet-50: #09090b;
+
+    /* Success */
+    --color-emerald-950: #d3d3d9;
+    --color-emerald-900: #c4c4cc;
+    --color-emerald-600: #18181b;
+    --color-emerald-500: #27272a;
+    --color-emerald-400: #18181b;
+    --color-emerald-300: #09090b;
+    --color-emerald-200: #09090b;
+    --color-emerald-100: #09090b;
+
+    /* Warning */
+    --color-amber-950: #d3d3d9;
+    --color-amber-900: #c4c4cc;
+    --color-amber-600: #52525b;
+    --color-amber-500: #52525b;
+    --color-amber-400: #3f3f46;
+    --color-amber-300: #27272a;
+    --color-amber-200: #18181b;
+    --color-amber-100: #09090b;
+
+    /* Error */
+    --color-rose-950: #c4c4cc;
+    --color-rose-900: #aeaeb8;
+    --color-rose-600: #09090b;
+    --color-rose-500: #18181b;
+    --color-rose-400: #09090b;
+    --color-rose-300: #09090b;
+    --color-rose-200: #09090b;
+    --color-rose-100: #09090b;
   }
 }
 

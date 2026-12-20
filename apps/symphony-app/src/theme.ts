@@ -1,11 +1,26 @@
 export type ThemePreference = "auto" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type ColorPalettePreference = "default" | "rg-safe" | "by-safe" | "mono";
 
 export const THEME_STORAGE_KEY = "symphony.theme";
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = "dark";
 
+export const PALETTE_STORAGE_KEY = "symphony.palette";
+export const DEFAULT_PALETTE_PREFERENCE: ColorPalettePreference = "default";
+
 export function isThemePreference(value: unknown): value is ThemePreference {
   return value === "auto" || value === "light" || value === "dark";
+}
+
+export function isColorPalettePreference(
+  value: unknown,
+): value is ColorPalettePreference {
+  return (
+    value === "default" ||
+    value === "rg-safe" ||
+    value === "by-safe" ||
+    value === "mono"
+  );
 }
 
 export function loadThemePreference(): ThemePreference {
@@ -25,6 +40,39 @@ export function saveThemePreference(preference: ThemePreference): void {
     window.localStorage.setItem(THEME_STORAGE_KEY, preference);
   } catch {
     // Ignore storage write errors in restricted webviews.
+  }
+}
+
+export function loadPalettePreference(): ColorPalettePreference {
+  try {
+    const raw = window.localStorage.getItem(PALETTE_STORAGE_KEY);
+    if (isColorPalettePreference(raw)) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage read errors in restricted webviews.
+  }
+  return DEFAULT_PALETTE_PREFERENCE;
+}
+
+export function savePalettePreference(
+  preference: ColorPalettePreference,
+): void {
+  try {
+    window.localStorage.setItem(PALETTE_STORAGE_KEY, preference);
+  } catch {
+    // Ignore storage write errors in restricted webviews.
+  }
+}
+
+export function applyPaletteToDocument(
+  preference: ColorPalettePreference,
+): void {
+  const root = document.documentElement;
+  if (preference === "default") {
+    delete root.dataset.palette;
+  } else {
+    root.dataset.palette = preference;
   }
 }
 

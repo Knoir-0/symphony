@@ -25,6 +25,16 @@
           root.classList.toggle("light", resolved === "light");
           root.dataset.theme = resolved;
           root.dataset.themePreference = pref;
+          var palette = localStorage.getItem("symphony.palette");
+          if (
+            palette === "rg-safe" ||
+            palette === "by-safe" ||
+            palette === "mono"
+          ) {
+            root.dataset.palette = palette;
+          } else {
+            delete root.dataset.palette;
+          }
         } catch (e) {}
       })();
     </script>

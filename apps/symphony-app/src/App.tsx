@@ -93,10 +93,14 @@ import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
 import {
+  applyPaletteToDocument,
   applyThemeToDocument,
+  loadPalettePreference,
   loadThemePreference,
   resolveTheme,
+  savePalettePreference,
   saveThemePreference,
+  type ColorPalettePreference,
   type ResolvedTheme,
   type ThemePreference,
 } from "./theme";
@@ -189,6 +193,13 @@ export default function App() {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(loadThemePreference()),
   );
+  const [palettePreference, setPalettePreference] =
+    useState<ColorPalettePreference>(() => loadPalettePreference());
+
+  useEffect(() => {
+    savePalettePreference(palettePreference);
+    applyPaletteToDocument(palettePreference);
+  }, [palettePreference]);
 
   useEffect(() => {
     saveThemePreference(themePreference);
@@ -2683,6 +2694,8 @@ export default function App() {
               themePreference={themePreference}
               resolvedTheme={resolvedTheme}
               onChangeTheme={setThemePreference}
+              palettePreference={palettePreference}
+              onChangePalette={setPalettePreference}
               status={status}
               errorLogCount={errorLogCount}
               onOpenErrorLog={() => setSettingsSubView("error-log")}

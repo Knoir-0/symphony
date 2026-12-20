@@ -19,24 +19,25 @@ Symphony follows a **"Calm Studio / Quiet Card Stack"** aesthetic tailored for l
 
 ## 2. Color System & Theming
 
-Symphony supports three theme preferences (`dark`, `light`, `auto`), defaulting to `dark` (`apps/symphony-app/src/theme.ts`, persisted under `localStorage["symphony.theme"]`). A pre-hydration inline script in `apps/symphony-app/index.html` applies `.dark` or `.light` to `<html>` before first paint to prevent flash of unstyled content.
+Symphony supports three theme preferences (`dark`, `light`, `auto`), defaulting to `dark` (`apps/symphony-app/src/theme.ts`, persisted under `localStorage["symphony.theme"]`), and four orthogonal accessibility color palettes (`default`, `rg-safe`, `by-safe`, `mono`), defaulting to `default` (persisted under `localStorage["symphony.palette"]`). A pre-hydration inline script in `apps/symphony-app/index.html` applies `.dark`/`.light` and `data-palette` to `<html>` before first paint to prevent flash of unstyled content.
 
 ### Theme Token Architecture
 
-- **Author using dark-mode Tailwind v4 tokens only — never add `dark:` prefixes or hardcoded hex colors in components.** Symphony remaps the underlying `--color-zinc-*`, `--color-violet-*`, `--color-emerald-*`, `--color-amber-*`, and `--color-rose-*` CSS custom properties under `html:not(.dark)` in `apps/symphony-app/src/index.css`.
+- **Author using dark-mode Tailwind v4 tokens only — never add `dark:` prefixes or hardcoded hex colors in components.** Symphony remaps the underlying `--color-zinc-*`, `--color-violet-*`, `--color-emerald-*`, `--color-amber-*`, and `--color-rose-*` CSS custom properties under `html:not(.dark)` and `[data-palette="..."]` in `apps/symphony-app/src/index.css`.
+- **Colorblind-Safe Semantic Palettes (`data-palette`):** Orthogonal to Dark/Light mode, `rg-safe` (Protanopia/Deuteranopia: Sky/Gold/Vermilion), `by-safe` (Tritanopia: Teal/Coral/Crimson), and `mono` (Achromatopsia: luminance-stepped neutral) override semantic tokens in both dark and light modes. `.palette-preview[data-palette="..."]` lets Settings swatch dots preview each preset without hardcoded colors.
 - **Custom Nightshade Brand Palette (`@theme` in `index.css`):** Symphony overrides Tailwind's default `--color-violet-50` through `--color-violet-950` tokens with a custom OKLCH deep violet-plum midpoint (`hue ~300.5°–301.5°`). Use standard `violet-*` utilities rather than raw hex/oklch values.
 
 #### Neutral Surface & Ink Scale (`zinc`)
 
 | Token | Role | Dark Mode (Default) | Light Mode (`html:not(.dark)`) |
 | --- | --- | --- | --- |
-| `zinc-950` | App canvas, recessed wells, code blocks | Tailwind `zinc-950` (`#09090b`) | `#e0e0e4` |
-| `zinc-900` | Primary cards, sidebar chrome, popovers, drawers | Tailwind `zinc-900` (`#18181b`) | `#ececef` |
-| `zinc-800` | Hairline borders, dividers, secondary buttons, neutral chips | Tailwind `zinc-800` (`#27272a`) | `#d2d2d8` |
-| `zinc-700` | Input borders, hover borders, elevated separators | Tailwind `zinc-700` (`#3f3f46`) | `#bcbcc4` |
-| `zinc-600` | Subtle delimiters, inactive radio rings | Tailwind `zinc-600` (`#52525b`) | `#8e8e98` |
-| `zinc-500` | Muted metadata, timestamps, placeholders | Tailwind `zinc-500` (`#71717a`) | `#5a5a64` |
-| `zinc-400` | Secondary body copy, subtitles, inactive icons | Tailwind `zinc-400` (`#a1a1aa`) | `#45454e` |
+| `zinc-950` | App canvas, recessed wells, code blocks | Tailwind `zinc-950` (`#09090b`) | `#d3d3d9` |
+| `zinc-900` | Primary cards, sidebar chrome, popovers, drawers | Tailwind `zinc-900` (`#18181b`) | `#e0e0e5` |
+| `zinc-800` | Hairline borders, dividers, secondary buttons, neutral chips | Tailwind `zinc-800` (`#27272a`) | `#c4c4cc` |
+| `zinc-700` | Input borders, hover borders, elevated separators | Tailwind `zinc-700` (`#3f3f46`) | `#aeaeb8` |
+| `zinc-600` | Subtle delimiters, inactive radio rings | Tailwind `zinc-600` (`#52525b`) | `#82828e` |
+| `zinc-500` | Muted metadata, timestamps, placeholders | Tailwind `zinc-500` (`#71717a`) | `#52525c` |
+| `zinc-400` | Secondary body copy, subtitles, inactive icons | Tailwind `zinc-400` (`#a1a1aa`) | `#3c3c45` |
 | `zinc-300` | Secondary interactive labels, table cells | Tailwind `zinc-300` (`#d4d4d8`) | `#34343c` |
 | `zinc-200` | Emphasized labels, active neutral text | Tailwind `zinc-200` (`#e4e4e7`) | `#232329` |
 | `zinc-100` | Primary body & heading ink | Tailwind `zinc-100` (`#f4f4f5`) | `#151519` |
