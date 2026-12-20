@@ -40,10 +40,11 @@ pub use profiler::{
     size_macos_usable_mem_mb, size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
-    build_chat_title_messages, effective_context_for_hardware, is_default_chat_title,
-    sanitize_chat_title, ChatTurnResponse, GoalTurnGuard, LocalInferenceRuntime,
-    ModelsInventorySnapshot, PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome,
-    CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE, DEFAULT_SYSTEM_PROMPT,
+    build_chat_title_messages, effective_context_for_hardware, fallback_chat_title_from_prompt,
+    is_default_chat_title, sanitize_chat_title, ChatTurnResponse, GoalTurnGuard,
+    LocalInferenceRuntime, ModelsInventorySnapshot, PreemptibleCompletionOutcome,
+    PreemptibleToolCompletionOutcome, CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE,
+    DEFAULT_SYSTEM_PROMPT,
 };
 pub use supervisor::{
     ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor,
@@ -1389,6 +1390,51 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         );
         assert_eq!(sanitize_chat_title("<think>unclosed reasoning"), None);
         assert_eq!(sanitize_chat_title("New Chat"), None);
+    }
+
+    #[test]
+    fn fallback_chat_title_from_prompt_handles_sentences_truncation_and_markdown() {
+        assert_eq!(fallback_chat_title_from_prompt("   \n\t  "), None);
+        assert_eq!(fallback_chat_title_from_prompt("New Chat"), None);
+        assert_eq!(
+            fallback_chat_title_from_prompt("How do Rust lifetimes work?"),
+            Some("How do Rust lifetimes work?".to_string())
+        );
+        assert_eq!(
+            fallback_chat_title_from_prompt(
+                "Help me debug the mTLS handshake. Here is the full 200-line stack trace."
+            ),
+            Some("Help me debug the mTLS handshake".to_string())
+        );
+        assert_eq!(
+            fallback_chat_title_from_prompt(
+                "How do Rust lifetimes work? Here is a long example explaining my borrow checker issue."
+            ),
+            Some("How do Rust lifetimes work?".to_string())
+        );
+        // Short greeting sentence (< 12 chars) should not truncate prematurely.
+        let greeting_title = fallback_chat_title_from_prompt(
+            "Hi! Can you explain how SQLite WAL checkpointing works under heavy write contention?",
+        )
+        .unwrap();
+        assert!(greeting_title.starts_with("Hi! Can you explain"));
+        assert!(greeting_title.ends_with('…'));
+        assert!(greeting_title.chars().count() <= 60);
+
+        // Skips markdown code fence delimiters and leading heading markers.
+        assert_eq!(
+            fallback_chat_title_from_prompt("```rust\nfn main() {}\n```"),
+            Some("fn main() {}".to_string())
+        );
+        assert_eq!(
+            fallback_chat_title_from_prompt("# Refactor auth middleware"),
+            Some("Refactor auth middleware".to_string())
+        );
+
+        // UTF-8 safe truncation on multi-byte characters.
+        let jp = "こんにちは世界、これは非常に長い日本語のテストプロンプトです。うまく切り詰められるか確認します。";
+        let jp_title = fallback_chat_title_from_prompt(jp).unwrap();
+        assert!(jp_title.chars().count() <= 60);
     }
 
     #[test]

@@ -137,6 +137,98 @@ pub fn sanitize_chat_title(raw: &str) -> Option<String> {
     }
 }
 
+/// Derives a clean, readable chat title directly from `prompt` when no LLM title summarizer
+/// is available (e.g., cloud-provider chat with no warm on-device model).
+///
+/// Prefers the first meaningful line/sentence and truncates cleanly on a word boundary.
+pub fn fallback_chat_title_from_prompt(prompt: &str) -> Option<String> {
+    const MAX_CHARS: usize = 60;
+    const MIN_SENTENCE_CHARS: usize = 12;
+
+    // Pick the first non-empty line that isn't a markdown code fence delimiter.
+    let first_line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~"))?;
+
+    // Strip leading markdown heading / list / blockquote markers and collapse whitespace.
+    let stripped =
+        first_line.trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '•' | '>' | ' '));
+    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+
+    // If a complete first sentence ends within [MIN_SENTENCE_CHARS, MAX_CHARS], prefer it.
+    let chars: Vec<char> = collapsed.chars().collect();
+    let mut candidate = None;
+    for (idx, &ch) in chars.iter().enumerate() {
+        let len_incl = idx + 1;
+        if len_incl > MAX_CHARS {
+            break;
+        }
+        let followed_by_space = chars.get(idx + 1).is_some_and(|c| c.is_whitespace());
+        if followed_by_space && matches!(ch, '.' | '!' | '?') && len_incl >= MIN_SENTENCE_CHARS {
+            let slice_len = if ch == '.' { idx } else { len_incl };
+            candidate = Some(chars[..slice_len].iter().collect::<String>());
+            break;
+        }
+    }
+
+    let mut title = if let Some(sentence) = candidate {
+        sentence
+    } else if chars.len() > MAX_CHARS {
+        let mut cut = MAX_CHARS - 1;
+        if let Some(last_space) = chars[..cut].iter().rposition(|c| c.is_whitespace()) {
+            if last_space > MAX_CHARS / 2 {
+                cut = last_space;
+            }
+        }
+        let mut truncated: String = chars[..cut].iter().collect();
+        truncated = truncated
+            .trim_end_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '-' | '—' | '–' | ':' | ';' | ',' | '.' | '(' | '[' | '{' | '/' | '\\'
+                    )
+            })
+            .to_string();
+        if truncated.is_empty() {
+            return None;
+        }
+        truncated.push('…');
+        truncated
+    } else {
+        collapsed
+    };
+
+    // Strip wrapping markdown bold, quotes, and trailing sentence punctuation (keeping `?`, `!`, `…`).
+    loop {
+        let before = title.clone();
+        title = title
+            .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | ','))
+            .trim()
+            .to_string();
+        if title.starts_with("**") && title.ends_with("**") && title.len() > 4 {
+            title = title[2..title.len() - 2].trim().to_string();
+        }
+        title = title
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’'))
+            .trim()
+            .to_string();
+        if title == before {
+            break;
+        }
+    }
+
+    if is_default_chat_title(&title) {
+        None
+    } else {
+        Some(title)
+    }
+}
+
 /// Computes the effective `--ctx-size` for a model on the local host when no explicit override
 /// was supplied, capping context on `LinuxArm64` and `<= 4 GiB` discrete GPUs to prevent KV-cache OOMs.
 pub fn effective_context_for_hardware(
@@ -1811,7 +1903,8 @@ impl LocalInferenceRuntime {
             .collect();
         let opts = ChatCompletionOptions::new()
             .with_temperature(Some(0.2))
-            .with_max_tokens(Some(32));
+            .with_max_tokens(Some(64))
+            .with_thinking(Some(ThinkingLevel::Off));
         let out = self
             .stream_external_provider_chat(provider_id, upstream_model, &msgs, &[], &opts, |_| {})
             .await?;

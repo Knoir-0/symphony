@@ -5,8 +5,9 @@ use symphony_core::domain::{Goal, MessageRole, NodeCapability, NodeId};
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
-    build_chat_title_messages, is_default_chat_title, sanitize_chat_title, ChatCompletionOptions,
-    ChatMessageInput, ChatTurnResponse, SupervisorState, DEFAULT_SYSTEM_PROMPT,
+    build_chat_title_messages, fallback_chat_title_from_prompt, is_default_chat_title,
+    sanitize_chat_title, ChatCompletionOptions, ChatMessageInput, ChatTurnResponse,
+    SupervisorState, DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_orchestrator::{rank_idle_workers, ElectionCandidate};
 use tokio_util::sync::CancellationToken;
@@ -88,25 +89,30 @@ impl MeshManager {
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "auto");
 
-        let maybe_title = if let Some((provider_id, upstream_model)) = model_id_hint
+        let is_external_model = model_id_hint
             .as_deref()
             .map(str::trim)
             .and_then(symphony_core::domain::parse_external_model_id)
-        {
-            self.inner
-                .runtime
-                .summarize_chat_title_via_external_provider(provider_id, upstream_model, trimmed)
-                .await?
+            .is_some();
+
+        let llm_title_res: Result<Option<String>> = if is_external_model {
+            // For external cloud-provider chats, prefer an already-warm on-device model to avoid
+            // extra cloud API calls or cold-loading a local GGUF just for title generation.
+            if sup.state == SupervisorState::Ready {
+                self.inner.runtime.summarize_chat_title(trimmed, None).await
+            } else {
+                Ok(None)
+            }
         } else if clean_target == Some("local") || clean_target == Some(local_cfg.node_id.as_str())
         {
             self.inner
                 .runtime
                 .summarize_chat_title(trimmed, model_id_hint)
-                .await?
+                .await
         } else if let Some(explicit_peer_str) = clean_target {
             let peer_id = NodeId::new(explicit_peer_str)?;
             self.summarize_title_from_remote_peer(trimmed, model_id_hint, &peer_id)
-                .await?
+                .await
         } else {
             let local_warm_matches = sup.state == SupervisorState::Ready
                 && model_id_hint
@@ -118,7 +124,7 @@ impl MeshManager {
                 self.inner
                     .runtime
                     .summarize_chat_title(trimmed, model_id_hint)
-                    .await?
+                    .await
             } else {
                 if !local_can_run {
                     let _ = self.sync_peers_now().await;
@@ -128,20 +134,20 @@ impl MeshManager {
                     if !elected.is_local {
                         let remote_id = NodeId::new(&elected.node_id)?;
                         self.summarize_title_from_remote_peer(trimmed, model_id_hint, &remote_id)
-                            .await?
+                            .await
                     } else if local_can_run {
                         self.inner
                             .runtime
                             .summarize_chat_title(trimmed, model_id_hint)
-                            .await?
+                            .await
                     } else {
-                        None
+                        Ok(None)
                     }
                 } else if local_can_run {
                     self.inner
                         .runtime
                         .summarize_chat_title(trimmed, model_id_hint)
-                        .await?
+                        .await
                 } else {
                     let fallback_peer = {
                         let guard = self.inner.live_peers.read().ok();
@@ -157,11 +163,24 @@ impl MeshManager {
                     };
                     if let Some(peer_id) = fallback_peer {
                         self.summarize_title_from_remote_peer(trimmed, model_id_hint, &peer_id)
-                            .await?
+                            .await
                     } else {
-                        None
+                        Ok(None)
                     }
                 }
+            }
+        };
+
+        let maybe_title = match llm_title_res {
+            Ok(Some(title)) => Some(title),
+            Ok(None) => fallback_chat_title_from_prompt(trimmed),
+            Err(err) => {
+                debug!(
+                    goal_id = %goal_id,
+                    error = %err,
+                    "LLM chat title summarization failed; falling back to truncated prompt"
+                );
+                fallback_chat_title_from_prompt(trimmed)
             }
         };
 

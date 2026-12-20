@@ -1629,3 +1629,142 @@ async fn subtask_completion_reconciles_stale_computing_state_and_blocks_late_pol
 
     host.shutdown();
 }
+
+#[tokio::test]
+async fn external_provider_chat_title_prefers_warm_local_model_and_falls_back_to_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock_bin = tmp.path().join("mock-llama-server-title");
+    let script = r#"#!/usr/bin/env python3
+import http.server, json, sys
+
+port = 8080
+for i, a in enumerate(sys.argv):
+    if a in ("--port", "-p") and i + 1 < len(sys.argv):
+        port = int(sys.argv[i + 1])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = json.loads(self.rfile.read(length).decode("utf-8"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunk = {"choices": [{"delta": {"content": "On-Device Cloud Summary"}}]}
+        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+"#;
+    std::fs::write(&mock_bin, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_bin, perms).unwrap();
+    }
+
+    let node = spawn_test_mesh_node(
+        &tmp.path().join("node"),
+        "Cloud Chat Node",
+        PlatformTarget::Macos,
+        Some(mock_bin),
+    )
+    .await;
+    let gguf = tmp.path().join("local-small.gguf");
+    std::fs::write(&gguf, b"GGUF-local-small").unwrap();
+    let installed = node
+        .runtime()
+        .import_local_gguf(gguf, Some("Local Small".into()))
+        .await
+        .unwrap();
+
+    let mut live_rx = node.subscribe_live_chat_events();
+
+    // 1. Local model is installed but COLD -> must NOT auto-load llama-server; falls back to prompt truncation.
+    let cold_session = node
+        .create_chat_session(None, Some("New Chat".into()))
+        .await
+        .unwrap();
+    let cold_title = node
+        .summarize_chat_session_title(
+            cold_session.id,
+            "Explain how QUIC 0-RTT handshakes work. Include replay protection details.",
+            Some(symphony_core::domain::format_external_model_id(
+                "openai", "gpt-4o",
+            )),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cold_title.as_deref(),
+        Some("Explain how QUIC 0-RTT handshakes work")
+    );
+    assert_ne!(
+        node.runtime().supervisor().status().await.state,
+        symphony_inference::SupervisorState::Ready,
+        "cold local model must not be spun up just to title an external-provider chat"
+    );
+    assert_eq!(
+        node.runtime()
+            .store()
+            .get_goal(cold_session.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Explain how QUIC 0-RTT handshakes work"
+    );
+
+    // 2. Warm the on-device model -> external-provider chat title should use the warm on-device model.
+    node.runtime()
+        .load_model(&installed.model_id, None)
+        .await
+        .unwrap();
+    let warm_session = node
+        .create_chat_session(None, Some("New Chat".into()))
+        .await
+        .unwrap();
+    let warm_title = node
+        .summarize_chat_session_title(
+            warm_session.id,
+            "Compare Raft and Paxos consensus protocols in distributed storage",
+            Some(symphony_core::domain::format_external_model_id(
+                "anthropic",
+                "claude-sonnet-4-5",
+            )),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(warm_title.as_deref(), Some("On-Device Cloud Summary"));
+    assert_eq!(
+        node.runtime()
+            .store()
+            .get_goal(warm_session.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "On-Device Cloud Summary"
+    );
+
+    let mut title_events = Vec::new();
+    while let Ok(ev) = live_rx.try_recv() {
+        if let MeshLiveChatEvent::TitleUpdated { goal_id, title } = ev {
+            title_events.push((goal_id, title));
+        }
+    }
+    assert!(title_events.contains(&(
+        cold_session.id,
+        "Explain how QUIC 0-RTT handshakes work".to_string()
+    )));
+    assert!(title_events.contains(&(warm_session.id, "On-Device Cloud Summary".to_string())));
+
+    node.shutdown();
+}
