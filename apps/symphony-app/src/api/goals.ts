@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   CodingGoal,
   GoalDetailBundle,
+  GoalQuestion,
+  GoalQuestionAnswerInput,
   RegisteredWorkspace,
   SubmitCodingGoalRequest,
 } from "../types";
@@ -134,5 +136,30 @@ export async function discardCodingGoal(
 export async function deleteCodingGoal(goalId: string): Promise<boolean> {
   if (!isTauriRuntime()) return true;
   return invoke<boolean>("delete_coding_goal", { goalId });
+}
+
+export async function listGoalQuestions(
+  goalId: string,
+): Promise<GoalQuestion[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<GoalQuestion[]>("list_goal_questions", { goalId });
+}
+
+export async function listPendingQuestionGoalIds(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>("list_pending_question_goal_ids");
+}
+
+export async function answerGoalQuestions(
+  goalId: string,
+  answers: GoalQuestionAnswerInput[],
+): Promise<GoalQuestion[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<GoalQuestion[]>("answer_goal_questions", { goalId, answers });
+}
+
+export async function dismissGoalQuestions(goalId: string): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>("dismiss_goal_questions", { goalId });
 }
 

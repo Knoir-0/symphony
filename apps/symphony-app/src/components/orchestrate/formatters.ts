@@ -9,6 +9,7 @@ export interface SessionStatusIndicator {
 export interface SessionStatusContext {
   status: string;
   isGenerating?: boolean;
+  hasPendingQuestions?: boolean;
   hasError?: boolean;
   isUnread?: boolean;
   hasWorktree?: boolean;
@@ -19,6 +20,9 @@ export function sessionStatusIndicator(
 ): SessionStatusIndicator | null {
   if (ctx.isGenerating) {
     return { tone: "violet", pulse: true, label: "Generating…" };
+  }
+  if (ctx.hasPendingQuestions) {
+    return { tone: "violet", pulse: true, label: "Waiting for your input" };
   }
   if (ctx.status === "planning") {
     return { tone: "violet", pulse: true, label: "Planning…" };

@@ -7261,3 +7261,125 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
         );
     }
 }
+
+#[tokio::test]
+async fn ask_user_queues_blocking_questions_and_ends_turn_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("ask-user-repo", &tmp.path().display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Ask user test", "help me", None)
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+
+    struct AskUserOnceLlm {
+        calls: AtomicUsize,
+    }
+    impl AgentLlmPort for AskUserOnceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if n == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Before I begin, please pick your target.".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call_ask_1".into(),
+                            name: "ask_user".into(),
+                            arguments: json!({
+                                "questions": [
+                                    {
+                                        "question": "Which platform should we target?",
+                                        "multi_select": true,
+                                        "options": [
+                                            { "label": "macOS", "description": "Apple Silicon" },
+                                            { "label": "Linux" }
+                                        ]
+                                    }
+                                ]
+                            }),
+                            thought_signature: None,
+                        }],
+                        model_id: "test-model".into(),
+                        tokens_generated: 24,
+                        tok_per_sec: 40.0,
+                        prompt_tokens: Some(120),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Should not run on turn 2".into(),
+                        tool_calls: vec![],
+                        model_id: "test-model".into(),
+                        tokens_generated: 5,
+                        tok_per_sec: 40.0,
+                        prompt_tokens: Some(150),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let llm = AskUserOnceLlm {
+        calls: AtomicUsize::new(0),
+    };
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Conductor,
+        max_turns: Some(4),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: tmp.path().display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        model_tier: Some(ModelTier::Medium),
+        background_tool_grace_ms: None,
+    };
+
+    let result = run_agent_loop(
+        &cfg,
+        "You are a helpful assistant.",
+        "Set up the build",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        result.turns_used, 1,
+        "ask_user must end the turn immediately"
+    );
+    assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
+    assert!(result
+        .final_content
+        .contains("Before I begin, please pick your target."));
+    let persisted = store.list_questions_for_goal(goal.id).unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].question, "Which platform should we target?");
+    assert!(persisted[0].multi_select);
+    assert_eq!(persisted[0].options.len(), 2);
+}

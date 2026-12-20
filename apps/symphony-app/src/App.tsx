@@ -18,11 +18,13 @@ import {
 } from "lucide-react";
 import {
   abortChatGeneration,
+  answerGoalQuestions,
   cancelModelDownload,
   createChatSession,
   DEFAULT_EXTERNAL_PROVIDER_POLICY,
   deleteChatSession,
   deleteExternalProvider,
+  dismissGoalQuestions,
   FALLBACK_FLEET,
   FALLBACK_INVENTORY,
   FALLBACK_STATUS,
@@ -38,7 +40,9 @@ import {
   listChatSessions,
   listErrorLogs,
   listExternalProviders,
+  listGoalQuestions,
   listGoalToolInvocations,
+  listPendingQuestionGoalIds,
   listSkills,
   recordErrorLog,
   sendChatMessage,
@@ -58,6 +62,8 @@ import type {
   AgentMessage,
   ChatSession,
   ExternalProviderConfig,
+  GoalQuestion,
+  GoalQuestionAnswerInput,
   ExternalProviderPolicy,
   ExternalProviderProtocol,
   FleetOverviewSnapshot,
@@ -444,6 +450,15 @@ export default function App() {
   const [toolInvocationsByGoal, setToolInvocationsByGoal] = useState<
     Record<string, ToolInvocationRecord[]>
   >({});
+  const [questionsByGoal, setQuestionsByGoal] = useState<
+    Record<string, GoalQuestion[]>
+  >({});
+  const [pendingQuestionGoalIds, setPendingQuestionGoalIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [answeringQuestionsGoalIds, setAnsweringQuestionsGoalIds] = useState<
+    Record<string, boolean>
+  >({});
   const [liveStreamBlocksByGoal, setLiveStreamBlocksByGoal] = useState<
     Record<string, LiveStreamBlock[]>
   >({});
@@ -739,12 +754,24 @@ export default function App() {
   const refreshSessions = useCallback(async () => {
     const reqEpoch = sessionsEpochRef.current;
     try {
-      const list = await listChatSessions();
+      const [list, pendingQGoalIds] = await Promise.all([
+        listChatSessions(),
+        listPendingQuestionGoalIds().catch(() => [] as string[]),
+      ]);
       if (reqEpoch !== sessionsEpochRef.current) return;
       const filtered = list.filter(
         (s) => !pendingDeleteGoalIdsRef.current.has(s.id),
       );
       setSessions(filtered);
+      setPendingQuestionGoalIds(() => {
+        const next: Record<string, boolean> = {};
+        for (const gid of pendingQGoalIds) {
+          if (!pendingDeleteGoalIdsRef.current.has(gid)) {
+            next[gid] = true;
+          }
+        }
+        return next;
+      });
       if (
         activeGoalRef.current &&
         !filtered.some((s) => s.id === activeGoalRef.current)
@@ -870,14 +897,16 @@ export default function App() {
   const refreshGoalHistory = useCallback(async (goalId: string) => {
     if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
     try {
-      const [fetchedMessages, fetchedTools] = await Promise.all([
-        listChatMessages(goalId),
-        isTauriRuntime()
-          ? listGoalToolInvocations(daemonPortRef.current, goalId).catch(
-              () => [] as ToolInvocationRecord[],
-            )
-          : Promise.resolve([] as ToolInvocationRecord[]),
-      ]);
+      const [fetchedMessages, fetchedTools, fetchedQuestions] =
+        await Promise.all([
+          listChatMessages(goalId),
+          isTauriRuntime()
+            ? listGoalToolInvocations(daemonPortRef.current, goalId).catch(
+                () => [] as ToolInvocationRecord[],
+              )
+            : Promise.resolve([] as ToolInvocationRecord[]),
+          listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
+        ]);
       if (
         !pendingDeleteGoalIdsRef.current.has(goalId) &&
         !generatingGoalIdsRef.current[goalId]
@@ -887,6 +916,15 @@ export default function App() {
           ...prev,
           [goalId]: fetchedTools,
         }));
+        setQuestionsByGoal((prev) => ({ ...prev, [goalId]: fetchedQuestions }));
+        const hasPending = fetchedQuestions.some((q) => q.status === "pending");
+        setPendingQuestionGoalIds((prev) => {
+          if (hasPending) return prev[goalId] ? prev : { ...prev, [goalId]: true };
+          if (!(goalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[goalId];
+          return next;
+        });
       }
     } catch (err) {
       console.error("Failed loading goal history:", err);
@@ -1067,8 +1105,31 @@ export default function App() {
             details: String(err),
           });
         });
+      listGoalQuestions(targetGoal)
+        .then((fetched) => {
+          if (!cancelled && !generatingGoalIdsRef.current[targetGoal]) {
+            setQuestionsByGoal((prev) => ({
+              ...prev,
+              [targetGoal]: fetched,
+            }));
+            const hasPending = fetched.some((q) => q.status === "pending");
+            setPendingQuestionGoalIds((prev) => {
+              if (hasPending) {
+                return prev[targetGoal] ? prev : { ...prev, [targetGoal]: true };
+              }
+              if (!(targetGoal in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetGoal];
+              return next;
+            });
+          }
+        })
+        .catch(() => {});
     } else {
       setToolInvocationsByGoal((prev) =>
+        targetGoal in prev ? prev : { ...prev, [targetGoal]: [] },
+      );
+      setQuestionsByGoal((prev) =>
         targetGoal in prev ? prev : { ...prev, [targetGoal]: [] },
       );
     }
@@ -1819,11 +1880,12 @@ export default function App() {
         }));
       }
       if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
-        const [freshMessages, freshTools] = await Promise.all([
+        const [freshMessages, freshTools, freshQuestions] = await Promise.all([
           listChatMessages(goalId),
           listGoalToolInvocations(status.daemon_port, goalId).catch(
             () => [] as ToolInvocationRecord[],
           ),
+          listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
         ]);
         if (
           !pendingDeleteGoalIdsRef.current.has(goalId) &&
@@ -1831,6 +1893,15 @@ export default function App() {
         ) {
           setMessagesByGoal((prev) => ({ ...prev, [goalId]: freshMessages }));
           setToolInvocationsByGoal((prev) => ({ ...prev, [goalId]: freshTools }));
+          setQuestionsByGoal((prev) => ({ ...prev, [goalId]: freshQuestions }));
+          const hasPending = freshQuestions.some((q) => q.status === "pending");
+          setPendingQuestionGoalIds((prev) => {
+            if (hasPending) return prev[goalId] ? prev : { ...prev, [goalId]: true };
+            if (!(goalId in prev)) return prev;
+            const next = { ...prev };
+            delete next[goalId];
+            return next;
+          });
         }
       }
       if (dispatchSeqByGoalRef.current.get(goalId) !== turnSeq) {
@@ -1902,6 +1973,84 @@ export default function App() {
           }
         }
       }
+    }
+  }
+
+  async function handleAnswerGoalQuestions(
+    goalId: string,
+    answers: GoalQuestionAnswerInput[],
+  ) {
+    if (answers.length === 0) return;
+    setAnsweringQuestionsGoalIds((prev) => ({ ...prev, [goalId]: true }));
+    try {
+      const existing = questionsByGoal[goalId] ?? [];
+      const updated = await answerGoalQuestions(goalId, answers);
+      setQuestionsByGoal((prev) => ({ ...prev, [goalId]: updated }));
+      const stillPending = updated.some((q) => q.status === "pending");
+      setPendingQuestionGoalIds((prev) => {
+        if (stillPending) return { ...prev, [goalId]: true };
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+
+      const byId = new Map<string, GoalQuestion>();
+      for (const q of [...existing, ...updated]) {
+        byId.set(q.id, q);
+      }
+      const lines = answers.map((ans, idx) => {
+        const q = byId.get(ans.question_id);
+        const promptTitle = q?.question ?? `Question ${idx + 1}`;
+        const parts: string[] = [];
+        if (ans.selected_options.length > 0) {
+          parts.push(ans.selected_options.join(", "));
+        }
+        if (ans.custom_answer && ans.custom_answer.trim().length > 0) {
+          parts.push(ans.custom_answer.trim());
+        }
+        const answerText = parts.join(" — ") || "(no reply)";
+        return `${idx + 1}. **${promptTitle}**\n   ${answerText}`;
+      });
+      const formattedReply = `**Answers to your questions:**\n\n${lines.join("\n\n")}`;
+      await dispatchChatPrompt(goalId, formattedReply);
+    } catch (err) {
+      setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));
+    } finally {
+      setAnsweringQuestionsGoalIds((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+    }
+  }
+
+  async function handleDismissGoalQuestions(goalId: string) {
+    setAnsweringQuestionsGoalIds((prev) => ({ ...prev, [goalId]: true }));
+    try {
+      await dismissGoalQuestions(goalId);
+      setQuestionsByGoal((prev) => ({
+        ...prev,
+        [goalId]: (prev[goalId] ?? []).map((q) =>
+          q.status === "pending" ? { ...q, status: "dismissed" } : q,
+        ),
+      }));
+      setPendingQuestionGoalIds((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+    } catch (err) {
+      setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));
+    } finally {
+      setAnsweringQuestionsGoalIds((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
     }
   }
 
@@ -2530,6 +2679,17 @@ export default function App() {
             queuedPrompts={
               activeGoalId ? (queuedPromptsByGoal[activeGoalId] ?? []) : []
             }
+            pendingQuestions={
+              activeGoalId
+                ? (questionsByGoal[activeGoalId] ?? []).filter(
+                    (q) => q.status === "pending",
+                  )
+                : []
+            }
+            pendingQuestionGoalIds={pendingQuestionGoalIds}
+            answeringQuestions={Boolean(
+              activeGoalId && answeringQuestionsGoalIds[activeGoalId],
+            )}
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
             unreadGoalIds={unreadGoalIds}
@@ -2602,6 +2762,16 @@ export default function App() {
             onSendQueuedPromptNow={(itemId) => {
               if (activeGoalId) {
                 void handleSendQueuedPromptNow(activeGoalId, itemId);
+              }
+            }}
+            onAnswerQuestions={(answers) => {
+              if (activeGoalId) {
+                void handleAnswerGoalQuestions(activeGoalId, answers);
+              }
+            }}
+            onDismissQuestions={() => {
+              if (activeGoalId) {
+                void handleDismissGoalQuestions(activeGoalId);
               }
             }}
             onTriggerFastYield={() => void handleTriggerFastYield()}

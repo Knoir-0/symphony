@@ -2,7 +2,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use symphony_core::domain::{Goal, GoalDetailBundle, NodeId, RegisteredWorkspace};
+use symphony_core::domain::{
+    Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput, NodeId, RegisteredWorkspace,
+};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::inspect_git_repository;
 use symphony_orchestrator::{
@@ -532,6 +534,42 @@ impl MeshManager {
             }
         }
         out
+    }
+
+    pub fn list_goal_questions(&self, goal_id: Uuid) -> Result<Vec<GoalQuestion>> {
+        self.inner.runtime.store().list_questions_for_goal(goal_id)
+    }
+
+    pub fn list_pending_question_goal_ids(&self) -> Result<Vec<Uuid>> {
+        self.inner.runtime.store().list_pending_question_goal_ids()
+    }
+
+    pub fn answer_goal_questions(
+        &self,
+        goal_id: Uuid,
+        answers: &[GoalQuestionAnswerInput],
+    ) -> Result<Vec<GoalQuestion>> {
+        let updated = self
+            .inner
+            .runtime
+            .store()
+            .answer_goal_questions(goal_id, answers)?;
+        self.inner.publish_live_chat_event(
+            crate::transport::MeshLiveChatEvent::BundleSynced { goal_id },
+            false,
+        );
+        Ok(updated)
+    }
+
+    pub fn dismiss_goal_questions(&self, goal_id: Uuid) -> Result<usize> {
+        let dismissed = self.inner.runtime.store().dismiss_goal_questions(goal_id)?;
+        if dismissed > 0 {
+            self.inner.publish_live_chat_event(
+                crate::transport::MeshLiveChatEvent::BundleSynced { goal_id },
+                false,
+            );
+        }
+        Ok(dismissed)
     }
 }
 

@@ -195,6 +195,7 @@ impl ToolRegistry {
                     "load_skill",
                     "memory",
                     "compact_context",
+                    "ask_user",
                 ];
                 selected.retain(|t| {
                     ALWAYS_KEEP.contains(&t.name.as_str())
@@ -683,6 +684,54 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             allowed_roles: vec![AgentRole::Conductor],
             permissions: vec![ToolPermission::Write],
             read_only: false,
+            requires_code_exec: false,
+            mcp_server: None,
+        },
+        ToolDefinition {
+            name: "ask_user".into(),
+            description: "Queue 1 to 5 blocking questions for the user to answer (single-select, multi-select, or custom free-text). Ends the current turn until the user submits their answers.".into(),
+            category: ToolCategory::Skills,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["questions"],
+                "properties": {
+                    "questions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 5,
+                        "description": "Ordered list of questions for the user to answer before continuing.",
+                        "items": {
+                            "type": "object",
+                            "required": ["question"],
+                            "properties": {
+                                "question": {
+                                    "type": "string",
+                                    "description": "Clear, concise question text."
+                                },
+                                "multi_select": {
+                                    "type": "boolean",
+                                    "description": "If true, user may select multiple options (default false)."
+                                },
+                                "options": {
+                                    "type": "array",
+                                    "description": "Optional suggested choices. The UI always provides a custom free-text reply option.",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["label"],
+                                        "properties": {
+                                            "label": { "type": "string", "description": "Short choice label." },
+                                            "description": { "type": "string", "description": "Optional brief explanation of this choice." }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            allowed_roles: vec![AgentRole::Conductor],
+            permissions: vec![ToolPermission::Read],
+            read_only: true,
             requires_code_exec: false,
             mcp_server: None,
         },

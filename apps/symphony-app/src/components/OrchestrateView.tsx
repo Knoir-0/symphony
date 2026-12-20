@@ -70,6 +70,8 @@ import type {
   SupervisorStatus,
   ThinkingLevel,
   ToolInvocationRecord,
+  GoalQuestion,
+  GoalQuestionAnswerInput,
 } from "../types";
 import { formatBytes } from "../api";
 import { AddProjectForms } from "./orchestrate/AddProjectForms";
@@ -114,6 +116,7 @@ import {
   parseSlashCommand,
   type SlashCommandOption,
 } from "./orchestrate/SlashCommandMenu";
+import { QuestionQueueCard } from "./orchestrate/QuestionQueueCard";
 import { InlineConfirm } from "./ui/InlineConfirm";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
@@ -169,6 +172,9 @@ export interface OrchestrateViewProps {
   promptInput: string;
   pendingAttachments: PendingAttachment[];
   queuedPrompts: QueuedPrompt[];
+  pendingQuestions: GoalQuestion[];
+  pendingQuestionGoalIds: Record<string, boolean>;
+  answeringQuestions: boolean;
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
   unreadGoalIds: Record<string, boolean>;
@@ -223,6 +229,8 @@ export interface OrchestrateViewProps {
   onClearQueuedPrompts: () => void;
   onRunNextQueuedPrompt: () => void;
   onSendQueuedPromptNow: (id: string) => void;
+  onAnswerQuestions: (answers: GoalQuestionAnswerInput[]) => void | Promise<void>;
+  onDismissQuestions: () => void | Promise<void>;
   onTriggerFastYield: () => void;
 }
 
@@ -281,6 +289,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     promptInput,
     pendingAttachments,
     queuedPrompts,
+    pendingQuestions,
+    pendingQuestionGoalIds,
+    answeringQuestions,
     isGenerating,
     generatingGoalIds,
     unreadGoalIds,
@@ -322,6 +333,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onClearQueuedPrompts,
     onRunNextQueuedPrompt,
     onSendQueuedPromptNow,
+    onAnswerQuestions,
+    onDismissQuestions,
     onTriggerFastYield,
   } = props;
 
@@ -1237,6 +1250,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     ? sessionStatusIndicator({
         status: activeSession.status,
         isGenerating: Boolean(generatingGoalIds[activeSession.id]),
+        hasPendingQuestions: Boolean(pendingQuestionGoalIds[activeSession.id]),
         hasError: Boolean(chatErrorByGoal[activeSession.id]),
         isUnread: Boolean(unreadGoalIds[activeSession.id]),
         hasWorktree: Boolean(activeSession.worktree_path),
@@ -1378,6 +1392,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           const statusIndicator = sessionStatusIndicator({
             status: sess.status,
             isGenerating: Boolean(generatingGoalIds[sess.id]),
+            hasPendingQuestions: Boolean(pendingQuestionGoalIds[sess.id]),
             hasError: Boolean(chatErrorByGoal[sess.id]),
             isUnread: Boolean(unreadGoalIds[sess.id]),
             hasWorktree: Boolean(sess.worktree_path),
@@ -2189,6 +2204,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onSelect={handleSelectSlashOption}
               />
             </div>
+            {pendingQuestions.length > 0 && !isGenerating && (
+              <QuestionQueueCard
+                questions={pendingQuestions}
+                busy={answeringQuestions}
+                onSubmitAnswers={onAnswerQuestions}
+                onDismiss={onDismissQuestions}
+              />
+            )}
             <div
               ref={composerControlsRef}
               onDragOver={handleComposerDragOver}
@@ -2198,7 +2221,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 isDraggingFiles
                   ? "border-violet-400 ring-2 ring-violet-500/35"
                   : "border-zinc-800"
-              }`}
+              } ${pendingQuestions.length > 0 && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
             >
               <input
                 ref={fileInputRef}

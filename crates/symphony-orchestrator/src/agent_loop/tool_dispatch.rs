@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use symphony_core::domain::{AgentRole, NodeCapability, RegisteredWorkspace};
+use symphony_core::domain::{
+    AgentRole, GoalQuestionInput, NodeCapability, QuestionOption, RegisteredWorkspace,
+};
 use symphony_core::SymphonyStore;
 use symphony_exec::ToolExecutionOutput;
 use symphony_inference::ToolCallRequest;
@@ -57,6 +59,90 @@ where
     }
 
     match call.name.as_str() {
+        "ask_user" => {
+            let Some(raw_questions) = call.arguments.get("questions").and_then(Value::as_array)
+            else {
+                return ToolExecutionOutput::err(
+                    "ask_user",
+                    "missing required 'questions' array",
+                    started.elapsed().as_millis() as u64,
+                );
+            };
+            if raw_questions.is_empty() || raw_questions.len() > 5 {
+                return ToolExecutionOutput::err(
+                    "ask_user",
+                    "questions array must contain between 1 and 5 items",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let mut parsed = Vec::with_capacity(raw_questions.len());
+            for (idx, item) in raw_questions.iter().enumerate() {
+                let Some(q_text) = item
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return ToolExecutionOutput::err(
+                        "ask_user",
+                        format!("questions[{idx}].question must be a non-empty string"),
+                        started.elapsed().as_millis() as u64,
+                    );
+                };
+                let multi_select = item
+                    .get("multi_select")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut options = Vec::new();
+                if let Some(raw_opts) = item.get("options").and_then(Value::as_array) {
+                    for opt in raw_opts.iter().take(8) {
+                        if let Some(s) = opt.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            options.push(QuestionOption {
+                                label: s.to_string(),
+                                description: None,
+                            });
+                        } else if let Some(label) = opt
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let description = opt
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned);
+                            options.push(QuestionOption {
+                                label: label.to_string(),
+                                description,
+                            });
+                        }
+                    }
+                }
+                parsed.push(GoalQuestionInput {
+                    question: q_text.to_string(),
+                    multi_select,
+                    options,
+                });
+            }
+
+            match store.insert_goal_questions(config.goal_id, &parsed) {
+                Ok(created) => ToolExecutionOutput::ok(
+                    "ask_user",
+                    format!(
+                        "Queued {} blocking question(s) for the user. Pausing turn until answered.",
+                        created.len()
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) => ToolExecutionOutput::err(
+                    "ask_user",
+                    format!("failed to queue questions: {e}"),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
         "load_skill" => {
             let name = call
                 .arguments

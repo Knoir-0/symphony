@@ -13,8 +13,9 @@ use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
-    AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalStatus, IdlePolicyConfig, InstalledModel,
-    NodeLifecycleState, OsFamily, PlatformTarget, RegisteredWorkspace, YieldReason,
+    AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput,
+    GoalStatus, IdlePolicyConfig, InstalledModel, NodeLifecycleState, OsFamily, PlatformTarget,
+    RegisteredWorkspace, YieldReason,
 };
 use symphony_core::error_log::{
     clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
@@ -387,8 +388,24 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         )
         .route("/v1/goals/run-queued", post(handle_run_queued_goals))
         .route(
+            "/v1/goals/pending-questions",
+            get(handle_list_pending_question_goal_ids),
+        )
+        .route(
             "/v1/goals/:goal_id",
             get(handle_get_coding_goal).delete(handle_delete_coding_goal),
+        )
+        .route(
+            "/v1/goals/:goal_id/questions",
+            get(handle_list_goal_questions),
+        )
+        .route(
+            "/v1/goals/:goal_id/questions/answer",
+            post(handle_answer_goal_questions),
+        )
+        .route(
+            "/v1/goals/:goal_id/questions/dismiss",
+            post(handle_dismiss_goal_questions),
         )
         .route("/v1/goals/:goal_id/merge", post(handle_merge_coding_goal))
         .route("/v1/goals/:goal_id/revise", post(handle_revise_coding_goal))
@@ -1416,6 +1433,51 @@ async fn handle_set_external_provider_policy(
 > {
     st.runtime
         .set_external_provider_policy(policy)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+#[derive(Debug, Deserialize)]
+struct AnswerGoalQuestionsHttpRequest {
+    answers: Vec<GoalQuestionAnswerInput>,
+}
+
+async fn handle_list_pending_question_goal_ids(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<Vec<Uuid>>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .list_pending_question_goal_ids()
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_list_goal_questions(
+    Path(goal_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<Vec<GoalQuestion>>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .list_goal_questions(goal_id)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_answer_goal_questions(
+    Path(goal_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<AnswerGoalQuestionsHttpRequest>,
+) -> std::result::Result<Json<Vec<GoalQuestion>>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .answer_goal_questions(goal_id, &req.answers)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_dismiss_goal_questions(
+    Path(goal_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<usize>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .dismiss_goal_questions(goal_id)
         .map(Json)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }

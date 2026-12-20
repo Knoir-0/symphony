@@ -1,4 +1,6 @@
-use symphony_core::domain::{Goal, GoalDetailBundle, RegisteredWorkspace};
+use symphony_core::domain::{
+    Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput, RegisteredWorkspace,
+};
 use symphony_orchestrator::{RequestGoalRevision, SubmitCodingGoalRequest};
 use tauri::State;
 use uuid::Uuid;
@@ -236,4 +238,49 @@ pub async fn delete_coding_goal(
             .delete_chat_session(parsed)
             .map_err(|e| log_cmd_err("symphony_app::goals", e)),
     }
+}
+
+#[tauri::command]
+pub async fn list_goal_questions(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<GoalQuestion>, String> {
+    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.list_goal_questions(parsed)
+        .map_err(|e| log_cmd_err("symphony_app::goals", e))
+}
+
+#[tauri::command]
+pub async fn list_pending_question_goal_ids(
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<String>, String> {
+    let mesh = state.ensure_embedded_mesh().await?;
+    let ids = mesh
+        .list_pending_question_goal_ids()
+        .map_err(|e| log_cmd_err("symphony_app::goals", e))?;
+    Ok(ids.into_iter().map(|u| u.to_string()).collect())
+}
+
+#[tauri::command]
+pub async fn answer_goal_questions(
+    goal_id: String,
+    answers: Vec<GoalQuestionAnswerInput>,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<GoalQuestion>, String> {
+    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.answer_goal_questions(parsed, &answers)
+        .map_err(|e| log_cmd_err("symphony_app::goals", e))
+}
+
+#[tauri::command]
+pub async fn dismiss_goal_questions(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<usize, String> {
+    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.dismiss_goal_questions(parsed)
+        .map_err(|e| log_cmd_err("symphony_app::goals", e))
 }

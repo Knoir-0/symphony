@@ -584,6 +584,12 @@ where
         );
     }
 
+    if allowed_tool_names.contains("ask_user") {
+        enriched_system.push_str(
+            "\n\nAsking the User (`ask_user`): When requirements are ambiguous or you need explicit user choices before proceeding, call `ask_user` with 1–5 structured questions (single-select, multi-select, or custom free-text). Calling `ask_user` pauses your turn until the user submits their answers, which will be delivered in the next turn.",
+        );
+    }
+
     if delegation_port.is_some() {
         if let Some(static_orch) =
             build_static_orchestration_guidance(&allowed_tool_names, config.read_only)
@@ -1014,6 +1020,7 @@ where
         // Partition tool calls into consecutive concurrent-safe batches and serial steps.
         let batches = partition_tool_batches(&out.tool_calls);
         let mut cancelled_in_tools = false;
+        let mut asked_user_questions = false;
 
         for batch in batches {
             if cancel_token.is_cancelled() {
@@ -1233,6 +1240,9 @@ where
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {
                         if exec_out.success {
                             succeeded_call_ids.insert(call.id.clone());
+                            if call.name == "ask_user" {
+                                asked_user_questions = true;
+                            }
                         }
                         let status = if exec_out.success { "ok" } else { "error" };
                         let preview: String = exec_out.output.chars().take(600).collect();
@@ -1439,6 +1449,9 @@ where
                     if let BatchCallOutcome::Finished(ref mut exec_out) = outcome {
                         if exec_out.success {
                             succeeded_call_ids.insert(call.id.clone());
+                            if call.name == "ask_user" {
+                                asked_user_questions = true;
+                            }
                         }
                         if call.name == "load_skill"
                             && exec_out.success
@@ -1561,6 +1574,17 @@ where
 
         if cancelled_in_tools || cancel_token.is_cancelled() {
             final_content = String::new();
+            break;
+        }
+
+        if asked_user_questions {
+            let cleaned = strip_xml_tool_calls(&out.content);
+            let visible = strip_think_blocks_for_history(&cleaned);
+            final_content = if visible.is_some() {
+                cleaned
+            } else {
+                "I've queued questions below — please answer them so I can continue.".to_string()
+            };
             break;
         }
 

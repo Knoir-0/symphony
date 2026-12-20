@@ -723,6 +723,34 @@ export interface Artifact {
   created_at: string;
 }
 
+export interface QuestionOption {
+  label: string;
+  description?: string | null;
+}
+
+export type QuestionStatus = "pending" | "answered" | "dismissed";
+
+export interface GoalQuestion {
+  id: string;
+  goal_id: string;
+  batch_id: string;
+  sort_order: number;
+  question: string;
+  multi_select: boolean;
+  options: QuestionOption[];
+  status: QuestionStatus;
+  selected_options: string[];
+  custom_answer?: string | null;
+  created_at: string;
+  answered_at?: string | null;
+}
+
+export interface GoalQuestionAnswerInput {
+  question_id: string;
+  selected_options: string[];
+  custom_answer?: string | null;
+}
+
 export interface GoalDetailBundle {
   goal: CodingGoal;
   workspace: RegisteredWorkspace | null;
@@ -732,6 +760,7 @@ export interface GoalDetailBundle {
   messages: AgentMessage[];
   artifacts: Artifact[];
   tool_invocations?: ToolInvocationRecord[];
+  questions?: GoalQuestion[];
 }
 
 export interface ActiveDelegationView {

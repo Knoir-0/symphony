@@ -1155,7 +1155,66 @@ pub struct RegisteredWorkspace {
     pub created_at: DateTime<Utc>,
 }
 
-/// Complete hydrated state of an autonomous coding goal (Task DAG, leases, runs, messages, tool invocations, and review artifacts).
+/// Option presented on a structured agent question (`ask_user`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Lifecycle state of a blocking question queued by an agent for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionStatus {
+    Pending,
+    Answered,
+    Dismissed,
+}
+
+/// Input payload when an agent queues a structured question for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalQuestionInput {
+    pub question: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+}
+
+/// Persisted blocking question queued by an agent on a goal/conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalQuestion {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub batch_id: Uuid,
+    pub sort_order: i32,
+    pub question: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    pub status: QuestionStatus,
+    #[serde(default)]
+    pub selected_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_answer: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<DateTime<Utc>>,
+}
+
+/// Answer submitted by the user for a single queued question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalQuestionAnswerInput {
+    pub question_id: Uuid,
+    #[serde(default)]
+    pub selected_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_answer: Option<String>,
+}
+
+/// Complete hydrated state of an autonomous coding goal (Task DAG, leases, runs, messages, tool invocations, questions, and review artifacts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalDetailBundle {
     pub goal: Goal,
@@ -1167,6 +1226,8 @@ pub struct GoalDetailBundle {
     pub artifacts: Vec<Artifact>,
     #[serde(default)]
     pub tool_invocations: Vec<ToolInvocationRecord>,
+    #[serde(default)]
+    pub questions: Vec<GoalQuestion>,
 }
 
 /// Hardware compatibility badge displayed in the Models Library (PLAN.md §8.3).

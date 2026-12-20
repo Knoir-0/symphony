@@ -265,6 +265,23 @@ CREATE TABLE IF NOT EXISTS external_provider_policy (
     share_with_lan INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS goal_questions (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    batch_id TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    question TEXT NOT NULL,
+    multi_select INTEGER NOT NULL DEFAULT 0,
+    options_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    selected_options_json TEXT NOT NULL DEFAULT '[]',
+    custom_answer TEXT,
+    created_at TEXT NOT NULL,
+    answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_goal_questions_goal_status
+    ON goal_questions(goal_id, status, created_at, sort_order);
 "#;
 
 struct Migration {

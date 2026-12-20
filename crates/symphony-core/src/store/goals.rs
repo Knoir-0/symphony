@@ -3,8 +3,9 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::domain::{
-    AgentMessage, Artifact, ArtifactKind, ChatAttachment, Goal, GoalDetailBundle, GoalStatus,
-    MessageRole, NodeId,
+    AgentMessage, Artifact, ArtifactKind, ChatAttachment, Goal, GoalDetailBundle, GoalQuestion,
+    GoalQuestionAnswerInput, GoalQuestionInput, GoalStatus, MessageRole, NodeId, QuestionOption,
+    QuestionStatus,
 };
 use crate::error::{Result, SymphonyError};
 
@@ -504,6 +505,7 @@ impl SymphonyStore {
         let messages = self.list_messages_for_goal(goal_id)?;
         let artifacts = self.list_artifacts_for_goal(goal_id)?;
         let tool_invocations = self.list_tool_invocations_for_goal(goal_id)?;
+        let questions = self.list_questions_for_goal(goal_id)?;
         Ok(Some(GoalDetailBundle {
             goal,
             workspace,
@@ -513,7 +515,182 @@ impl SymphonyStore {
             messages,
             artifacts,
             tool_invocations,
+            questions,
         }))
+    }
+
+    /// Inserts a batch of blocking questions queued by an agent for `goal_id`.
+    pub fn insert_goal_questions(
+        &self,
+        goal_id: Uuid,
+        inputs: &[GoalQuestionInput],
+    ) -> Result<Vec<GoalQuestion>> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = Utc::now();
+        let batch_id = Uuid::now_v7();
+        let mut created = Vec::with_capacity(inputs.len());
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        for (idx, input) in inputs.iter().enumerate() {
+            let q = GoalQuestion {
+                id: Uuid::now_v7(),
+                goal_id,
+                batch_id,
+                sort_order: idx as i32,
+                question: input.question.trim().to_string(),
+                multi_select: input.multi_select,
+                options: input.options.clone(),
+                status: QuestionStatus::Pending,
+                selected_options: Vec::new(),
+                custom_answer: None,
+                created_at: now,
+                answered_at: None,
+            };
+            let options_json = serde_json::to_string(&q.options)?;
+            tx.execute(
+                "INSERT INTO goal_questions (
+                    id, goal_id, batch_id, sort_order, question, multi_select,
+                    options_json, status, selected_options_json, custom_answer,
+                    created_at, answered_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', NULL, ?9, NULL)",
+                params![
+                    q.id.to_string(),
+                    q.goal_id.to_string(),
+                    q.batch_id.to_string(),
+                    q.sort_order,
+                    &q.question,
+                    if q.multi_select { 1i64 } else { 0i64 },
+                    options_json,
+                    to_json_enum(q.status)?,
+                    q.created_at.to_rfc3339(),
+                ],
+            )?;
+            created.push(q);
+        }
+        append_event_tx(
+            &tx,
+            "goal.questions_queued",
+            &goal_id.to_string(),
+            &serde_json::json!({
+                "goal_id": goal_id,
+                "batch_id": batch_id,
+                "count": created.len(),
+            }),
+        )?;
+        tx.commit()?;
+        Ok(created)
+    }
+
+    pub fn list_questions_for_goal(&self, goal_id: Uuid) -> Result<Vec<GoalQuestion>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, goal_id, batch_id, sort_order, question, multi_select,
+                    options_json, status, selected_options_json, custom_answer,
+                    created_at, answered_at
+             FROM goal_questions
+             WHERE goal_id = ?1
+             ORDER BY created_at ASC, sort_order ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![goal_id.to_string()], map_goal_question_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn list_pending_question_goal_ids(&self) -> Result<Vec<Uuid>> {
+        let guard = self.lock()?;
+        let mut stmt = guard
+            .prepare("SELECT DISTINCT goal_id FROM goal_questions WHERE status = 'pending'")?;
+        let rows = stmt.query_map([], |row| {
+            let raw: String = row.get(0)?;
+            Ok(parse_uuid(&raw))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Marks the supplied questions on `goal_id` as answered and persists the user's selections/text.
+    pub fn answer_goal_questions(
+        &self,
+        goal_id: Uuid,
+        answers: &[GoalQuestionAnswerInput],
+    ) -> Result<Vec<GoalQuestion>> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let answered_status = to_json_enum(QuestionStatus::Answered)?;
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        for ans in answers {
+            let selected_json = serde_json::to_string(&ans.selected_options)?;
+            let custom = ans
+                .custom_answer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            tx.execute(
+                "UPDATE goal_questions
+                 SET status = ?1,
+                     selected_options_json = ?2,
+                     custom_answer = ?3,
+                     answered_at = ?4
+                 WHERE id = ?5 AND goal_id = ?6",
+                params![
+                    &answered_status,
+                    selected_json,
+                    custom,
+                    &now_str,
+                    ans.question_id.to_string(),
+                    goal_id.to_string(),
+                ],
+            )?;
+        }
+        append_event_tx(
+            &tx,
+            "goal.questions_answered",
+            &goal_id.to_string(),
+            &serde_json::json!({
+                "goal_id": goal_id,
+                "count": answers.len(),
+            }),
+        )?;
+        tx.commit()?;
+        drop(guard);
+        self.list_questions_for_goal(goal_id)
+    }
+
+    /// Dismisses all currently pending questions on `goal_id`.
+    pub fn dismiss_goal_questions(&self, goal_id: Uuid) -> Result<usize> {
+        let now_str = Utc::now().to_rfc3339();
+        let dismissed_status = to_json_enum(QuestionStatus::Dismissed)?;
+        let pending_status = to_json_enum(QuestionStatus::Pending)?;
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let changed = tx.execute(
+            "UPDATE goal_questions
+             SET status = ?1, answered_at = ?2
+             WHERE goal_id = ?3 AND status = ?4",
+            params![
+                dismissed_status,
+                now_str,
+                goal_id.to_string(),
+                pending_status,
+            ],
+        )?;
+        if changed > 0 {
+            append_event_tx(
+                &tx,
+                "goal.questions_dismissed",
+                &goal_id.to_string(),
+                &serde_json::json!({
+                    "goal_id": goal_id,
+                    "count": changed,
+                }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Upserts a complete `GoalDetailBundle` replicated from the active Conductor so any paired device
@@ -721,6 +898,50 @@ impl SymphonyStore {
             )?;
         }
 
+        for q in &bundle.questions {
+            let options_json = serde_json::to_string(&q.options)?;
+            let selected_json = serde_json::to_string(&q.selected_options)?;
+            let status_s = to_json_enum(q.status)?;
+            tx.execute(
+                "INSERT INTO goal_questions (
+                    id, goal_id, batch_id, sort_order, question, multi_select,
+                    options_json, status, selected_options_json, custom_answer,
+                    created_at, answered_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                    status = CASE
+                        WHEN excluded.status != 'pending' THEN excluded.status
+                        ELSE goal_questions.status
+                    END,
+                    selected_options_json = CASE
+                        WHEN excluded.status != 'pending' THEN excluded.selected_options_json
+                        ELSE goal_questions.selected_options_json
+                    END,
+                    custom_answer = CASE
+                        WHEN excluded.status != 'pending' THEN excluded.custom_answer
+                        ELSE goal_questions.custom_answer
+                    END,
+                    answered_at = CASE
+                        WHEN excluded.status != 'pending' THEN excluded.answered_at
+                        ELSE goal_questions.answered_at
+                    END",
+                params![
+                    q.id.to_string(),
+                    q.goal_id.to_string(),
+                    q.batch_id.to_string(),
+                    q.sort_order,
+                    &q.question,
+                    if q.multi_select { 1i64 } else { 0i64 },
+                    options_json,
+                    status_s,
+                    selected_json,
+                    &q.custom_answer,
+                    q.created_at.to_rfc3339(),
+                    q.answered_at.map(|dt| dt.to_rfc3339()),
+                ],
+            )?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -741,4 +962,132 @@ pub(super) fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
         created_at: parse_dt(&row.get::<_, String>(8)?),
         updated_at: parse_dt(&row.get::<_, String>(9)?),
     })
+}
+
+fn map_goal_question_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalQuestion> {
+    let options_raw: String = row.get(6)?;
+    let status_raw: String = row.get(7)?;
+    let selected_raw: String = row.get(8)?;
+    let answered_raw: Option<String> = row.get(11)?;
+    Ok(GoalQuestion {
+        id: parse_uuid(&row.get::<_, String>(0)?),
+        goal_id: parse_uuid(&row.get::<_, String>(1)?),
+        batch_id: parse_uuid(&row.get::<_, String>(2)?),
+        sort_order: row.get(3)?,
+        question: row.get(4)?,
+        multi_select: row.get::<_, i64>(5)? != 0,
+        options: serde_json::from_str::<Vec<QuestionOption>>(&options_raw).unwrap_or_default(),
+        status: from_json_enum(&status_raw).unwrap_or(QuestionStatus::Pending),
+        selected_options: serde_json::from_str::<Vec<String>>(&selected_raw).unwrap_or_default(),
+        custom_answer: row.get(9)?,
+        created_at: parse_dt(&row.get::<_, String>(10)?),
+        answered_at: answered_raw.as_deref().map(parse_dt),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goal_questions_crud_and_bundle_sync_roundtrip() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let goal = store
+            .create_goal(None, "Clarify feature", "build it", None)
+            .unwrap();
+
+        let created = store
+            .insert_goal_questions(
+                goal.id,
+                &[
+                    GoalQuestionInput {
+                        question: "Target platforms?".into(),
+                        multi_select: true,
+                        options: vec![
+                            QuestionOption {
+                                label: "macOS".into(),
+                                description: Some("Apple Silicon".into()),
+                            },
+                            QuestionOption {
+                                label: "Linux".into(),
+                                description: None,
+                            },
+                        ],
+                    },
+                    GoalQuestionInput {
+                        question: "Any naming preference?".into(),
+                        multi_select: false,
+                        options: vec![],
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            store.list_pending_question_goal_ids().unwrap(),
+            vec![goal.id]
+        );
+
+        let bundle = store.get_goal_bundle(goal.id).unwrap().unwrap();
+        assert_eq!(bundle.questions.len(), 2);
+        assert_eq!(bundle.questions[0].status, QuestionStatus::Pending);
+
+        // Sync pending questions into a peer store.
+        let peer_store = SymphonyStore::open_in_memory().unwrap();
+        peer_store.sync_goal_bundle(&bundle).unwrap();
+        assert_eq!(
+            peer_store.list_pending_question_goal_ids().unwrap(),
+            vec![goal.id]
+        );
+
+        // Answer questions on primary and verify sync updates peer state.
+        let answered = store
+            .answer_goal_questions(
+                goal.id,
+                &[
+                    GoalQuestionAnswerInput {
+                        question_id: created[0].id,
+                        selected_options: vec!["macOS".into(), "Linux".into()],
+                        custom_answer: None,
+                    },
+                    GoalQuestionAnswerInput {
+                        question_id: created[1].id,
+                        selected_options: vec![],
+                        custom_answer: Some("Symphony Queue".into()),
+                    },
+                ],
+            )
+            .unwrap();
+        assert!(answered
+            .iter()
+            .all(|q| q.status == QuestionStatus::Answered));
+        assert!(store.list_pending_question_goal_ids().unwrap().is_empty());
+
+        let answered_bundle = store.get_goal_bundle(goal.id).unwrap().unwrap();
+        peer_store.sync_goal_bundle(&answered_bundle).unwrap();
+        let peer_questions = peer_store.list_questions_for_goal(goal.id).unwrap();
+        assert_eq!(peer_questions[0].selected_options, vec!["macOS", "Linux"]);
+        assert_eq!(
+            peer_questions[1].custom_answer.as_deref(),
+            Some("Symphony Queue")
+        );
+        assert!(peer_store
+            .list_pending_question_goal_ids()
+            .unwrap()
+            .is_empty());
+
+        // Dismiss a new pending batch.
+        store
+            .insert_goal_questions(
+                goal.id,
+                &[GoalQuestionInput {
+                    question: "Optional follow-up?".into(),
+                    multi_select: false,
+                    options: vec![],
+                }],
+            )
+            .unwrap();
+        assert_eq!(store.dismiss_goal_questions(goal.id).unwrap(), 1);
+        assert!(store.list_pending_question_goal_ids().unwrap().is_empty());
+    }
 }
