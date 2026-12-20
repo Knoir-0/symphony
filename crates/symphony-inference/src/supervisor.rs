@@ -407,7 +407,56 @@ impl LlamaServerSupervisor {
         context_override: Option<u32>,
         cache_ram_mib: Option<u32>,
     ) -> Result<SupervisorStatus> {
+        self.load_model_inner(
+            llama_server_bin,
+            backend,
+            model,
+            context_override,
+            cache_ram_mib,
+            false,
+        )
+        .await
+    }
+
+    /// Loads `model` only if no model is currently `Ready` once `load_lock` is acquired.
+    /// Used by background warm-up and default `ensure_model_ready(None)` so a racing load of a
+    /// different explicitly requested model is never unloaded and replaced.
+    pub async fn load_model_if_unloaded(
+        &self,
+        llama_server_bin: &Path,
+        backend: InferenceBackend,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+        cache_ram_mib: Option<u32>,
+    ) -> Result<SupervisorStatus> {
+        self.load_model_inner(
+            llama_server_bin,
+            backend,
+            model,
+            context_override,
+            cache_ram_mib,
+            true,
+        )
+        .await
+    }
+
+    async fn load_model_inner(
+        &self,
+        llama_server_bin: &Path,
+        backend: InferenceBackend,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+        cache_ram_mib: Option<u32>,
+        only_if_unloaded: bool,
+    ) -> Result<SupervisorStatus> {
         if let Some(ref jni) = self.embedded_jni {
+            let _load_guard = self.load_lock.lock().await;
+            if only_if_unloaded {
+                let current = jni.status();
+                if current.state == SupervisorState::Ready {
+                    return Ok(current);
+                }
+            }
             return jni.load_model(model, context_override).await;
         }
         if !llama_server_bin.is_file() {
@@ -429,11 +478,13 @@ impl LlamaServerSupervisor {
         // ready process as soon as the first finishes.
         let _load_guard = self.load_lock.lock().await;
 
-        // If the exact model is already loaded and healthy, reuse the warm process!
+        // If the exact model is already loaded and healthy (or any model is ready for a
+        // non-destructive warm-up / default ensure), reuse the warm process!
         {
             let current = self.status().await;
             if current.state == SupervisorState::Ready
-                && current.loaded_model_id.as_deref() == Some(model.model_id.as_str())
+                && (only_if_unloaded
+                    || current.loaded_model_id.as_deref() == Some(model.model_id.as_str()))
             {
                 return Ok(current);
             }

@@ -245,7 +245,10 @@ mod workspace_sync_tests {
             thinking_level: ThinkingLevel::Auto,
             model_id: None,
             target_node_id: None,
-            schedule: AutomationSchedule::Interval { every_minutes: 30 },
+            schedule: AutomationSchedule::Interval {
+                every_minutes: 30,
+                start_at: None,
+            },
             enabled: true,
             next_run_at: Some(now - Duration::minutes(1)),
             last_run_at: None,

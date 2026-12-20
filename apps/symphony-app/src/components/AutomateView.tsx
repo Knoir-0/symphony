@@ -81,6 +81,7 @@ interface AutomationDraft {
   targetNodeId: string;
   scheduleKind: ScheduleKind;
   everyMinutes: number;
+  startAtLocal: string;
   hour: number;
   minute: number;
   weekdays: number[];
@@ -143,6 +144,7 @@ function createEmptyDraft(defaultWorkspaceId?: string | null): AutomationDraft {
     targetNodeId: "",
     scheduleKind: "daily",
     everyMinutes: 60,
+    startAtLocal: "",
     hour: 9,
     minute: 0,
     weekdays: [1, 2, 3, 4, 5],
@@ -165,6 +167,7 @@ function draftFromAutomation(auto: Automation): AutomationDraft {
 
   if (auto.schedule.kind === "interval") {
     base.everyMinutes = auto.schedule.every_minutes;
+    base.startAtLocal = isoToLocalDateTimeInput(auto.schedule.start_at);
   } else if (auto.schedule.kind === "daily") {
     base.hour = auto.schedule.hour;
     base.minute = auto.schedule.minute;
@@ -180,11 +183,14 @@ function draftFromAutomation(auto: Automation): AutomationDraft {
 
 function buildScheduleFromDraft(draft: AutomationDraft): AutomationSchedule {
   switch (draft.scheduleKind) {
-    case "interval":
+    case "interval": {
+      const startAt = localDateTimeInputToIso(draft.startAtLocal);
       return {
         kind: "interval",
         every_minutes: Math.max(1, Math.min(43200, Math.round(draft.everyMinutes || 1))),
+        ...(startAt ? { start_at: startAt } : {}),
       };
+    }
     case "daily":
       return {
         kind: "daily",
@@ -210,19 +216,50 @@ function formatTimeHm(hour: number, minute: number): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
+function isoToLocalDateTimeInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function localDateTimeInputToIso(value: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const [, y, mo, d, h, mi] = match;
+  const date = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), 0, 0);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
+function formatScheduleStartAt(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const monthDay = date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+  return `${monthDay}, ${formatTimeHm(date.getHours(), date.getMinutes())}`;
+}
+
 function describeSchedule(schedule: AutomationSchedule): string {
   switch (schedule.kind) {
     case "interval": {
       const m = schedule.every_minutes;
+      let base: string;
       if (m % 1440 === 0) {
         const d = m / 1440;
-        return d === 1 ? "Every day" : `Every ${d} days`;
-      }
-      if (m % 60 === 0) {
+        base = d === 1 ? "Every day" : `Every ${d} days`;
+      } else if (m % 60 === 0) {
         const h = m / 60;
-        return h === 1 ? "Every hour" : `Every ${h} hours`;
+        base = h === 1 ? "Every hour" : `Every ${h} hours`;
+      } else {
+        base = `Every ${m} min`;
       }
-      return `Every ${m} min`;
+      const startLabel = formatScheduleStartAt(schedule.start_at);
+      return startLabel ? `${base} · from ${startLabel}` : base;
     }
     case "daily":
       return `Daily at ${formatTimeHm(schedule.hour, schedule.minute)}`;
@@ -521,6 +558,7 @@ export function AutomateView({
       next.scheduleKind = preset.schedule.kind;
       if (preset.schedule.kind === "interval") {
         next.everyMinutes = preset.schedule.every_minutes;
+        next.startAtLocal = isoToLocalDateTimeInput(preset.schedule.start_at);
       } else if (preset.schedule.kind === "daily") {
         next.hour = preset.schedule.hour;
         next.minute = preset.schedule.minute;
@@ -554,6 +592,14 @@ export function AutomateView({
     }
     if (!draft.prompt.trim()) {
       setError("Please provide a prompt for the automation.");
+      return;
+    }
+    if (
+      draft.scheduleKind === "interval" &&
+      draft.startAtLocal.trim() &&
+      !localDateTimeInputToIso(draft.startAtLocal)
+    ) {
+      setError("Please enter a valid start date and time.");
       return;
     }
     if (draft.scheduleKind === "weekly" && draft.weekdays.length === 0) {
@@ -1446,6 +1492,49 @@ export function AutomateView({
                       >
                         minutes
                       </span>
+                    </div>
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          htmlFor="automation-interval-start-at"
+                          className="text-[0.6875rem] text-zinc-400"
+                        >
+                          Start at
+                        </label>
+                        <input
+                          id="automation-interval-start-at"
+                          type="datetime-local"
+                          aria-describedby="automation-interval-start-at-help"
+                          value={draft.startAtLocal}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              startAtLocal: e.target.value,
+                            }))
+                          }
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
+                        />
+                        {draft.startAtLocal && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                startAtLocal: "",
+                              }))
+                            }
+                            className="px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <p
+                        id="automation-interval-start-at-help"
+                        className="text-[0.6875rem] text-zinc-500"
+                      >
+                        Leave blank to start immediately; past times align to the next interval slot.
+                      </p>
                     </div>
                   </div>
                 )}

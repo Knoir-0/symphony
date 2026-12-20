@@ -1696,4 +1696,99 @@ mod tests {
         engine.finish_computing(handle.lease_id).await;
         engine.shutdown();
     }
+
+    #[tokio::test]
+    async fn keep_model_warm_skips_background_warmup_while_local_inference_active() {
+        struct WarmTrackingController {
+            warm: AtomicBool,
+            local_active: AtomicBool,
+            warm_calls: AtomicU32,
+        }
+
+        impl ModelLifecycleController for WarmTrackingController {
+            fn has_warm_model(&self) -> bool {
+                self.warm.load(Ordering::SeqCst)
+            }
+            fn can_warm_model(&self) -> bool {
+                true
+            }
+            fn has_active_local_inference(&self) -> bool {
+                self.local_active.load(Ordering::SeqCst)
+            }
+            fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
+                Box::pin(async move {
+                    self.warm_calls.fetch_add(1, Ordering::SeqCst);
+                    self.warm.store(true, Ordering::SeqCst);
+                    Ok(Some("preferred-q4".to_string()))
+                })
+            }
+            fn abort_and_evict(&self, unload_weights: bool) -> BoxFuture<'_, Result<u32>> {
+                Box::pin(async move {
+                    if unload_weights {
+                        self.warm.store(false, Ordering::SeqCst);
+                    }
+                    Ok(1)
+                })
+            }
+        }
+
+        let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Macos);
+        policy.share_enabled = true;
+        policy.keep_model_warm = true;
+        policy.share_while_active = true;
+
+        let base = Arc::new(StaticMonitor(HostActivitySnapshot {
+            user_idle_secs: 0,
+            screen_interactive: true,
+            active_game_detected: false,
+            active_game_label: None,
+            memory_pressure: false,
+            free_mem_mb: Some(12_000),
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: Some(34.0),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+        }));
+        let monitor = Arc::new(OverridableIdleMonitor::new(base));
+        let controller = Arc::new(WarmTrackingController {
+            warm: AtomicBool::new(false),
+            local_active: AtomicBool::new(true),
+            warm_calls: AtomicU32::new(0),
+        });
+
+        let engine = IdlePreemptionEngine::start(
+            NodeId::new("node_macos_warm_guard").unwrap(),
+            PlatformTarget::Macos,
+            policy,
+            monitor,
+            controller.clone(),
+            Duration::from_millis(25),
+        );
+
+        // First tick transitions ActiveUser -> IdleEligible; second tick evaluates IdleEligible.
+        // Neither may trigger background warm-up while local inference / model boot is active.
+        let st1 = engine.refresh_now().await;
+        assert_eq!(st1.state, NodeLifecycleState::IdleEligible);
+        let st2 = engine.refresh_now().await;
+        assert_eq!(st2.state, NodeLifecycleState::IdleEligible);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            controller.warm_calls.load(Ordering::SeqCst),
+            0,
+            "keep_model_warm must not warm default model while local inference/boot is active"
+        );
+
+        // Once local inference finishes and no model is warm, background warm-up proceeds.
+        controller.local_active.store(false, Ordering::SeqCst);
+        let _ = engine.refresh_now().await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(controller.warm_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.status().state, NodeLifecycleState::ModelWarm);
+
+        engine.shutdown();
+    }
 }

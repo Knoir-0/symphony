@@ -763,7 +763,8 @@ impl IdlePreemptionEngine {
                             && guard.policy.keep_model_warm
                             && snap.power.on_ac
                             && can_warm
-                            && !guard.warming_in_flight;
+                            && !guard.warming_in_flight
+                            && !self.inner.controller.has_active_local_inference();
                         if should_warm {
                             guard.warming_in_flight = true;
                             TickAction::TransitionAndWarm {
@@ -810,6 +811,7 @@ impl IdlePreemptionEngine {
                         && snap.power.on_ac
                         && can_warm
                         && !guard.warming_in_flight
+                        && !self.inner.controller.has_active_local_inference()
                     {
                         guard.warming_in_flight = true;
                         TickAction::WarmOnly

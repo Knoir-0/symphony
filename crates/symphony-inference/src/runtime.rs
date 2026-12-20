@@ -290,11 +290,16 @@ impl ModelLifecycleController for RuntimeLifecycleBridge {
             .lock()
             .map(|g| !g.is_empty())
             .unwrap_or(false);
-        has_active_goal_turn || self.runtime.supervisor.is_generation_in_flight()
+        let is_starting =
+            self.runtime.supervisor.status_snapshot_sync().state == SupervisorState::Starting;
+        has_active_goal_turn || is_starting || self.runtime.supervisor.is_generation_in_flight()
     }
 
     fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
+            if self.has_active_local_inference() {
+                return Ok(None);
+            }
             self.runtime.ensure_model_ready(None).await?;
             Ok(self.runtime.supervisor.status().await.loaded_model_id)
         })
@@ -700,6 +705,16 @@ impl LocalInferenceRuntime {
         model_id: &str,
         context_override: Option<u32>,
     ) -> Result<SupervisorStatus> {
+        self.load_model_inner(model_id, context_override, false)
+            .await
+    }
+
+    async fn load_model_inner(
+        &self,
+        model_id: &str,
+        context_override: Option<u32>,
+        only_if_unloaded: bool,
+    ) -> Result<SupervisorStatus> {
         let model = self
             .store
             .get_installed_model(model_id)?
@@ -721,26 +736,39 @@ impl LocalInferenceRuntime {
             effective_context_for_hardware(&self.hardware, &model, context_override);
         let cache_ram_mib = effective_cache_ram_mib(&self.hardware, &model);
 
-        let status = self
-            .supervisor
-            .load_model_with_cache_ram(
-                &llama_bin.path,
-                llama_bin.recommended_backend,
-                &model,
-                effective_ctx,
-                Some(cache_ram_mib),
-            )
-            .await?;
+        let status = if only_if_unloaded {
+            self.supervisor
+                .load_model_if_unloaded(
+                    &llama_bin.path,
+                    llama_bin.recommended_backend,
+                    &model,
+                    effective_ctx,
+                    Some(cache_ram_mib),
+                )
+                .await?
+        } else {
+            self.supervisor
+                .load_model_with_cache_ram(
+                    &llama_bin.path,
+                    llama_bin.recommended_backend,
+                    &model,
+                    effective_ctx,
+                    Some(cache_ram_mib),
+                )
+                .await?
+        };
 
-        if let Some(ref levels) = status.thinking_levels {
-            let _ = self
-                .store
-                .update_model_thinking_levels(&model.model_id, levels);
-        }
+        if status.loaded_model_id.as_deref() == Some(model.model_id.as_str()) {
+            if let Some(ref levels) = status.thinking_levels {
+                let _ = self
+                    .store
+                    .update_model_thinking_levels(&model.model_id, levels);
+            }
 
-        if let Ok(mut guard) = self.node_config.lock() {
-            guard.preferred_model_id = Some(model.model_id.clone());
-            let _ = guard.save(&self.paths);
+            if let Ok(mut guard) = self.node_config.lock() {
+                guard.preferred_model_id = Some(model.model_id.clone());
+                let _ = guard.save(&self.paths);
+            }
         }
 
         Ok(status)
@@ -1041,7 +1069,7 @@ impl LocalInferenceRuntime {
                         "No GGUF model is installed yet. Open Models Library to download or import a model first.".into(),
                     )
                 })?;
-            self.load_model(&chosen, None).await?;
+            self.load_model_inner(&chosen, None, true).await?;
         }
         Ok(())
     }

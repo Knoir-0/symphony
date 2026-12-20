@@ -1,7 +1,7 @@
 //! Pure-Rust automation schedule specification, validation, and next-fire computation.
 //!
 //! Supports:
-//! - Fixed minute intervals (`Interval { every_minutes }`)
+//! - Fixed minute intervals (`Interval { every_minutes, start_at }`)
 //! - Local daily wall-clock times (`Daily { hour, minute }`)
 //! - Local weekly schedules (`Weekly { weekdays, hour, minute }`, `0 = Sun ..= 6 = Sat`)
 //! - Standard 5-field cron expressions (`Cron { expression }`: `min hour dom month dow`)
@@ -21,8 +21,12 @@ pub const MAX_INTERVAL_MINUTES: u32 = 43_200;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutomationSchedule {
-    /// Fires every `every_minutes` minutes (`1..=43200`).
-    Interval { every_minutes: u32 },
+    /// Fires every `every_minutes` minutes (`1..=43200`), optionally anchored to `start_at`.
+    Interval {
+        every_minutes: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at: Option<DateTime<Utc>>,
+    },
     /// Fires once per day at local `hour:minute` (`0..=23`, `0..=59`).
     Daily { hour: u8, minute: u8 },
     /// Fires on selected local weekdays (`0 = Sun ..= 6 = Sat`) at `hour:minute`.
@@ -273,7 +277,10 @@ fn parse_cron_field(
 /// Validates an [`AutomationSchedule`] before persisting or evaluating it.
 pub fn validate_schedule(schedule: &AutomationSchedule) -> Result<()> {
     match schedule {
-        AutomationSchedule::Interval { every_minutes } => {
+        AutomationSchedule::Interval {
+            every_minutes,
+            start_at: _,
+        } => {
             if *every_minutes == 0 || *every_minutes > MAX_INTERVAL_MINUTES {
                 return Err(SymphonyError::Validation(format!(
                     "interval must be between 1 and {MAX_INTERVAL_MINUTES} minutes"
@@ -349,8 +356,33 @@ pub fn compute_next_run_at(
     validate_schedule(schedule)?;
 
     match schedule {
-        AutomationSchedule::Interval { every_minutes } => {
-            Ok(after_utc + Duration::minutes(*every_minutes as i64))
+        AutomationSchedule::Interval {
+            every_minutes,
+            start_at,
+        } => {
+            let step = Duration::minutes(i64::from(*every_minutes));
+            match start_at {
+                None => Ok(after_utc + step),
+                Some(anchor) => {
+                    if *anchor > after_utc {
+                        return Ok(*anchor);
+                    }
+                    let step_secs = i64::from(*every_minutes) * 60;
+                    let elapsed_secs = (after_utc - *anchor).num_seconds();
+                    let steps = (elapsed_secs / step_secs).checked_add(1).ok_or_else(|| {
+                        SymphonyError::Validation("interval start time overflow".into())
+                    })?;
+                    let offset_secs = steps.checked_mul(step_secs).ok_or_else(|| {
+                        SymphonyError::Validation("interval start time overflow".into())
+                    })?;
+                    let offset = Duration::try_seconds(offset_secs).ok_or_else(|| {
+                        SymphonyError::Validation("interval start time overflow".into())
+                    })?;
+                    anchor.checked_add_signed(offset).ok_or_else(|| {
+                        SymphonyError::Validation("interval next run timestamp overflow".into())
+                    })
+                }
+            }
         }
         AutomationSchedule::Daily { hour, minute } => {
             let local_now = after_utc.with_timezone(&Local).naive_local();
@@ -405,8 +437,11 @@ pub fn compute_next_run_at(
 /// Returns a concise, human-readable label for a schedule (used in logs and API summaries).
 pub fn describe_schedule(schedule: &AutomationSchedule) -> String {
     match schedule {
-        AutomationSchedule::Interval { every_minutes } => {
-            if *every_minutes % 1440 == 0 {
+        AutomationSchedule::Interval {
+            every_minutes,
+            start_at,
+        } => {
+            let base = if *every_minutes % 1440 == 0 {
                 let days = *every_minutes / 1440;
                 if days == 1 {
                     "Every day".into()
@@ -422,6 +457,13 @@ pub fn describe_schedule(schedule: &AutomationSchedule) -> String {
                 }
             } else {
                 format!("Every {every_minutes} min")
+            };
+            match start_at {
+                Some(anchor) => {
+                    let local_stamp = anchor.with_timezone(&Local).format("%b %d, %H:%M");
+                    format!("{base} · from {local_stamp}")
+                }
+                None => base,
             }
         }
         AutomationSchedule::Daily { hour, minute } => {
@@ -452,18 +494,70 @@ mod tests {
 
     #[test]
     fn interval_schedule_validation_and_next_run() {
-        let sched = AutomationSchedule::Interval { every_minutes: 30 };
+        let sched = AutomationSchedule::Interval {
+            every_minutes: 30,
+            start_at: None,
+        };
         validate_schedule(&sched).unwrap();
         let now = Utc::now();
         let next = compute_next_run_at(&sched, now).unwrap();
         assert_eq!((next - now).num_minutes(), 30);
         assert_eq!(describe_schedule(&sched), "Every 30 min");
 
-        assert!(validate_schedule(&AutomationSchedule::Interval { every_minutes: 0 }).is_err());
         assert!(validate_schedule(&AutomationSchedule::Interval {
-            every_minutes: MAX_INTERVAL_MINUTES + 1
+            every_minutes: 0,
+            start_at: None,
         })
         .is_err());
+        assert!(validate_schedule(&AutomationSchedule::Interval {
+            every_minutes: MAX_INTERVAL_MINUTES + 1,
+            start_at: None,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn interval_schedule_with_start_at_waits_or_aligns_to_grid() {
+        let anchor = Utc.with_ymd_and_hms(2026, 12, 20, 8, 0, 0).unwrap();
+        let sched = AutomationSchedule::Interval {
+            every_minutes: 120,
+            start_at: Some(anchor),
+        };
+
+        // Before start_at: first run waits until start_at.
+        let before = Utc.with_ymd_and_hms(2026, 12, 20, 6, 15, 0).unwrap();
+        assert_eq!(compute_next_run_at(&sched, before).unwrap(), anchor);
+
+        // Exactly at start_at: next run advances one interval strictly forward.
+        assert_eq!(
+            compute_next_run_at(&sched, anchor).unwrap(),
+            Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap()
+        );
+
+        // After start_at (11:30): aligns to the next 2-hour grid slot (12:00).
+        let mid = Utc.with_ymd_and_hms(2026, 12, 20, 11, 30, 0).unwrap();
+        assert_eq!(
+            compute_next_run_at(&sched, mid).unwrap(),
+            Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap()
+        );
+
+        // Exactly on a subsequent grid slot (12:00): advances to 14:00.
+        let on_slot = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+        assert_eq!(
+            compute_next_run_at(&sched, on_slot).unwrap(),
+            Utc.with_ymd_and_hms(2026, 12, 20, 14, 0, 0).unwrap()
+        );
+
+        // Backwards-compatible deserialization when start_at is omitted.
+        let legacy: AutomationSchedule =
+            serde_json::from_str(r#"{"kind":"interval","every_minutes":60}"#).unwrap();
+        assert_eq!(
+            legacy,
+            AutomationSchedule::Interval {
+                every_minutes: 60,
+                start_at: None,
+            }
+        );
     }
 
     #[test]

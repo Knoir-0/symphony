@@ -2310,4 +2310,131 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             .unwrap();
         assert_eq!(driver.last_thought_budget.load(Ordering::SeqCst), 512);
     }
+
+    #[tokio::test]
+    async fn load_model_if_unloaded_does_not_replace_concurrent_explicit_load() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let model_a_path = tmp.path().join("model-a.gguf");
+        let model_b_path = tmp.path().join("model-b.gguf");
+        std::fs::write(&model_a_path, b"GGUF-a").unwrap();
+        std::fs::write(&model_b_path, b"GGUF-b").unwrap();
+
+        let fake_server_script = tmp.path().join("slow-mock-llama-server.sh");
+        let script_body = r#"#!/usr/bin/env python3
+import http.server, sys, time
+
+port = 8080
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = int(args[i + 1])
+
+# Simulate non-trivial startup so a racing background warm-up parks on load_lock.
+time.sleep(0.25)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"#;
+        std::fs::write(&fake_server_script, script_body).unwrap();
+        let mut perms = std::fs::metadata(&fake_server_script)
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_server_script, perms).unwrap();
+
+        let make_model = |id: &str, path: &std::path::Path| InstalledModel {
+            model_id: id.into(),
+            display_name: id.into(),
+            file_path: path.display().to_string(),
+            size_bytes: 6,
+            sha256: "00".repeat(32),
+            quantization: "Q4_K_M".into(),
+            param_billions: 7,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        let model_a = make_model("preferred-q4", &model_a_path);
+        let model_b = make_model("automation-q5", &model_b_path);
+        let sup = LlamaServerSupervisor::new(InferenceBackend::Metal).unwrap();
+
+        let sup_explicit = sup.clone();
+        let script_explicit = fake_server_script.clone();
+        let model_b_clone = model_b.clone();
+        let explicit_task = tokio::spawn(async move {
+            sup_explicit
+                .load_model(
+                    &script_explicit,
+                    InferenceBackend::Metal,
+                    &model_b_clone,
+                    None,
+                )
+                .await
+        });
+
+        // Wait until the explicit load has entered Starting and holds load_lock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while sup.status_snapshot_sync().state != SupervisorState::Starting {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "explicit load never entered Starting state"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // Concurrently invoke the non-destructive warm-up path for a different preferred model.
+        let warm_status = sup
+            .load_model_if_unloaded(
+                &fake_server_script,
+                InferenceBackend::Metal,
+                &model_a,
+                None,
+                None,
+            )
+            .await
+            .expect("load_model_if_unloaded succeeds by reusing ready model");
+
+        let explicit_status = explicit_task
+            .await
+            .expect("explicit task joined")
+            .expect("explicit load succeeds");
+
+        assert_eq!(explicit_status.state, SupervisorState::Ready);
+        assert_eq!(
+            explicit_status.loaded_model_id.as_deref(),
+            Some("automation-q5")
+        );
+        assert_eq!(
+            warm_status.loaded_model_id.as_deref(),
+            Some("automation-q5"),
+            "background warm-up must reuse the ready automation model instead of replacing it"
+        );
+        assert_eq!(
+            warm_status.pid, explicit_status.pid,
+            "automation llama-server process must not be killed and respawned"
+        );
+        assert_eq!(warm_status.endpoint, explicit_status.endpoint);
+
+        let _ = sup.unload_model().await;
+    }
 }

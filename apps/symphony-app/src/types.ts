@@ -929,7 +929,7 @@ export interface ConversationMemory {
 }
 
 export type AutomationSchedule =
-  | { kind: "interval"; every_minutes: number }
+  | { kind: "interval"; every_minutes: number; start_at?: string | null }
   | { kind: "daily"; hour: number; minute: number }
   | { kind: "weekly"; weekdays: number[]; hour: number; minute: number }
   | { kind: "cron"; expression: string };
