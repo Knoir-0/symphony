@@ -171,6 +171,8 @@ export interface OrchestrateViewProps {
   queuedPrompts: QueuedPrompt[];
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
+  unreadGoalIds: Record<string, boolean>;
+  chatErrorByGoal: Record<string, string>;
 
   composerControlsRef: RefObject<HTMLDivElement | null>;
   promptTextareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -281,6 +283,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     queuedPrompts,
     isGenerating,
     generatingGoalIds,
+    unreadGoalIds,
+    chatErrorByGoal,
     composerControlsRef,
     promptTextareaRef,
     onSetSection,
@@ -814,10 +818,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const lastScrollTopRef = useRef(0);
   const wasOutputtingRef = useRef(false);
 
-  const isAgentOutputting =
-    isGenerating ||
-    activeSession?.status === "running" ||
-    activeSession?.status === "planning";
+  const isAutonomousPipelineActive =
+    activeSession?.status === "planning" ||
+    (activeSession?.status === "running" && Boolean(activeSession.worktree_path));
+
+  const isAgentOutputting = isGenerating || isAutonomousPipelineActive;
   const isAgentOutputtingRef = useRef(isAgentOutputting);
   isAgentOutputtingRef.current = isAgentOutputting;
 
@@ -1229,9 +1234,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   })();
 
   const activeSessionIndicator = activeSession
-    ? generatingGoalIds[activeSession.id]
-      ? { tone: "violet" as const, pulse: true }
-      : sessionStatusIndicator(activeSession.status)
+    ? sessionStatusIndicator({
+        status: activeSession.status,
+        isGenerating: Boolean(generatingGoalIds[activeSession.id]),
+        hasError: Boolean(chatErrorByGoal[activeSession.id]),
+        isUnread: Boolean(unreadGoalIds[activeSession.id]),
+        hasWorktree: Boolean(activeSession.worktree_path),
+      })
     : null;
 
   const renderAddProjectForms = () => (
@@ -1366,9 +1375,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         </div>
         {visibleThreads.map((sess) => {
           const isActive = activeGoalId === sess.id;
-          const statusIndicator = generatingGoalIds[sess.id]
-            ? { tone: "violet" as const, pulse: true }
-            : sessionStatusIndicator(sess.status);
+          const statusIndicator = sessionStatusIndicator({
+            status: sess.status,
+            isGenerating: Boolean(generatingGoalIds[sess.id]),
+            hasError: Boolean(chatErrorByGoal[sess.id]),
+            isUnread: Boolean(unreadGoalIds[sess.id]),
+            hasWorktree: Boolean(sess.worktree_path),
+          });
           const relTime = formatRelativeTime(sess.updated_at || sess.created_at);
           const projName =
             projectFilter === "all" && sess.workspace_id
@@ -1393,10 +1406,16 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 {statusIndicator ? (
-                  <StatusDot
-                    tone={statusIndicator.tone}
-                    pulse={statusIndicator.pulse}
-                  />
+                  <span
+                    className="inline-flex shrink-0"
+                    title={statusIndicator.label}
+                    aria-label={statusIndicator.label}
+                  >
+                    <StatusDot
+                      tone={statusIndicator.tone}
+                      pulse={statusIndicator.pulse}
+                    />
+                  </span>
                 ) : (
                   <MessageSquare className="h-3 w-3 shrink-0 opacity-50" aria-hidden="true" />
                 )}
@@ -1767,10 +1786,16 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
                 {activeSessionIndicator && (
-                  <StatusDot
-                    tone={activeSessionIndicator.tone}
-                    pulse={activeSessionIndicator.pulse}
-                  />
+                  <span
+                    className="inline-flex shrink-0"
+                    title={activeSessionIndicator.label}
+                    aria-label={activeSessionIndicator.label}
+                  >
+                    <StatusDot
+                      tone={activeSessionIndicator.tone}
+                      pulse={activeSessionIndicator.pulse}
+                    />
+                  </span>
                 )}
               </div>
               <div className="text-[0.6875rem] font-mono text-zinc-400 truncate leading-tight mt-0.5">
@@ -1853,10 +1878,16 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               </span>
 
               {activeSessionIndicator && (
-                <StatusDot
-                  tone={activeSessionIndicator.tone}
-                  pulse={activeSessionIndicator.pulse}
-                />
+                <span
+                  className="inline-flex shrink-0"
+                  title={activeSessionIndicator.label}
+                  aria-label={activeSessionIndicator.label}
+                >
+                  <StatusDot
+                    tone={activeSessionIndicator.tone}
+                    pulse={activeSessionIndicator.pulse}
+                  />
+                </span>
               )}
             </div>
 
@@ -2019,9 +2050,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     const timeLabel = formatShortTime(entry.created_at);
                     const isLastEntry = entryIdx === timeline.length - 1;
                     const sessionRunning =
-                      !isGenerating &&
-                      (activeSession?.status === "running" ||
-                        activeSession?.status === "planning");
+                      !isGenerating && isAutonomousPipelineActive;
 
                     return (
                       <div key={entry.id} className="flex flex-col gap-2.5">

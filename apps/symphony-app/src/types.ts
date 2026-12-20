@@ -430,6 +430,7 @@ export interface ChatSession {
   title: string;
   prompt: string;
   status: string;
+  worktree_path?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -605,6 +606,7 @@ export type LiveStreamBlock =
 export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";
 
 export type GoalStatus =
+  | "idle"
   | "queued"
   | "planning"
   | "running"

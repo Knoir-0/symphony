@@ -462,9 +462,33 @@ export default function App() {
   const [generatingGoalIds, setGeneratingGoalIds] = useState<
     Record<string, boolean>
   >({});
+  const [unreadGoalIds, setUnreadGoalIds] = useState<Record<string, boolean>>(
+    {},
+  );
   const [chatErrorByGoal, setChatErrorByGoal] = useState<
     Record<string, string>
   >({});
+
+  const markGoalUnreadIfBackground = useCallback((goalId: string) => {
+    if (
+      pendingDeleteGoalIdsRef.current.has(goalId) ||
+      activeGoalRef.current === goalId
+    ) {
+      return;
+    }
+    setUnreadGoalIds((prev) =>
+      prev[goalId] ? prev : { ...prev, [goalId]: true },
+    );
+  }, []);
+
+  const clearGoalUnread = useCallback((goalId: string) => {
+    setUnreadGoalIds((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+  }, []);
   const [lastTurnTpsByGoal, setLastTurnTpsByGoal] = useState<
     Record<string, number>
   >({});
@@ -938,6 +962,7 @@ export default function App() {
         for (const gid of finishedRemoteGoals) {
           delete nextGen[gid];
           recentlyFinishedGoalAtRef.current.set(gid, nowMs);
+          markGoalUnreadIfBackground(gid);
         }
         generatingGoalIdsRef.current = nextGen;
         setGeneratingGoalIds((prev) => {
@@ -1185,6 +1210,7 @@ export default function App() {
           });
         }
         if (!locallyInitiatedGoalsRef.current.has(gid)) {
+          const wasTracked = Boolean(generatingGoalIdsRef.current[gid]);
           const nextGen = { ...generatingGoalIdsRef.current };
           delete nextGen[gid];
           generatingGoalIdsRef.current = nextGen;
@@ -1200,6 +1226,14 @@ export default function App() {
             delete next[gid];
             return next;
           });
+          const trimmedErr = payload.error?.trim() ?? "";
+          const isCancelledErr =
+            trimmedErr.toLowerCase() === "generation cancelled";
+          if (trimmedErr && !isCancelledErr) {
+            setChatErrorByGoal((prev) => ({ ...prev, [gid]: trimmedErr }));
+          } else if (wasTracked && !isCancelledErr) {
+            markGoalUnreadIfBackground(gid);
+          }
           void refreshGoalHistory(gid);
           void refreshSessions();
         }
@@ -1330,11 +1364,23 @@ export default function App() {
     });
   }, []);
 
-  const handleSelectActiveGoal = useCallback((goalId: string | null) => {
-    setRoutePopoverOpen(false);
-    setModelPopoverOpen(false);
-    setActiveGoalId(goalId);
-  }, []);
+  const handleSelectActiveGoal = useCallback(
+    (goalId: string | null) => {
+      setRoutePopoverOpen(false);
+      setModelPopoverOpen(false);
+      setActiveGoalId(goalId);
+      if (goalId) {
+        clearGoalUnread(goalId);
+      }
+    },
+    [clearGoalUnread],
+  );
+
+  useEffect(() => {
+    if (activeGoalId) {
+      clearGoalUnread(activeGoalId);
+    }
+  }, [activeGoalId, clearGoalUnread]);
 
   async function handleCreateSession(projectId?: string | null) {
     try {
@@ -1407,6 +1453,7 @@ export default function App() {
       return next;
     });
     clearGoalGeneratingState(goalId);
+    clearGoalUnread(goalId);
     setQueuedPromptsByGoal((prev) => {
       if (!(goalId in prev)) return prev;
       const next = { ...prev };
@@ -1793,6 +1840,7 @@ export default function App() {
       // before awaiting background status/fleet refresh.
       locallyInitiatedGoalsRef.current.delete(goalId);
       clearGoalGeneratingState(goalId);
+      markGoalUnreadIfBackground(goalId);
       await refreshAll();
     } catch (err) {
       const isCurrentTurn =
@@ -2484,6 +2532,8 @@ export default function App() {
             }
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
+            unreadGoalIds={unreadGoalIds}
+            chatErrorByGoal={chatErrorByGoal}
             composerControlsRef={composerControlsRef}
             promptTextareaRef={promptTextareaRef}
             onSetSection={setSection}

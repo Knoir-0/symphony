@@ -37,7 +37,7 @@ export async function createChatSession(
       workspace_id: workspaceId ?? null,
       title: title || "New Chat",
       prompt: title || "New Chat",
-      status: "running",
+      status: "idle",
       created_at: now,
       updated_at: now,
     };

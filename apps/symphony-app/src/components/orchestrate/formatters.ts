@@ -3,23 +3,50 @@ import type { SemanticTone } from "../ui/Badge";
 export interface SessionStatusIndicator {
   tone: SemanticTone;
   pulse?: boolean;
+  label: string;
+}
+
+export interface SessionStatusContext {
+  status: string;
+  isGenerating?: boolean;
+  hasError?: boolean;
+  isUnread?: boolean;
+  hasWorktree?: boolean;
 }
 
 export function sessionStatusIndicator(
-  status: string,
+  ctx: SessionStatusContext,
 ): SessionStatusIndicator | null {
-  if (status === "ready_for_review") return { tone: "amber" };
-  if (status === "running" || status === "planning")
-    return { tone: "violet", pulse: true };
-  if (status === "merged") return { tone: "emerald" };
-  if (status === "failed") return { tone: "rose" };
+  if (ctx.isGenerating) {
+    return { tone: "violet", pulse: true, label: "Generating…" };
+  }
+  if (ctx.status === "planning") {
+    return { tone: "violet", pulse: true, label: "Planning…" };
+  }
+  if (ctx.status === "running" && ctx.hasWorktree) {
+    return { tone: "violet", pulse: true, label: "Running…" };
+  }
+  if (ctx.hasError) {
+    return { tone: "rose", label: "Error" };
+  }
+  if (ctx.status === "failed") {
+    return { tone: "rose", label: "Failed" };
+  }
+  if (ctx.status === "ready_for_review") {
+    return { tone: "amber", label: "Ready for review" };
+  }
+  if (ctx.isUnread) {
+    return { tone: "emerald", label: "New reply" };
+  }
+  if (ctx.status === "merged") {
+    return { tone: "emerald", label: "Merged" };
+  }
   return null;
 }
 
 export function sessionStatusDot(status: string): string | null {
   if (status === "ready_for_review") return "bg-amber-400";
-  if (status === "running" || status === "planning")
-    return "bg-violet-400 animate-pulse";
+  if (status === "planning") return "bg-violet-400 animate-pulse";
   if (status === "merged") return "bg-emerald-400";
   if (status === "failed") return "bg-rose-400";
   return null;

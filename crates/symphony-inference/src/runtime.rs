@@ -826,7 +826,7 @@ impl LocalInferenceRuntime {
         let goal =
             self.store
                 .create_goal(workspace_id, &clean_title, &clean_title, Some(cfg.node_id))?;
-        let _ = self.store.update_goal_status(goal.id, GoalStatus::Running);
+        let _ = self.store.update_goal_status(goal.id, GoalStatus::Idle);
         Ok(self.store.get_goal(goal.id)?.unwrap_or(goal))
     }
 
