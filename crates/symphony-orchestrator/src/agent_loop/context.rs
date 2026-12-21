@@ -8,8 +8,20 @@ const COMPACT_MIN_TOOL_OUTPUT_CHARS: usize = 500;
 #[derive(Debug, Clone)]
 struct ToolCallMeta {
     name: String,
+    action: Option<String>,
     path: Option<String>,
     dedup_key: Option<String>,
+}
+
+impl ToolCallMeta {
+    fn is_file_read(&self) -> bool {
+        self.name == "read_file" || (self.name == "file" && self.action.as_deref() == Some("read"))
+    }
+
+    fn is_file_write(&self) -> bool {
+        matches!(self.name.as_str(), "edit_file" | "write_file")
+            || (self.name == "file" && matches!(self.action.as_deref(), Some("edit" | "write")))
+    }
 }
 
 fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
@@ -31,6 +43,7 @@ fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
             .map(str::to_string)
     };
 
+    let action = str_arg("action");
     let path = str_arg("path").and_then(|p| normalize_rel_path(&p).or(Some(p)));
 
     let dedup_key = match name.as_str() {
@@ -55,6 +68,7 @@ fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
         id,
         ToolCallMeta {
             name,
+            action,
             path,
             dedup_key,
         },
@@ -242,10 +256,8 @@ fn compact_tool_call_arguments(tc: &mut Value, mode: ToolArgCompactMode) -> bool
     let Some(name) = func.get("name").and_then(Value::as_str) else {
         return false;
     };
-    match (mode, name) {
-        (ToolArgCompactMode::OldStringsOnly, "edit_file")
-        | (ToolArgCompactMode::AllWritePayloads, "edit_file" | "write_file") => {}
-        _ => return false,
+    if !matches!(name, "file" | "edit_file" | "write_file") {
+        return false;
     }
     let Some(raw_args) = func.get("arguments").and_then(Value::as_str) else {
         return false;
@@ -257,6 +269,22 @@ fn compact_tool_call_arguments(tc: &mut Value, mode: ToolArgCompactMode) -> bool
     let Ok(mut args_map) = serde_json::from_str::<serde_json::Map<String, Value>>(raw_args) else {
         return false;
     };
+
+    let effective_kind = match name {
+        "write_file" => "write",
+        "edit_file" => "edit",
+        "file" => match args_map.get("action").and_then(Value::as_str) {
+            Some("write") => "write",
+            Some("edit") => "edit",
+            _ => return false,
+        },
+        _ => return false,
+    };
+    match (mode, effective_kind) {
+        (ToolArgCompactMode::OldStringsOnly, "edit")
+        | (ToolArgCompactMode::AllWritePayloads, "edit" | "write") => {}
+        _ => return false,
+    }
 
     let path = args_map
         .get("path")
@@ -279,23 +307,27 @@ fn compact_tool_call_arguments(tc: &mut Value, mode: ToolArgCompactMode) -> bool
         false
     };
 
-    match name {
-        "write_file" => {
+    match effective_kind {
+        "write" => {
             if mode == ToolArgCompactMode::AllWritePayloads {
                 changed |= stub_field(&mut args_map, "content", "written to");
             }
         }
-        "edit_file" => {
+        "edit" => {
             changed |= stub_field(&mut args_map, "old_string", "matched in");
+            changed |= stub_field(&mut args_map, "target", "matched in");
             if mode == ToolArgCompactMode::AllWritePayloads {
                 changed |= stub_field(&mut args_map, "new_string", "written to");
+                changed |= stub_field(&mut args_map, "replacement", "written to");
             }
             if let Some(edits) = args_map.get_mut("edits").and_then(Value::as_array_mut) {
                 for item in edits.iter_mut() {
                     if let Some(obj) = item.as_object_mut() {
                         changed |= stub_field(obj, "old_string", "matched in");
+                        changed |= stub_field(obj, "target", "matched in");
                         if mode == ToolArgCompactMode::AllWritePayloads {
                             changed |= stub_field(obj, "new_string", "written to");
+                            changed |= stub_field(obj, "replacement", "written to");
                         }
                     }
                 }
@@ -409,7 +441,7 @@ pub(super) fn compact_older_tool_outputs(
             if let Some(ref calls) = msg.tool_calls {
                 for tc in calls {
                     if let Some((_, meta)) = parse_tool_call_meta(tc) {
-                        if matches!(meta.name.as_str(), "edit_file" | "write_file") {
+                        if meta.is_file_write() {
                             if let Some(path) = meta.path {
                                 last_write_idx.insert(path, idx);
                             }
@@ -428,7 +460,7 @@ pub(super) fn compact_older_tool_outputs(
                 last_dedup_idx.insert(key.clone(), idx);
             }
         }
-        let is_read_file = meta.map(|m| m.name == "read_file").unwrap_or(false)
+        let is_read_file = meta.map(ToolCallMeta::is_file_read).unwrap_or(false)
             || msg
                 .content
                 .as_deref()
@@ -460,7 +492,7 @@ pub(super) fn compact_older_tool_outputs(
                 }
             }
         }
-        let is_read_file = meta.map(|m| m.name == "read_file").unwrap_or(false)
+        let is_read_file = meta.map(ToolCallMeta::is_file_read).unwrap_or(false)
             || msg
                 .content
                 .as_deref()
@@ -501,7 +533,7 @@ pub(super) fn compact_older_tool_outputs(
             if let Some(ref mut calls) = messages[idx].tool_calls {
                 for (tc_idx, tc) in calls.iter_mut().enumerate() {
                     let write_superseded = parse_tool_call_meta(tc).is_some_and(|(_, meta)| {
-                        matches!(meta.name.as_str(), "edit_file" | "write_file")
+                        meta.is_file_write()
                             && meta
                                 .path
                                 .as_deref()

@@ -7,6 +7,12 @@ use serde_json::{json, Value};
 use symphony_core::domain::{
     AgentRole, GoalQuestionInput, NodeCapability, QuestionOption, RegisteredWorkspace,
 };
+use symphony_core::permissions::{
+    FileAction, GitAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
+    PermissionApprovalStatus, PermissionDecision, PermissionMatcher, PermissionPolicy,
+    PermissionRule, PermissionScopeLevel, PolicyEvaluation, PolicyPreset, ToolInvocation,
+    WebAction,
+};
 use symphony_core::SymphonyStore;
 use symphony_exec::ToolExecutionOutput;
 use symphony_inference::ToolCallRequest;
@@ -32,12 +38,15 @@ pub(super) async fn dispatch_single_tool<F>(
     config: &AgentLoopConfig,
     call: &ToolCallRequest,
     allowed_tool_names: &HashSet<String>,
+    policy: &PermissionPolicy,
+    approved_once_calls: &HashSet<String>,
     store: &SymphonyStore,
     exec_port: &Arc<dyn WorkspaceExecPort>,
     skill_catalog: &SkillCatalog,
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
     loaded_skills: &mut Vec<String>,
+    approval_paused: &mut bool,
     on_event: &mut F,
 ) -> ToolExecutionOutput
 where
@@ -47,7 +56,9 @@ where
     if let Some(err_msg) = call.malformed_args_error() {
         return ToolExecutionOutput::err(&call.name, err_msg, 0);
     }
-    if !allowed_tool_names.contains(&call.name) {
+    let (canon_name, canon_args) =
+        symphony_skills::normalize_legacy_tool_call(&call.name, &call.arguments);
+    if !allowed_tool_names.contains(&canon_name) {
         return ToolExecutionOutput::err(
             &call.name,
             format!(
@@ -58,7 +69,56 @@ where
         );
     }
 
-    match call.name.as_str() {
+    let sig_key = approval_call_signature(&canon_name, &canon_args);
+    if !approved_once_calls.contains(&call.id) && !approved_once_calls.contains(&sig_key) {
+        let eval = evaluate_tool_call(policy, config.role, &canon_name, &canon_args);
+        match eval.decision {
+            PermissionDecision::Allow => {}
+            PermissionDecision::Deny => {
+                return ToolExecutionOutput::err(
+                    &call.name,
+                    format!("Permission denied: {}", eval.reason),
+                    0,
+                );
+            }
+            PermissionDecision::Ask => {
+                let summary = summarize_tool_call_for_approval(&canon_name, &canon_args);
+                match store.insert_permission_approval(
+                    config.goal_id,
+                    &PermissionApprovalInput {
+                        call_id: call.id.clone(),
+                        tool_name: canon_name.clone(),
+                        arguments: canon_args.clone(),
+                        summary: summary.clone(),
+                        reason: eval.reason.clone(),
+                        suggested_rule: eval.suggested_rule.clone(),
+                    },
+                ) {
+                    Ok(approval) => {
+                        let approval_id = approval.id;
+                        *approval_paused = true;
+                        on_event(AgentLoopEvent::ApprovalRequired { approval });
+                        return ToolExecutionOutput::ok(
+                            &call.name,
+                            format!(
+                                "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
+                            ),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
+                    Err(e) => {
+                        return ToolExecutionOutput::err(
+                            &call.name,
+                            format!("failed to queue permission approval: {e}"),
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    match canon_name.as_str() {
         "ask_user" => {
             let Some(raw_questions) = call.arguments.get("questions").and_then(Value::as_array)
             else {
@@ -588,11 +648,11 @@ where
                 .execute_tool(
                     config.workspace.clone(),
                     config.worktree_path.clone(),
-                    call.name.clone(),
-                    if call.arguments.is_null() {
+                    canon_name.clone(),
+                    if canon_args.is_null() {
                         json!({})
                     } else {
-                        call.arguments.clone()
+                        canon_args
                     },
                 )
                 .await
@@ -606,6 +666,361 @@ where
             }
         }
     }
+}
+
+/// Builds the active [`PermissionPolicy`] for a session from its preset, persisted global &
+/// workspace rules, legacy opt-in flags, and any previously approved session grants.
+/// Also returns the set of `ApprovedOnce` call IDs / signatures that may execute without re-prompting.
+pub(super) fn build_session_permission_policy(
+    config: &AgentLoopConfig,
+    store: &SymphonyStore,
+) -> (PermissionPolicy, HashSet<String>) {
+    let preset = if config.read_only {
+        PolicyPreset::Plan
+    } else if config.task_id.is_some() {
+        PolicyPreset::AutonomousGoal
+    } else {
+        PolicyPreset::Agent
+    };
+
+    let persisted = store
+        .list_permission_rules(Some(config.workspace.id))
+        .unwrap_or_default();
+    let mut global_rules = Vec::new();
+    let mut workspace_rules = Vec::new();
+    for rule in persisted {
+        match rule.scope {
+            PermissionScopeLevel::Global => global_rules.push(rule),
+            PermissionScopeLevel::Workspace => workspace_rules.push(rule),
+            _ => {}
+        }
+    }
+
+    let now = chrono::Utc::now();
+    let mut session_rules = Vec::new();
+    if config.allow_web_tools {
+        session_rules.push(PermissionRule {
+            id: Uuid::nil(),
+            scope: PermissionScopeLevel::Session,
+            workspace_id: Some(config.workspace.id),
+            matcher: PermissionMatcher::Web {
+                actions: vec![],
+                domain_glob: None,
+            },
+            decision: PermissionDecision::Allow,
+            description: Some("web tools enabled for this session".into()),
+            created_at: now,
+            updated_at: now,
+        });
+    }
+    if config.allow_git_push && !config.read_only {
+        session_rules.push(PermissionRule {
+            id: Uuid::nil(),
+            scope: PermissionScopeLevel::Session,
+            workspace_id: Some(config.workspace.id),
+            matcher: PermissionMatcher::Git {
+                actions: vec![GitAction::Push, GitAction::CreatePr],
+                target_glob: None,
+            },
+            decision: PermissionDecision::Allow,
+            description: Some("git remote push/PR enabled for this session".into()),
+            created_at: now,
+            updated_at: now,
+        });
+    }
+
+    let mut approved_once_calls = HashSet::new();
+    if let Ok(approvals) = store.list_permission_approvals(config.goal_id) {
+        for appr in approvals {
+            match appr.status {
+                PermissionApprovalStatus::ApprovedOnce => {
+                    approved_once_calls.insert(appr.call_id.clone());
+                    approved_once_calls
+                        .insert(approval_call_signature(&appr.tool_name, &appr.arguments));
+                }
+                PermissionApprovalStatus::ApprovedSession => {
+                    if let Some(matcher) = appr.suggested_rule {
+                        session_rules.push(PermissionRule {
+                            id: appr.id,
+                            scope: PermissionScopeLevel::Session,
+                            workspace_id: Some(config.workspace.id),
+                            matcher,
+                            decision: PermissionDecision::Allow,
+                            description: Some("approved for this session".into()),
+                            created_at: appr.created_at,
+                            updated_at: appr.resolved_at.unwrap_or(appr.created_at),
+                        });
+                    } else {
+                        approved_once_calls
+                            .insert(approval_call_signature(&appr.tool_name, &appr.arguments));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let policy = PermissionPolicy::from_preset(preset).with_rules(
+        global_rules,
+        workspace_rules,
+        session_rules,
+    );
+    (policy, approved_once_calls)
+}
+
+pub(super) fn approval_call_signature(canon_name: &str, canon_args: &Value) -> String {
+    format!(
+        "{canon_name}:{}",
+        serde_json::to_string(canon_args).unwrap_or_default()
+    )
+}
+
+pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Value) -> String {
+    match canon_name {
+        "run_shell" => {
+            let cmd = canon_args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            format!("run_shell: {cmd}")
+        }
+        "file" => {
+            let action = canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let path = canon_args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            if action == "move" {
+                let dst = canon_args
+                    .get("dest_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                format!("file move: {path} -> {dst}")
+            } else {
+                format!("file {action}: {path}")
+            }
+        }
+        "git" => {
+            let action = canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            format!("git {action}")
+        }
+        "web_search" => {
+            let q = canon_args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("web_search: {q}")
+        }
+        "fetch_url" => {
+            let url = canon_args.get("url").and_then(Value::as_str).unwrap_or("");
+            format!("fetch_url: {url}")
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Evaluates a canonical tool call against the active [`PermissionPolicy`] and agent role.
+pub(super) fn evaluate_tool_call(
+    policy: &PermissionPolicy,
+    role: AgentRole,
+    canon_name: &str,
+    canon_args: &Value,
+) -> PolicyEvaluation {
+    let is_writer_role = matches!(role, AgentRole::Conductor | AgentRole::Coder);
+
+    match canon_name {
+        "run_shell" => {
+            let cmd = canon_args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            symphony_exec::evaluate_shell_command(policy, cmd)
+        }
+        "file" => {
+            let action_str = canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("read");
+            let path = canon_args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let action = match action_str {
+                "read" => FileAction::Read,
+                "write" => FileAction::Write,
+                "edit" => FileAction::Edit,
+                "delete" => FileAction::Delete,
+                "move" => {
+                    if !is_writer_role {
+                        return PolicyEvaluation {
+                            decision: PermissionDecision::Deny,
+                            matched_rule_id: None,
+                            reason: format!("file move is not permitted for role {role:?}"),
+                            suggested_rule: None,
+                        };
+                    }
+                    let dest = canon_args
+                        .get("dest_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    return policy.evaluate(&ToolInvocation::FileMove {
+                        from_path: path,
+                        to_path: dest,
+                    });
+                }
+                other => {
+                    return PolicyEvaluation {
+                        decision: PermissionDecision::Deny,
+                        matched_rule_id: None,
+                        reason: format!("unsupported file action '{other}'"),
+                        suggested_rule: None,
+                    };
+                }
+            };
+            if !action.is_read_only() && !is_writer_role {
+                return PolicyEvaluation {
+                    decision: PermissionDecision::Deny,
+                    matched_rule_id: None,
+                    reason: format!(
+                        "file {} is not permitted for role {role:?}",
+                        action.as_str()
+                    ),
+                    suggested_rule: None,
+                };
+            }
+            policy.evaluate(&ToolInvocation::File { action, path })
+        }
+        "list_dir" => {
+            let path = canon_args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            policy.evaluate(&ToolInvocation::File {
+                action: FileAction::List,
+                path,
+            })
+        }
+        "find_files" | "grep_search" => {
+            let path = canon_args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            policy.evaluate(&ToolInvocation::File {
+                action: FileAction::Search,
+                path,
+            })
+        }
+        "git" => {
+            let action_str = canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("status");
+            let action = match action_str {
+                "status" => GitAction::Status,
+                "diff" => GitAction::Diff,
+                "show" => GitAction::Show,
+                "log" => GitAction::Log,
+                "blame" => GitAction::Blame,
+                "commit" => GitAction::Commit,
+                "push" => GitAction::Push,
+                "create_pr" => GitAction::CreatePr,
+                other => {
+                    return PolicyEvaluation {
+                        decision: PermissionDecision::Deny,
+                        matched_rule_id: None,
+                        reason: format!("unsupported git action '{other}'"),
+                        suggested_rule: None,
+                    };
+                }
+            };
+            if !action.is_read_only() && !is_writer_role {
+                return PolicyEvaluation {
+                    decision: PermissionDecision::Deny,
+                    matched_rule_id: None,
+                    reason: format!("git {} is not permitted for role {role:?}", action.as_str()),
+                    suggested_rule: None,
+                };
+            }
+            let target = canon_args
+                .get("remote")
+                .or_else(|| canon_args.get("branch"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            policy.evaluate(&ToolInvocation::Git { action, target })
+        }
+        "web_search" => policy.evaluate(&ToolInvocation::Web {
+            action: WebAction::Search,
+            domain: None,
+        }),
+        "fetch_url" => {
+            let domain = canon_args
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(extract_url_host);
+            policy.evaluate(&ToolInvocation::Web {
+                action: WebAction::Fetch,
+                domain,
+            })
+        }
+        "memory" => {
+            let action = match canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("recall")
+            {
+                "save" => MemoryAction::Save,
+                "delete" => MemoryAction::Delete,
+                _ => MemoryAction::Recall,
+            };
+            let scope = canon_args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            policy.evaluate(&ToolInvocation::Memory { action, scope })
+        }
+        "symphony_status" => policy.evaluate(&ToolInvocation::Orchestration {
+            action: OrchestrationAction::Status,
+        }),
+        "delegate_subtasks" => policy.evaluate(&ToolInvocation::Orchestration {
+            action: OrchestrationAction::Delegate,
+        }),
+        "manage_goal" => policy.evaluate(&ToolInvocation::Orchestration {
+            action: OrchestrationAction::ManageGoal,
+        }),
+        other if other.starts_with("mcp__") => {
+            let rest = &other[5..];
+            let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
+            policy.evaluate(&ToolInvocation::Mcp {
+                server: server.to_string(),
+                tool: tool.to_string(),
+            })
+        }
+        other => policy.evaluate(&ToolInvocation::Tool {
+            name: other.to_string(),
+        }),
+    }
+}
+
+fn extract_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host_port = without_scheme.split('/').next()?;
+    let host = host_port.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 pub(super) async fn execute_symphony_status(

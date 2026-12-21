@@ -42,9 +42,12 @@ import {
   listExternalProviders,
   listGoalQuestions,
   listGoalToolInvocations,
+  listPendingApprovalGoalIds,
   listPendingQuestionGoalIds,
+  listPermissionApprovals,
   listSkills,
   recordErrorLog,
+  resolvePermissionApproval,
   sendChatMessage,
   setExternalProviderPolicy,
   subscribeAutomationEvents,
@@ -64,6 +67,8 @@ import type {
   ExternalProviderConfig,
   GoalQuestion,
   GoalQuestionAnswerInput,
+  PermissionApproval,
+  PermissionApprovalStatus,
   ExternalProviderPolicy,
   ExternalProviderProtocol,
   FleetOverviewSnapshot,
@@ -459,6 +464,15 @@ export default function App() {
   const [answeringQuestionsGoalIds, setAnsweringQuestionsGoalIds] = useState<
     Record<string, boolean>
   >({});
+  const [approvalsByGoal, setApprovalsByGoal] = useState<
+    Record<string, PermissionApproval[]>
+  >({});
+  const [pendingApprovalGoalIds, setPendingApprovalGoalIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [resolvingApprovalGoalIds, setResolvingApprovalGoalIds] = useState<
+    Record<string, boolean>
+  >({});
   const [liveStreamBlocksByGoal, setLiveStreamBlocksByGoal] = useState<
     Record<string, LiveStreamBlock[]>
   >({});
@@ -754,9 +768,10 @@ export default function App() {
   const refreshSessions = useCallback(async () => {
     const reqEpoch = sessionsEpochRef.current;
     try {
-      const [list, pendingQGoalIds] = await Promise.all([
+      const [list, pendingQGoalIds, pendingAGoalIds] = await Promise.all([
         listChatSessions(),
         listPendingQuestionGoalIds().catch(() => [] as string[]),
+        listPendingApprovalGoalIds().catch(() => [] as string[]),
       ]);
       if (reqEpoch !== sessionsEpochRef.current) return;
       const filtered = list.filter(
@@ -766,6 +781,15 @@ export default function App() {
       setPendingQuestionGoalIds(() => {
         const next: Record<string, boolean> = {};
         for (const gid of pendingQGoalIds) {
+          if (!pendingDeleteGoalIdsRef.current.has(gid)) {
+            next[gid] = true;
+          }
+        }
+        return next;
+      });
+      setPendingApprovalGoalIds(() => {
+        const next: Record<string, boolean> = {};
+        for (const gid of pendingAGoalIds) {
           if (!pendingDeleteGoalIdsRef.current.has(gid)) {
             next[gid] = true;
           }
@@ -897,7 +921,7 @@ export default function App() {
   const refreshGoalHistory = useCallback(async (goalId: string) => {
     if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
     try {
-      const [fetchedMessages, fetchedTools, fetchedQuestions] =
+      const [fetchedMessages, fetchedTools, fetchedQuestions, fetchedApprovals] =
         await Promise.all([
           listChatMessages(goalId),
           isTauriRuntime()
@@ -906,6 +930,9 @@ export default function App() {
               )
             : Promise.resolve([] as ToolInvocationRecord[]),
           listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
+          listPermissionApprovals(goalId).catch(
+            () => [] as PermissionApproval[],
+          ),
         ]);
       if (
         !pendingDeleteGoalIdsRef.current.has(goalId) &&
@@ -920,6 +947,18 @@ export default function App() {
         const hasPending = fetchedQuestions.some((q) => q.status === "pending");
         setPendingQuestionGoalIds((prev) => {
           if (hasPending) return prev[goalId] ? prev : { ...prev, [goalId]: true };
+          if (!(goalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[goalId];
+          return next;
+        });
+        setApprovalsByGoal((prev) => ({ ...prev, [goalId]: fetchedApprovals }));
+        const hasPendingApprovals = fetchedApprovals.some(
+          (a) => a.status === "pending",
+        );
+        setPendingApprovalGoalIds((prev) => {
+          if (hasPendingApprovals)
+            return prev[goalId] ? prev : { ...prev, [goalId]: true };
           if (!(goalId in prev)) return prev;
           const next = { ...prev };
           delete next[goalId];
@@ -1114,6 +1153,26 @@ export default function App() {
             }));
             const hasPending = fetched.some((q) => q.status === "pending");
             setPendingQuestionGoalIds((prev) => {
+              if (hasPending) {
+                return prev[targetGoal] ? prev : { ...prev, [targetGoal]: true };
+              }
+              if (!(targetGoal in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetGoal];
+              return next;
+            });
+          }
+        })
+        .catch(() => {});
+      listPermissionApprovals(targetGoal)
+        .then((fetched) => {
+          if (!cancelled && !generatingGoalIdsRef.current[targetGoal]) {
+            setApprovalsByGoal((prev) => ({
+              ...prev,
+              [targetGoal]: fetched,
+            }));
+            const hasPending = fetched.some((a) => a.status === "pending");
+            setPendingApprovalGoalIds((prev) => {
               if (hasPending) {
                 return prev[targetGoal] ? prev : { ...prev, [targetGoal]: true };
               }
@@ -1880,13 +1939,17 @@ export default function App() {
         }));
       }
       if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
-        const [freshMessages, freshTools, freshQuestions] = await Promise.all([
-          listChatMessages(goalId),
-          listGoalToolInvocations(status.daemon_port, goalId).catch(
-            () => [] as ToolInvocationRecord[],
-          ),
-          listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
-        ]);
+        const [freshMessages, freshTools, freshQuestions, freshApprovals] =
+          await Promise.all([
+            listChatMessages(goalId),
+            listGoalToolInvocations(status.daemon_port, goalId).catch(
+              () => [] as ToolInvocationRecord[],
+            ),
+            listGoalQuestions(goalId).catch(() => [] as GoalQuestion[]),
+            listPermissionApprovals(goalId).catch(
+              () => [] as PermissionApproval[],
+            ),
+          ]);
         if (
           !pendingDeleteGoalIdsRef.current.has(goalId) &&
           dispatchSeqByGoalRef.current.get(goalId) === turnSeq
@@ -1897,6 +1960,18 @@ export default function App() {
           const hasPending = freshQuestions.some((q) => q.status === "pending");
           setPendingQuestionGoalIds((prev) => {
             if (hasPending) return prev[goalId] ? prev : { ...prev, [goalId]: true };
+            if (!(goalId in prev)) return prev;
+            const next = { ...prev };
+            delete next[goalId];
+            return next;
+          });
+          setApprovalsByGoal((prev) => ({ ...prev, [goalId]: freshApprovals }));
+          const hasPendingApprovals = freshApprovals.some(
+            (a) => a.status === "pending",
+          );
+          setPendingApprovalGoalIds((prev) => {
+            if (hasPendingApprovals)
+              return prev[goalId] ? prev : { ...prev, [goalId]: true };
             if (!(goalId in prev)) return prev;
             const next = { ...prev };
             delete next[goalId];
@@ -2046,6 +2121,44 @@ export default function App() {
       setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));
     } finally {
       setAnsweringQuestionsGoalIds((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+    }
+  }
+
+  async function handleResolvePermissionApproval(
+    goalId: string,
+    approval: PermissionApproval,
+    status: PermissionApprovalStatus,
+  ) {
+    setResolvingApprovalGoalIds((prev) => ({ ...prev, [goalId]: true }));
+    try {
+      const updated = await resolvePermissionApproval(approval.id, status);
+      const nextList = (approvalsByGoal[goalId] ?? []).map((a) =>
+        a.id === updated.id ? updated : a,
+      );
+      setApprovalsByGoal((prev) => ({ ...prev, [goalId]: nextList }));
+      const stillPending = nextList.some((a) => a.status === "pending");
+      setPendingApprovalGoalIds((prev) => {
+        if (stillPending) return { ...prev, [goalId]: true };
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+
+      const resumePrompt =
+        status === "denied"
+          ? `Permission denied for \`${approval.summary}\`. Please choose a safe alternative or summarize what is blocked.`
+          : `Approved \`${approval.summary}\` (${status.replace("approved_", "")}). Please continue.`;
+      await dispatchChatPrompt(goalId, resumePrompt);
+    } catch (err) {
+      setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));
+    } finally {
+      setResolvingApprovalGoalIds((prev) => {
         if (!(goalId in prev)) return prev;
         const next = { ...prev };
         delete next[goalId];
@@ -2686,9 +2799,22 @@ export default function App() {
                   )
                 : []
             }
-            pendingQuestionGoalIds={pendingQuestionGoalIds}
+            pendingQuestionGoalIds={{
+              ...pendingQuestionGoalIds,
+              ...pendingApprovalGoalIds,
+            }}
             answeringQuestions={Boolean(
               activeGoalId && answeringQuestionsGoalIds[activeGoalId],
+            )}
+            pendingApprovals={
+              activeGoalId
+                ? (approvalsByGoal[activeGoalId] ?? []).filter(
+                    (a) => a.status === "pending",
+                  )
+                : []
+            }
+            resolvingApproval={Boolean(
+              activeGoalId && resolvingApprovalGoalIds[activeGoalId],
             )}
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
@@ -2772,6 +2898,15 @@ export default function App() {
             onDismissQuestions={() => {
               if (activeGoalId) {
                 void handleDismissGoalQuestions(activeGoalId);
+              }
+            }}
+            onResolveApproval={(approval, status) => {
+              if (activeGoalId) {
+                void handleResolvePermissionApproval(
+                  activeGoalId,
+                  approval,
+                  status,
+                );
               }
             }}
             onTriggerFastYield={() => void handleTriggerFastYield()}

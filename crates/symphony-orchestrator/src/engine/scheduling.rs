@@ -1299,9 +1299,27 @@ impl OrchestratorEngine {
                     );
                 }
 
-                let is_read_only = SUBAGENT_READ_ONLY_TOOLS.contains(&call.name.as_str());
-                let is_scoped_write =
-                    writes_enabled && SUBAGENT_SCOPED_WRITE_TOOLS.contains(&call.name.as_str());
+                let (canon_name, canon_args) =
+                    symphony_skills::normalize_legacy_tool_call(&call.name, &call.arguments);
+                let is_file_read = canon_name == "file"
+                    && canon_args.get("action").and_then(|v| v.as_str()) == Some("read");
+                let is_file_write = canon_name == "file"
+                    && matches!(
+                        canon_args.get("action").and_then(|v| v.as_str()),
+                        Some("edit" | "write")
+                    );
+                let is_git_read = canon_name == "git"
+                    && matches!(
+                        canon_args.get("action").and_then(|v| v.as_str()),
+                        Some("status" | "diff" | "show" | "log" | "blame")
+                    );
+                let is_read_only = is_file_read
+                    || is_git_read
+                    || matches!(
+                        canon_name.as_str(),
+                        "grep_search" | "list_dir" | "find_files"
+                    );
+                let is_scoped_write = writes_enabled && is_file_write;
 
                 let mut clipped_by_ctx = false;
                 let mut tool_errored = false;
@@ -1313,8 +1331,8 @@ impl OrchestratorEngine {
                         .execute_tool(
                             workspace.clone(),
                             worktree_path.clone(),
-                            call.name.clone(),
-                            call.arguments.clone(),
+                            canon_name.clone(),
+                            canon_args.clone(),
                         )
                         .await
                     {
@@ -1323,7 +1341,7 @@ impl OrchestratorEngine {
                                 clipped_by_ctx = true;
                                 let (clipped, _) =
                                     clip_chars_at_line_boundary(&out.output, tool_result_max_chars);
-                                if call.name == "read_file" {
+                                if is_file_read {
                                     if let Some((_, delivered_end, total)) =
                                         parse_read_file_delivered_range(&clipped)
                                     {
@@ -1335,7 +1353,7 @@ impl OrchestratorEngine {
                                                 .saturating_add(chunk.saturating_sub(1))
                                                 .min(total);
                                             format!(
-                                                "{clipped}\n...[truncated at line {delivered_end} of {total} to fit subagent context; call `read_file` with `start_line={next_start}`, `end_line={next_end}` to continue]"
+                                                "{clipped}\n...[truncated at line {delivered_end} of {total} to fit subagent context; call `file` with `action=\"read\"`, `start_line={next_start}`, `end_line={next_end}` to continue]"
                                             )
                                         } else {
                                             format!(
@@ -1362,8 +1380,7 @@ impl OrchestratorEngine {
                         }
                     }
                 } else if is_scoped_write {
-                    let raw_path = call
-                        .arguments
+                    let raw_path = canon_args
                         .get("path")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
@@ -1373,8 +1390,8 @@ impl OrchestratorEngine {
                                 .execute_tool(
                                     workspace.clone(),
                                     worktree_path.clone(),
-                                    call.name.clone(),
-                                    call.arguments.clone(),
+                                    canon_name.clone(),
+                                    canon_args.clone(),
                                 )
                                 .await
                             {
@@ -1421,9 +1438,8 @@ impl OrchestratorEngine {
                     )
                 };
 
-                let call_trace = if call.name == "read_file" && !tool_errored {
-                    let path_arg = call
-                        .arguments
+                let call_trace = if is_file_read && !tool_errored {
+                    let path_arg = canon_args
                         .get("path")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
@@ -1431,11 +1447,11 @@ impl OrchestratorEngine {
                         parse_read_file_delivered_range(&tool_output)
                     {
                         let suffix = if clipped_by_ctx { " [truncated]" } else { "" };
-                        format!("read_file({path_arg}:{start}-{delivered_end}/{total}{suffix})")
+                        format!("file(read {path_arg}:{start}-{delivered_end}/{total}{suffix})")
                     } else {
                         let d = summarize_subagent_tool_args(&call.name, &call.arguments);
                         let suffix = if clipped_by_ctx { " [truncated]" } else { "" };
-                        format!("read_file({d}{suffix})")
+                        format!("file(read {d}{suffix})")
                     }
                 } else {
                     let d = summarize_subagent_tool_args(&call.name, &call.arguments);

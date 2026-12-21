@@ -3,6 +3,7 @@ mod goals;
 mod migrations;
 mod models;
 mod peers;
+mod permissions;
 mod providers;
 mod skills;
 mod tasks;

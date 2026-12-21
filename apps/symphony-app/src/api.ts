@@ -5,6 +5,7 @@ export * from "./api/models";
 export * from "./api/providers";
 export * from "./api/chat";
 export * from "./api/goals";
+export * from "./api/permissions";
 export * from "./api/skills";
 export * from "./api/automations";
 export * from "./api/logs";

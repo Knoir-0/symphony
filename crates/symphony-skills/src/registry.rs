@@ -187,10 +187,8 @@ impl ToolRegistry {
                 const ALWAYS_KEEP: &[&str] = &[
                     "list_dir",
                     "find_files",
-                    "read_file",
+                    "file",
                     "grep_search",
-                    "edit_file",
-                    "write_file",
                     "run_shell",
                     "load_skill",
                     "memory",
@@ -237,6 +235,31 @@ impl ToolRegistry {
     }
 }
 
+/// Normalizes legacy split tool calls (`read_file`, `write_file`, `edit_file`, `delete_file`,
+/// `move_file`, `git_read`, `git_commit`, `git_remote`) into canonical `file` / `git` invocations
+/// so smaller local models don't burn turns on name mismatches while still passing through the
+/// exact same scoped permission checks.
+pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String, Value) {
+    let with_action = |canonical: &str, action: &str| -> (String, Value) {
+        let mut obj = arguments.as_object().cloned().unwrap_or_default();
+        obj.entry("action".to_string())
+            .or_insert_with(|| Value::String(action.to_string()));
+        (canonical.to_string(), Value::Object(obj))
+    };
+
+    match tool_name {
+        "read_file" => with_action("file", "read"),
+        "write_file" => with_action("file", "write"),
+        "edit_file" => with_action("file", "edit"),
+        "delete_file" => with_action("file", "delete"),
+        "move_file" => with_action("file", "move"),
+        "git_read" => ("git".to_string(), arguments.clone()),
+        "git_commit" => with_action("git", "commit"),
+        "git_remote" => ("git".to_string(), arguments.clone()),
+        other => (other.to_string(), arguments.clone()),
+    }
+}
+
 fn all_roles() -> Vec<AgentRole> {
     vec![
         AgentRole::Conductor,
@@ -244,10 +267,6 @@ fn all_roles() -> Vec<AgentRole> {
         AgentRole::Coder,
         AgentRole::Verifier,
     ]
-}
-
-fn writer_roles() -> Vec<AgentRole> {
-    vec![AgentRole::Conductor, AgentRole::Coder]
 }
 
 fn builtin_tool_definitions() -> Vec<ToolDefinition> {
@@ -287,16 +306,37 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "read_file".into(),
-            description: "Read a file with line numbers. Specify start_line and end_line for large files.".into(),
+            name: "file".into(),
+            description: "Read, write, edit, delete, or move workspace files. Use action 'read' (with optional start_line/end_line), 'edit' (exact target/replacement or edits array), 'write' (create/overwrite), 'delete', or 'move' (path -> dest_path).".into(),
             category: ToolCategory::Filesystem,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["path"],
+                "required": ["action", "path"],
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["read", "write", "edit", "delete", "move"],
+                        "description": "File operation to perform."
+                    },
                     "path": { "type": "string", "description": "Relative path to the file inside the workspace." },
-                    "start_line": { "type": "integer", "description": "1-based start line (default 1)." },
-                    "end_line": { "type": "integer", "description": "1-based inclusive end line (default start_line + 399)." }
+                    "start_line": { "type": "integer", "description": "For 'read': 1-based start line (default 1)." },
+                    "end_line": { "type": "integer", "description": "For 'read': 1-based inclusive end line (default start_line + 399)." },
+                    "content": { "type": "string", "description": "For 'write': full file contents." },
+                    "target": { "type": "string", "description": "For 'edit': exact existing text to replace." },
+                    "replacement": { "type": "string", "description": "For 'edit': replacement text." },
+                    "edits": {
+                        "type": "array",
+                        "description": "For 'edit': optional list of {target, replacement} pairs.",
+                        "items": {
+                            "type": "object",
+                            "required": ["target", "replacement"],
+                            "properties": {
+                                "target": { "type": "string" },
+                                "replacement": { "type": "string" }
+                            }
+                        }
+                    },
+                    "dest_path": { "type": "string", "description": "For 'move': destination relative file path inside the workspace." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -328,57 +368,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "edit_file".into(),
-            description: "Surgically edit an existing file by replacing exact target text with replacement text (or pass an 'edits' array).".into(),
-            category: ToolCategory::Edit,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": { "type": "string", "description": "Relative file path to edit." },
-                    "target": { "type": "string", "description": "Exact existing text to replace." },
-                    "replacement": { "type": "string", "description": "Replacement text." },
-                    "edits": {
-                        "type": "array",
-                        "description": "Optional list of {target, replacement} pairs.",
-                        "items": {
-                            "type": "object",
-                            "required": ["target", "replacement"],
-                            "properties": {
-                                "target": { "type": "string" },
-                                "replacement": { "type": "string" }
-                            }
-                        }
-                    }
-                }
-            }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "write_file".into(),
-            description: "Create a new file or completely overwrite an existing file inside the workspace.".into(),
-            category: ToolCategory::Edit,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["path", "content"],
-                "properties": {
-                    "path": { "type": "string", "description": "Relative file path." },
-                    "content": { "type": "string", "description": "Full file contents." }
-                }
-            }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
             name: "run_shell".into(),
-            description: "Execute a bounded non-interactive shell command inside the workspace (builds, tests, linters, scripts, file moves/deletes, tooling). Long commands may detach to a background job and return a job_id.".into(),
+            description: "Execute a bounded non-interactive shell command inside the workspace (builds, tests, linters, scripts, tooling). Long commands may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Shell,
             parameters_schema: json!({
                 "type": "object",
@@ -400,8 +391,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "git_read".into(),
-            description: "Read-only git inspection for the workspace: status, diff, show commit, log, or blame.".into(),
+            name: "git".into(),
+            description: "Git operations for the workspace: inspect ('status', 'diff', 'show', 'log', 'blame'), commit local changes ('commit'), or interact with remotes ('push', 'create_pr').".into(),
             category: ToolCategory::Git,
             parameters_schema: json!({
                 "type": "object",
@@ -409,8 +400,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "diff", "show", "log", "blame"],
-                        "description": "Git inspection operation to perform."
+                        "enum": ["status", "diff", "show", "log", "blame", "commit", "push", "create_pr"],
+                        "description": "Git operation to perform."
                     },
                     "path": { "type": "string", "description": "Relative file path (required for 'blame'; optional filter for 'diff'/'log')." },
                     "staged": { "type": "boolean", "description": "For 'diff': show staged changes (default false)." },
@@ -419,45 +410,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "stat_only": { "type": "boolean", "description": "For 'show': return only commit message and --stat summary (default false)." },
                     "limit": { "type": "integer", "description": "For 'log': number of commits (1-50, default 15)." },
                     "start_line": { "type": "integer", "description": "For 'blame': 1-based start line (default 1)." },
-                    "end_line": { "type": "integer", "description": "For 'blame': 1-based end line (default start_line + 60)." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_commit".into(),
-            description: "Stage all changes in the isolated worktree and create a git commit.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["message"],
-                "properties": {
-                    "message": { "type": "string", "description": "Commit message." }
-                }
-            }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
-            requires_code_exec: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "git_remote".into(),
-            description: "Push the current branch to a git remote or open a GitHub Pull Request via `gh` CLI.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["push", "create_pr"],
-                        "description": "Remote git action: 'push' to push a branch, or 'create_pr' to open a GitHub PR."
-                    },
+                    "end_line": { "type": "integer", "description": "For 'blame': 1-based end line (default start_line + 60)." },
+                    "message": { "type": "string", "description": "For 'commit': commit message." },
                     "remote": { "type": "string", "description": "For 'push': remote name (default 'origin')." },
                     "branch": { "type": "string", "description": "For 'push': optional branch name." },
                     "set_upstream": { "type": "boolean", "description": "For 'push': set upstream tracking (default true)." },
@@ -467,9 +421,9 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "draft": { "type": "boolean", "description": "For 'create_pr': create as draft PR (default false)." }
                 }
             }),
-            allowed_roles: writer_roles(),
-            permissions: vec![ToolPermission::Write, ToolPermission::External],
-            read_only: false,
+            allowed_roles: all_roles(),
+            permissions: vec![ToolPermission::Read],
+            read_only: true,
             requires_code_exec: true,
             mcp_server: None,
         },

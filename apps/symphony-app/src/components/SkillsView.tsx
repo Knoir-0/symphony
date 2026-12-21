@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Shield,
   Sparkles,
   Terminal,
   Trash2,
@@ -42,8 +43,9 @@ import { MarkdownContent } from "./MarkdownContent";
 import { useToast } from "./ui/Toast";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { PermissionsPanel } from "./skills/PermissionsPanel";
 
-type SkillsTab = "playbooks" | "tools" | "mcp";
+type SkillsTab = "playbooks" | "tools" | "permissions" | "mcp";
 
 const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
   read: "bg-emerald-500/15 text-emerald-300",
@@ -65,13 +67,13 @@ name: my-custom-skill
 description: Describe when agents should load and follow this playbook.
 domain: custom
 roles: [conductor, researcher, coder, verifier]
-tools: [grep_search, read_file, edit_file, run_shell]
+tools: [grep_search, file, run_shell]
 auto_match: [custom]
 ---
 # Workflow
 
-1. Inspect the relevant files using \`grep_search\` and \`read_file\`.
-2. Apply minimal, surgical edits using \`edit_file\`.
+1. Inspect the relevant files using \`grep_search\` and \`file\` (\`action: "read"\`).
+2. Apply minimal, surgical edits using \`file\` (\`action: "edit"\`).
 3. Verify tests and linters with \`run_shell\`.
 `;
 
@@ -521,6 +523,11 @@ export function SkillsView({
                 badge: tools.length,
               },
               {
+                value: "permissions",
+                label: "Permissions",
+                icon: <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+              },
+              {
                 value: "mcp",
                 label: "MCP",
                 icon: <Plug className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
@@ -531,7 +538,7 @@ export function SkillsView({
 
           {/* Search & Actions Row */}
           <div className="flex items-center gap-2">
-            {tab !== "mcp" && (
+            {tab !== "mcp" && tab !== "permissions" && (
               <div className="relative flex-1 lg:w-64 lg:flex-none">
                 <label htmlFor="skills-filter-input" className="sr-only">
                   Filter {tab}
@@ -1059,20 +1066,30 @@ export function SkillsView({
                         <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] uppercase bg-zinc-800 text-zinc-300">
                           {tool.category}
                         </span>
-                        {(tool.permissions && tool.permissions.length > 0
-                          ? tool.permissions
-                          : ([tool.read_only ? "read" : "write"] as ToolPermission[])
-                        ).map((perm) => (
-                          <span
-                            key={perm}
-                            className={`px-1.5 py-0.5 rounded-md text-[0.625rem] ${
-                              TOOL_PERMISSION_BADGE_STYLES[perm] ??
-                              "bg-zinc-800 text-zinc-300"
-                            }`}
-                          >
-                            {perm}
+                        {["file", "git", "run_shell", "memory"].includes(
+                          tool.name,
+                        ) ? (
+                          <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] bg-violet-500/15 text-violet-300">
+                            scoped
                           </span>
-                        ))}
+                        ) : (
+                          (tool.permissions && tool.permissions.length > 0
+                            ? tool.permissions
+                            : ([
+                                tool.read_only ? "read" : "write",
+                              ] as ToolPermission[])
+                          ).map((perm) => (
+                            <span
+                              key={perm}
+                              className={`px-1.5 py-0.5 rounded-md text-[0.625rem] ${
+                                TOOL_PERMISSION_BADGE_STYLES[perm] ??
+                                "bg-zinc-800 text-zinc-300"
+                              }`}
+                            >
+                              {perm}
+                            </span>
+                          ))
+                        )}
                       </div>
                     </div>
                     <p className="text-xs text-zinc-400 leading-relaxed">
@@ -1102,6 +1119,11 @@ export function SkillsView({
             </div>
           )}
         </div>
+      )}
+
+      {/* SCOPED PERMISSIONS TAB */}
+      {tab === "permissions" && (
+        <PermissionsPanel activeWorkspaceId={activeWorkspaceId} />
       )}
 
       {/* MCP SERVERS TAB */}

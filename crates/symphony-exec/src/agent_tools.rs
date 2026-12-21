@@ -143,37 +143,107 @@ pub async fn execute_exec_tool(
     }
     let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_root)?;
 
-    let res: Result<(String, Vec<String>)> = match tool_name {
+    // Normalize legacy split tool names (`read_file`, `edit_file`, `write_file`, `delete_file`,
+    // `move_file`, `git_read`, `git_commit`, `git_remote`) into canonical `file` / `git` calls.
+    let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
+        "read_file" => with_default_action("file", "read", arguments),
+        "write_file" => with_default_action("file", "write", arguments),
+        "edit_file" => with_default_action("file", "edit", arguments),
+        "delete_file" => with_default_action("file", "delete", arguments),
+        "move_file" => with_default_action("file", "move", arguments),
+        "git_read" | "git_remote" => ("git".to_string(), arguments.clone()),
+        "git_commit" => with_default_action("git", "commit", arguments),
+        other => (other.to_string(), arguments.clone()),
+    };
+    let canon_name = canon_name_owned.as_str();
+    let canon_args = &canon_args_owned;
+
+    let res: Result<(String, Vec<String>)> = match canon_name {
         "list_dir" => {
-            let rel = opt_str(arguments, "path").unwrap_or(".");
-            let max_depth = opt_usize(arguments, "max_depth").unwrap_or(2).clamp(1, 5);
+            let rel = opt_str(canon_args, "path").unwrap_or(".");
+            let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
             tool_list_dir(&canon_wt, rel, max_depth).map(|s| (s, vec![]))
         }
         "find_files" => {
-            let pattern = opt_str(arguments, "pattern").unwrap_or("");
-            let max_results = opt_usize(arguments, "max_results")
+            let pattern = opt_str(canon_args, "pattern").unwrap_or("");
+            let max_results = opt_usize(canon_args, "max_results")
                 .unwrap_or(80)
                 .clamp(1, 300);
             tool_find_files(&canon_wt, pattern, max_results).map(|s| (s, vec![]))
         }
-        "read_file" => {
-            let path = req_str(arguments, "path")?;
-            let start_line = opt_usize(arguments, "start_line");
-            let end_line = opt_usize(arguments, "end_line");
-            tool_read_file_range(&canon_wt, path, start_line, end_line).map(|s| (s, vec![]))
+        "file" => {
+            let action = req_str(canon_args, "action")?;
+            match action {
+                "read" => {
+                    let path = req_str(canon_args, "path")?;
+                    let start_line = opt_usize(canon_args, "start_line");
+                    let end_line = opt_usize(canon_args, "end_line");
+                    tool_read_file_range(&canon_wt, path, start_line, end_line).map(|s| (s, vec![]))
+                }
+                "edit" => tool_edit_file(host_manifest, &canon_wt, canon_args),
+                "write" => {
+                    let path = req_str(canon_args, "path")?;
+                    let content = req_str(canon_args, "content")?;
+                    let applied = apply_file_changes(
+                        host_manifest,
+                        &canon_wt,
+                        &[FileChangeSpec::Write {
+                            path: path.to_string(),
+                            content: content.to_string(),
+                        }],
+                    )?;
+                    Ok((
+                        format!("Wrote {} bytes to `{}`.", content.len(), path),
+                        applied.modified_files,
+                    ))
+                }
+                "delete" => {
+                    let path = req_str(canon_args, "path")?;
+                    let applied = apply_file_changes(
+                        host_manifest,
+                        &canon_wt,
+                        &[FileChangeSpec::Delete {
+                            path: path.to_string(),
+                        }],
+                    )?;
+                    Ok((format!("Deleted `{path}`."), applied.modified_files))
+                }
+                "move" => {
+                    let from_path = req_str(canon_args, "path")?;
+                    let to_path = req_str(canon_args, "dest_path")?;
+                    let src_abs = resolve_confined_relative_path(&canon_wt, from_path)?;
+                    let dst_abs = resolve_confined_relative_path(&canon_wt, to_path)?;
+                    if !src_abs.exists() {
+                        return Err(SymphonyError::NotFound(format!(
+                            "source file `{from_path}` does not exist"
+                        )));
+                    }
+                    if let Some(parent) = dst_abs.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::rename(&src_abs, &dst_abs)?;
+                    Ok((
+                        format!("Moved `{from_path}` to `{to_path}`."),
+                        vec![from_path.to_string(), to_path.to_string()],
+                    ))
+                }
+                other => Err(SymphonyError::Validation(format!(
+                    "unsupported file action '{other}'; use read, write, edit, delete, or move"
+                ))),
+            }
         }
         "grep_search" => {
-            let query = req_str(arguments, "query")?;
-            let path_filter = opt_str(arguments, "path");
-            let file_glob = opt_str(arguments, "file_glob");
-            let context_lines = opt_usize(arguments, "context_lines")
+            let query = req_str(canon_args, "query")?;
+            let path_filter = opt_str(canon_args, "path");
+            let file_glob = opt_str(canon_args, "file_glob");
+            let context_lines = opt_usize(canon_args, "context_lines")
                 .unwrap_or(0)
                 .clamp(0, 5);
-            let case_sensitive = arguments
+            let case_sensitive = canon_args
                 .get("case_sensitive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let max_matches = opt_usize(arguments, "max_matches")
+            let max_matches = opt_usize(canon_args, "max_matches")
                 .unwrap_or(50)
                 .clamp(1, 200);
             tool_grep_search(
@@ -188,26 +258,9 @@ pub async fn execute_exec_tool(
             .await
             .map(|s| (s, vec![]))
         }
-        "edit_file" => tool_edit_file(host_manifest, &canon_wt, arguments),
-        "write_file" => {
-            let path = req_str(arguments, "path")?;
-            let content = req_str(arguments, "content")?;
-            let applied = apply_file_changes(
-                host_manifest,
-                &canon_wt,
-                &[FileChangeSpec::Write {
-                    path: path.to_string(),
-                    content: content.to_string(),
-                }],
-            )?;
-            Ok((
-                format!("Wrote {} bytes to `{}`.", content.len(), path),
-                applied.modified_files,
-            ))
-        }
         "run_shell" => {
-            let command = req_str(arguments, "command")?;
-            let timeout_secs = opt_usize(arguments, "timeout_secs")
+            let command = req_str(canon_args, "command")?;
+            let timeout_secs = opt_usize(canon_args, "timeout_secs")
                 .unwrap_or(60)
                 .clamp(5, 300) as u64;
             let report = run_sandboxed_verification(
@@ -227,7 +280,7 @@ pub async fn execute_exec_tool(
                 modified_files: vec![],
             });
         }
-        "git_read" => {
+        "git" => {
             if let Err(e) = ensure_git_workspace_root(&canon_wt) {
                 return Ok(ToolExecutionOutput::err(
                     tool_name,
@@ -235,7 +288,7 @@ pub async fn execute_exec_tool(
                     started.elapsed().as_millis() as u64,
                 ));
             }
-            let action = req_str(arguments, "action")?;
+            let action = req_str(canon_args, "action")?;
             match action {
                 "status" => {
                     let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
@@ -249,12 +302,12 @@ pub async fn execute_exec_tool(
                     ))
                 }
                 "diff" => {
-                    let staged = arguments
+                    let staged = canon_args
                         .get("staged")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let path = opt_str(arguments, "path");
-                    let base_ref = opt_str(arguments, "base_ref");
+                    let path = opt_str(canon_args, "path");
+                    let base_ref = opt_str(canon_args, "base_ref");
                     let mut args: Vec<&str> = vec!["diff", "--no-color"];
                     if staged {
                         args.push("--cached");
@@ -285,7 +338,7 @@ pub async fn execute_exec_tool(
                     ))
                 }
                 "show" => {
-                    let rev = req_str(arguments, "rev")?;
+                    let rev = req_str(canon_args, "rev")?;
                     if rev.starts_with('-') {
                         return Ok(ToolExecutionOutput::err(
                             tool_name,
@@ -293,7 +346,7 @@ pub async fn execute_exec_tool(
                             started.elapsed().as_millis() as u64,
                         ));
                     }
-                    let stat_only = arguments
+                    let stat_only = canon_args
                         .get("stat_only")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
@@ -306,9 +359,9 @@ pub async fn execute_exec_tool(
                     Ok((out, vec![]))
                 }
                 "log" => {
-                    let limit = opt_usize(arguments, "limit").unwrap_or(15).clamp(1, 50);
+                    let limit = opt_usize(canon_args, "limit").unwrap_or(15).clamp(1, 50);
                     let limit_arg = format!("-n{limit}");
-                    let path = opt_str(arguments, "path");
+                    let path = opt_str(canon_args, "path");
                     let mut args: Vec<&str> = vec![
                         "log",
                         &limit_arg,
@@ -324,10 +377,10 @@ pub async fn execute_exec_tool(
                     Ok((out, vec![]))
                 }
                 "blame" => {
-                    let path = req_str(arguments, "path")?;
+                    let path = req_str(canon_args, "path")?;
                     let _ = resolve_confined_relative_path(&canon_wt, path)?;
-                    let start = opt_usize(arguments, "start_line").unwrap_or(1).max(1);
-                    let end = opt_usize(arguments, "end_line")
+                    let start = opt_usize(canon_args, "start_line").unwrap_or(1).max(1);
+                    let end = opt_usize(canon_args, "end_line")
                         .unwrap_or(start + 60)
                         .max(start);
                     let range = format!("{start},{end}");
@@ -335,43 +388,21 @@ pub async fn execute_exec_tool(
                         run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
                     Ok((out, vec![]))
                 }
-                other => Err(SymphonyError::Validation(format!(
-                    "unsupported git_read action '{other}'; use status, diff, show, log, or blame"
-                ))),
-            }
-        }
-        "git_commit" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let message = req_str(arguments, "message")?;
-            let _ = run_git_sync(&canon_wt, &["add", "-A"])?;
-            let status = run_git_sync(&canon_wt, &["status", "--porcelain"])?;
-            if status.trim().is_empty() {
-                Ok(("Nothing to commit; working tree clean.".to_string(), vec![]))
-            } else {
-                let out = run_git_sync(&canon_wt, &["commit", "-m", message])?;
-                Ok((out, vec![]))
-            }
-        }
-        "git_remote" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let action = req_str(arguments, "action")?;
-            match action {
+                "commit" => {
+                    let message = req_str(canon_args, "message")?;
+                    let _ = run_git_sync(&canon_wt, &["add", "-A"])?;
+                    let status = run_git_sync(&canon_wt, &["status", "--porcelain"])?;
+                    if status.trim().is_empty() {
+                        Ok(("Nothing to commit; working tree clean.".to_string(), vec![]))
+                    } else {
+                        let out = run_git_sync(&canon_wt, &["commit", "-m", message])?;
+                        Ok((out, vec![]))
+                    }
+                }
                 "push" => {
-                    let remote = opt_str(arguments, "remote").unwrap_or("origin");
-                    let branch = opt_str(arguments, "branch");
-                    let set_upstream = arguments
+                    let remote = opt_str(canon_args, "remote").unwrap_or("origin");
+                    let branch = opt_str(canon_args, "branch");
+                    let set_upstream = canon_args
                         .get("set_upstream")
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
@@ -387,10 +418,10 @@ pub async fn execute_exec_tool(
                     Ok((out, vec![]))
                 }
                 "create_pr" => {
-                    let title = req_str(arguments, "title")?;
-                    let body = opt_str(arguments, "body").unwrap_or("");
-                    let base = opt_str(arguments, "base");
-                    let draft = arguments
+                    let title = req_str(canon_args, "title")?;
+                    let body = opt_str(canon_args, "body").unwrap_or("");
+                    let base = opt_str(canon_args, "base");
+                    let draft = canon_args
                         .get("draft")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
@@ -398,7 +429,7 @@ pub async fn execute_exec_tool(
                     Ok((out, vec![]))
                 }
                 other => Err(SymphonyError::Validation(format!(
-                    "unsupported git_remote action '{other}'; use push or create_pr"
+                    "unsupported git action '{other}'; use status, diff, show, log, blame, commit, push, or create_pr"
                 ))),
             }
         }
@@ -421,6 +452,13 @@ pub async fn execute_exec_tool(
         )),
         Err(e) => Ok(ToolExecutionOutput::err(tool_name, e.to_string(), elapsed)),
     }
+}
+
+fn with_default_action(canonical: &str, action: &str, arguments: &Value) -> (String, Value) {
+    let mut obj = arguments.as_object().cloned().unwrap_or_default();
+    obj.entry("action".to_string())
+        .or_insert_with(|| Value::String(action.to_string()));
+    (canonical.to_string(), Value::Object(obj))
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {

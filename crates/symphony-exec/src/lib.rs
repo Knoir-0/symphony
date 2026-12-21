@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod ingest;
 pub mod runner;
+pub mod shell_policy;
 pub mod tools;
 pub mod worktree;
 
@@ -20,6 +21,10 @@ pub use ingest::truncate_head_tail;
 pub use runner::{
     detect_default_test_command, run_sandboxed_verification, validate_verification_command,
     VerificationReport,
+};
+pub use shell_policy::{
+    evaluate_shell_command, parse_shell_command, DirectWorktreeSandbox, ParsedShellCommand,
+    ParsedShellSegment, ShellSandboxBackend,
 };
 pub use tools::{
     apply_coder_llm_output, apply_file_changes, apply_unified_diff_patch, extract_interface_hints,

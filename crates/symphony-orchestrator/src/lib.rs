@@ -1391,17 +1391,14 @@ if __name__ == "__main__":
                 let turn = self
                     .turn_counter
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let has_read_file = openai_tools.iter().any(|t| {
-                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("read_file")
+                let has_file = openai_tools
+                    .iter()
+                    .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("file"));
+                let has_run_shell = openai_tools.iter().any(|t| {
+                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("run_shell")
                 });
-                let has_edit_file = openai_tools.iter().any(|t| {
-                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("edit_file")
-                });
-                assert!(has_read_file, "subagent should receive read_file tool");
-                assert!(
-                    !has_edit_file,
-                    "subagent must NOT receive mutating edit_file tool"
-                );
+                assert!(has_file, "subagent should receive consolidated file tool");
+                assert!(!has_run_shell, "subagent must NOT receive run_shell tool");
 
                 if turn == 0 {
                     Box::pin(async move {
@@ -1603,19 +1600,19 @@ if __name__ == "__main__":
                 let turn = self
                     .turn_counter
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let has_edit = openai_tools.iter().any(|t| {
-                    t.pointer("/function/name").and_then(|v| v.as_str()) == Some("edit_file")
-                });
+                let has_file = openai_tools
+                    .iter()
+                    .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("file"));
                 let has_delete = openai_tools.iter().any(|t| {
                     t.pointer("/function/name").and_then(|v| v.as_str()) == Some("delete_file")
                 });
                 assert!(
-                    has_edit,
-                    "write-enabled coder subagent should receive edit_file"
+                    has_file,
+                    "write-enabled coder subagent should receive consolidated file tool"
                 );
                 assert!(
                     !has_delete,
-                    "delete_file must not be exposed to scoped coder subagents"
+                    "legacy delete_file must not be exposed to scoped coder subagents"
                 );
 
                 if turn == 0 {
@@ -2768,7 +2765,7 @@ if __name__ == "__main__":
         assert!(
             res.turn_history
                 .iter()
-                .any(|t| t.contains("Turn 1: Android") && t.contains("read_file(script.js")),
+                .any(|t| t.contains("Turn 1: Android") && t.contains("file(read script.js")),
             "expected Android Turn 1 tool call in turn_history, got: {:?}",
             res.turn_history
         );
@@ -3095,7 +3092,7 @@ if __name__ == "__main__":
 
         // Turn 1 tool history reports the exact delivered line range + `[truncated]`.
         assert!(
-            res.turn_history[0].contains("read_file(script.js:")
+            res.turn_history[0].contains("file(read script.js:")
                 && res.turn_history[0].contains("/320 [truncated])"),
             "expected delivered line range + [truncated] in Turn 1 trace, got: {:?}",
             res.turn_history
@@ -3113,8 +3110,10 @@ if __name__ == "__main__":
         );
         let t1_tool_out = turns[1][3].content.as_deref().unwrap_or("");
         assert!(
-            t1_tool_out.contains("to fit subagent context; call `read_file` with `start_line="),
-            "expected explicit continuation hint in capped Turn-1 read_file output: {t1_tool_out}"
+            t1_tool_out.contains(
+                "to fit subagent context; call `file` with `action=\"read\"`, `start_line="
+            ),
+            "expected explicit continuation hint in capped Turn-1 file(read) output: {t1_tool_out}"
         );
 
         // Turn 3 (after 2nd read_file): Turn-0 attachments were compacted (or Turn 1 compacted)

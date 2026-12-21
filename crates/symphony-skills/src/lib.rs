@@ -12,7 +12,16 @@ pub use loader::{
     save_custom_skill, set_skill_enabled, SkillCatalog, SkillDocument, SkillScope, SkillSummary,
 };
 pub use mcp::{McpClientManager, McpServerConfig, McpServerStatus, McpTransport};
-pub use registry::{ToolCategory, ToolDefinition, ToolFilter, ToolPermission, ToolRegistry};
+pub use registry::{
+    normalize_legacy_tool_call, ToolCategory, ToolDefinition, ToolFilter, ToolPermission,
+    ToolRegistry,
+};
+pub use symphony_core::permissions::{
+    FileAction, GitAction, MemoryAction, OrchestrationAction, PermissionApproval,
+    PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision, PermissionMatcher,
+    PermissionPolicy, PermissionRule, PermissionRuleInput, PermissionScopeLevel, PolicyEvaluation,
+    PolicyPreset, ToolInvocation, WebAction,
+};
 
 #[cfg(test)]
 mod tests {
@@ -93,12 +102,18 @@ mod tests {
         assert!(reg.get("apply_patch").is_none());
         assert!(reg.get("move_file").is_none());
         assert!(reg.get("delete_file").is_none());
+        assert!(reg.get("read_file").is_none());
+        assert!(reg.get("edit_file").is_none());
+        assert!(reg.get("write_file").is_none());
+        assert!(reg.get("git_read").is_none());
+        assert!(reg.get("git_commit").is_none());
+        assert!(reg.get("git_remote").is_none());
         assert!(reg.get("symbol_outline").is_none());
         assert!(reg.get("lookup_package_docs").is_none());
         assert!(reg.get("run_tests").is_none());
         assert!(reg.get("run_linter").is_none());
-        assert!(reg.get("git_read").is_some());
-        assert!(reg.get("git_remote").is_some());
+        assert!(reg.get("file").is_some());
+        assert!(reg.get("git").is_some());
         assert!(reg.get("memory").is_some());
         assert!(reg.get("symphony_status").is_some());
         assert!(reg.get("manage_goal").is_some());
@@ -107,16 +122,16 @@ mod tests {
         assert!(researcher_tools.iter().all(|t| t.read_only));
         assert!(researcher_tools.iter().any(|t| t.name == "memory"));
         assert!(researcher_tools.iter().any(|t| t.name == "grep_search"));
-        assert!(researcher_tools.iter().any(|t| t.name == "git_read"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "edit_file"));
+        assert!(researcher_tools.iter().any(|t| t.name == "file"));
+        assert!(researcher_tools.iter().any(|t| t.name == "git"));
         assert!(!researcher_tools.iter().any(|t| t.name == "run_shell"));
         // Web tools are hidden by default.
         assert!(!researcher_tools.iter().any(|t| t.name == "web_search"));
 
         let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
-        assert!(coder_tools.iter().any(|t| t.name == "edit_file"));
+        assert!(coder_tools.iter().any(|t| t.name == "file"));
+        assert!(coder_tools.iter().any(|t| t.name == "git"));
         assert!(coder_tools.iter().any(|t| t.name == "run_shell"));
-        assert!(!coder_tools.iter().any(|t| t.name == "git_remote"));
         // manage_goal is restricted to Conductor only.
         assert!(!coder_tools.iter().any(|t| t.name == "manage_goal"));
 
@@ -137,7 +152,7 @@ mod tests {
             preferred_tools: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web_search"));
-        assert!(opted_in.iter().any(|t| t.name == "git_remote"));
+        assert!(opted_in.iter().any(|t| t.name == "git"));
         assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
         assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
@@ -476,18 +491,16 @@ mod tests {
             allowed_permissions: Some(vec![ToolPermission::Read]),
             preferred_tools: None,
         });
-        assert!(strict_read.iter().any(|t| t.name == "read_file"));
+        assert!(strict_read.iter().any(|t| t.name == "file"));
         assert!(strict_read.iter().any(|t| t.name == "memory"));
-        assert!(strict_read.iter().any(|t| t.name == "git_read"));
+        assert!(strict_read.iter().any(|t| t.name == "git"));
         assert!(strict_read.iter().any(|t| t.name == "symphony_status"));
-        assert!(!strict_read.iter().any(|t| t.name == "edit_file"));
         assert!(!strict_read.iter().any(|t| t.name == "run_shell"));
         assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
         assert!(!strict_read.iter().any(|t| t.name == "web_search"));
-        assert!(!strict_read.iter().any(|t| t.name == "git_remote"));
 
-        // Read + Write + Execute allows edits and commits, but blocks Delete (`run_shell`),
-        // Network (`web_search`), and External (`git_remote`).
+        // Read + Write + Execute allows manage_goal, but blocks Delete (`run_shell`)
+        // and Network (`web_search`).
         let no_delete = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Conductor),
             read_only: false,
@@ -501,12 +514,11 @@ mod tests {
             ]),
             preferred_tools: None,
         });
-        assert!(no_delete.iter().any(|t| t.name == "edit_file"));
-        assert!(no_delete.iter().any(|t| t.name == "git_commit"));
+        assert!(no_delete.iter().any(|t| t.name == "file"));
+        assert!(no_delete.iter().any(|t| t.name == "git"));
         assert!(no_delete.iter().any(|t| t.name == "manage_goal"));
         assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
         assert!(!no_delete.iter().any(|t| t.name == "web_search"));
-        assert!(!no_delete.iter().any(|t| t.name == "git_remote"));
     }
 
     #[test]

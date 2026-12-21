@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 use crate::authorize_workspace_access;
+use crate::shell_policy::{parse_shell_command, DirectWorktreeSandbox, ShellSandboxBackend};
 
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const HEAD_CAPTURE_BYTES: usize = 16 * 1024;
@@ -196,6 +196,18 @@ pub fn validate_verification_command(cmd: &str) -> Result<String> {
             )));
         }
     }
+
+    // Also run the parsed shell analyzer for hard safety invariants across chains & subshells.
+    let parsed = parse_shell_command(trimmed);
+    for seg in &parsed.segments {
+        if let Some(reason) =
+            symphony_core::permissions::hard_denied_shell_segment(&seg.normalized_command())
+        {
+            return Err(SymphonyError::Validation(format!(
+                "verification command rejected by sandbox policy ({reason})"
+            )));
+        }
+    }
     Ok(trimmed.to_string())
 }
 
@@ -225,28 +237,46 @@ pub async fn run_sandboxed_verification(
         .unwrap_or_else(|| "git diff --check HEAD".to_string());
 
     let safe_cmd = validate_verification_command(&resolved_cmd)?;
+    // Verify any shell write redirections stay confined to `canon_wt`.
+    for seg in &parse_shell_command(&safe_cmd).segments {
+        for target in &seg.write_targets {
+            let p = Path::new(target);
+            if p.is_absolute() {
+                let mut probe = p;
+                while !probe.exists() {
+                    if let Some(parent) = probe.parent() {
+                        probe = parent;
+                    } else {
+                        break;
+                    }
+                }
+                let ok = probe
+                    .canonicalize()
+                    .map(|c| c.starts_with(&canon_wt))
+                    .unwrap_or(false);
+                if !ok {
+                    return Err(SymphonyError::Validation(format!(
+                        "verification command write redirection `{target}` escapes confined worktree"
+                    )));
+                }
+            } else if let Some(reason) = symphony_core::permissions::hard_denied_path(target, true)
+            {
+                return Err(SymphonyError::Validation(format!(
+                    "verification command write redirection rejected ({reason})"
+                )));
+            }
+        }
+    }
     let started = Instant::now();
 
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(&safe_cmd)
-        .current_dir(&canon_wt)
-        .env("CI", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("CARGO_TERM_COLOR", "never")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
+    let sandbox = DirectWorktreeSandbox;
+    let mut cmd = sandbox.build_command(&safe_cmd, &canon_wt);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    if !canon_wt.join(".git").exists() {
-        if let Some(parent) = canon_wt.parent() {
-            cmd.env("GIT_CEILING_DIRECTORIES", parent);
-        }
-    }
     let mut child = cmd
         .spawn()
         .map_err(|e| SymphonyError::Exec(format!("failed spawning verification runner: {e}")))?;

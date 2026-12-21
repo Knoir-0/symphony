@@ -9,7 +9,7 @@ name: codebase-explorer
 description: Rapidly map an unfamiliar repository's architecture, entrypoints, data flow, and test harness.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [list_dir, find_files, grep_search, read_file, git_read, memory]
+tools: [list_dir, find_files, grep_search, file, git, memory]
 auto_match: [explore, architecture, understand codebase, overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
 ---
@@ -18,7 +18,7 @@ min_model_tier: small
 1. **Map the Top-Level Layout**: Call `list_dir` on `.` and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
 2. **Locate Entrypoints & Core Modules**: Use `find_files` and `grep_search` to identify main binaries, services, routers, and domain models.
 3. **Trace Call Chains**: Use `grep_search` on key symbols to follow request/data flow end-to-end.
-4. **Check Recent History**: Run `git_read` (`action: "log"`, limit 10) to see recent conventions and active areas of change.
+4. **Check Recent History**: Run `git` (`action: "log"`, limit 10) to see recent conventions and active areas of change.
 5. **Deliver a Crisp Brief**: Summarize exact file paths, line ranges, key interfaces, and the test command — never guess paths you did not inspect.
 "#,
         ),
@@ -29,13 +29,13 @@ name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [list_dir, find_files, grep_search, read_file, git_read]
+tools: [list_dir, find_files, grep_search, file, git]
 auto_match: [plan, design, architect, proposal, spec, breakdown, implementation plan, architecture plan]
 min_model_tier: small
 ---
 # Implementation Planner Playbook
 
-1. **Inspect Before Proposing**: Use `list_dir`, `find_files`, `grep_search`, and `read_file` to verify every file path, type, and function signature you reference.
+1. **Inspect Before Proposing**: Use `list_dir`, `find_files`, `grep_search`, and `file` (`action: "read"`) to verify every file path, type, and function signature you reference.
 2. **Scope the Change**: Identify the minimal set of files to create, modify, or delete, and note any backwards-compatibility or cross-crate impacts.
 3. **Structure the Plan**:
    - **Goal & Constraints**: 2-sentence summary of what changes and what stays untouched.
@@ -51,7 +51,7 @@ name: mesh-delegation
 description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`) and Autonomous Coding Goals (`manage_goal`).
 domain: core_engineering
 roles: [conductor, researcher, coder]
-tools: [symphony_status, delegate_subtasks, manage_goal, find_files, grep_search, read_file]
+tools: [symphony_status, delegate_subtasks, manage_goal, find_files, grep_search, file]
 auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet, coding goal, queued goal]
 min_model_tier: small
 ---
@@ -78,16 +78,16 @@ name: bug-hunter-debugger
 description: Systematically reproduce, root-cause, and fix software bugs, CI build/compile failures, lint errors, and regressions.
 domain: core_engineering
 roles: [researcher, coder, conductor, verifier]
-tools: [grep_search, read_file, git_read, run_shell, edit_file]
+tools: [grep_search, file, git, run_shell]
 auto_match: [bug, fix, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
 
 1. **Reproduce First**: Run tests, linters, or a targeted command via `run_shell` to observe the exact failure, compiler diagnostic, or stack trace. (In read-only/Plan mode where shell/edit tools are unavailable, skip execution and trace the failure statically.)
-2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `grep_search`, `read_file`, and `git_read` (`log` / `show` / `blame`) if a recent commit introduced the regression.
+2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `grep_search`, `file` (`action: "read"`), and `git` (`log` / `show` / `blame`) if a recent commit introduced the regression.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
-4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `edit_file` to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
+4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `file` (`action: "edit"`) to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
 6. **Verify Cleanly**: Run the test suite and linter via `run_shell` until both pass with zero warnings.
 "#,
@@ -99,16 +99,16 @@ name: tdd-and-testing
 description: Implement features with TDD and expand deterministic test coverage for edge cases and error paths.
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
-tools: [find_files, grep_search, read_file, edit_file, write_file, run_shell]
+tools: [find_files, grep_search, file, run_shell]
 auto_match: [implement, add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
 ---
 # TDD & Testing Playbook
 
-1. **Study Existing Patterns & Test Conventions**: Use `find_files`, `grep_search`, and `read_file` to match repo naming, error types, contracts, and test/fixture organization.
+1. **Study Existing Patterns & Test Conventions**: Use `find_files`, `grep_search`, and `file` (`action: "read"`) to match repo naming, error types, contracts, and test/fixture organization.
 2. **Design Minimal Interfaces**: For new features, keep public types small, strictly typed, and backwards-compatible; avoid speculative abstractions.
 3. **Target High-Value Deterministic Tests**: Cover happy paths, untested branches, boundary/empty inputs, error propagation, and concurrency/state transitions using tempdirs or mocks rather than sleeps or external network calls. For new features, write failing tests first.
-4. **Implement Incrementally (or Propose in Plan Mode)**: Use `edit_file` or `write_file` in focused changes rather than whole-file rewrites. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
+4. **Implement Incrementally (or Propose in Plan Mode)**: Use `file` (`action: "edit"` or `"write"`) in focused changes rather than whole-file rewrites. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
 5. **Iterate Until Green**: Run tests and linters via `run_shell`; inspect full compiler/test diagnostics and fix every warning before finishing.
 "#,
         ),
@@ -119,7 +119,7 @@ name: safe-refactor
 description: Refactor code structure without changing external behavior, verified at every step by tests and diffs.
 domain: core_engineering
 roles: [conductor, coder, verifier]
-tools: [grep_search, read_file, edit_file, run_shell, git_read]
+tools: [grep_search, file, run_shell, git]
 auto_match: [refactor, clean up, simplify, extract, rename, deduplicate, modularize]
 min_model_tier: small
 ---
@@ -127,8 +127,8 @@ min_model_tier: small
 
 1. **Establish a Green Baseline**: Run tests via `run_shell` before making any edits so you know tests pass initially.
 2. **Audit All Callers**: Use `grep_search` to find every reference to symbols you plan to move or rename.
-3. **Refactor in Small Steps**: Prefer `edit_file` (and `git mv` via `run_shell` for renames) over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
-4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then inspect `git_read` (`action: "diff"`) to confirm no unintended behavioral drift.
+3. **Refactor in Small Steps**: Prefer `file` (`action: "edit"` and `"move"`) over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
+4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then inspect `git` (`action: "diff"`) to confirm no unintended behavioral drift.
 "#,
         ),
         (
@@ -138,7 +138,7 @@ name: ui-mockup-designer
 description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
 domain: core_engineering
 roles: [conductor, coder, researcher]
-tools: [read_file, find_files, grep_search]
+tools: [file, find_files, grep_search]
 auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
 min_model_tier: small
 ---
@@ -158,13 +158,13 @@ name: api-contract-engineer
 description: Evolve REST, RPC, GraphQL, and IPC contracts safely with boundary validation and synced client/server types.
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
-tools: [find_files, grep_search, read_file, edit_file, run_shell]
+tools: [find_files, grep_search, file, run_shell]
 auto_match: [api contract, ipc, endpoint, rest api, graphql, rpc, breaking change, request schema, response schema, payload, webhook, openapi]
 min_model_tier: small
 ---
 # API & Contract Engineer Playbook
 
-1. **Trace Both Sides of the Boundary**: Use `grep_search` and `read_file` to inspect server handlers/commands, shared DTOs/schemas, client callers, and mocks before modifying any contract.
+1. **Trace Both Sides of the Boundary**: Use `grep_search` and `file` (`action: "read"`) to inspect server handlers/commands, shared DTOs/schemas, client callers, and mocks before modifying any contract.
 2. **Evolve Backwards-Compatibly**: Prefer additive optional fields with defaults (`#[serde(default)]`, optional client properties) over renaming or removing fields unless a breaking change is explicitly requested.
 3. **Validate at Boundaries**: Validate external inputs explicitly, return structured status codes or typed errors, and avoid silent fallbacks.
 4. **Update All Layers in Sync**: Keep backend schemas, serialization, frontend/client types, and tests aligned; verify with tests and linters via `run_shell`. (In read-only/Plan mode, list every affected file and schema diff instead of editing.)
@@ -177,13 +177,13 @@ name: database-sql-engineer
 description: Design safe SQLite/Postgres/MySQL schemas, additive migrations, indexed queries, and transactional data access.
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
-tools: [find_files, grep_search, read_file, edit_file, write_file, run_shell]
+tools: [find_files, grep_search, file, run_shell]
 auto_match: [sql, sqlite, postgres, postgresql, mysql, database, migration, schema migration, query plan, sqlx, diesel, rusqlite, prisma, drizzle, alembic, orm]
 min_model_tier: small
 ---
 # Database & SQL Engineer Playbook
 
-1. **Inspect Existing Schema & Migrations**: Use `find_files`, `grep_search`, and `read_file` to read current table definitions, indexes, foreign keys, and migration conventions before changing anything.
+1. **Inspect Existing Schema & Migrations**: Use `find_files`, `grep_search`, and `file` (`action: "read"`) to read current table definitions, indexes, foreign keys, and migration conventions before changing anything.
 2. **Write Safe, Additive Migrations**: Prefer additive changes (`ADD COLUMN` with defaults, new tables/indexes) and idempotent guards (`IF NOT EXISTS`); avoid destructive `DROP`/`ALTER` rewrites without an explicit data-backfill and rollback plan.
 3. **Guard Performance & Integrity**: Always use parameterized queries (never string-interpolate values), verify indexes on filter/join keys (`EXPLAIN QUERY PLAN` / `EXPLAIN`), and wrap multi-step writes in atomic transactions.
 4. **Verify Against Real Data Paths**: Test migrations on both a fresh database and an existing populated schema via `run_shell`. (In read-only/Plan mode, specify the exact DDL, backfill steps, and rollback plan without executing.)
@@ -197,7 +197,7 @@ name: rust-systems-engineer
 description: Idiomatic Rust development covering ownership, async Tokio, error handling, Cargo workspaces, and Clippy.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [Cargo.toml]
 auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde, rustc, rustfmt, ".rs"]
 min_model_tier: small
@@ -219,7 +219,7 @@ name: typescript-js-engineer
 description: Modern TypeScript, JavaScript, Node.js, and React/Vite/Tailwind engineering with strict type safety.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [package.json, tsconfig.json]
 auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, frontend, component, css, ".ts", ".tsx", ".js", ".jsx"]
 min_model_tier: small
@@ -239,7 +239,7 @@ name: python-backend-engineer
 description: Clean Python 3.10+ engineering with type hints, pytest/unittest, ruff linting, and virtual environment awareness.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [pyproject.toml, requirements.txt, setup.py, Pipfile, uv.lock]
 auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip, ".py"]
 min_model_tier: small
@@ -258,7 +258,7 @@ name: go-backend-engineer
 description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [go.mod]
 auto_match: [golang, go.mod, goroutine, channel, go test, go vet, go build, go run, go mod, gofmt, ".go"]
 min_model_tier: small
@@ -279,7 +279,7 @@ name: cpp-systems-engineer
 description: Modern C and C++ systems engineering covering CMake/Meson builds, RAII/memory safety, clang-tidy, and ctest.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [CMakeLists.txt, meson.build, compile_commands.json, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [cmake, meson, c++, cpp, clang, gcc, ctest, segfault, valgrind, sanitizer, header file, ".c", ".cc", ".cpp", ".h", ".hpp"]
 min_model_tier: small
@@ -300,7 +300,7 @@ name: jvm-kotlin-java-engineer
 description: Idiomatic Java and Kotlin engineering for JVM backends and Android apps using Gradle or Maven wrappers.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [pom.xml, build.gradle, build.gradle.kts, settings.gradle, settings.gradle.kts]
 auto_match: [java, kotlin, gradle, maven, jvm, spring boot, junit, android, coroutine, ktlint, checkstyle, ".java", ".kt", ".kts"]
 min_model_tier: small
@@ -321,7 +321,7 @@ name: swift-apple-engineer
 description: Idiomatic Swift engineering for macOS, iOS, and SwiftPM packages with strict concurrency and XCTest/Swift Testing.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [Package.swift, "*.xcodeproj", "*.xcworkspace"]
 auto_match: [swift, swiftpm, swiftui, xcode, xctest, cocoa, appkit, uikit, sendable, mainactor, ".swift"]
 min_model_tier: small
@@ -342,7 +342,7 @@ name: csharp-dotnet-engineer
 description: Modern C# and .NET engineering with nullable reference types, async/CancellationToken propagation, and dotnet test.
 domain: language_stack
 roles: [conductor, coder, researcher, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: ["*.csproj", "*.sln", Directory.Build.props, global.json]
 auto_match: [csharp, "c#", dotnet, aspnet, nuget, csproj, xunit, nunit, mstest, blazor, linq, ".cs"]
 min_model_tier: small
@@ -363,14 +363,14 @@ name: pr-code-reviewer
 description: Conduct a thorough, actionable code review of diffs focusing on correctness, edge cases, and maintainability.
 domain: quality_security
 roles: [verifier, conductor, researcher]
-tools: [git_read, read_file, grep_search, run_shell]
+tools: [git, file, grep_search, run_shell]
 auto_match: [code review, review diff, review pr, audit diff, check pr, inspect changes, review changes]
 min_model_tier: small
 ---
 # PR Code Reviewer Playbook
 
-1. **Inspect the Full Diff**: Run `git_read` (`action: "diff"` and `action: "status"`) to review every modified and newly added file.
-2. **Check Correctness & Edge Cases**: Read surrounding context with `read_file` for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
+1. **Inspect the Full Diff**: Run `git` (`action: "diff"` and `action: "status"`) to review every modified and newly added file.
+2. **Check Correctness & Edge Cases**: Read surrounding context with `file` (`action: "read"`) for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
 3. **Verify Tests & Lints**: Confirm tests and linters pass cleanly via `run_shell`. (In read-only/Plan mode where shell tools are unavailable, skip execution and note which test/lint commands should be run.)
 4. **Report Findings Clearly**: Categorize issues as **Blocker**, **Suggestion**, or **Nit** with exact `file:line` references.
 "#,
@@ -382,7 +382,7 @@ name: security-auditor
 description: Audit code and diffs for injection, path traversal, auth bypass, secret leaks, and unsafe command execution.
 domain: quality_security
 roles: [verifier, researcher, conductor]
-tools: [grep_search, read_file, git_read, find_files]
+tools: [grep_search, file, git, find_files]
 auto_match: [security, vulnerability, security audit, auth bypass, injection, path traversal, tls, secret leak, cve, xss, csrf]
 min_model_tier: small
 ---
@@ -401,7 +401,7 @@ name: performance-profiler
 description: Identify algorithmic bottlenecks, excessive allocations, blocking I/O on async threads, and N+1 queries.
 domain: quality_security
 roles: [conductor, researcher, coder, verifier]
-tools: [grep_search, read_file, run_shell, edit_file]
+tools: [grep_search, file, run_shell]
 auto_match: [performance, slow, optimize, latency, memory leak, memory usage, benchmark, bottleneck, profile]
 min_model_tier: small
 ---
@@ -409,7 +409,7 @@ min_model_tier: small
 
 1. **Measure Before Optimizing**: Establish a reproducible timing or benchmark command via `run_shell`. (In read-only/Plan mode where shell/edit tools are unavailable, perform static hot-path analysis and cite exact `file:line` findings.)
 2. **Hunt Hot-Path Anti-Patterns**: Look for O(N^2) loops, repeated disk/DB reads inside loops, unnecessary cloning of large buffers, and synchronous I/O blocking async executors.
-3. **Optimize Surgically**: Apply the highest-leverage fix with `edit_file` and re-measure to prove improvement without breaking correctness.
+3. **Optimize Surgically**: Apply the highest-leverage fix with `file` (`action: "edit"`) and re-measure to prove improvement without breaking correctness.
 "#,
         ),
         // --- Git, Docs & Maintenance (4) ---
@@ -420,7 +420,7 @@ name: shell-devops-engineer
 description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
 domain: git_docs_ops
 roles: [conductor, coder, verifier]
-tools: [read_file, grep_search, edit_file, write_file, run_shell]
+tools: [file, grep_search, run_shell]
 detect_files: [Dockerfile, docker-compose.yml, compose.yml, Makefile, Justfile, .github, .gitlab-ci.yml, mise.toml, scripts, packaging]
 auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
 min_model_tier: small
@@ -439,16 +439,16 @@ name: git-pr-author
 description: Prepare clean, review-ready diffs, commit messages, and structured Pull Request descriptions.
 domain: git_docs_ops
 roles: [conductor, coder]
-tools: [git_read, git_commit, run_shell]
+tools: [git, run_shell]
 detect_files: [.git]
 auto_match: [pull request, open pr, create pr, prepare pr, commit changes, write commit, commit message, ship pr]
 min_model_tier: small
 ---
 # Git & PR Author Playbook
 
-1. **Verify Readiness**: Run `git_read` (`status` / `diff`) and tests via `run_shell` to confirm all changes are intentional, clean, and passing.
-2. **Match Repo Commit Style**: Check `git_read` (`action: "log"`, limit 5) to match existing commit message conventions.
-3. **Commit Cleanly**: Use `git_commit` with a clear, concise summary when working inside an isolated worktree (never push or open a remote PR unless `git_remote` is explicitly enabled by the user).
+1. **Verify Readiness**: Run `git` (`status` / `diff`) and tests via `run_shell` to confirm all changes are intentional, clean, and passing.
+2. **Match Repo Commit Style**: Check `git` (`action: "log"`, limit 5) to match existing commit message conventions.
+3. **Commit Cleanly**: Use `git` (`action: "commit"`) with a clear, concise summary when working inside an isolated worktree (never push or open a remote PR unless explicitly permitted).
 4. **Draft PR Description**: Provide a structured summary containing Goal, Key Changes, and Verification Results for the Review Queue or PR body.
 "#,
         ),
@@ -459,7 +459,7 @@ name: dependency-upgrader
 description: Safely check and upgrade project dependencies using package registries, changelog research, and test verification.
 domain: git_docs_ops
 roles: [conductor, coder, researcher]
-tools: [read_file, web_search, fetch_url, edit_file, run_shell]
+tools: [file, web_search, fetch_url, run_shell]
 detect_files: [Cargo.toml, package.json, pyproject.toml, requirements.txt, Pipfile, uv.lock, go.mod, pom.xml, build.gradle, build.gradle.kts, Package.swift, "*.csproj", CMakeLists.txt, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
 min_model_tier: small
@@ -468,7 +468,7 @@ min_model_tier: small
 
 1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`, or `CMakeLists.txt`.
 2. **Check Latest Versions**: If web tools are enabled, use `web_search` and `fetch_url` to check latest versions and breaking changes/migration guides before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`, `dotnet list package --outdated`, `go list -m -u all`) or note the offline limitation.
-3. **Apply Minimal Upgrades (or Propose in Plan Mode)**: Update versions with `edit_file` and regenerate lockfiles via `run_shell`. (In read-only/Plan mode, list the exact version bumps, breaking changes, and upgrade commands instead of editing.)
+3. **Apply Minimal Upgrades (or Propose in Plan Mode)**: Update versions with `file` (`action: "edit"`) and regenerate lockfiles via `run_shell`. (In read-only/Plan mode, list the exact version bumps, breaking changes, and upgrade commands instead of editing.)
 4. **Fix Breaking Changes & Verify**: Run tests and linters via `run_shell` until everything builds and passes cleanly.
 "#,
         ),
@@ -479,13 +479,13 @@ name: api-docs-writer
 description: Write accurate, concise READMEs, API docs, architecture notes, and inline doc comments grounded in actual code.
 domain: git_docs_ops
 roles: [conductor, coder, researcher]
-tools: [find_files, read_file, grep_search, edit_file, write_file]
+tools: [find_files, file, grep_search]
 auto_match: [write docs, update docs, documentation, readme, docstring, api docs, changelog, doc comment]
 min_model_tier: small
 ---
 # API & Documentation Writer Playbook
 
-1. **Read the Source of Truth**: Never invent flags, endpoints, or signatures. Inspect the real code using `grep_search` and `read_file` before writing.
+1. **Read the Source of Truth**: Never invent flags, endpoints, or signatures. Inspect the real code using `grep_search` and `file` (`action: "read"`) before writing.
 2. **Match Existing Doc Style**: Check existing README/doc files in the repo to match tone, heading hierarchy, and formatting conventions.
 3. **Structure for Clarity**: Lead with a 2-sentence overview, concrete quick-start examples, parameter/config tables, and error cases.
 4. **Verify Grounding**: Confirm every file path, CLI flag, type name, and API route matches the codebase verbatim. (In read-only/Plan mode, draft the exact documentation text and target file paths in your response.)

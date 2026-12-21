@@ -1322,6 +1322,19 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         background_tool_grace_ms: Some(0),
     };
 
+    store
+        .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
+            id: None,
+            scope: symphony_core::permissions::PermissionScopeLevel::Workspace,
+            workspace_id: Some(ws.id),
+            matcher: symphony_core::permissions::PermissionMatcher::Shell {
+                pattern: "*".into(),
+            },
+            decision: symphony_core::permissions::PermissionDecision::Allow,
+            description: Some("Allow mock shell commands in test".into()),
+        })
+        .unwrap();
+
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(VariableShellExecPort);
     let llm = ReactiveWaitLlm {
         step: AtomicUsize::new(0),
@@ -1918,6 +1931,18 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         model_tier: None,
         background_tool_grace_ms: Some(0),
     };
+    store
+        .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
+            id: None,
+            scope: symphony_core::permissions::PermissionScopeLevel::Workspace,
+            workspace_id: Some(ws.id),
+            matcher: symphony_core::permissions::PermissionMatcher::Shell {
+                pattern: "*".into(),
+            },
+            decision: symphony_core::permissions::PermissionDecision::Allow,
+            description: Some("Allow mock shell commands in test".into()),
+        })
+        .unwrap();
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(TwoJobExecPort);
     let llm = BgPreserveLlm {
         step: AtomicUsize::new(0),
@@ -3477,6 +3502,19 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         .unwrap();
     let goal = store
         .create_goal(Some(ws.id), "BG abort test", "launch bg job", None)
+        .unwrap();
+
+    store
+        .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
+            id: None,
+            scope: symphony_core::permissions::PermissionScopeLevel::Workspace,
+            workspace_id: Some(ws.id),
+            matcher: symphony_core::permissions::PermissionMatcher::Shell {
+                pattern: "*".into(),
+            },
+            decision: symphony_core::permissions::PermissionDecision::Allow,
+            description: Some("Allow mock shell commands in test".into()),
+        })
         .unwrap();
 
     let cfg = AgentLoopConfig {
@@ -6333,7 +6371,7 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
 fn concurrent_safe_tools_are_all_read_only_in_registry() {
     let reg = ToolRegistry::with_builtins();
     for tool in reg.list_all() {
-        if is_concurrent_safe_tool(&tool.name) {
+        if is_concurrent_safe_tool(&tool.name, &Value::Null) {
             assert!(
                 tool.is_read_only(),
                 "concurrent-safe tool '{}' must only require Read/Network permissions, got {:?}",
@@ -6342,6 +6380,17 @@ fn concurrent_safe_tools_are_all_read_only_in_registry() {
             );
         }
     }
+    assert!(is_concurrent_safe_tool("file", &json!({"action": "read"})));
+    assert!(!is_concurrent_safe_tool("file", &json!({"action": "edit"})));
+    assert!(!is_concurrent_safe_tool(
+        "file",
+        &json!({"action": "delete"})
+    ));
+    assert!(is_concurrent_safe_tool("git", &json!({"action": "status"})));
+    assert!(!is_concurrent_safe_tool(
+        "git",
+        &json!({"action": "commit"})
+    ));
 }
 
 #[tokio::test]
@@ -6576,16 +6625,16 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
                 };
                 if t == 0 {
                     self.turn0_had_git_commit
-                        .store(has_tool("git_commit"), Ordering::SeqCst);
+                        .store(has_tool("web_search"), Ordering::SeqCst);
                 } else if t == 1 {
                     self.turn1_had_git_commit
-                        .store(has_tool("git_commit"), Ordering::SeqCst);
+                        .store(has_tool("web_search"), Ordering::SeqCst);
                     self.turn1_had_git_push
                         .store(has_tool("git_push"), Ordering::SeqCst);
                     let saw_note = messages.iter().any(|m| {
                         m.role == "tool"
                             && m.content.as_deref().is_some_and(|c| {
-                                c.contains("Newly unlocked tools:") && c.contains("`git_commit`")
+                                c.contains("Newly unlocked tools:") && c.contains("`web_search`")
                             })
                     });
                     self.turn1_saw_xml_unlock_note
@@ -6597,7 +6646,7 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
                         tool_calls: vec![ToolCallRequest {
                             id: "call-load-skill".into(),
                             name: "load_skill".into(),
-                            arguments: json!({ "name": "git-pr-author" }),
+                            arguments: json!({ "name": "dependency-upgrader" }),
                             thought_signature: None,
                         }],
                         tokens_generated: 10,
@@ -6631,7 +6680,7 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
         workspace: ws,
         worktree_path: dir.path().to_str().unwrap().to_string(),
         include_xml_tool_guide: true,
-        allow_web_tools: false,
+        allow_web_tools: true,
         allow_git_push: false,
         trim_tools_to_skills: true,
         model_tier: None,
@@ -7382,4 +7431,164 @@ async fn ask_user_queues_blocking_questions_and_ends_turn_cleanly() {
     assert_eq!(persisted[0].question, "Which platform should we target?");
     assert!(persisted[0].multi_select);
     assert_eq!(persisted[0].options.len(), 2);
+}
+
+#[tokio::test]
+async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    std::fs::write(repo.join("obsolete.txt"), "old content\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("approval-ws", repo.to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Delete file", "Remove obsolete.txt", None)
+        .unwrap();
+
+    struct DeleteFileLlm {
+        turn: AtomicUsize,
+    }
+    impl AgentLlmPort for DeleteFileLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            Box::pin(async move {
+                let t = self.turn.fetch_add(1, Ordering::SeqCst);
+                if t == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call_del_1".into(),
+                            name: "file".into(),
+                            arguments: json!({
+                                "action": "delete",
+                                "path": "obsolete.txt"
+                            }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "Deleted obsolete.txt.".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 8,
+                        tok_per_sec: 50.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(16_384),
+        model_tier: None,
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: repo.to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(repo));
+
+    // Run 1: file(delete) evaluates to Ask -> pauses turn and queues PermissionApproval.
+    let llm1 = DeleteFileLlm {
+        turn: AtomicUsize::new(0),
+    };
+    let mut saw_approval_event = false;
+    let res1 = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "Delete obsolete.txt",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm1,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if matches!(ev, AgentLoopEvent::ApprovalRequired { .. }) {
+                saw_approval_event = true;
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(saw_approval_event, "expected ApprovalRequired event");
+    assert_eq!(
+        res1.turns_used, 1,
+        "Ask decision must pause turn immediately"
+    );
+    assert!(
+        repo.join("obsolete.txt").exists(),
+        "file must NOT be deleted before user approves"
+    );
+    let approvals = store.list_permission_approvals(goal.id).unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(
+        approvals[0].status,
+        symphony_core::permissions::PermissionApprovalStatus::Pending
+    );
+
+    // User approves once -> Run 2 executes the deletion cleanly.
+    store
+        .resolve_permission_approval(
+            approvals[0].id,
+            symphony_core::permissions::PermissionApprovalStatus::ApprovedOnce,
+        )
+        .unwrap();
+
+    let llm2 = DeleteFileLlm {
+        turn: AtomicUsize::new(0),
+    };
+    let res2 = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "Continue after approval.",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm2,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res2.final_content, "Deleted obsolete.txt.");
+    assert!(
+        !repo.join("obsolete.txt").exists(),
+        "file should be deleted after ApprovedOnce"
+    );
 }

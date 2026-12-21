@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod domain;
 pub mod error;
 pub mod error_log;
+pub mod permissions;
 pub mod protocol;
 pub mod schedule;
 pub mod store;

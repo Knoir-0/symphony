@@ -72,6 +72,8 @@ import type {
   ToolInvocationRecord,
   GoalQuestion,
   GoalQuestionAnswerInput,
+  PermissionApproval,
+  PermissionApprovalStatus,
 } from "../types";
 import { formatBytes } from "../api";
 import { AddProjectForms } from "./orchestrate/AddProjectForms";
@@ -117,6 +119,7 @@ import {
   type SlashCommandOption,
 } from "./orchestrate/SlashCommandMenu";
 import { QuestionQueueCard } from "./orchestrate/QuestionQueueCard";
+import { ApprovalQueueCard } from "./orchestrate/ApprovalQueueCard";
 import { InlineConfirm } from "./ui/InlineConfirm";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
@@ -175,6 +178,8 @@ export interface OrchestrateViewProps {
   pendingQuestions: GoalQuestion[];
   pendingQuestionGoalIds: Record<string, boolean>;
   answeringQuestions: boolean;
+  pendingApprovals: PermissionApproval[];
+  resolvingApproval: boolean;
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
   unreadGoalIds: Record<string, boolean>;
@@ -231,6 +236,10 @@ export interface OrchestrateViewProps {
   onSendQueuedPromptNow: (id: string) => void;
   onAnswerQuestions: (answers: GoalQuestionAnswerInput[]) => void | Promise<void>;
   onDismissQuestions: () => void | Promise<void>;
+  onResolveApproval: (
+    approval: PermissionApproval,
+    status: PermissionApprovalStatus,
+  ) => void | Promise<void>;
   onTriggerFastYield: () => void;
 }
 
@@ -292,6 +301,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     pendingQuestions,
     pendingQuestionGoalIds,
     answeringQuestions,
+    pendingApprovals,
+    resolvingApproval,
     isGenerating,
     generatingGoalIds,
     unreadGoalIds,
@@ -335,6 +346,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onSendQueuedPromptNow,
     onAnswerQuestions,
     onDismissQuestions,
+    onResolveApproval,
     onTriggerFastYield,
   } = props;
 
@@ -2204,6 +2216,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onSelect={handleSelectSlashOption}
               />
             </div>
+            {pendingApprovals.length > 0 && !isGenerating && (
+              <ApprovalQueueCard
+                approvals={pendingApprovals}
+                busy={resolvingApproval}
+                onResolve={onResolveApproval}
+              />
+            )}
             {pendingQuestions.length > 0 && !isGenerating && (
               <QuestionQueueCard
                 questions={pendingQuestions}
@@ -2221,7 +2240,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 isDraggingFiles
                   ? "border-violet-400 ring-2 ring-violet-500/35"
                   : "border-zinc-800"
-              } ${pendingQuestions.length > 0 && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
+              } ${(pendingQuestions.length > 0 || pendingApprovals.length > 0) && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
             >
               <input
                 ref={fileInputRef}

@@ -20,36 +20,47 @@ use super::context::{
 use super::tool_dispatch::execute_delegate_subtasks;
 use super::{AgentLoopConfig, AgentLoopEvent, SubagentDelegationPort, SubagentProgressUpdate};
 
-/// Returns `true` if the tool is read-only / side-effect-free and safe to execute concurrently
+/// Returns `true` if the tool call is read-only / side-effect-free and safe to execute concurrently
 /// alongside other concurrent-safe tool calls emitted in the same LLM turn.
-pub(super) fn is_concurrent_safe_tool(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "list_dir"
-            | "find_files"
-            | "read_file"
-            | "grep_search"
-            | "git_read"
-            | "web_search"
-            | "fetch_url"
-            | "symphony_status"
-            | "delegate_subtasks"
-    )
+pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> bool {
+    let (canon_name, canon_args) =
+        symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
+    match canon_name.as_str() {
+        "list_dir" | "find_files" | "grep_search" | "web_search" | "fetch_url"
+        | "symphony_status" | "delegate_subtasks" => true,
+        "file" => matches!(
+            canon_args.get("action").and_then(Value::as_str),
+            Some("read")
+        ),
+        "git" => matches!(
+            canon_args.get("action").and_then(Value::as_str),
+            Some("status" | "diff" | "show" | "log" | "blame")
+        ),
+        _ => false,
+    }
 }
 
 /// Returns `true` if this tool is allowed to detach into a cross-turn background job.
 pub(super) fn is_background_eligible(
     tool_name: &str,
+    arguments: &Value,
     explicit_background: bool,
     grace_ms: u64,
 ) -> bool {
     if !explicit_background && grace_ms == 0 {
         return false;
     }
+    let (canon_name, canon_args) =
+        symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     matches!(
-        tool_name,
-        "run_shell" | "delegate_subtasks" | "web_search" | "fetch_url" | "git_remote"
-    ) || tool_name.starts_with("mcp__")
+        canon_name.as_str(),
+        "run_shell" | "delegate_subtasks" | "web_search" | "fetch_url"
+    ) || (canon_name == "git"
+        && matches!(
+            canon_args.get("action").and_then(Value::as_str),
+            Some("push" | "create_pr")
+        ))
+        || canon_name.starts_with("mcp__")
 }
 
 pub(super) fn extract_background_flag(arguments: &Value) -> bool {
@@ -80,7 +91,7 @@ pub(super) struct ToolBatch<'a> {
 pub(super) fn partition_tool_batches(calls: &[ToolCallRequest]) -> Vec<ToolBatch<'_>> {
     let mut batches: Vec<ToolBatch<'_>> = Vec::new();
     for call in calls {
-        let concurrent = is_concurrent_safe_tool(&call.name);
+        let concurrent = is_concurrent_safe_tool(&call.name, &call.arguments);
         if concurrent {
             if let Some(last) = batches.last_mut().filter(|b| b.concurrent) {
                 last.calls.push(call);

@@ -1089,3 +1089,83 @@ export interface ExternalProviderPolicy {
   confirm_workspace_files: boolean;
   share_with_lan: boolean;
 }
+
+export type PermissionDecision = "allow" | "ask" | "deny";
+
+export type PermissionScopeLevel = "global" | "workspace" | "session" | "once";
+
+export type FileAction =
+  | "read"
+  | "write"
+  | "edit"
+  | "delete"
+  | "move"
+  | "list"
+  | "search";
+
+export type GitAction =
+  | "status"
+  | "diff"
+  | "show"
+  | "log"
+  | "blame"
+  | "commit"
+  | "push"
+  | "create_pr";
+
+export type WebAction = "search" | "fetch";
+
+export type MemoryAction = "recall" | "save" | "delete";
+
+export type OrchestrationAction = "status" | "delegate" | "manage_goal";
+
+export type PermissionMatcher =
+  | { kind: "file"; actions: FileAction[]; glob: string }
+  | { kind: "shell"; pattern: string }
+  | { kind: "git"; actions: GitAction[]; target_glob?: string | null }
+  | { kind: "web"; actions: WebAction[]; domain_glob?: string | null }
+  | { kind: "mcp"; server: string; tool_glob: string }
+  | { kind: "memory"; actions: MemoryAction[]; scope?: string | null }
+  | { kind: "orchestration"; actions: OrchestrationAction[] }
+  | { kind: "tool"; name: string };
+
+export interface PermissionRule {
+  id: string;
+  scope: PermissionScopeLevel;
+  workspace_id?: string | null;
+  matcher: PermissionMatcher;
+  decision: PermissionDecision;
+  description?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PermissionRuleInput {
+  id?: string | null;
+  scope: PermissionScopeLevel;
+  workspace_id?: string | null;
+  matcher: PermissionMatcher;
+  decision: PermissionDecision;
+  description?: string | null;
+}
+
+export type PermissionApprovalStatus =
+  | "pending"
+  | "approved_once"
+  | "approved_session"
+  | "approved_workspace"
+  | "denied";
+
+export interface PermissionApproval {
+  id: string;
+  goal_id: string;
+  call_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  reason: string;
+  suggested_rule?: PermissionMatcher | null;
+  status: PermissionApprovalStatus;
+  created_at: string;
+  resolved_at?: string | null;
+}

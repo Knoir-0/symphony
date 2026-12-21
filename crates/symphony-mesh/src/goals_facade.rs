@@ -5,6 +5,10 @@ use std::time::Duration;
 use symphony_core::domain::{
     Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput, NodeId, RegisteredWorkspace,
 };
+use symphony_core::permissions::{
+    PermissionApproval, PermissionApprovalStatus, PermissionDecision, PermissionRule,
+    PermissionRuleInput, PermissionScopeLevel,
+};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::inspect_git_repository;
 use symphony_orchestrator::{
@@ -570,6 +574,66 @@ impl MeshManager {
             );
         }
         Ok(dismissed)
+    }
+
+    pub fn list_permission_rules(&self, workspace_id: Option<Uuid>) -> Result<Vec<PermissionRule>> {
+        self.inner
+            .runtime
+            .store()
+            .list_permission_rules(workspace_id)
+    }
+
+    pub fn upsert_permission_rule(&self, input: &PermissionRuleInput) -> Result<PermissionRule> {
+        self.inner.runtime.store().upsert_permission_rule(input)
+    }
+
+    pub fn delete_permission_rule(&self, rule_id: Uuid) -> Result<bool> {
+        self.inner.runtime.store().delete_permission_rule(rule_id)
+    }
+
+    pub fn list_permission_approvals(&self, goal_id: Uuid) -> Result<Vec<PermissionApproval>> {
+        self.inner
+            .runtime
+            .store()
+            .list_permission_approvals(goal_id)
+    }
+
+    pub fn list_pending_approval_goal_ids(&self) -> Result<Vec<Uuid>> {
+        self.inner.runtime.store().list_pending_approval_goal_ids()
+    }
+
+    pub fn resolve_permission_approval(
+        &self,
+        approval_id: Uuid,
+        status: PermissionApprovalStatus,
+    ) -> Result<PermissionApproval> {
+        let store = self.inner.runtime.store();
+        let resolved = store.resolve_permission_approval(approval_id, status)?;
+
+        if status == PermissionApprovalStatus::ApprovedWorkspace {
+            if let Some(ref matcher) = resolved.suggested_rule {
+                if let Ok(Some(goal)) = store.get_goal(resolved.goal_id) {
+                    if let Some(ws_id) = goal.workspace_id {
+                        let _ = store.upsert_permission_rule(&PermissionRuleInput {
+                            id: None,
+                            scope: PermissionScopeLevel::Workspace,
+                            workspace_id: Some(ws_id),
+                            matcher: matcher.clone(),
+                            decision: PermissionDecision::Allow,
+                            description: Some(format!("Approved from `{}`", resolved.summary)),
+                        });
+                    }
+                }
+            }
+        }
+
+        self.inner.publish_live_chat_event(
+            crate::transport::MeshLiveChatEvent::BundleSynced {
+                goal_id: resolved.goal_id,
+            },
+            false,
+        );
+        Ok(resolved)
     }
 }
 

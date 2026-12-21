@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
@@ -20,6 +20,9 @@ use symphony_core::domain::{
 use symphony_core::error_log::{
     clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
     record_error_log as record_global_error_log, ErrorLogEntry, ErrorLogLevel,
+};
+use symphony_core::permissions::{
+    PermissionApproval, PermissionApprovalStatus, PermissionRule, PermissionRuleInput,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_idle::IdleRuntimeStatus;
@@ -406,6 +409,26 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route(
             "/v1/goals/:goal_id/questions/dismiss",
             post(handle_dismiss_goal_questions),
+        )
+        .route(
+            "/v1/permissions/rules",
+            get(handle_list_permission_rules).post(handle_upsert_permission_rule),
+        )
+        .route(
+            "/v1/permissions/rules/:rule_id",
+            delete(handle_delete_permission_rule),
+        )
+        .route(
+            "/v1/goals/pending-approvals",
+            get(handle_list_pending_approval_goal_ids),
+        )
+        .route(
+            "/v1/goals/:goal_id/approvals",
+            get(handle_list_permission_approvals),
+        )
+        .route(
+            "/v1/approvals/:approval_id/resolve",
+            post(handle_resolve_permission_approval),
         )
         .route("/v1/goals/:goal_id/merge", post(handle_merge_coding_goal))
         .route("/v1/goals/:goal_id/revise", post(handle_revise_coding_goal))
@@ -1478,6 +1501,76 @@ async fn handle_dismiss_goal_questions(
 ) -> std::result::Result<Json<usize>, (StatusCode, Json<serde_json::Value>)> {
     st.mesh
         .dismiss_goal_questions(goal_id)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+#[derive(Debug, Deserialize)]
+struct PermissionRulesQuery {
+    workspace_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolvePermissionApprovalHttpRequest {
+    status: PermissionApprovalStatus,
+}
+
+async fn handle_list_permission_rules(
+    Query(q): Query<PermissionRulesQuery>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<Vec<PermissionRule>>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .list_permission_rules(q.workspace_id)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_upsert_permission_rule(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<PermissionRuleInput>,
+) -> std::result::Result<Json<PermissionRule>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .upsert_permission_rule(&req)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_delete_permission_rule(
+    Path(rule_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<DeleteResponse>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .delete_permission_rule(rule_id)
+        .map(|deleted| Json(DeleteResponse { deleted }))
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_list_pending_approval_goal_ids(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<Vec<Uuid>>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .list_pending_approval_goal_ids()
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_list_permission_approvals(
+    Path(goal_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<Vec<PermissionApproval>>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .list_permission_approvals(goal_id)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_resolve_permission_approval(
+    Path(approval_id): Path<Uuid>,
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<ResolvePermissionApprovalHttpRequest>,
+) -> std::result::Result<Json<PermissionApproval>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .resolve_permission_approval(approval_id, req.status)
         .map(Json)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }

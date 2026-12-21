@@ -17,6 +17,7 @@ use symphony_core::domain::{
     AgentRole, GoalDetailBundle, ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget,
     RegisteredWorkspace, ThermalStatus,
 };
+use symphony_core::permissions::{PermissionApproval, PermissionApprovalInput, PermissionDecision};
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::ToolExecutionOutput;
 use symphony_inference::{strip_xml_tool_calls, AgentChatMessage, ToolChatCompletionOutput};
@@ -133,6 +134,9 @@ pub enum AgentLoopEvent {
         modified_files: Vec<String>,
     },
     SubagentProgress(SubagentProgressUpdate),
+    ApprovalRequired {
+        approval: PermissionApproval,
+    },
 }
 
 /// Configuration for a multi-turn ReAct agent loop execution.
@@ -518,6 +522,9 @@ where
     let allow_dynamic_tool_trim =
         config.trim_tools_to_skills && config.context_length.is_some_and(|c| c > 0 && c <= 16_384);
 
+    let (permission_policy, approved_once_calls) =
+        tool_dispatch::build_session_permission_policy(config, store);
+
     let is_git_workspace = std::path::Path::new(&config.worktree_path)
         .join(".git")
         .exists();
@@ -577,7 +584,7 @@ where
 
     if allowed_tool_names
         .iter()
-        .any(|name| is_background_eligible(name, true, 0))
+        .any(|name| is_background_eligible(name, &Value::Null, true, 0))
     {
         enriched_system.push_str(
             "\n\nBackground Tool Execution: Long-running tools (`run_shell`, `delegate_subtasks`, `mcp__*`) may return a `job_id` and continue running in the background while you work on other steps (or pass `\"background\": true` to detach immediately). Completed job results are delivered automatically on subsequent turns; if you have no other work to do while a background job is running, simply end your turn with no tool calls and you will be woken up immediately when a job finishes. Avoid editing files in the workspace while a background test/build `run_shell` job is still running.",
@@ -1021,6 +1028,7 @@ where
         let batches = partition_tool_batches(&out.tool_calls);
         let mut cancelled_in_tools = false;
         let mut asked_user_questions = false;
+        let mut approval_paused = false;
 
         for batch in batches {
             if cancel_token.is_cancelled() {
@@ -1068,7 +1076,9 @@ where
                         continue;
                     }
 
-                    if !allowed_tool_names.contains(&call.name) {
+                    let (canon_name, canon_args) =
+                        symphony_skills::normalize_legacy_tool_call(&call.name, &call.arguments);
+                    if !allowed_tool_names.contains(&canon_name) {
                         let out = ToolExecutionOutput::err(
                             &call.name,
                             format!(
@@ -1080,8 +1090,70 @@ where
                         batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                         continue;
                     }
+                    let sig_key = tool_dispatch::approval_call_signature(&canon_name, &canon_args);
+                    if !approved_once_calls.contains(&call.id)
+                        && !approved_once_calls.contains(&sig_key)
+                    {
+                        let eval = tool_dispatch::evaluate_tool_call(
+                            &permission_policy,
+                            config.role,
+                            &canon_name,
+                            &canon_args,
+                        );
+                        match eval.decision {
+                            PermissionDecision::Allow => {}
+                            PermissionDecision::Deny => {
+                                let out = ToolExecutionOutput::err(
+                                    &call.name,
+                                    format!("Permission denied: {}", eval.reason),
+                                    0,
+                                );
+                                batch_futs
+                                    .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                                continue;
+                            }
+                            PermissionDecision::Ask => {
+                                let summary = tool_dispatch::summarize_tool_call_for_approval(
+                                    &canon_name,
+                                    &canon_args,
+                                );
+                                let out = match store.insert_permission_approval(
+                                    config.goal_id,
+                                    &PermissionApprovalInput {
+                                        call_id: call.id.clone(),
+                                        tool_name: canon_name.clone(),
+                                        arguments: canon_args.clone(),
+                                        summary: summary.clone(),
+                                        reason: eval.reason.clone(),
+                                        suggested_rule: eval.suggested_rule.clone(),
+                                    },
+                                ) {
+                                    Ok(approval) => {
+                                        let approval_id = approval.id;
+                                        approval_paused = true;
+                                        on_event(AgentLoopEvent::ApprovalRequired { approval });
+                                        ToolExecutionOutput::ok(
+                                            &call.name,
+                                            format!(
+                                                "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
+                                            ),
+                                            0,
+                                        )
+                                    }
+                                    Err(e) => ToolExecutionOutput::err(
+                                        &call.name,
+                                        format!("failed to queue permission approval: {e}"),
+                                        0,
+                                    ),
+                                };
+                                batch_futs
+                                    .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                                continue;
+                            }
+                        }
+                    }
 
-                    if is_background_eligible(&call.name, explicit_bg, grace_ms) {
+                    if is_background_eligible(&call.name, &call.arguments, explicit_bg, grace_ms) {
                         if let Some(bg_fut) = build_backgroundable_tool_future(
                             config,
                             call,
@@ -1334,8 +1406,30 @@ where
                         BatchCallOutcome::Finished(out)
                     } else {
                         let explicit_bg = extract_background_flag(&call.arguments);
-                        if allowed_tool_names.contains(&call.name)
-                            && is_background_eligible(&call.name, explicit_bg, grace_ms)
+                        let (canon_name, canon_args) = symphony_skills::normalize_legacy_tool_call(
+                            &call.name,
+                            &call.arguments,
+                        );
+                        let sig_key =
+                            tool_dispatch::approval_call_signature(&canon_name, &canon_args);
+                        let serial_bg_allowed = approved_once_calls.contains(&call.id)
+                            || approved_once_calls.contains(&sig_key)
+                            || tool_dispatch::evaluate_tool_call(
+                                &permission_policy,
+                                config.role,
+                                &canon_name,
+                                &canon_args,
+                            )
+                            .decision
+                                == PermissionDecision::Allow;
+                        if allowed_tool_names.contains(&canon_name)
+                            && serial_bg_allowed
+                            && is_background_eligible(
+                                &call.name,
+                                &call.arguments,
+                                explicit_bg,
+                                grace_ms,
+                            )
                         {
                             if let Some(bg_fut) = build_backgroundable_tool_future(
                                 config,
@@ -1398,12 +1492,15 @@ where
                                         config,
                                         call,
                                         &allowed_tool_names,
+                                        &permission_policy,
+                                        &approved_once_calls,
                                         store,
                                         exec_port,
                                         skill_catalog,
                                         mcp_manager,
                                         delegation_port.as_ref(),
                                         &mut loaded_skills,
+                                        &mut approval_paused,
                                         &mut on_event,
                                     ) => res,
                                 };
@@ -1429,12 +1526,15 @@ where
                                     config,
                                     call,
                                     &allowed_tool_names,
+                                    &permission_policy,
+                                    &approved_once_calls,
                                     store,
                                     exec_port,
                                     skill_catalog,
                                     mcp_manager,
                                     delegation_port.as_ref(),
                                     &mut loaded_skills,
+                                    &mut approval_paused,
                                     &mut on_event,
                                 ) => res,
                             };
@@ -1521,19 +1621,23 @@ where
                             }
                         }
                         let is_mutating_success = exec_out.success
-                            && ((!is_concurrent_safe_tool(&call.name)
+                            && ((!is_concurrent_safe_tool(&call.name, &call.arguments)
                                 && !matches!(
                                     call.name.as_str(),
                                     "compact_context" | "load_skill"
                                 ))
                                 || !exec_out.modified_files.is_empty());
+                        let is_file_read_call = call.name == "read_file"
+                            || (call.name == "file"
+                                && call.arguments.get("action").and_then(Value::as_str)
+                                    == Some("read"));
                         if is_mutating_success {
                             recent_call_signatures.clear();
                             recent_call_signatures.insert(sig);
                             reads_per_file_since_mutation.clear();
                             read_calls_since_mutation = 0;
                             read_thrash_nudged = false;
-                        } else if exec_out.success && call.name == "read_file" {
+                        } else if exec_out.success && is_file_read_call {
                             read_calls_since_mutation += 1;
                             if let Some(raw_path) =
                                 call.arguments.get("path").and_then(Value::as_str)
@@ -1584,6 +1688,17 @@ where
                 cleaned
             } else {
                 "I've queued questions below — please answer them so I can continue.".to_string()
+            };
+            break;
+        }
+
+        if approval_paused {
+            let cleaned = strip_xml_tool_calls(&out.content);
+            let visible = strip_think_blocks_for_history(&cleaned);
+            final_content = if visible.is_some() {
+                cleaned
+            } else {
+                "Waiting for your approval on the gated action below before continuing.".to_string()
             };
             break;
         }
@@ -1772,8 +1887,9 @@ where
         }
 
         if wrap_up_reason.is_none() {
-            let has_write_tools = allowed_tool_names.contains("edit_file")
-                || allowed_tool_names.contains("write_file");
+            let has_write_tools = allowed_tool_names.contains("file")
+                && !config.read_only
+                && matches!(config.role, AgentRole::Conductor | AgentRole::Coder);
             let max_file_read = reads_per_file_since_mutation
                 .iter()
                 .max_by_key(|(_, count)| **count)

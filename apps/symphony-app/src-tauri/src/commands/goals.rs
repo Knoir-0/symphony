@@ -1,6 +1,9 @@
 use symphony_core::domain::{
     Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput, RegisteredWorkspace,
 };
+use symphony_core::permissions::{
+    PermissionApproval, PermissionApprovalStatus, PermissionRule, PermissionRuleInput,
+};
 use symphony_orchestrator::{RequestGoalRevision, SubmitCodingGoalRequest};
 use tauri::State;
 use uuid::Uuid;
@@ -283,4 +286,80 @@ pub async fn dismiss_goal_questions(
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.dismiss_goal_questions(parsed)
         .map_err(|e| log_cmd_err("symphony_app::goals", e))
+}
+
+#[tauri::command]
+pub async fn list_permission_rules(
+    workspace_id: Option<String>,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<PermissionRule>, String> {
+    let parsed_ws = match workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            Some(Uuid::parse_str(raw).map_err(|e| format!("invalid workspace UUID: {e}"))?)
+        }
+        None => None,
+    };
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.list_permission_rules(parsed_ws)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+}
+
+#[tauri::command]
+pub async fn upsert_permission_rule(
+    input: PermissionRuleInput,
+    state: State<'_, AppCoreState>,
+) -> Result<PermissionRule, String> {
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.upsert_permission_rule(&input)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+}
+
+#[tauri::command]
+pub async fn delete_permission_rule(
+    rule_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let parsed = Uuid::parse_str(&rule_id).map_err(|e| format!("invalid rule UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.delete_permission_rule(parsed)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+}
+
+#[tauri::command]
+pub async fn list_permission_approvals(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<PermissionApproval>, String> {
+    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.list_permission_approvals(parsed)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+}
+
+#[tauri::command]
+pub async fn list_pending_approval_goal_ids(
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<String>, String> {
+    let mesh = state.ensure_embedded_mesh().await?;
+    let ids = mesh
+        .list_pending_approval_goal_ids()
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))?;
+    Ok(ids.into_iter().map(|u| u.to_string()).collect())
+}
+
+#[tauri::command]
+pub async fn resolve_permission_approval(
+    approval_id: String,
+    status: PermissionApprovalStatus,
+    state: State<'_, AppCoreState>,
+) -> Result<PermissionApproval, String> {
+    let parsed =
+        Uuid::parse_str(&approval_id).map_err(|e| format!("invalid approval UUID: {e}"))?;
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.resolve_permission_approval(parsed, status)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
 }

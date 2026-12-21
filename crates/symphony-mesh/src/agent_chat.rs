@@ -1143,7 +1143,9 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             }
             let should_sync_bundle = matches!(
                 ev,
-                AgentLoopEvent::ToolEnd { .. } | AgentLoopEvent::BackgroundJobCompleted { .. }
+                AgentLoopEvent::ToolEnd { .. }
+                    | AgentLoopEvent::BackgroundJobCompleted { .. }
+                    | AgentLoopEvent::ApprovalRequired { .. }
             );
             let mapped = match ev {
                 AgentLoopEvent::TextDelta { .. } => None,
@@ -1207,6 +1209,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 AgentLoopEvent::SubagentProgress(update) => {
                     Some(RemoteAgentChatSseEvent::SubagentProgress { update })
                 }
+                AgentLoopEvent::ApprovalRequired { .. } => None,
             };
             if let Some(sse_evt) = mapped {
                 emit_agent_event(&mesh_for_sync, goal_id, sse_evt, tx_ev.as_ref(), true);

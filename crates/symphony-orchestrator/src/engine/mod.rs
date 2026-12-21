@@ -325,11 +325,21 @@ pub(super) struct WorktreeWriteLockExecPort {
 }
 
 impl WorktreeWriteLockExecPort {
-    fn is_mutating_tool(tool_name: &str) -> bool {
-        matches!(
-            tool_name,
-            "edit_file" | "write_file" | "run_shell" | "git_commit" | "git_remote"
-        )
+    fn is_mutating_tool(tool_name: &str, arguments: &serde_json::Value) -> bool {
+        let (canon_name, canon_args) =
+            symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
+        match canon_name.as_str() {
+            "run_shell" => true,
+            "file" => !matches!(
+                canon_args.get("action").and_then(serde_json::Value::as_str),
+                Some("read")
+            ),
+            "git" => matches!(
+                canon_args.get("action").and_then(serde_json::Value::as_str),
+                Some("commit" | "push" | "create_pr")
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -416,7 +426,7 @@ impl WorkspaceExecPort for WorktreeWriteLockExecPort {
         let inner = Arc::clone(&self.inner);
         let lock = Arc::clone(&self.write_lock);
         Box::pin(async move {
-            if Self::is_mutating_tool(&tool_name) {
+            if Self::is_mutating_tool(&tool_name, &arguments) {
                 let _guard = lock.lock().await;
                 inner
                     .execute_tool(workspace, worktree_path, tool_name, arguments)
@@ -437,8 +447,8 @@ pub(super) const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
 pub(super) const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
 pub(super) const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
 pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] =
-    &["read_file", "grep_search", "list_dir", "find_files"];
-pub(super) const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["edit_file", "write_file"];
+    &["file", "git", "grep_search", "list_dir", "find_files"];
+pub(super) const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["file"];
 
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.
 pub(super) struct WorkerSlotGuard {

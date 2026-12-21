@@ -541,20 +541,40 @@ impl SubagentProgressCtx {
 }
 
 pub(super) fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::Value) -> String {
-    match tool_name {
-        "read_file" => {
-            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let start = args.get("start_line").and_then(|v| v.as_u64());
-            let end = args.get("end_line").and_then(|v| v.as_u64());
-            match (start, end) {
-                (Some(s), Some(e)) => format!("{path} ({s}–{e})"),
-                (Some(s), None) => format!("{path} (from line {s})"),
-                _ => path.to_string(),
+    let (canon_name, canon_args) = symphony_skills::normalize_legacy_tool_call(tool_name, args);
+    match canon_name.as_str() {
+        "file" => {
+            let action = canon_args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("read");
+            let path = canon_args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if action == "read" {
+                let start = canon_args.get("start_line").and_then(|v| v.as_u64());
+                let end = canon_args.get("end_line").and_then(|v| v.as_u64());
+                match (start, end) {
+                    (Some(s), Some(e)) => format!("{path} ({s}–{e})"),
+                    (Some(s), None) => format!("{path} (from line {s})"),
+                    _ => path.to_string(),
+                }
+            } else {
+                format!("{action} {path}")
             }
         }
+        "git" => canon_args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("status")
+            .to_string(),
         "grep_search" => {
-            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            match args
+            let q = canon_args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match canon_args
                 .get("path")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
@@ -563,12 +583,12 @@ pub(super) fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::V
                 None => format!("\"{q}\""),
             }
         }
-        "list_dir" | "edit_file" | "write_file" => args
+        "list_dir" => canon_args
             .get("path")
             .and_then(|v| v.as_str())
             .unwrap_or(".")
             .to_string(),
-        "find_files" => args
+        "find_files" => canon_args
             .get("pattern")
             .and_then(|v| v.as_str())
             .unwrap_or("*")

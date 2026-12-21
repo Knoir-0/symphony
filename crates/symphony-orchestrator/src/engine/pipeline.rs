@@ -789,6 +789,16 @@ impl OrchestratorEngine {
                 }
                 AgentLoopEvent::TextDelta { .. } => {}
                 AgentLoopEvent::SubagentProgress(_) => {}
+                AgentLoopEvent::ApprovalRequired { approval } => {
+                    info!(
+                        %goal_id,
+                        %task_id,
+                        approval_id = %approval.id,
+                        tool = %approval.tool_name,
+                        summary = %approval.summary,
+                        "agent paused awaiting permission approval"
+                    );
+                }
             },
         )
         .await

@@ -282,6 +282,35 @@ CREATE TABLE IF NOT EXISTS goal_questions (
 );
 CREATE INDEX IF NOT EXISTS idx_goal_questions_goal_status
     ON goal_questions(goal_id, status, created_at, sort_order);
+
+CREATE TABLE IF NOT EXISTS permission_rules (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+    matcher_json TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_permission_rules_scope_ws
+    ON permission_rules(scope, workspace_id, created_at);
+
+CREATE TABLE IF NOT EXISTS permission_approvals (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    call_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    arguments_json TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    suggested_rule_json TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_permission_approvals_goal_status
+    ON permission_approvals(goal_id, status, created_at);
 "#;
 
 struct Migration {
