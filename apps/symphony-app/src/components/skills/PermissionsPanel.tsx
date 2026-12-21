@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Shield, ShieldCheck, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   deletePermissionRule,
+  getTrustProfile,
   listPermissionRules,
+  setTrustProfile,
   upsertPermissionRule,
 } from "../../api";
 import type {
@@ -12,6 +22,8 @@ import type {
   PermissionMatcher,
   PermissionRule,
   PermissionScopeLevel,
+  TrustProfile,
+  TrustProfileState,
   WebAction,
 } from "../../types";
 import { formatPermissionMatcher } from "../orchestrate/ApprovalQueueCard";
@@ -51,6 +63,81 @@ const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
   deny: "bg-rose-500/15 border-rose-400/35 text-rose-300",
 };
 
+interface TrustProfileOption {
+  id: TrustProfile;
+  name: string;
+  tag: string;
+  tagline: string;
+  matrix: { domain: string; decision: PermissionDecision }[];
+}
+
+const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
+  {
+    id: "strict",
+    name: "Strict",
+    tag: "Default",
+    tagline:
+      "Ask before deletes, web, MCP, remote git, and non-build shell commands.",
+    matrix: [
+      { domain: "File read / write / edit", decision: "allow" },
+      { domain: "File delete / move", decision: "ask" },
+      { domain: "Local git (commit)", decision: "allow" },
+      { domain: "Remote git (push / PR)", decision: "ask" },
+      { domain: "Build & test shell", decision: "allow" },
+      { domain: "Dev shell (mkdir, cp, git add/stash, install)", decision: "ask" },
+      { domain: "Web search", decision: "ask" },
+      { domain: "Web fetch & MCP tools", decision: "ask" },
+    ],
+  },
+  {
+    id: "standard_dev",
+    name: "Standard Dev",
+    tag: "Low friction",
+    tagline:
+      "Auto-allows workspace refactoring, web search, and common local dev commands.",
+    matrix: [
+      { domain: "File read / write / edit", decision: "allow" },
+      { domain: "File delete / move", decision: "allow" },
+      { domain: "Local git (commit)", decision: "allow" },
+      { domain: "Remote git (push / PR)", decision: "ask" },
+      { domain: "Build & test shell", decision: "allow" },
+      {
+        domain: "Dev shell (mkdir, cp, git add/stash, install)",
+        decision: "allow",
+      },
+      { domain: "Web search", decision: "allow" },
+      { domain: "Web fetch & MCP tools", decision: "ask" },
+    ],
+  },
+  {
+    id: "trusted",
+    name: "Trusted",
+    tag: "High autonomy",
+    tagline:
+      "Auto-allows workspace files, local shell, web, and MCP. Still asks before git push/PR.",
+    matrix: [
+      { domain: "File read / write / edit", decision: "allow" },
+      { domain: "File delete / move", decision: "allow" },
+      { domain: "Local git (commit)", decision: "allow" },
+      { domain: "Remote git (push / PR)", decision: "ask" },
+      { domain: "Build & test shell", decision: "allow" },
+      {
+        domain: "Dev shell (mkdir, cp, git add/stash, install)",
+        decision: "allow",
+      },
+      { domain: "Web search", decision: "allow" },
+      { domain: "Web fetch & MCP tools", decision: "allow" },
+    ],
+  },
+];
+
+function getTrustProfileOption(profile: TrustProfile): TrustProfileOption {
+  return (
+    TRUST_PROFILE_OPTIONS.find((p) => p.id === profile) ??
+    TRUST_PROFILE_OPTIONS[0]
+  );
+}
+
 interface PermissionsPanelProps {
   activeWorkspaceId: string | null;
   onRuleCountChange?: (count: number) => void;
@@ -62,6 +149,16 @@ export function PermissionsPanel({
 }: PermissionsPanelProps) {
   const toast = useToast();
   const [rules, setRules] = useState<PermissionRule[]>([]);
+  const [trustState, setTrustState] = useState<TrustProfileState>({
+    global_profile: "strict",
+    workspace_profile: null,
+    effective_profile: "strict",
+  });
+  const [profileScope, setProfileScope] = useState<"workspace" | "global">(
+    activeWorkspaceId ? "workspace" : "global",
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [showProfileMatrix, setShowProfileMatrix] = useState(false);
   const [loading, setLoading] = useState(true);
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
   const [showAddForm, setShowAddForm] = useState(false);
@@ -89,16 +186,25 @@ export function PermissionsPanel({
   const [description, setDescription] = useState("");
 
   useEffect(() => {
-    if (!activeWorkspaceId && ruleScope === "workspace") {
-      setRuleScope("global");
+    if (!activeWorkspaceId) {
+      if (ruleScope === "workspace") {
+        setRuleScope("global");
+      }
+      if (profileScope === "workspace") {
+        setProfileScope("global");
+      }
     }
-  }, [activeWorkspaceId, ruleScope]);
+  }, [activeWorkspaceId, ruleScope, profileScope]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await listPermissionRules(activeWorkspaceId);
+      const [list, tp] = await Promise.all([
+        listPermissionRules(activeWorkspaceId),
+        getTrustProfile(activeWorkspaceId),
+      ]);
       setRules(list);
+      setTrustState(tp);
       onRuleCountChange?.(list.length);
     } catch (e) {
       toast.error(`Failed to load permission rules: ${String(e)}`);
@@ -106,6 +212,54 @@ export function PermissionsPanel({
       setLoading(false);
     }
   }, [activeWorkspaceId, onRuleCountChange, toast]);
+
+  const activeDisplayedProfile: TrustProfile =
+    profileScope === "global"
+      ? trustState.global_profile
+      : (trustState.workspace_profile ?? trustState.global_profile);
+  const activeProfileOption = getTrustProfileOption(activeDisplayedProfile);
+  const isInheritingGlobal =
+    profileScope === "workspace" &&
+    Boolean(activeWorkspaceId) &&
+    !trustState.workspace_profile;
+
+  const handleSelectProfile = async (next: TrustProfile) => {
+    const targetWs =
+      profileScope === "workspace" && activeWorkspaceId
+        ? activeWorkspaceId
+        : null;
+    setSavingProfile(true);
+    try {
+      const updated = await setTrustProfile(targetWs, next);
+      setTrustState(updated);
+      const label = getTrustProfileOption(next).name;
+      toast.success(
+        targetWs
+          ? `Workspace trust profile set to ${label}`
+          : `Global trust profile set to ${label}`,
+      );
+    } catch (e) {
+      toast.error(`Failed to update trust profile: ${String(e)}`);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleResetWorkspaceProfile = async () => {
+    if (!activeWorkspaceId) return;
+    setSavingProfile(true);
+    try {
+      const updated = await setTrustProfile(activeWorkspaceId, null);
+      setTrustState(updated);
+      toast.info(
+        `Workspace now inherits Global (${getTrustProfileOption(updated.global_profile).name})`,
+      );
+    } catch (e) {
+      toast.error(`Failed to reset workspace profile: ${String(e)}`);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   useEffect(() => {
     void refresh();
@@ -204,59 +358,178 @@ export function PermissionsPanel({
 
   return (
     <div className="max-w-4xl space-y-4">
-      {/* Mode Defaults Overview Card */}
+      {/* Trust Profile Card (Option A: Radio Cards) */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 overflow-hidden divide-y divide-zinc-800/80">
-        <div className="px-4 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-violet-300" />
-            <h2 className="text-xs font-semibold text-zinc-100">
-              Built-in Mode Defaults
-            </h2>
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-violet-300 shrink-0" />
+              <h2 className="text-xs font-semibold text-zinc-100">
+                Trust Profile
+              </h2>
+            </div>
+            <p className="text-[11px] text-zinc-400">
+              Baseline permissions for Agent &amp; Autonomous Goals · Plan mode
+              stays read-only
+            </p>
           </div>
-          <span className="text-[11px] text-zinc-500">
-            Precedence: Hard Safety → Deny → Allow → Ask → Mode Default
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeWorkspaceId ? (
+              <SegmentedControl
+                size="sm"
+                value={profileScope}
+                onChange={(v) => setProfileScope(v as "workspace" | "global")}
+                options={[
+                  { value: "workspace", label: "Active Workspace" },
+                  { value: "global", label: "Global" },
+                ]}
+              />
+            ) : (
+              <span className="inline-flex items-center rounded-md bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-300">
+                Global default
+              </span>
+            )}
+            {profileScope === "workspace" && activeWorkspaceId && (
+              <>
+                {isInheritingGlobal ? (
+                  <span className="text-[11px] text-zinc-500">
+                    Inheriting Global (
+                    {getTrustProfileOption(trustState.global_profile).name})
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingProfile}
+                    onClick={() => void handleResetWorkspaceProfile()}
+                    className="text-[11px] text-zinc-400 hover:text-zinc-200 underline underline-offset-2 disabled:opacity-50"
+                  >
+                    Reset to Global
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
-        <div className="p-4 space-y-2 text-xs text-zinc-300">
-          <div className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2">
-            <span className="inline-flex items-center rounded-md bg-violet-500/15 border border-violet-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 w-fit shrink-0">
-              Plan
-            </span>
-            <p className="text-zinc-400">
-              Allows <code className="font-mono text-zinc-200">file(read)</code>
-              , <code className="font-mono text-zinc-200">git(read)</code>, and
-              read-only shell inspection; denies all file/git mutations and
-              redirections.
-            </p>
+
+        <div className="p-4 space-y-3">
+          <div
+            className="grid grid-cols-1 md:grid-cols-3 gap-2.5"
+            role="radiogroup"
+            aria-label="Trust profile"
+          >
+            {TRUST_PROFILE_OPTIONS.map((opt) => {
+              const selected = opt.id === activeDisplayedProfile;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={savingProfile}
+                  onClick={() => void handleSelectProfile(opt.id)}
+                  className={`text-left rounded-xl border p-3.5 transition-colors space-y-2 disabled:opacity-60 ${
+                    selected
+                      ? "border-violet-500/50 bg-violet-500/10"
+                      : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-semibold text-zinc-100">
+                        {opt.name}
+                      </span>
+                      <span className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                        {opt.tag}
+                      </span>
+                    </div>
+                    <span
+                      className={`h-3.5 w-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                        selected ? "border-violet-400" : "border-zinc-600"
+                      }`}
+                    >
+                      {selected && (
+                        <span className="h-2 w-2 rounded-full bg-violet-400" />
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    {opt.tagline}
+                  </p>
+                </button>
+              );
+            })}
           </div>
-          <div className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2">
-            <span className="inline-flex items-center rounded-md bg-emerald-500/15 border border-emerald-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 w-fit shrink-0">
-              Agent &amp; Goals
-            </span>
-            <p className="text-zinc-400">
-              Allows workspace reads/writes/edits, local{" "}
-              <code className="font-mono text-zinc-200">git(commit)</code>, and
-              standard build/test commands; pauses for approval on{" "}
-              <code className="font-mono text-zinc-200">
-                file(delete,move)
-              </code>
-              , <code className="font-mono text-zinc-200">git(push,pr)</code>,
-              other shell commands, web, and MCP tools.
-            </p>
-          </div>
-          <div className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2">
-            <span className="inline-flex items-center rounded-md bg-rose-500/15 border border-rose-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300 w-fit shrink-0">
-              Hard Safety
-            </span>
-            <p className="text-zinc-500">
-              Always denies privilege escalation (
-              <code className="font-mono">sudo</code>,{" "}
-              <code className="font-mono">mkfs</code>,{" "}
-              <code className="font-mono">rm -rf /</code>), worktree escapes (
-              <code className="font-mono">..</code>), and direct edits to{" "}
-              <code className="font-mono">.git</code> /{" "}
-              <code className="font-mono">.symphony</code>.
-            </p>
+
+          {/* Collapsible Effective Defaults Matrix */}
+          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowProfileMatrix((prev) => !prev)}
+              className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs text-zinc-300 hover:bg-zinc-900/60 transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <span className="text-zinc-400">Effective defaults for</span>
+                <span className="font-semibold text-zinc-100">
+                  {activeProfileOption.name}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
+                {showProfileMatrix ? (
+                  <>
+                    Hide <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    Inspect <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </span>
+            </button>
+
+            {showProfileMatrix && (
+              <div className="p-3 pt-2 border-t border-zinc-800/80 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {activeProfileOption.matrix.map((row) => (
+                    <div
+                      key={row.domain}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5"
+                    >
+                      <span className="text-[11px] text-zinc-300">
+                        {row.domain}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide shrink-0 ${DECISION_BADGE_STYLES[row.decision]}`}
+                      >
+                        {row.decision}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60 text-[11px]">
+                  <p className="text-zinc-500">
+                    Hard Safety (<code className="font-mono">sudo</code>,{" "}
+                    <code className="font-mono">mkfs</code>,{" "}
+                    <code className="font-mono">rm -rf /</code>,{" "}
+                    <code className="font-mono">..</code>,{" "}
+                    <code className="font-mono">.git</code>/
+                    <code className="font-mono">.symphony</code>) is never
+                    overridable.
+                  </p>
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES.deny}`}
+                  >
+                    deny
+                  </span>
+                </div>
+
+                <p className="text-[10px] text-zinc-500">
+                  Precedence: Hard Safety → Deny Rules → Allow Rules → Ask Rules
+                  → {activeProfileOption.name} Profile
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </div>

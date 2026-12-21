@@ -5,7 +5,8 @@ use uuid::Uuid;
 use crate::error::{Result, SymphonyError};
 use crate::permissions::{
     PermissionApproval, PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision,
-    PermissionMatcher, PermissionRule, PermissionRuleInput, PermissionScopeLevel,
+    PermissionMatcher, PermissionRule, PermissionRuleInput, PermissionScopeLevel, TrustProfile,
+    TrustProfileState,
 };
 
 use super::{from_json_enum, to_json_enum, SymphonyStore};
@@ -257,6 +258,101 @@ impl SymphonyStore {
         )?;
         Ok(rec)
     }
+
+    /// Reads the persisted global trust profile and optional workspace override, returning
+    /// the resolved effective profile (defaulting to [`TrustProfile::Strict`]).
+    pub fn get_trust_profile(&self, workspace_id: Option<Uuid>) -> Result<TrustProfileState> {
+        let guard = self.lock()?;
+        let global_raw: Option<String> = guard
+            .query_row(
+                "SELECT profile FROM permission_trust_profiles WHERE scope_key = 'global'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let global_profile = match global_raw {
+            Some(raw) => from_json_enum(&raw)?,
+            None => TrustProfile::Strict,
+        };
+
+        let workspace_profile = if let Some(ws_id) = workspace_id {
+            let ws_key = format!("workspace:{ws_id}");
+            let ws_raw: Option<String> = guard
+                .query_row(
+                    "SELECT profile FROM permission_trust_profiles WHERE scope_key = ?1",
+                    params![ws_key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match ws_raw {
+                Some(raw) => Some(from_json_enum(&raw)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let effective_profile = workspace_profile.unwrap_or(global_profile);
+        Ok(TrustProfileState {
+            global_profile,
+            workspace_profile,
+            effective_profile,
+        })
+    }
+
+    /// Sets or clears the trust profile for the global default (`workspace_id == None`) or a
+    /// specific workspace (`workspace_id == Some(ws_id)`). Passing `profile == None` clears
+    /// a workspace override (reverting to Global) or resets Global to `Strict`.
+    pub fn set_trust_profile(
+        &self,
+        workspace_id: Option<Uuid>,
+        profile: Option<TrustProfile>,
+    ) -> Result<TrustProfileState> {
+        let now = Utc::now();
+        {
+            let guard = self.lock()?;
+            match (workspace_id, profile) {
+                (None, Some(prof)) => {
+                    let prof_str = to_json_enum(prof)?;
+                    guard.execute(
+                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at)
+                         VALUES ('global', NULL, ?1, ?2)
+                         ON CONFLICT(scope_key) DO UPDATE SET
+                            profile = excluded.profile,
+                            updated_at = excluded.updated_at",
+                        params![prof_str, now.to_rfc3339()],
+                    )?;
+                }
+                (None, None) => {
+                    guard.execute(
+                        "DELETE FROM permission_trust_profiles WHERE scope_key = 'global'",
+                        [],
+                    )?;
+                }
+                (Some(ws_id), Some(prof)) => {
+                    let ws_key = format!("workspace:{ws_id}");
+                    let prof_str = to_json_enum(prof)?;
+                    guard.execute(
+                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(scope_key) DO UPDATE SET
+                            workspace_id = excluded.workspace_id,
+                            profile = excluded.profile,
+                            updated_at = excluded.updated_at",
+                        params![ws_key, ws_id.to_string(), prof_str, now.to_rfc3339()],
+                    )?;
+                }
+                (Some(ws_id), None) => {
+                    let ws_key = format!("workspace:{ws_id}");
+                    guard.execute(
+                        "DELETE FROM permission_trust_profiles WHERE scope_key = ?1",
+                        params![ws_key],
+                    )?;
+                }
+            }
+        }
+        self.get_trust_profile(workspace_id)
+    }
 }
 
 fn map_permission_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PermissionRule> {
@@ -457,5 +553,42 @@ mod tests {
         assert_eq!(resolved.status, PermissionApprovalStatus::ApprovedOnce);
         assert!(resolved.resolved_at.is_some());
         assert!(store.list_pending_approval_goal_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn trust_profile_global_and_workspace_inheritance_roundtrip() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", "/tmp/demo", "main")
+            .unwrap();
+
+        // Defaults to Strict
+        let initial = store.get_trust_profile(Some(ws.id)).unwrap();
+        assert_eq!(initial.global_profile, TrustProfile::Strict);
+        assert_eq!(initial.workspace_profile, None);
+        assert_eq!(initial.effective_profile, TrustProfile::Strict);
+
+        // Setting Global updates effective for inheriting workspaces
+        let after_global = store
+            .set_trust_profile(None, Some(TrustProfile::StandardDev))
+            .unwrap();
+        assert_eq!(after_global.global_profile, TrustProfile::StandardDev);
+        let ws_inherited = store.get_trust_profile(Some(ws.id)).unwrap();
+        assert_eq!(ws_inherited.global_profile, TrustProfile::StandardDev);
+        assert_eq!(ws_inherited.workspace_profile, None);
+        assert_eq!(ws_inherited.effective_profile, TrustProfile::StandardDev);
+
+        // Setting workspace override takes precedence
+        let ws_overridden = store
+            .set_trust_profile(Some(ws.id), Some(TrustProfile::Trusted))
+            .unwrap();
+        assert_eq!(ws_overridden.global_profile, TrustProfile::StandardDev);
+        assert_eq!(ws_overridden.workspace_profile, Some(TrustProfile::Trusted));
+        assert_eq!(ws_overridden.effective_profile, TrustProfile::Trusted);
+
+        // Clearing workspace override reverts to Global
+        let ws_reset = store.set_trust_profile(Some(ws.id), None).unwrap();
+        assert_eq!(ws_reset.workspace_profile, None);
+        assert_eq!(ws_reset.effective_profile, TrustProfile::StandardDev);
     }
 }

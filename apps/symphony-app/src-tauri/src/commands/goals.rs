@@ -3,6 +3,7 @@ use symphony_core::domain::{
 };
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalStatus, PermissionRule, PermissionRuleInput,
+    TrustProfile, TrustProfileState,
 };
 use symphony_orchestrator::{RequestGoalRevision, SubmitCodingGoalRequest};
 use tauri::State;
@@ -361,5 +362,46 @@ pub async fn resolve_permission_approval(
         Uuid::parse_str(&approval_id).map_err(|e| format!("invalid approval UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.resolve_permission_approval(parsed, status)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+}
+
+#[tauri::command]
+pub async fn get_trust_profile(
+    workspace_id: Option<String>,
+    state: State<'_, AppCoreState>,
+) -> Result<TrustProfileState, String> {
+    let parsed_ws = match workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            Some(Uuid::parse_str(raw).map_err(|e| format!("invalid workspace UUID: {e}"))?)
+        }
+        None => None,
+    };
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.get_trust_profile(parsed_ws)
+        .map_err(|e| log_cmd_err("symphony_app::permissions", e))
+}
+
+#[tauri::command]
+pub async fn set_trust_profile(
+    workspace_id: Option<String>,
+    profile: Option<TrustProfile>,
+    state: State<'_, AppCoreState>,
+) -> Result<TrustProfileState, String> {
+    let parsed_ws = match workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            Some(Uuid::parse_str(raw).map_err(|e| format!("invalid workspace UUID: {e}"))?)
+        }
+        None => None,
+    };
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.set_trust_profile(parsed_ws, profile)
         .map_err(|e| log_cmd_err("symphony_app::permissions", e))
 }

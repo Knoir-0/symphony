@@ -4,6 +4,8 @@ import type {
   PermissionApprovalStatus,
   PermissionRule,
   PermissionRuleInput,
+  TrustProfile,
+  TrustProfileState,
 } from "../types";
 import { isTauriRuntime } from "./core";
 
@@ -62,5 +64,38 @@ export async function resolvePermissionApproval(
   return invoke<PermissionApproval>("resolve_permission_approval", {
     approvalId,
     status,
+  });
+}
+
+export async function getTrustProfile(
+  workspaceId?: string | null,
+): Promise<TrustProfileState> {
+  if (!isTauriRuntime()) {
+    return {
+      global_profile: "strict",
+      workspace_profile: null,
+      effective_profile: "strict",
+    };
+  }
+  return invoke<TrustProfileState>("get_trust_profile", {
+    workspaceId: workspaceId ?? null,
+  });
+}
+
+export async function setTrustProfile(
+  workspaceId: string | null,
+  profile: TrustProfile | null,
+): Promise<TrustProfileState> {
+  if (!isTauriRuntime()) {
+    const eff = profile ?? "strict";
+    return {
+      global_profile: workspaceId ? "strict" : eff,
+      workspace_profile: workspaceId ? profile : null,
+      effective_profile: eff,
+    };
+  }
+  return invoke<TrustProfileState>("set_trust_profile", {
+    workspaceId,
+    profile,
   });
 }

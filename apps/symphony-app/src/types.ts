@@ -1129,6 +1129,14 @@ export type PermissionMatcher =
   | { kind: "orchestration"; actions: OrchestrationAction[] }
   | { kind: "tool"; name: string };
 
+export type TrustProfile = "strict" | "standard_dev" | "trusted";
+
+export interface TrustProfileState {
+  global_profile: TrustProfile;
+  workspace_profile?: TrustProfile | null;
+  effective_profile: TrustProfile;
+}
+
 export interface PermissionRule {
   id: string;
   scope: PermissionScopeLevel;

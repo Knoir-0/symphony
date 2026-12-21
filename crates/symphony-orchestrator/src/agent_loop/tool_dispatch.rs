@@ -760,11 +760,14 @@ pub(super) fn build_session_permission_policy(
         }
     }
 
-    let policy = PermissionPolicy::from_preset(preset).with_rules(
-        global_rules,
-        workspace_rules,
-        session_rules,
-    );
+    let trust_profile = store
+        .get_trust_profile(Some(config.workspace.id))
+        .map(|s| s.effective_profile)
+        .unwrap_or_default();
+
+    let policy = PermissionPolicy::from_preset(preset)
+        .with_trust_profile(trust_profile)
+        .with_rules(global_rules, workspace_rules, session_rules);
     (policy, approved_once_calls)
 }
 

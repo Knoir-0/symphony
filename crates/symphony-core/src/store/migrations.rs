@@ -311,6 +311,13 @@ CREATE TABLE IF NOT EXISTS permission_approvals (
 );
 CREATE INDEX IF NOT EXISTS idx_permission_approvals_goal_status
     ON permission_approvals(goal_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS permission_trust_profiles (
+    scope_key TEXT PRIMARY KEY,
+    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 struct Migration {

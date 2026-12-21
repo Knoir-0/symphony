@@ -486,6 +486,8 @@ pub fn run() {
             commands::goals::list_permission_approvals,
             commands::goals::list_pending_approval_goal_ids,
             commands::goals::resolve_permission_approval,
+            commands::goals::get_trust_profile,
+            commands::goals::set_trust_profile,
             commands::system::get_android_service_state,
             commands::system::set_android_foreground_service_enabled,
             commands::system::request_android_battery_exemption,

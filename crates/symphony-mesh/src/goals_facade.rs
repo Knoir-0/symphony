@@ -7,7 +7,7 @@ use symphony_core::domain::{
 };
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalStatus, PermissionDecision, PermissionRule,
-    PermissionRuleInput, PermissionScopeLevel,
+    PermissionRuleInput, PermissionScopeLevel, TrustProfile, TrustProfileState,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::inspect_git_repository;
@@ -589,6 +589,21 @@ impl MeshManager {
 
     pub fn delete_permission_rule(&self, rule_id: Uuid) -> Result<bool> {
         self.inner.runtime.store().delete_permission_rule(rule_id)
+    }
+
+    pub fn get_trust_profile(&self, workspace_id: Option<Uuid>) -> Result<TrustProfileState> {
+        self.inner.runtime.store().get_trust_profile(workspace_id)
+    }
+
+    pub fn set_trust_profile(
+        &self,
+        workspace_id: Option<Uuid>,
+        profile: Option<TrustProfile>,
+    ) -> Result<TrustProfileState> {
+        self.inner
+            .runtime
+            .store()
+            .set_trust_profile(workspace_id, profile)
     }
 
     pub fn list_permission_approvals(&self, goal_id: Uuid) -> Result<Vec<PermissionApproval>> {

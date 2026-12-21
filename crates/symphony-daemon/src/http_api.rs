@@ -23,6 +23,7 @@ use symphony_core::error_log::{
 };
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalStatus, PermissionRule, PermissionRuleInput,
+    TrustProfile, TrustProfileState,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_idle::IdleRuntimeStatus;
@@ -417,6 +418,10 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route(
             "/v1/permissions/rules/:rule_id",
             delete(handle_delete_permission_rule),
+        )
+        .route(
+            "/v1/permissions/trust-profile",
+            get(handle_get_trust_profile).post(handle_set_trust_profile),
         )
         .route(
             "/v1/goals/pending-approvals",
@@ -1513,6 +1518,34 @@ struct PermissionRulesQuery {
 #[derive(Debug, Deserialize)]
 struct ResolvePermissionApprovalHttpRequest {
     status: PermissionApprovalStatus,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetTrustProfileRequest {
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
+    #[serde(default)]
+    profile: Option<TrustProfile>,
+}
+
+async fn handle_get_trust_profile(
+    Query(q): Query<PermissionRulesQuery>,
+    State(st): State<Arc<DaemonHttpState>>,
+) -> std::result::Result<Json<TrustProfileState>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .get_trust_profile(q.workspace_id)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_set_trust_profile(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SetTrustProfileRequest>,
+) -> std::result::Result<Json<TrustProfileState>, (StatusCode, Json<serde_json::Value>)> {
+    st.mesh
+        .set_trust_profile(req.workspace_id, req.profile)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }
 
 async fn handle_list_permission_rules(

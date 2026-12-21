@@ -517,11 +517,38 @@ pub struct PolicyEvaluation {
     pub suggested_rule: Option<PermissionMatcher>,
 }
 
+/// Baseline trust profile governing default `Agent` and `AutonomousGoal` decisions
+/// when no explicit user rule matches. Hard Safety invariants and read-only `Plan`
+/// mode are never bypassed by a trust profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustProfile {
+    /// Conservative default: prompts on file delete/move, remote git, non-build shell, web, and MCP.
+    #[default]
+    Strict,
+    /// Low-friction local development: auto-allows workspace file delete/move, web search,
+    /// and common local dev shell commands; still prompts on remote git, arbitrary shell, web fetch, and MCP.
+    StandardDev,
+    /// High autonomy inside the workspace: auto-allows workspace files, local shell, web, and MCP;
+    /// still prompts on remote git (`push`/`create_pr`) and enforces Hard Safety invariants.
+    Trusted,
+}
+
+/// Persisted global/workspace trust profile configuration and resolved effective profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustProfileState {
+    pub global_profile: TrustProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_profile: Option<TrustProfile>,
+    pub effective_profile: TrustProfile,
+}
+
 /// Active permission policy for an agent turn, combining preset defaults with
-/// global, workspace, and session rule layers.
+/// trust profile, global, workspace, and session rule layers.
 #[derive(Debug, Clone)]
 pub struct PermissionPolicy {
     pub preset: PolicyPreset,
+    pub trust_profile: TrustProfile,
     pub global_rules: Vec<PermissionRule>,
     pub workspace_rules: Vec<PermissionRule>,
     pub session_rules: Vec<PermissionRule>,
@@ -535,11 +562,17 @@ impl PermissionPolicy {
         let interactive = !matches!(preset, PolicyPreset::Subagent { .. });
         Self {
             preset,
+            trust_profile: TrustProfile::Strict,
             global_rules: Vec::new(),
             workspace_rules: Vec::new(),
             session_rules: Vec::new(),
             interactive,
         }
+    }
+
+    pub fn with_trust_profile(mut self, trust_profile: TrustProfile) -> Self {
+        self.trust_profile = trust_profile;
+        self
     }
 
     pub fn with_rules(
@@ -631,7 +664,7 @@ impl PermissionPolicy {
         // Subagent presets are strictly bounded by their preset ceiling: user rules cannot
         // grant a read-only subagent write access or expand owned_files.
         if let PolicyPreset::Subagent { .. } = &self.preset {
-            let preset_eval = evaluate_preset(&self.preset, invocation);
+            let preset_eval = evaluate_preset(&self.preset, self.trust_profile, invocation);
             if preset_eval.decision == PermissionDecision::Deny {
                 return preset_eval;
             }
@@ -676,8 +709,8 @@ impl PermissionPolicy {
             };
         }
 
-        // 5. Preset default.
-        evaluate_preset(&self.preset, invocation)
+        // 5. Preset + trust profile default.
+        evaluate_preset(&self.preset, self.trust_profile, invocation)
     }
 
     fn find_matching_rule(
@@ -938,10 +971,16 @@ pub fn hard_denied_shell_segment(command: &str) -> Option<String> {
     None
 }
 
-fn evaluate_preset(preset: &PolicyPreset, invocation: &ToolInvocation) -> PolicyEvaluation {
+fn evaluate_preset(
+    preset: &PolicyPreset,
+    trust_profile: TrustProfile,
+    invocation: &ToolInvocation,
+) -> PolicyEvaluation {
     match preset {
         PolicyPreset::Plan => evaluate_plan_preset(invocation),
-        PolicyPreset::Agent | PolicyPreset::AutonomousGoal => evaluate_agent_preset(invocation),
+        PolicyPreset::Agent | PolicyPreset::AutonomousGoal => {
+            evaluate_agent_preset(invocation, trust_profile)
+        }
         PolicyPreset::Subagent {
             allow_writes,
             owned_files,
@@ -1017,7 +1056,10 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
     }
 }
 
-fn evaluate_agent_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
+fn evaluate_agent_preset(
+    invocation: &ToolInvocation,
+    trust_profile: TrustProfile,
+) -> PolicyEvaluation {
     match invocation {
         ToolInvocation::File { action, .. } => match action {
             FileAction::Read
@@ -1025,10 +1067,16 @@ fn evaluate_agent_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
             | FileAction::Search
             | FileAction::Write
             | FileAction::Edit => allow("workspace file operation allowed in Agent mode"),
-            FileAction::Delete | FileAction::Move => ask(
-                format!("file {} requires user approval", action.as_str()),
-                suggest_grant_rule(invocation),
-            ),
+            FileAction::Delete | FileAction::Move => match trust_profile {
+                TrustProfile::Strict => ask(
+                    format!("file {} requires user approval", action.as_str()),
+                    suggest_grant_rule(invocation),
+                ),
+                TrustProfile::StandardDev | TrustProfile::Trusted => allow(format!(
+                    "workspace file {} allowed by trust profile",
+                    action.as_str()
+                )),
+            },
         },
         ToolInvocation::Git { action, .. } => match action {
             GitAction::Status
@@ -1042,31 +1090,64 @@ fn evaluate_agent_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
                 suggest_grant_rule(invocation),
             ),
         },
-        ToolInvocation::ShellSegment { command, .. } => {
-            if is_safe_readonly_shell_command(command) || is_safe_build_or_test_command(command) {
-                allow("read-only or build/test shell command allowed in Agent mode")
-            } else {
-                ask(
-                    format!("shell command `{command}` requires user approval"),
-                    suggest_grant_rule(invocation),
-                )
+        ToolInvocation::ShellSegment { command, .. } => match trust_profile {
+            TrustProfile::Strict => {
+                if is_safe_readonly_shell_command(command) || is_safe_build_or_test_command(command)
+                {
+                    allow("read-only or build/test shell command allowed in Agent mode")
+                } else {
+                    ask(
+                        format!("shell command `{command}` requires user approval"),
+                        suggest_grant_rule(invocation),
+                    )
+                }
             }
-        }
-        ToolInvocation::Web { .. } => ask(
-            "outbound web access requires user approval",
-            suggest_grant_rule(invocation),
-        ),
-        ToolInvocation::Mcp { server, tool } => ask(
-            format!("MCP tool `{server}:{tool}` requires user approval"),
-            suggest_grant_rule(invocation),
-        ),
+            TrustProfile::StandardDev => {
+                if is_safe_readonly_shell_command(command)
+                    || is_safe_build_or_test_command(command)
+                    || is_safe_dev_shell_command(command)
+                {
+                    allow("local dev shell command allowed by Standard Dev trust profile")
+                } else {
+                    ask(
+                        format!("shell command `{command}` requires user approval"),
+                        suggest_grant_rule(invocation),
+                    )
+                }
+            }
+            TrustProfile::Trusted => allow("local shell command allowed by Trusted profile"),
+        },
+        ToolInvocation::Web { action, .. } => match (trust_profile, action) {
+            (TrustProfile::Trusted, _) => allow("web access allowed by Trusted profile"),
+            (TrustProfile::StandardDev, WebAction::Search) => {
+                allow("web search allowed by Standard Dev trust profile")
+            }
+            _ => ask(
+                "outbound web access requires user approval",
+                suggest_grant_rule(invocation),
+            ),
+        },
+        ToolInvocation::Mcp { server, tool } => match trust_profile {
+            TrustProfile::Trusted => allow(format!(
+                "MCP tool `{server}:{tool}` allowed by Trusted profile"
+            )),
+            TrustProfile::Strict | TrustProfile::StandardDev => ask(
+                format!("MCP tool `{server}:{tool}` requires user approval"),
+                suggest_grant_rule(invocation),
+            ),
+        },
         ToolInvocation::Memory { .. } => allow("memory tool allowed in Agent mode"),
         ToolInvocation::Orchestration { .. } => allow("orchestration tool allowed in Agent mode"),
         ToolInvocation::Tool { .. } => allow("built-in utility tool allowed"),
-        ToolInvocation::FileMove { .. } => ask(
-            "file move requires user approval",
-            suggest_grant_rule(invocation),
-        ),
+        ToolInvocation::FileMove { .. } => match trust_profile {
+            TrustProfile::Strict => ask(
+                "file move requires user approval",
+                suggest_grant_rule(invocation),
+            ),
+            TrustProfile::StandardDev | TrustProfile::Trusted => {
+                allow("workspace file move allowed by trust profile")
+            }
+        },
     }
 }
 
@@ -1308,6 +1389,54 @@ pub fn is_safe_build_or_test_command(command: &str) -> bool {
         "cmake" | "ctest" | "meson" | "ninja" => true,
         "make" => matches!(sub, "" | "test" | "check" | "build" | "lint" | "all"),
         "mise" => sub == "run",
+        _ => false,
+    }
+}
+
+/// Returns `true` if a single parsed shell command segment is a common local development
+/// command (filesystem manipulation, local git workflows, package installs) auto-allowed
+/// under [`TrustProfile::StandardDev`]. Hard Safety checks run before this function.
+pub fn is_safe_dev_shell_command(command: &str) -> bool {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let Some(first) = tokens.first().copied() else {
+        return false;
+    };
+    let bin = first.rsplit('/').next().unwrap_or(first);
+    let sub = tokens.get(1).copied().unwrap_or("");
+
+    match bin {
+        "mkdir" | "touch" | "cp" | "mv" | "rm" => true,
+        "git" => matches!(
+            sub,
+            "add"
+                | "checkout"
+                | "switch"
+                | "branch"
+                | "stash"
+                | "restore"
+                | "mv"
+                | "rm"
+                | "tag"
+                | "commit"
+                | "merge"
+                | "rebase"
+                | "cherry-pick"
+                | "fetch"
+        ),
+        "cargo" => matches!(
+            sub,
+            "add" | "remove" | "update" | "fetch" | "run" | "install" | "clean"
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => matches!(
+            sub,
+            "install" | "i" | "ci" | "add" | "remove" | "update" | "exec" | "create"
+        ),
+        "pip" | "pip3" | "uv" | "poetry" => {
+            matches!(sub, "install" | "sync" | "add" | "remove" | "run" | "venv")
+        }
+        "go" => matches!(sub, "get" | "mod" | "run" | "generate"),
+        "mise" => matches!(sub, "install" | "use" | "exec"),
+        "rustup" => matches!(sub, "show" | "component" | "target"),
         _ => false,
     }
 }
@@ -1605,6 +1734,139 @@ mod tests {
                     path: "src/bar.rs".into(),
                 })
                 .decision,
+            PermissionDecision::Deny
+        );
+    }
+
+    #[test]
+    fn trust_profiles_control_agent_defaults_without_bypassing_safety_or_rules() {
+        let strict = PermissionPolicy::from_preset(PolicyPreset::Agent);
+        let standard = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(TrustProfile::StandardDev);
+        let trusted = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(TrustProfile::Trusted);
+
+        let file_del = ToolInvocation::File {
+            action: FileAction::Delete,
+            path: "src/old.rs".into(),
+        };
+        let dev_shell = ToolInvocation::ShellSegment {
+            command: "git switch -c feat/test".into(),
+            write_targets: vec![],
+        };
+        let web_search = ToolInvocation::Web {
+            action: WebAction::Search,
+            domain: None,
+        };
+        let web_fetch = ToolInvocation::Web {
+            action: WebAction::Fetch,
+            domain: Some("docs.rs".into()),
+        };
+        let mcp = ToolInvocation::Mcp {
+            server: "github".into(),
+            tool: "list_issues".into(),
+        };
+        let git_push = ToolInvocation::Git {
+            action: GitAction::Push,
+            target: Some("origin".into()),
+        };
+        let sudo_cmd = ToolInvocation::ShellSegment {
+            command: "sudo rm -rf /tmp/x".into(),
+            write_targets: vec![],
+        };
+
+        // Strict
+        assert_eq!(strict.evaluate(&file_del).decision, PermissionDecision::Ask);
+        assert_eq!(
+            strict.evaluate(&dev_shell).decision,
+            PermissionDecision::Ask
+        );
+        assert_eq!(
+            strict.evaluate(&web_search).decision,
+            PermissionDecision::Ask
+        );
+        assert_eq!(strict.evaluate(&mcp).decision, PermissionDecision::Ask);
+
+        // StandardDev
+        assert_eq!(
+            standard.evaluate(&file_del).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            standard.evaluate(&dev_shell).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            standard.evaluate(&web_search).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            standard.evaluate(&web_fetch).decision,
+            PermissionDecision::Ask
+        );
+        assert_eq!(standard.evaluate(&mcp).decision, PermissionDecision::Ask);
+        assert_eq!(
+            standard.evaluate(&git_push).decision,
+            PermissionDecision::Ask
+        );
+        assert_eq!(
+            standard.evaluate(&sudo_cmd).decision,
+            PermissionDecision::Deny
+        );
+
+        // Trusted
+        assert_eq!(
+            trusted.evaluate(&file_del).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            trusted.evaluate(&dev_shell).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            trusted.evaluate(&web_fetch).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(trusted.evaluate(&mcp).decision, PermissionDecision::Allow);
+        // Remote git push still asks even in Trusted
+        assert_eq!(
+            trusted.evaluate(&git_push).decision,
+            PermissionDecision::Ask
+        );
+        // Hard safety still denies
+        assert_eq!(
+            trusted.evaluate(&sudo_cmd).decision,
+            PermissionDecision::Deny
+        );
+
+        // Plan mode stays read-only even if Trusted profile is set
+        let plan_trusted = PermissionPolicy::from_preset(PolicyPreset::Plan)
+            .with_trust_profile(TrustProfile::Trusted);
+        assert_eq!(
+            plan_trusted.evaluate(&file_del).decision,
+            PermissionDecision::Deny
+        );
+
+        // Explicit Deny rule still overrides Trusted profile
+        let trusted_with_deny = trusted.with_rules(
+            vec![PermissionRule {
+                id: Uuid::new_v4(),
+                scope: PermissionScopeLevel::Global,
+                workspace_id: None,
+                matcher: PermissionMatcher::File {
+                    actions: vec![FileAction::Delete],
+                    glob: "src/**".into(),
+                },
+                decision: PermissionDecision::Deny,
+                description: Some("Protect src deletes".into()),
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            }],
+            vec![],
+            vec![],
+        );
+        assert_eq!(
+            trusted_with_deny.evaluate(&file_del).decision,
             PermissionDecision::Deny
         );
     }
