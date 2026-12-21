@@ -1410,6 +1410,10 @@ pub struct Automation {
     pub agent_mode: String,
     pub thinking_level: ThinkingLevel,
     pub model_id: Option<String>,
+    /// Single owning mesh node that evaluates the schedule and executes inference.
+    #[serde(default)]
+    pub owner_node_id: String,
+    /// Legacy alias synced with `owner_node_id` for inference routing compatibility.
     pub target_node_id: Option<String>,
     pub schedule: crate::schedule::AutomationSchedule,
     pub enabled: bool,
@@ -1448,11 +1452,44 @@ pub struct UpsertAutomationRequest {
     pub thinking_level: ThinkingLevel,
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Owning mesh node that runs the schedule and inference.
+    #[serde(default)]
+    pub owner_node_id: Option<String>,
     #[serde(default)]
     pub target_node_id: Option<String>,
     pub schedule: crate::schedule::AutomationSchedule,
     #[serde(default = "default_automation_enabled")]
     pub enabled: bool,
+}
+
+/// Self-contained replication bundle for syncing an [`Automation`] and its run history across the mesh.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationSyncBundle {
+    pub automation: Automation,
+    #[serde(default)]
+    pub workspace: Option<RegisteredWorkspace>,
+    #[serde(default)]
+    pub runs: Vec<AutomationRun>,
+}
+
+/// Compact digest exchanged in mesh peer announcements to reconcile [`Automation`] records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationSyncDigest {
+    pub automation_id: Uuid,
+    pub updated_at: DateTime<Utc>,
+    pub run_count: usize,
+    #[serde(default)]
+    pub latest_run_activity_at: Option<DateTime<Utc>>,
+}
+
+/// Live in-flight automation run advertised by its owning mesh node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveAutomationRunSnapshot {
+    pub automation_id: Uuid,
+    pub run_id: Uuid,
+    pub goal_id: Option<Uuid>,
+    pub owner_node_id: String,
+    pub started_at: DateTime<Utc>,
 }
 
 fn default_automation_agent_mode() -> String {

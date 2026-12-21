@@ -60,7 +60,7 @@ interface AutomateViewProps {
   daemonPort: number;
   workspaces: RegisteredWorkspace[];
   installedModels: InstalledModel[];
-  onlinePeers: PairedPeerStatusView[];
+  pairedPeers: PairedPeerStatusView[];
   localNodeId: string;
   localDisplayName: string;
   onOpenRunInOrchestrate: (goalId: string, workspaceId: string | null) => void;
@@ -78,7 +78,7 @@ interface AutomationDraft {
   agentMode: ChatAgentMode;
   thinkingLevel: ThinkingLevel;
   modelId: string;
-  targetNodeId: string;
+  ownerNodeId: string;
   scheduleKind: ScheduleKind;
   everyMinutes: number;
   startAtLocal: string;
@@ -133,7 +133,10 @@ const STARTER_TEMPLATES: Array<{
   },
 ];
 
-function createEmptyDraft(defaultWorkspaceId?: string | null): AutomationDraft {
+function createEmptyDraft(
+  defaultWorkspaceId?: string | null,
+  defaultOwnerNodeId?: string | null,
+): AutomationDraft {
   return {
     name: "",
     prompt: "",
@@ -141,7 +144,7 @@ function createEmptyDraft(defaultWorkspaceId?: string | null): AutomationDraft {
     agentMode: "agent",
     thinkingLevel: "auto",
     modelId: "",
-    targetNodeId: "",
+    ownerNodeId: defaultOwnerNodeId ?? "",
     scheduleKind: "daily",
     everyMinutes: 60,
     startAtLocal: "",
@@ -153,15 +156,15 @@ function createEmptyDraft(defaultWorkspaceId?: string | null): AutomationDraft {
   };
 }
 
-function draftFromAutomation(auto: Automation): AutomationDraft {
-  const base = createEmptyDraft(auto.workspace_id);
+function draftFromAutomation(auto: Automation, localNodeId: string): AutomationDraft {
+  const base = createEmptyDraft(auto.workspace_id, auto.owner_node_id || auto.target_node_id || localNodeId);
   base.name = auto.name;
   base.prompt = auto.prompt;
   base.workspaceId = auto.workspace_id ?? "";
   base.agentMode = auto.agent_mode || "agent";
   base.thinkingLevel = auto.thinking_level || "auto";
   base.modelId = auto.model_id ?? "";
-  base.targetNodeId = auto.target_node_id ?? "";
+  base.ownerNodeId = auto.owner_node_id || auto.target_node_id || localNodeId;
   base.enabled = auto.enabled;
   base.scheduleKind = auto.schedule.kind;
 
@@ -339,7 +342,7 @@ export function AutomateView({
   daemonPort,
   workspaces,
   installedModels,
-  onlinePeers,
+  pairedPeers,
   localNodeId,
   localDisplayName,
   onOpenRunInOrchestrate,
@@ -547,10 +550,34 @@ export function AutomateView({
     return earliest;
   }, [automations]);
 
+  const resolveOwner = useCallback(
+    (ownerNodeId?: string | null) => {
+      const resolvedId = (ownerNodeId || "").trim() || localNodeId;
+      if (!resolvedId || resolvedId === localNodeId) {
+        return {
+          nodeId: localNodeId,
+          displayName: localDisplayName,
+          isLocal: true,
+          isOnline: true,
+        };
+      }
+      const peer = pairedPeers.find((p) => p.node_id === resolvedId);
+      return {
+        nodeId: resolvedId,
+        displayName: peer?.display_name ?? resolvedId,
+        isLocal: false,
+        isOnline: Boolean(peer?.online),
+      };
+    },
+    [localDisplayName, localNodeId, pairedPeers],
+  );
+
   const openCreateDrawer = (preset?: (typeof STARTER_TEMPLATES)[number]) => {
     setError(null);
     setEditingId(null);
-    const next = createEmptyDraft(workspaces[0]?.id);
+    const defaultWs = workspaces[0];
+    const defaultOwner = defaultWs?.owner_node_id || localNodeId;
+    const next = createEmptyDraft(defaultWs?.id, defaultOwner);
     if (preset) {
       next.name = preset.name;
       next.prompt = preset.prompt;
@@ -577,7 +604,7 @@ export function AutomateView({
   const openEditDrawer = (auto: Automation) => {
     setError(null);
     setEditingId(auto.id);
-    setDraft(draftFromAutomation(auto));
+    setDraft(draftFromAutomation(auto, localNodeId));
     setDrawerOpen(true);
   };
 
@@ -611,6 +638,7 @@ export function AutomateView({
       return;
     }
 
+    const ownerNodeId = draft.ownerNodeId.trim() || localNodeId;
     const payload: UpsertAutomationRequest = {
       name: draft.name.trim(),
       prompt: draft.prompt.trim(),
@@ -618,7 +646,8 @@ export function AutomateView({
       agent_mode: draft.agentMode,
       thinking_level: draft.thinkingLevel,
       model_id: draft.modelId || null,
-      target_node_id: draft.targetNodeId || null,
+      owner_node_id: ownerNodeId,
+      target_node_id: ownerNodeId,
       schedule: buildScheduleFromDraft(draft),
       enabled: draft.enabled,
     };
@@ -969,6 +998,17 @@ export function AutomateView({
                           >
                             {auto.agent_mode}
                           </MetaTag>
+                          {(() => {
+                            const owner = resolveOwner(
+                              auto.owner_node_id || auto.target_node_id,
+                            );
+                            return (
+                              <MetaTag tone={owner.isOnline ? "neutral" : "amber"}>
+                                {owner.displayName}
+                                {!owner.isOnline ? " (Offline)" : ""}
+                              </MetaTag>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex items-center gap-2 text-[0.6875rem] text-zinc-500 font-mono tabular-nums">
@@ -1083,35 +1123,52 @@ export function AutomateView({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {selectedAutomation.is_running ? (
-                          <button
-                            type="button"
-                            disabled={busyKey === `cancel:${selectedAutomation.id}`}
-                            onClick={() => void handleCancelRun(selectedAutomation)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                          >
-                            {busyKey === `cancel:${selectedAutomation.id}` ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-                            )}
-                            Stop
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyKey === `run:${selectedAutomation.id}`}
-                            onClick={() => void handleRunNow(selectedAutomation)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                          >
-                            {busyKey === `run:${selectedAutomation.id}` ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                            )}
-                            Run Now
-                          </button>
-                        )}
+                        {(() => {
+                          const selectedOwner = resolveOwner(
+                            selectedAutomation.owner_node_id ||
+                              selectedAutomation.target_node_id,
+                          );
+                          const offlineTooltip = !selectedOwner.isOnline
+                            ? `${selectedOwner.displayName} is offline`
+                            : undefined;
+                          return selectedAutomation.is_running ? (
+                            <button
+                              type="button"
+                              disabled={
+                                !selectedOwner.isOnline ||
+                                busyKey === `cancel:${selectedAutomation.id}`
+                              }
+                              title={offlineTooltip}
+                              onClick={() => void handleCancelRun(selectedAutomation)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                            >
+                              {busyKey === `cancel:${selectedAutomation.id}` ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                              )}
+                              Stop
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={
+                                !selectedOwner.isOnline ||
+                                busyKey === `run:${selectedAutomation.id}`
+                              }
+                              title={offlineTooltip}
+                              onClick={() => void handleRunNow(selectedAutomation)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                            >
+                              {busyKey === `run:${selectedAutomation.id}` ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                              )}
+                              Run Now
+                            </button>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => openEditDrawer(selectedAutomation)}
@@ -1172,16 +1229,27 @@ export function AutomateView({
                         </div>
                       </div>
                       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2.5">
-                        <div className="text-[0.625rem] text-zinc-500">Route</div>
-                        <div className="text-zinc-200 truncate mt-0.5">
-                          {selectedAutomation.target_node_id
-                            ? selectedAutomation.target_node_id === localNodeId
-                              ? localDisplayName
-                              : onlinePeers.find(
-                                  (p) => p.node_id === selectedAutomation.target_node_id,
-                                )?.display_name ?? selectedAutomation.target_node_id
-                            : "Auto (Mesh)"}
-                        </div>
+                        <div className="text-[0.625rem] text-zinc-500">Runs On</div>
+                        {(() => {
+                          const owner = resolveOwner(
+                            selectedAutomation.owner_node_id ||
+                              selectedAutomation.target_node_id,
+                          );
+                          return (
+                            <div className="flex items-center gap-1.5 text-zinc-200 truncate mt-0.5">
+                              <StatusDot
+                                tone={owner.isOnline ? "emerald" : "neutral"}
+                                className={!owner.isOnline ? "text-zinc-500" : ""}
+                              />
+                              <span className="truncate">{owner.displayName}</span>
+                              {!owner.isOnline && (
+                                <span className="text-[0.625rem] text-zinc-500 shrink-0">
+                                  (Offline)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -1635,12 +1703,15 @@ export function AutomateView({
                   <select
                     id="automation-workspace"
                     value={draft.workspaceId}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextWsId = e.target.value;
+                      const nextWs = workspaces.find((w) => w.id === nextWsId);
                       setDraft((prev) => ({
                         ...prev,
-                        workspaceId: e.target.value,
-                      }))
-                    }
+                        workspaceId: nextWsId,
+                        ownerNodeId: nextWs?.owner_node_id || prev.ownerNodeId || localNodeId,
+                      }));
+                    }}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
                   >
                     <option value="">None (General Chat)</option>
@@ -1708,32 +1779,41 @@ export function AutomateView({
 
                 <div className="space-y-1.5">
                   <label
-                    htmlFor="automation-target-node"
+                    htmlFor="automation-owner-node"
                     className="block text-[0.6875rem] font-medium text-zinc-300"
                   >
-                    Target Node
+                    Runs On (Owner Device)
                   </label>
                   <select
-                    id="automation-target-node"
-                    value={draft.targetNodeId}
+                    id="automation-owner-node"
+                    value={draft.ownerNodeId || localNodeId}
                     onChange={(e) =>
                       setDraft((prev) => ({
                         ...prev,
-                        targetNodeId: e.target.value,
+                        ownerNodeId: e.target.value,
                       }))
                     }
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
                   >
-                    <option value="">Auto (Best Mesh Node)</option>
                     <option value={localNodeId}>
                       {localDisplayName} (This Device)
                     </option>
-                    {onlinePeers.map((peer) => (
+                    {pairedPeers.map((peer) => (
                       <option key={peer.node_id} value={peer.node_id}>
-                        {peer.display_name}
+                        {peer.display_name} ({peer.online ? "Online" : "Offline"})
                       </option>
                     ))}
+                    {draft.ownerNodeId &&
+                      draft.ownerNodeId !== localNodeId &&
+                      !pairedPeers.some((p) => p.node_id === draft.ownerNodeId) && (
+                        <option value={draft.ownerNodeId}>
+                          {draft.ownerNodeId} (Offline)
+                        </option>
+                      )}
                   </select>
+                  <p className="text-[0.6875rem] text-zinc-500">
+                    Owns the schedule and runs inference. Any peer can edit or trigger manual runs while this device is online.
+                  </p>
                 </div>
               </div>
 

@@ -18,6 +18,7 @@ fn map_err(err: SymphonyError) -> (StatusCode, Json<Value>) {
     let status = match &err {
         SymphonyError::NotFound(_) => StatusCode::NOT_FOUND,
         SymphonyError::Validation(_) => StatusCode::BAD_REQUEST,
+        SymphonyError::Network(_) => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let msg = err.to_string();

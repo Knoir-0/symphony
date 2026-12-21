@@ -245,7 +245,8 @@ mod workspace_sync_tests {
             agent_mode: "agent".into(),
             thinking_level: ThinkingLevel::Auto,
             model_id: None,
-            target_node_id: None,
+            owner_node_id: "node-local".into(),
+            target_node_id: Some("node-local".into()),
             schedule: AutomationSchedule::Interval {
                 every_minutes: 30,
                 start_at: None,
@@ -259,9 +260,13 @@ mod workspace_sync_tests {
         };
         store.insert_automation(&auto).unwrap();
 
-        let due = store.list_due_automations(now).unwrap();
+        let due = store.list_due_automations(now, "node-local").unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, auto.id);
+        assert!(store
+            .list_due_automations(now, "node-other")
+            .unwrap()
+            .is_empty());
 
         let run = AutomationRun {
             id: Uuid::now_v7(),
@@ -278,7 +283,9 @@ mod workspace_sync_tests {
         store.insert_automation_run(&run).unwrap();
 
         // Simulate daemon restart while a run was still in-flight.
-        let cleaned = store.mark_stale_running_automation_runs_failed().unwrap();
+        let cleaned = store
+            .mark_stale_running_automation_runs_failed("node-local")
+            .unwrap();
         assert_eq!(cleaned, 1);
 
         let runs = store.list_automation_runs(Some(auto.id), 10).unwrap();
@@ -286,13 +293,106 @@ mod workspace_sync_tests {
         assert_eq!(runs[0].status, AutomationRunStatus::Failed);
         assert!(runs[0].error_text.is_some());
 
-        // Deleting the automation cascades runs, but preserves the linked Orchestrate goal.
+        // Deleting the automation cascades runs, records tombstone, and preserves the linked Orchestrate goal.
         assert!(store.delete_automation(auto.id).unwrap());
+        assert!(store.is_automation_deleted(auto.id).unwrap());
         assert!(store
             .list_automation_runs(Some(auto.id), 10)
             .unwrap()
             .is_empty());
         assert!(store.get_goal(goal.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn automation_sync_bundle_lww_runs_and_tombstones() {
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+        let ws = store_a
+            .register_workspace("sync-repo", "/tmp/sync-repo", "main")
+            .unwrap();
+
+        let t0 = Utc::now();
+        let auto_id = Uuid::now_v7();
+        let mut auto = Automation {
+            id: auto_id,
+            name: "Nightly Audit".into(),
+            prompt: "Audit repo".into(),
+            workspace_id: Some(ws.id),
+            agent_mode: "agent".into(),
+            thinking_level: ThinkingLevel::Auto,
+            model_id: None,
+            owner_node_id: "node-a".into(),
+            target_node_id: Some("node-a".into()),
+            schedule: AutomationSchedule::Daily { hour: 2, minute: 0 },
+            enabled: true,
+            next_run_at: Some(t0 + Duration::hours(1)),
+            last_run_at: None,
+            last_run_status: None,
+            created_at: t0,
+            updated_at: t0,
+        };
+        store_a.insert_automation(&auto).unwrap();
+        let run = AutomationRun {
+            id: Uuid::now_v7(),
+            automation_id: auto_id,
+            goal_id: None,
+            trigger: AutomationTriggerSource::Schedule,
+            status: AutomationRunStatus::Running,
+            output_preview: None,
+            error_text: None,
+            tool_calls_count: 0,
+            started_at: t0,
+            ended_at: None,
+        };
+        store_a.insert_automation_run(&run).unwrap();
+
+        let bundle1 = store_a.get_automation_bundle(auto_id).unwrap().unwrap();
+        assert!(store_b.sync_automation_bundle(&bundle1).unwrap());
+        let synced_b = store_b.get_automation(auto_id).unwrap().unwrap();
+        assert_eq!(synced_b.name, "Nightly Audit");
+        assert_eq!(synced_b.owner_node_id, "node-a");
+        assert_eq!(
+            store_b
+                .list_automation_runs(Some(auto_id), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Stale update from older timestamp should not overwrite newer edit.
+        auto.name = "Updated on B".into();
+        auto.updated_at = t0 + Duration::seconds(30);
+        store_b.update_automation(&auto).unwrap();
+        assert!(!store_b.sync_automation_bundle(&bundle1).unwrap());
+        assert_eq!(
+            store_b.get_automation(auto_id).unwrap().unwrap().name,
+            "Updated on B"
+        );
+
+        // Finishing the run on A should still merge into B even if A's automation row is older.
+        store_a
+            .finish_automation_run(
+                run.id,
+                AutomationRunStatus::Succeeded,
+                Some("All checks passed".into()),
+                None,
+                3,
+                t0 + Duration::seconds(20),
+            )
+            .unwrap();
+        let bundle2 = store_a.get_automation_bundle(auto_id).unwrap().unwrap();
+        assert!(store_b.sync_automation_bundle(&bundle2).unwrap());
+        let runs_b = store_b.list_automation_runs(Some(auto_id), 10).unwrap();
+        assert_eq!(runs_b[0].status, AutomationRunStatus::Succeeded);
+        assert_eq!(
+            runs_b[0].output_preview.as_deref(),
+            Some("All checks passed")
+        );
+
+        // Tombstone prevents resurrection.
+        assert!(store_b.delete_automation(auto_id).unwrap());
+        assert!(!store_b.sync_automation_bundle(&bundle2).unwrap());
+        assert!(store_b.get_automation(auto_id).unwrap().is_none());
     }
 
     #[test]

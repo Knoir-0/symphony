@@ -27,8 +27,9 @@ use symphony_core::crypto::{
     NodeIdentity,
 };
 use symphony_core::domain::{
-    ChatAttachmentInput, Goal, GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState,
-    PlatformTarget, RegisteredWorkspace, ThinkingLevel,
+    ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle, AutomationSyncDigest,
+    AutomationTriggerSource, ChatAttachmentInput, Goal, GoalDetailBundle, NodeCapability, NodeId,
+    NodeLifecycleState, PlatformTarget, RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
@@ -102,6 +103,25 @@ pub struct NodeAnnouncementBundle {
     pub deleted_goal_ids: Vec<Uuid>,
     #[serde(default)]
     pub active_chat_streams: Vec<ActiveChatStreamSnapshot>,
+    #[serde(default)]
+    pub automation_digests: Vec<AutomationSyncDigest>,
+    #[serde(default)]
+    pub deleted_automation_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub active_automation_runs: Vec<ActiveAutomationRunSnapshot>,
+}
+
+/// Payload used to push a peer's live active automation runs immediately to connected peers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteActiveAutomationRunsPayload {
+    #[serde(default)]
+    pub runs: Vec<ActiveAutomationRunSnapshot>,
+}
+
+/// Response returned by `POST /mesh/v1/automations/:automation_id/cancel`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteAutomationCancelResponse {
+    pub cancelled: bool,
 }
 
 /// Remote chat completion payload sent over mTLS 1.3 (`POST /mesh/v1/chat/completions`).
@@ -477,6 +497,26 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             "/mesh/v1/orchestrator/delegations",
             get(handle_mesh_list_delegations),
         )
+        .route(
+            "/mesh/v1/automations/sync-bundle",
+            post(handle_mesh_sync_automation_bundle),
+        )
+        .route(
+            "/mesh/v1/automations/active-runs",
+            post(handle_mesh_remote_active_automation_runs),
+        )
+        .route(
+            "/mesh/v1/automations/:automation_id",
+            get(handle_mesh_get_automation_bundle).delete(handle_mesh_delete_automation),
+        )
+        .route(
+            "/mesh/v1/automations/:automation_id/run",
+            post(handle_mesh_run_automation),
+        )
+        .route(
+            "/mesh/v1/automations/:automation_id/cancel",
+            post(handle_mesh_cancel_automation),
+        )
         .layer(middleware::from_fn(require_mtls_peer));
 
     Router::new()
@@ -674,6 +714,9 @@ async fn handle_post_announce(
     let incoming_digests = incoming.chat_digests;
     let incoming_deleted = incoming.deleted_goal_ids;
     let incoming_live_streams = incoming.active_chat_streams;
+    let incoming_auto_digests = incoming.automation_digests;
+    let incoming_deleted_autos = incoming.deleted_automation_ids;
+    let incoming_active_autos = incoming.active_automation_runs;
     inner
         .record_authenticated_peer(
             &peer.node_id,
@@ -690,6 +733,7 @@ async fn handle_post_announce(
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     inner.mark_peer_inbound_seen(&peer.node_id);
     inner.reconcile_peer_live_streams(&peer.node_id, incoming_live_streams);
+    inner.reconcile_peer_active_automation_runs(&peer.node_id, incoming_active_autos);
 
     if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
         let sync_inner = inner.clone();
@@ -697,6 +741,28 @@ async fn handle_post_announce(
         tokio::spawn(async move {
             sync_inner
                 .reconcile_peer_chats(sync_peer_id, endpoint, incoming_digests, incoming_deleted)
+                .await;
+        });
+    }
+
+    let has_local_autos = !inner.build_local_automation_digests().is_empty()
+        || !inner
+            .runtime
+            .store()
+            .list_deleted_automation_ids()
+            .unwrap_or_default()
+            .is_empty();
+    if !incoming_auto_digests.is_empty() || !incoming_deleted_autos.is_empty() || has_local_autos {
+        let sync_inner = inner.clone();
+        let sync_peer_id = peer.node_id.clone();
+        tokio::spawn(async move {
+            sync_inner
+                .reconcile_peer_automations(
+                    sync_peer_id,
+                    endpoint,
+                    incoming_auto_digests,
+                    incoming_deleted_autos,
+                )
                 .await;
         });
     }
@@ -1557,6 +1623,107 @@ async fn handle_mesh_list_delegations(
 ) -> MeshApiResult<Vec<ActiveDelegationView>> {
     let orch = inner.ensure_orchestrator();
     Ok(Json(orch.list_active_delegations()))
+}
+
+async fn handle_mesh_sync_automation_bundle(
+    State(inner): State<Arc<MeshInner>>,
+    Json(bundle): Json<AutomationSyncBundle>,
+) -> MeshApiResult<BundleSyncAck> {
+    let automation_id = bundle.automation.id;
+    let changed = inner
+        .runtime
+        .store()
+        .sync_automation_bundle(&bundle)
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    if changed {
+        if let Some(delegate) = inner.automation_delegate.get() {
+            delegate.notify_automation_synced(automation_id);
+        }
+    }
+    Ok(Json(BundleSyncAck { synced: changed }))
+}
+
+async fn handle_mesh_get_automation_bundle(
+    State(inner): State<Arc<MeshInner>>,
+    Path(automation_id): Path<Uuid>,
+) -> MeshApiResult<AutomationSyncBundle> {
+    let bundle = inner
+        .runtime
+        .store()
+        .get_automation_bundle(automation_id)
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| {
+            mesh_err(
+                StatusCode::NOT_FOUND,
+                format!("automation {automation_id} not found"),
+            )
+        })?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_delete_automation(
+    State(inner): State<Arc<MeshInner>>,
+    Path(automation_id): Path<Uuid>,
+) -> MeshApiResult<BundleSyncAck> {
+    if let Some(delegate) = inner.automation_delegate.get() {
+        let _ = delegate.cancel_local_automation(automation_id).await;
+    }
+    let deleted = inner
+        .runtime
+        .store()
+        .delete_automation(automation_id)
+        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    if let Some(delegate) = inner.automation_delegate.get() {
+        delegate.notify_automation_deleted(automation_id);
+    }
+    Ok(Json(BundleSyncAck { synced: deleted }))
+}
+
+async fn handle_mesh_run_automation(
+    State(inner): State<Arc<MeshInner>>,
+    Path(automation_id): Path<Uuid>,
+) -> MeshApiResult<AutomationRun> {
+    let delegate = inner.automation_delegate.get().ok_or_else(|| {
+        mesh_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "automation scheduler is not active on this node",
+        )
+    })?;
+    let run = delegate
+        .trigger_local_automation(automation_id, AutomationTriggerSource::Manual)
+        .await
+        .map_err(|e| match e {
+            SymphonyError::NotFound(_) => mesh_err(StatusCode::NOT_FOUND, e),
+            SymphonyError::Validation(_) => mesh_err(StatusCode::BAD_REQUEST, e),
+            other => mesh_err(StatusCode::INTERNAL_SERVER_ERROR, other),
+        })?;
+    Ok(Json(run))
+}
+
+async fn handle_mesh_cancel_automation(
+    State(inner): State<Arc<MeshInner>>,
+    Path(automation_id): Path<Uuid>,
+) -> MeshApiResult<RemoteAutomationCancelResponse> {
+    let delegate = inner.automation_delegate.get().ok_or_else(|| {
+        mesh_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "automation scheduler is not active on this node",
+        )
+    })?;
+    let cancelled = delegate
+        .cancel_local_automation(automation_id)
+        .await
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(RemoteAutomationCancelResponse { cancelled }))
+}
+
+async fn handle_mesh_remote_active_automation_runs(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
+    Json(payload): Json<RemoteActiveAutomationRunsPayload>,
+) -> MeshApiResult<BundleSyncAck> {
+    inner.reconcile_peer_active_automation_runs(&peer.node_id, payload.runs);
+    Ok(Json(BundleSyncAck { synced: true }))
 }
 
 async fn handle_get_model_blob(

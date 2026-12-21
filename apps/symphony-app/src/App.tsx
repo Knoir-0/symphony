@@ -2922,7 +2922,7 @@ export default function App() {
                 daemonPort={status.daemon_port}
                 workspaces={projects}
                 installedModels={inventory.installed}
-                onlinePeers={onlineInferencePeers}
+                pairedPeers={fleet.paired_peers}
                 localNodeId={status.node_id}
                 localDisplayName={status.display_name}
                 onOpenRunInOrchestrate={(goalId, workspaceId) =>

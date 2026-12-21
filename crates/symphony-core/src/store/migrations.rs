@@ -190,6 +190,11 @@ CREATE TABLE IF NOT EXISTS deleted_goals (
     deleted_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS deleted_automations (
+    automation_id TEXT PRIMARY KEY,
+    deleted_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS automations (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -198,6 +203,7 @@ CREATE TABLE IF NOT EXISTS automations (
     agent_mode TEXT NOT NULL DEFAULT 'agent',
     thinking_level TEXT NOT NULL DEFAULT 'auto',
     model_id TEXT,
+    owner_node_id TEXT NOT NULL DEFAULT '',
     target_node_id TEXT,
     schedule_json TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
@@ -370,6 +376,12 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
 
     // Ensure additive columns exist on pre-existing databases.
     ensure_column_exists(conn, "installed_models", "thinking_levels_json", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "automations",
+        "owner_node_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
 
     Ok(())
 }

@@ -3,12 +3,17 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::domain::{
-    Automation, AutomationRun, AutomationRunStatus, AutomationTriggerSource, ThinkingLevel,
+    Automation, AutomationRun, AutomationRunStatus, AutomationSyncBundle, AutomationSyncDigest,
+    AutomationTriggerSource, ThinkingLevel,
 };
 use crate::error::Result;
 use crate::schedule::AutomationSchedule;
 
 use super::{from_json_enum, parse_dt, parse_uuid, to_json_enum, SymphonyStore};
+
+const AUTOMATION_SELECT_COLS: &str = "id, name, prompt, workspace_id, agent_mode, thinking_level,
+                    model_id, owner_node_id, target_node_id, schedule_json, enabled,
+                    next_run_at, last_run_at, last_run_status, created_at, updated_at";
 
 impl SymphonyStore {
     pub fn insert_automation(&self, auto: &Automation) -> Result<()> {
@@ -19,9 +24,9 @@ impl SymphonyStore {
         guard.execute(
             "INSERT INTO automations (
                 id, name, prompt, workspace_id, agent_mode, thinking_level,
-                model_id, target_node_id, schedule_json, enabled,
+                model_id, owner_node_id, target_node_id, schedule_json, enabled,
                 next_run_at, last_run_at, last_run_status, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 auto.id.to_string(),
                 &auto.name,
@@ -30,6 +35,7 @@ impl SymphonyStore {
                 &auto.agent_mode,
                 thinking_str,
                 &auto.model_id,
+                &auto.owner_node_id,
                 &auto.target_node_id,
                 schedule_json,
                 if auto.enabled { 1i64 } else { 0i64 },
@@ -56,13 +62,14 @@ impl SymphonyStore {
                  agent_mode = ?5,
                  thinking_level = ?6,
                  model_id = ?7,
-                 target_node_id = ?8,
-                 schedule_json = ?9,
-                 enabled = ?10,
-                 next_run_at = ?11,
-                 last_run_at = ?12,
-                 last_run_status = ?13,
-                 updated_at = ?14
+                 owner_node_id = ?8,
+                 target_node_id = ?9,
+                 schedule_json = ?10,
+                 enabled = ?11,
+                 next_run_at = ?12,
+                 last_run_at = ?13,
+                 last_run_status = ?14,
+                 updated_at = ?15
              WHERE id = ?1",
             params![
                 auto.id.to_string(),
@@ -72,6 +79,7 @@ impl SymphonyStore {
                 &auto.agent_mode,
                 thinking_str,
                 &auto.model_id,
+                &auto.owner_node_id,
                 &auto.target_node_id,
                 schedule_json,
                 if auto.enabled { 1i64 } else { 0i64 },
@@ -84,15 +92,31 @@ impl SymphonyStore {
         Ok(affected > 0)
     }
 
+    /// Backfills any legacy rows created before mesh sync that have an empty `owner_node_id`.
+    pub fn backfill_missing_automation_owners(&self, local_node_id: &str) -> Result<usize> {
+        let guard = self.lock()?;
+        let affected = guard.execute(
+            "UPDATE automations
+             SET owner_node_id = CASE
+                     WHEN target_node_id IS NOT NULL AND trim(target_node_id) != ''
+                     THEN target_node_id
+                     ELSE ?1
+                 END,
+                 target_node_id = CASE
+                     WHEN target_node_id IS NOT NULL AND trim(target_node_id) != ''
+                     THEN target_node_id
+                     ELSE ?1
+                 END
+             WHERE trim(COALESCE(owner_node_id, '')) = ''",
+            params![local_node_id],
+        )?;
+        Ok(affected)
+    }
+
     pub fn get_automation(&self, id: Uuid) -> Result<Option<Automation>> {
         let guard = self.lock()?;
-        let mut stmt = guard.prepare(
-            "SELECT id, name, prompt, workspace_id, agent_mode, thinking_level,
-                    model_id, target_node_id, schedule_json, enabled,
-                    next_run_at, last_run_at, last_run_status, created_at, updated_at
-             FROM automations
-             WHERE id = ?1",
-        )?;
+        let sql = format!("SELECT {AUTOMATION_SELECT_COLS} FROM automations WHERE id = ?1");
+        let mut stmt = guard.prepare(&sql)?;
         let item = stmt
             .query_row(params![id.to_string()], map_automation_row)
             .optional()?;
@@ -101,31 +125,35 @@ impl SymphonyStore {
 
     pub fn list_automations(&self) -> Result<Vec<Automation>> {
         let guard = self.lock()?;
-        let mut stmt = guard.prepare(
-            "SELECT id, name, prompt, workspace_id, agent_mode, thinking_level,
-                    model_id, target_node_id, schedule_json, enabled,
-                    next_run_at, last_run_at, last_run_status, created_at, updated_at
-             FROM automations
-             ORDER BY enabled DESC, created_at DESC",
-        )?;
+        let sql = format!(
+            "SELECT {AUTOMATION_SELECT_COLS} FROM automations ORDER BY enabled DESC, created_at DESC"
+        );
+        let mut stmt = guard.prepare(&sql)?;
         let rows = stmt
             .query_map([], map_automation_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn list_due_automations(&self, now: DateTime<Utc>) -> Result<Vec<Automation>> {
+    /// Lists due enabled automations owned by `owner_node_id` so only the owning device fires them.
+    pub fn list_due_automations(
+        &self,
+        now: DateTime<Utc>,
+        owner_node_id: &str,
+    ) -> Result<Vec<Automation>> {
         let guard = self.lock()?;
-        let mut stmt = guard.prepare(
-            "SELECT id, name, prompt, workspace_id, agent_mode, thinking_level,
-                    model_id, target_node_id, schedule_json, enabled,
-                    next_run_at, last_run_at, last_run_status, created_at, updated_at
+        let sql = format!(
+            "SELECT {AUTOMATION_SELECT_COLS}
              FROM automations
-             WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
-             ORDER BY next_run_at ASC",
-        )?;
+             WHERE enabled = 1
+               AND next_run_at IS NOT NULL
+               AND next_run_at <= ?1
+               AND owner_node_id = ?2
+             ORDER BY next_run_at ASC"
+        );
+        let mut stmt = guard.prepare(&sql)?;
         let rows = stmt
-            .query_map(params![now.to_rfc3339()], map_automation_row)?
+            .query_map(params![now.to_rfc3339(), owner_node_id], map_automation_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -185,11 +213,296 @@ impl SymphonyStore {
 
     pub fn delete_automation(&self, id: Uuid) -> Result<bool> {
         let guard = self.lock()?;
-        let affected = guard.execute(
-            "DELETE FROM automations WHERE id = ?1",
-            params![id.to_string()],
+        let id_str = id.to_string();
+        guard.execute(
+            "INSERT INTO deleted_automations (automation_id, deleted_at)
+             VALUES (?1, ?2)
+             ON CONFLICT(automation_id) DO UPDATE SET deleted_at = excluded.deleted_at",
+            params![&id_str, Utc::now().to_rfc3339()],
         )?;
+        let affected = guard.execute("DELETE FROM automations WHERE id = ?1", params![&id_str])?;
         Ok(affected > 0)
+    }
+
+    pub fn is_automation_deleted(&self, id: Uuid) -> Result<bool> {
+        let guard = self.lock()?;
+        let found: Option<i64> = guard
+            .query_row(
+                "SELECT 1 FROM deleted_automations WHERE automation_id = ?1",
+                params![id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn list_deleted_automation_ids(&self) -> Result<Vec<Uuid>> {
+        let guard = self.lock()?;
+        let mut stmt = guard
+            .prepare("SELECT automation_id FROM deleted_automations ORDER BY deleted_at DESC")?;
+        let rows = stmt
+            .query_map([], |row| Ok(parse_uuid(&row.get::<_, String>(0)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_automation_digests(&self) -> Result<Vec<AutomationSyncDigest>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT a.id,
+                    a.updated_at,
+                    COUNT(r.id) AS run_count,
+                    MAX(COALESCE(r.ended_at, r.started_at)) AS latest_run_activity_at
+             FROM automations a
+             LEFT JOIN automation_runs r ON r.automation_id = a.id
+             GROUP BY a.id
+             ORDER BY a.updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id_raw: String = row.get(0)?;
+                let updated_raw: String = row.get(1)?;
+                let run_count: i64 = row.get(2)?;
+                let latest_raw: Option<String> = row.get(3)?;
+                Ok(AutomationSyncDigest {
+                    automation_id: parse_uuid(&id_raw),
+                    updated_at: parse_dt(&updated_raw),
+                    run_count: run_count.max(0) as usize,
+                    latest_run_activity_at: latest_raw.as_deref().map(parse_dt),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_automation_bundle(&self, id: Uuid) -> Result<Option<AutomationSyncBundle>> {
+        let Some(automation) = self.get_automation(id)? else {
+            return Ok(None);
+        };
+        let workspace = match automation.workspace_id {
+            Some(ws_id) => self.get_workspace(ws_id)?,
+            None => None,
+        };
+        let runs = self.list_automation_runs(Some(id), 50)?;
+        Ok(Some(AutomationSyncBundle {
+            automation,
+            workspace,
+            runs,
+        }))
+    }
+
+    /// Merges a synced [`AutomationSyncBundle`] from a mesh peer using last-write-wins on
+    /// `automations.updated_at` and upserting newer `automation_runs`, respecting tombstones.
+    /// Returns `Ok(true)` if any local row was inserted or updated.
+    pub fn sync_automation_bundle(&self, bundle: &AutomationSyncBundle) -> Result<bool> {
+        if self.is_automation_deleted(bundle.automation.id)? {
+            return Ok(false);
+        }
+        if let Some(ref ws) = bundle.workspace {
+            self.upsert_workspace_record(ws)?;
+        }
+
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+
+        let a = &bundle.automation;
+        let is_tombstoned: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM deleted_automations WHERE automation_id = ?1",
+                params![a.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if is_tombstoned.is_some() {
+            return Ok(false);
+        }
+
+        let valid_workspace_id = match a.workspace_id {
+            Some(ws_id) => {
+                let exists: Option<i64> = tx
+                    .query_row(
+                        "SELECT 1 FROM workspaces WHERE id = ?1",
+                        params![ws_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if exists.is_some() {
+                    Some(ws_id.to_string())
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+
+        let existing_updated: Option<DateTime<Utc>> = tx
+            .query_row(
+                "SELECT updated_at FROM automations WHERE id = ?1",
+                params![a.id.to_string()],
+                |row| Ok(parse_dt(&row.get::<_, String>(0)?)),
+            )
+            .optional()?;
+
+        let mut changed = false;
+        let schedule_json = serde_json::to_string(&a.schedule)?;
+        let thinking_str = to_json_enum(a.thinking_level)?;
+        let last_status_str = a.last_run_status.map(to_json_enum).transpose()?;
+
+        match existing_updated {
+            None => {
+                tx.execute(
+                    "INSERT INTO automations (
+                        id, name, prompt, workspace_id, agent_mode, thinking_level,
+                        model_id, owner_node_id, target_node_id, schedule_json, enabled,
+                        next_run_at, last_run_at, last_run_status, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    params![
+                        a.id.to_string(),
+                        &a.name,
+                        &a.prompt,
+                        valid_workspace_id,
+                        &a.agent_mode,
+                        thinking_str,
+                        &a.model_id,
+                        &a.owner_node_id,
+                        &a.target_node_id,
+                        schedule_json,
+                        if a.enabled { 1i64 } else { 0i64 },
+                        a.next_run_at.map(|dt| dt.to_rfc3339()),
+                        a.last_run_at.map(|dt| dt.to_rfc3339()),
+                        last_status_str,
+                        a.created_at.to_rfc3339(),
+                        a.updated_at.to_rfc3339(),
+                    ],
+                )?;
+                changed = true;
+            }
+            Some(local_ts) if a.updated_at > local_ts => {
+                tx.execute(
+                    "UPDATE automations
+                     SET name = ?2,
+                         prompt = ?3,
+                         workspace_id = COALESCE(?4, workspace_id),
+                         agent_mode = ?5,
+                         thinking_level = ?6,
+                         model_id = ?7,
+                         owner_node_id = ?8,
+                         target_node_id = ?9,
+                         schedule_json = ?10,
+                         enabled = ?11,
+                         next_run_at = ?12,
+                         last_run_at = COALESCE(?13, last_run_at),
+                         last_run_status = COALESCE(?14, last_run_status),
+                         updated_at = ?15
+                     WHERE id = ?1",
+                    params![
+                        a.id.to_string(),
+                        &a.name,
+                        &a.prompt,
+                        valid_workspace_id,
+                        &a.agent_mode,
+                        thinking_str,
+                        &a.model_id,
+                        &a.owner_node_id,
+                        &a.target_node_id,
+                        schedule_json,
+                        if a.enabled { 1i64 } else { 0i64 },
+                        a.next_run_at.map(|dt| dt.to_rfc3339()),
+                        a.last_run_at.map(|dt| dt.to_rfc3339()),
+                        last_status_str,
+                        a.updated_at.to_rfc3339(),
+                    ],
+                )?;
+                changed = true;
+            }
+            Some(_) => {}
+        }
+
+        for run in &bundle.runs {
+            if run.automation_id != a.id {
+                continue;
+            }
+            let valid_goal_id = match run.goal_id {
+                Some(gid) => {
+                    let exists: Option<i64> = tx
+                        .query_row(
+                            "SELECT 1 FROM goals WHERE id = ?1",
+                            params![gid.to_string()],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if exists.is_some() {
+                        Some(gid.to_string())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+
+            let trigger_str = to_json_enum(run.trigger)?;
+            let status_str = to_json_enum(run.status)?;
+            let existing_run: Option<(Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT ended_at, goal_id FROM automation_runs WHERE id = ?1",
+                    params![run.id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+
+            match existing_run {
+                None => {
+                    tx.execute(
+                        "INSERT INTO automation_runs (
+                            id, automation_id, goal_id, trigger_source, status,
+                            output_preview, error_text, tool_calls_count, started_at, ended_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![
+                            run.id.to_string(),
+                            run.automation_id.to_string(),
+                            valid_goal_id,
+                            trigger_str,
+                            status_str,
+                            &run.output_preview,
+                            &run.error_text,
+                            run.tool_calls_count as i64,
+                            run.started_at.to_rfc3339(),
+                            run.ended_at.map(|dt| dt.to_rfc3339()),
+                        ],
+                    )?;
+                    changed = true;
+                }
+                Some((local_ended, local_goal_id)) => {
+                    let should_update = (local_ended.is_none() && run.ended_at.is_some())
+                        || (local_goal_id.is_none() && valid_goal_id.is_some());
+                    if should_update {
+                        tx.execute(
+                            "UPDATE automation_runs
+                             SET goal_id = COALESCE(?2, goal_id),
+                                 status = CASE WHEN ended_at IS NULL THEN ?3 ELSE status END,
+                                 output_preview = CASE WHEN ended_at IS NULL THEN COALESCE(?4, output_preview) ELSE output_preview END,
+                                 error_text = CASE WHEN ended_at IS NULL THEN COALESCE(?5, error_text) ELSE error_text END,
+                                 tool_calls_count = CASE WHEN ended_at IS NULL THEN MAX(tool_calls_count, ?6) ELSE tool_calls_count END,
+                                 ended_at = COALESCE(ended_at, ?7)
+                             WHERE id = ?1",
+                            params![
+                                run.id.to_string(),
+                                valid_goal_id,
+                                status_str,
+                                &run.output_preview,
+                                &run.error_text,
+                                run.tool_calls_count as i64,
+                                run.ended_at.map(|dt| dt.to_rfc3339()),
+                            ],
+                        )?;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn insert_automation_run(&self, run: &AutomationRun) -> Result<()> {
@@ -286,7 +599,9 @@ impl SymphonyStore {
         }
     }
 
-    pub fn mark_stale_running_automation_runs_failed(&self) -> Result<usize> {
+    /// Marks stale local `running` runs as failed on daemon restart.
+    /// Scoped to automations owned by `local_node_id` so synced remote runs are untouched.
+    pub fn mark_stale_running_automation_runs_failed(&self, local_node_id: &str) -> Result<usize> {
         let guard = self.lock()?;
         let now = Utc::now().to_rfc3339();
         let affected = guard.execute(
@@ -294,8 +609,12 @@ impl SymphonyStore {
              SET status = 'failed',
                  error_text = COALESCE(error_text, 'Interrupted when daemon restarted'),
                  ended_at = COALESCE(ended_at, ?1)
-             WHERE status = 'running'",
-            params![now],
+             WHERE status = 'running'
+               AND automation_id IN (
+                   SELECT id FROM automations
+                   WHERE owner_node_id = ?2 OR trim(COALESCE(owner_node_id, '')) = ''
+               )",
+            params![now, local_node_id],
         )?;
         Ok(affected)
     }
@@ -304,10 +623,12 @@ impl SymphonyStore {
 pub(super) fn map_automation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Automation> {
     let ws_raw: Option<String> = row.get(3)?;
     let thinking_raw: String = row.get(5)?;
-    let schedule_raw: String = row.get(8)?;
-    let next_raw: Option<String> = row.get(10)?;
-    let last_raw: Option<String> = row.get(11)?;
-    let last_status_raw: Option<String> = row.get(12)?;
+    let owner_node_id: String = row.get(7)?;
+    let target_node_id: Option<String> = row.get(8)?;
+    let schedule_raw: String = row.get(9)?;
+    let next_raw: Option<String> = row.get(11)?;
+    let last_raw: Option<String> = row.get(12)?;
+    let last_status_raw: Option<String> = row.get(13)?;
 
     let schedule: AutomationSchedule = serde_json::from_str(&schedule_raw).unwrap_or_default();
     let thinking_level =
@@ -324,14 +645,15 @@ pub(super) fn map_automation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Au
         agent_mode: row.get(4)?,
         thinking_level,
         model_id: row.get(6)?,
-        target_node_id: row.get(7)?,
+        owner_node_id,
+        target_node_id,
         schedule,
-        enabled: row.get::<_, i64>(9)? != 0,
+        enabled: row.get::<_, i64>(10)? != 0,
         next_run_at: next_raw.as_deref().map(parse_dt),
         last_run_at: last_raw.as_deref().map(parse_dt),
         last_run_status,
-        created_at: parse_dt(&row.get::<_, String>(13)?),
-        updated_at: parse_dt(&row.get::<_, String>(14)?),
+        created_at: parse_dt(&row.get::<_, String>(14)?),
+        updated_at: parse_dt(&row.get::<_, String>(15)?),
     })
 }
 

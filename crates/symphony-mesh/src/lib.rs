@@ -23,8 +23,8 @@ use rustls::ServerConfig;
 use serde::{Deserialize, Serialize};
 use symphony_core::crypto::{MeshCredentialStore, MeshCredentials, NodeIdentity};
 use symphony_core::domain::{
-    CapabilityManifest, IdlePolicyConfig, NodeCapability, NodeId, NodeLifecycleState,
-    PlatformTarget,
+    ActiveAutomationRunSnapshot, AutomationRun, AutomationTriggerSource, CapabilityManifest,
+    IdlePolicyConfig, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
 };
 use symphony_core::protocol::{MdnsTxtRecord, YieldEvent, DEFAULT_MESH_PORT, MDNS_SERVICE_TYPE};
 use symphony_core::{Result, SymphonyError};
@@ -48,10 +48,30 @@ pub use transport::{
     build_mtls_http_client, build_pairing_http_client, probe_mtls_websocket_roundtrip,
     spawn_mtls_mesh_server, ActiveChatStreamSnapshot, AuthenticatedPeer, BundleSyncAck,
     ChatSyncDigest, LanCachedModelBlob, MeshLiveChatEvent, NodeAnnouncementBundle,
-    QueuedGoalsRunResponse, RemoteAbortRequest, RemoteAbortResponse, RemoteAgentChatRequest,
-    RemoteAgentChatSseEvent, RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
+    QueuedGoalsRunResponse, RemoteAbortRequest, RemoteAbortResponse,
+    RemoteActiveAutomationRunsPayload, RemoteAgentChatRequest, RemoteAgentChatSseEvent,
+    RemoteAutomationCancelResponse, RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
     RemoteLiveChatEventsBatch, RemoteSubtaskRequest, RemoteSubtaskSseEvent, YieldAckResponse,
 };
+
+/// Boxed future returned by [`AutomationSyncDelegate`] methods.
+pub type BoxAutomationFuture<T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>;
+
+/// Delegate registered by `AutomationScheduler` so `symphony-mesh` can dispatch remote
+/// manual runs/cancellations and propagate synced changes to local UI subscribers
+/// without a circular dependency on `symphony-daemon`.
+pub trait AutomationSyncDelegate: Send + Sync {
+    fn active_local_runs(&self) -> Vec<ActiveAutomationRunSnapshot>;
+    fn trigger_local_automation(
+        &self,
+        automation_id: Uuid,
+        trigger: AutomationTriggerSource,
+    ) -> BoxAutomationFuture<AutomationRun>;
+    fn cancel_local_automation(&self, automation_id: Uuid) -> BoxAutomationFuture<bool>;
+    fn notify_automation_synced(&self, automation_id: Uuid);
+    fn notify_automation_deleted(&self, automation_id: Uuid);
+}
 
 /// Discovered LAN peer before or after mutual TLS pairing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,10 +314,13 @@ pub struct MeshInner {
     pub(crate) sse_owned_goals: Mutex<BTreeSet<Uuid>>,
     pub(crate) recently_aborted_goals: Mutex<BTreeMap<Uuid, AbortedGoalRecord>>,
     pub(crate) active_chat_streams: RwLock<BTreeMap<Uuid, ActiveChatStreamSnapshot>>,
+    pub(crate) remote_active_automation_runs:
+        RwLock<BTreeMap<NodeId, Vec<ActiveAutomationRunSnapshot>>>,
     pub(crate) live_chat_tx: tokio::sync::broadcast::Sender<MeshLiveChatEvent>,
     pub(crate) outbound_live_tx: tokio::sync::mpsc::UnboundedSender<MeshLiveChatEvent>,
     pub(crate) mcp_manager: symphony_skills::McpClientManager,
     pub(crate) orchestrator: OnceLock<OrchestratorEngine>,
+    pub(crate) automation_delegate: OnceLock<Arc<dyn AutomationSyncDelegate>>,
     pub(crate) shutdown: CancellationToken,
 }
 
@@ -602,10 +625,12 @@ impl MeshManager {
             sse_owned_goals: Mutex::new(BTreeSet::new()),
             recently_aborted_goals: Mutex::new(BTreeMap::new()),
             active_chat_streams: RwLock::new(BTreeMap::new()),
+            remote_active_automation_runs: RwLock::new(BTreeMap::new()),
             live_chat_tx,
             outbound_live_tx,
             mcp_manager,
             orchestrator: OnceLock::new(),
+            automation_delegate: OnceLock::new(),
             shutdown: shutdown.clone(),
         });
 

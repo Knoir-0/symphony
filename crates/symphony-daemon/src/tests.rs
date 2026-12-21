@@ -1654,3 +1654,230 @@ async fn daemon_http_api_records_and_lists_error_logs() {
 
     mesh.shutdown();
 }
+
+#[tokio::test]
+async fn automations_sync_edit_remote_run_and_delete_across_mesh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (addr_a, rt_a, mesh_a) = spawn_test_daemon(
+        &tmp.path().join("node_a"),
+        "Owner Mac",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let (addr_b, _rt_b, mesh_b) = spawn_test_daemon(
+        &tmp.path().join("node_b"),
+        "Remote Linux",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    let client = reqwest::Client::new();
+    let node_a_id = rt_a.node_config().unwrap().node_id.as_str().to_string();
+
+    // Pair Node B into Node A's mTLS mesh
+    let ticket: PairingTicketWithQr = client
+        .post(format!("http://{addr_a}/v1/mesh/pair/ticket"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paired: PairedPeerStatusView = client
+        .post(format!("http://{addr_b}/v1/mesh/pair/join"))
+        .json(&JoinMeshRequest::QrUri {
+            qr_uri: ticket.qr_uri,
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(paired.online);
+    let _ = mesh_a.sync_peers_now().await;
+    let _ = mesh_b.sync_peers_now().await;
+
+    // 1. Create an automation on Node A owned by Node A
+    let created: crate::scheduler::AutomationView = client
+        .post(format!("http://{addr_a}/v1/automations"))
+        .json(&serde_json::json!({
+            "name": "Mesh Synced Check",
+            "prompt": "Report workspace status",
+            "agent_mode": "chat",
+            "owner_node_id": node_a_id,
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 },
+            "enabled": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created.automation.owner_node_id, node_a_id);
+    let auto_id = created.automation.id;
+
+    // 2. Verify it syncs to Node B
+    let mut synced_on_b = false;
+    for _ in 0..30 {
+        let list_b: Vec<crate::scheduler::AutomationView> = client
+            .get(format!("http://{addr_b}/v1/automations"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if list_b
+            .iter()
+            .any(|a| a.automation.id == auto_id && a.automation.owner_node_id == node_a_id)
+        {
+            synced_on_b = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        synced_on_b,
+        "automation created on Node A should sync to Node B"
+    );
+
+    // 3. Edit the automation from Node B and verify the edit syncs back to Node A
+    let updated_on_b: crate::scheduler::AutomationView = client
+        .put(format!("http://{addr_b}/v1/automations/{auto_id}"))
+        .json(&serde_json::json!({
+            "name": "Edited From Node B",
+            "prompt": "Updated prompt from Node B",
+            "agent_mode": "chat",
+            "owner_node_id": node_a_id,
+            "schedule": { "kind": "interval", "every_minutes": 45 },
+            "enabled": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated_on_b.automation.name, "Edited From Node B");
+
+    let mut edit_synced_to_a = false;
+    for _ in 0..30 {
+        let fetched_a: crate::scheduler::AutomationView = client
+            .get(format!("http://{addr_a}/v1/automations/{auto_id}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if fetched_a.automation.name == "Edited From Node B" {
+            edit_synced_to_a = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        edit_synced_to_a,
+        "edit on Node B should sync back to Node A"
+    );
+
+    // 4. Trigger a manual run from Node B -> forwarded to owner Node A
+    let run_resp = client
+        .post(format!("http://{addr_b}/v1/automations/{auto_id}/run"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), reqwest::StatusCode::OK);
+    let triggered_run: symphony_core::domain::AutomationRun = run_resp.json().await.unwrap();
+    assert_eq!(triggered_run.automation_id, auto_id);
+
+    // Verify Node A recorded the run
+    let runs_on_a: Vec<symphony_core::domain::AutomationRun> = client
+        .get(format!("http://{addr_a}/v1/automations/{auto_id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        runs_on_a.iter().any(|r| r.id == triggered_run.id),
+        "owner Node A should record the remotely triggered run"
+    );
+
+    // 5. Delete from Node B and verify tombstone propagates to Node A
+    let del: crate::http_api::DeleteResponse = client
+        .delete(format!("http://{addr_b}/v1/automations/{auto_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(del.deleted);
+
+    let mut deleted_on_a = false;
+    for _ in 0..30 {
+        let resp = client
+            .get(format!("http://{addr_a}/v1/automations/{auto_id}"))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            deleted_on_a = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(deleted_on_a, "delete on Node B should propagate to Node A");
+
+    // 6. Offline owner: editing/creating on Node B succeeds, but manual Run Now fails with 503
+    mesh_a.shutdown();
+    let _ = mesh_b.sync_peers_now().await;
+
+    let offline_created: crate::scheduler::AutomationView = client
+        .post(format!("http://{addr_b}/v1/automations"))
+        .json(&serde_json::json!({
+            "name": "Offline Owner Job",
+            "prompt": "Wait for owner",
+            "agent_mode": "chat",
+            "owner_node_id": node_a_id,
+            "schedule": { "kind": "daily", "hour": 8, "minute": 0 },
+            "enabled": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let offline_run_resp = client
+        .post(format!(
+            "http://{addr_b}/v1/automations/{}/run",
+            offline_created.automation.id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        offline_run_resp.status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let err_body: serde_json::Value = offline_run_resp.json().await.unwrap();
+    assert!(
+        err_body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("offline"),
+        "expected offline owner error message, got: {err_body}"
+    );
+
+    mesh_b.shutdown();
+}

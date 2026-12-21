@@ -950,6 +950,7 @@ export interface Automation {
   agent_mode: ChatAgentMode;
   thinking_level: ThinkingLevel;
   model_id: string | null;
+  owner_node_id: string;
   target_node_id: string | null;
   schedule: AutomationSchedule;
   enabled: boolean;
@@ -983,6 +984,7 @@ export interface UpsertAutomationRequest {
   agent_mode?: ChatAgentMode;
   thinking_level?: ThinkingLevel;
   model_id?: string | null;
+  owner_node_id?: string | null;
   target_node_id?: string | null;
   schedule: AutomationSchedule;
   enabled?: boolean;

@@ -9,16 +9,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
-    Automation, AutomationRun, AutomationRunStatus, AutomationTriggerSource,
-    UpsertAutomationRequest,
+    ActiveAutomationRunSnapshot, Automation, AutomationRun, AutomationRunStatus,
+    AutomationTriggerSource, UpsertAutomationRequest,
 };
 use symphony_core::schedule::{compute_next_run_at, validate_schedule};
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::LocalInferenceRuntime;
-use symphony_mesh::{MeshManager, SendChatTurnRequest};
+use symphony_mesh::{
+    AutomationSyncDelegate, BoxAutomationFuture, MeshManager, SendChatTurnRequest,
+};
 use tokio::sync::{broadcast, Notify};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -63,6 +65,7 @@ pub enum AutomationEvent {
 struct ActiveRunHandle {
     run_id: Uuid,
     goal_id: Option<Uuid>,
+    started_at: DateTime<Utc>,
     cancelled: bool,
 }
 
@@ -85,7 +88,28 @@ impl AutomationScheduler {
     /// Starts the background scheduler loop and cleans up any stale `running` runs left by
     /// a previous crash or unclean shutdown.
     pub fn start(runtime: LocalInferenceRuntime, mesh: MeshManager) -> Self {
-        if let Ok(cleaned) = runtime.store().mark_stale_running_automation_runs_failed() {
+        let local_node_id = runtime
+            .node_config()
+            .map(|c| c.node_id.as_str().to_string())
+            .unwrap_or_default();
+        if !local_node_id.is_empty() {
+            if let Ok(backfilled) = runtime
+                .store()
+                .backfill_missing_automation_owners(&local_node_id)
+            {
+                if backfilled > 0 {
+                    info!(
+                        backfilled,
+                        owner_node_id = %local_node_id,
+                        "backfilled missing owner_node_id on legacy automations"
+                    );
+                }
+            }
+        }
+        if let Ok(cleaned) = runtime
+            .store()
+            .mark_stale_running_automation_runs_failed(&local_node_id)
+        {
             if cleaned > 0 {
                 warn!(
                     cleaned,
@@ -97,7 +121,7 @@ impl AutomationScheduler {
         let (events_tx, _) = broadcast::channel(128);
         let inner = Arc::new(SchedulerInner {
             runtime,
-            mesh,
+            mesh: mesh.clone(),
             active_runs: Mutex::new(HashMap::new()),
             events_tx,
             wake_notify: Notify::new(),
@@ -105,12 +129,30 @@ impl AutomationScheduler {
         });
 
         let sched = Self { inner };
+        mesh.set_automation_delegate(Arc::new(sched.clone()));
         let loop_sched = sched.clone();
         tokio::spawn(async move {
             loop_sched.run_loop().await;
         });
 
         sched
+    }
+
+    fn local_node_id(&self) -> String {
+        self.inner
+            .runtime
+            .node_config()
+            .map(|c| c.node_id.as_str().to_string())
+            .unwrap_or_default()
+    }
+
+    fn spawn_broadcast_bundle(&self, automation_id: Uuid) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let mesh = self.inner.mesh.clone();
+            handle.spawn(async move {
+                mesh.broadcast_automation_bundle(automation_id).await;
+            });
+        }
     }
 
     /// Subscribes to live [`AutomationEvent`] broadcasts.
@@ -144,8 +186,17 @@ impl AutomationScheduler {
     }
 
     async fn dispatch_due_automations(&self) {
+        let local_node_id = self.local_node_id();
+        if local_node_id.is_empty() {
+            return;
+        }
         let now = Utc::now();
-        let due = match self.inner.runtime.store().list_due_automations(now) {
+        let due = match self
+            .inner
+            .runtime
+            .store()
+            .list_due_automations(now, &local_node_id)
+        {
             Ok(list) => list,
             Err(e) => {
                 warn!(error = %e, "failed querying due automations");
@@ -158,7 +209,7 @@ impl AutomationScheduler {
                 continue;
             }
             if let Err(e) = self
-                .trigger_automation(auto.id, AutomationTriggerSource::Schedule)
+                .trigger_local_automation_only(auto.id, AutomationTriggerSource::Schedule)
                 .await
             {
                 warn!(
@@ -172,25 +223,48 @@ impl AutomationScheduler {
     }
 
     fn is_running(&self, automation_id: Uuid) -> bool {
-        self.inner
+        let local = self
+            .inner
             .active_runs
             .lock()
             .map(|m| m.contains_key(&automation_id))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if local {
+            return true;
+        }
+        self.inner
+            .mesh
+            .remote_active_automation_runs()
+            .iter()
+            .any(|r| r.automation_id == automation_id)
     }
 
     fn enrich(&self, automation: Automation) -> AutomationView {
-        let active = self
+        let local_active = self
             .inner
             .active_runs
             .lock()
             .ok()
             .and_then(|m| m.get(&automation.id).cloned());
+        if let Some(active) = local_active {
+            return AutomationView {
+                automation,
+                is_running: true,
+                active_run_id: Some(active.run_id),
+                active_goal_id: active.goal_id,
+            };
+        }
+        let remote_active = self
+            .inner
+            .mesh
+            .remote_active_automation_runs()
+            .into_iter()
+            .find(|r| r.automation_id == automation.id);
         AutomationView {
             automation,
-            is_running: active.is_some(),
-            active_run_id: active.as_ref().map(|a| a.run_id),
-            active_goal_id: active.and_then(|a| a.goal_id),
+            is_running: remote_active.is_some(),
+            active_run_id: remote_active.as_ref().map(|a| a.run_id),
+            active_goal_id: remote_active.and_then(|a| a.goal_id),
         }
     }
 
@@ -213,6 +287,11 @@ impl AutomationScheduler {
             None
         };
 
+        let owner_node_id = normalized
+            .owner_node_id
+            .or(normalized.target_node_id)
+            .unwrap_or_else(|| self.local_node_id());
+
         let automation = Automation {
             id: Uuid::now_v7(),
             name: normalized.name,
@@ -221,7 +300,8 @@ impl AutomationScheduler {
             agent_mode: normalized.agent_mode,
             thinking_level: normalized.thinking_level,
             model_id: normalized.model_id,
-            target_node_id: normalized.target_node_id,
+            owner_node_id: owner_node_id.clone(),
+            target_node_id: Some(owner_node_id),
             schedule: normalized.schedule,
             enabled: normalized.enabled,
             next_run_at,
@@ -238,6 +318,7 @@ impl AutomationScheduler {
             .send(AutomationEvent::AutomationChanged {
                 automation_id: automation.id,
             });
+        self.spawn_broadcast_bundle(automation.id);
         self.inner.wake_notify.notify_one();
         Ok(self.enrich(automation))
     }
@@ -262,6 +343,17 @@ impl AutomationScheduler {
             None
         };
 
+        let owner_node_id = normalized
+            .owner_node_id
+            .or(normalized.target_node_id)
+            .unwrap_or_else(|| {
+                if existing.owner_node_id.trim().is_empty() {
+                    self.local_node_id()
+                } else {
+                    existing.owner_node_id.clone()
+                }
+            });
+
         let updated = Automation {
             id: existing.id,
             name: normalized.name,
@@ -270,7 +362,8 @@ impl AutomationScheduler {
             agent_mode: normalized.agent_mode,
             thinking_level: normalized.thinking_level,
             model_id: normalized.model_id,
-            target_node_id: normalized.target_node_id,
+            owner_node_id: owner_node_id.clone(),
+            target_node_id: Some(owner_node_id),
             schedule: normalized.schedule,
             enabled: normalized.enabled,
             next_run_at,
@@ -287,6 +380,7 @@ impl AutomationScheduler {
             .send(AutomationEvent::AutomationChanged {
                 automation_id: updated.id,
             });
+        self.spawn_broadcast_bundle(updated.id);
         self.inner.wake_notify.notify_one();
         Ok(self.enrich(updated))
     }
@@ -316,6 +410,7 @@ impl AutomationScheduler {
             .inner
             .events_tx
             .send(AutomationEvent::AutomationChanged { automation_id: id });
+        self.spawn_broadcast_bundle(id);
         if enabled {
             self.inner.wake_notify.notify_one();
         }
@@ -331,6 +426,7 @@ impl AutomationScheduler {
                 .events_tx
                 .send(AutomationEvent::AutomationDeleted { automation_id: id });
         }
+        self.inner.mesh.broadcast_automation_deleted(id).await;
         Ok(deleted)
     }
 
@@ -346,6 +442,8 @@ impl AutomationScheduler {
     }
 
     /// Triggers an immediate execution of `automation_id` (scheduled or manual).
+    /// If the automation is owned by a remote mesh peer, manual runs are forwarded to the owner
+    /// over mTLS (returning an error if the owner is offline).
     pub async fn trigger_automation(
         &self,
         automation_id: Uuid,
@@ -360,6 +458,61 @@ impl AutomationScheduler {
                 SymphonyError::NotFound(format!("automation {automation_id} not found"))
             })?;
 
+        let local_node_id = self.local_node_id();
+        let owner_node_id = if automation.owner_node_id.trim().is_empty() {
+            local_node_id.clone()
+        } else {
+            automation.owner_node_id.clone()
+        };
+
+        if owner_node_id != local_node_id {
+            if trigger == AutomationTriggerSource::Schedule {
+                return Err(SymphonyError::Validation(format!(
+                    "automation '{}' is owned by '{}' and cannot be scheduled locally",
+                    automation.name, owner_node_id
+                )));
+            }
+            let run = self
+                .inner
+                .mesh
+                .remote_trigger_automation(&owner_node_id, automation_id)
+                .await?;
+            let _ = self.inner.events_tx.send(AutomationEvent::RunStarted {
+                automation_id,
+                run_id: run.id,
+                goal_id: run.goal_id,
+            });
+            return Ok(run);
+        }
+
+        self.trigger_local_automation_only(automation_id, trigger)
+            .await
+    }
+
+    async fn trigger_local_automation_only(
+        &self,
+        automation_id: Uuid,
+        trigger: AutomationTriggerSource,
+    ) -> Result<AutomationRun> {
+        let automation = self
+            .inner
+            .runtime
+            .store()
+            .get_automation(automation_id)?
+            .ok_or_else(|| {
+                SymphonyError::NotFound(format!("automation {automation_id} not found"))
+            })?;
+
+        let local_node_id = self.local_node_id();
+        if !automation.owner_node_id.trim().is_empty() && automation.owner_node_id != local_node_id
+        {
+            return Err(SymphonyError::Validation(format!(
+                "automation '{}' is owned by '{}', not this node",
+                automation.name, automation.owner_node_id
+            )));
+        }
+
+        let now = Utc::now();
         let run_id = Uuid::now_v7();
         {
             let mut guard =
@@ -377,13 +530,13 @@ impl AutomationScheduler {
                 ActiveRunHandle {
                     run_id,
                     goal_id: None,
+                    started_at: now,
                     cancelled: false,
                 },
             );
         }
 
         // Advance `next_run_at` immediately for scheduled fires so long runs never double-trigger.
-        let now = Utc::now();
         if trigger == AutomationTriggerSource::Schedule && automation.enabled {
             if let Ok(next_at) = compute_next_run_at(&automation.schedule, now) {
                 let _ = self.inner.runtime.store().update_automation_run_state(
@@ -444,9 +597,19 @@ impl AutomationScheduler {
             run_id,
             goal_id: Some(goal.id),
         });
+        self.inner.mesh.broadcast_active_automation_runs().await;
+        self.inner
+            .mesh
+            .broadcast_automation_bundle(automation_id)
+            .await;
 
         let inner = self.inner.clone();
         let goal_id = goal.id;
+        let execution_node_id = if automation.owner_node_id.trim().is_empty() {
+            local_node_id
+        } else {
+            automation.owner_node_id.clone()
+        };
         tokio::spawn(async move {
             let mcp = inner.mesh.mcp_manager().clone();
             let req = SendChatTurnRequest {
@@ -454,7 +617,7 @@ impl AutomationScheduler {
                 content: automation.prompt.clone(),
                 attachments: Vec::new(),
                 model_id: automation.model_id.clone(),
-                target_node_id: automation.target_node_id.clone(),
+                target_node_id: Some(execution_node_id),
                 agent_mode: Some(automation.agent_mode.clone()),
                 thinking_level: Some(automation.thinking_level),
             };
@@ -524,13 +687,14 @@ impl AutomationScheduler {
                 goal_id: Some(goal_id),
                 status: final_status,
             });
+            inner.mesh.broadcast_active_automation_runs().await;
+            inner.mesh.broadcast_automation_bundle(automation_id).await;
         });
 
         Ok(run)
     }
 
-    /// Cancels an in-flight automation run, if any.
-    pub async fn cancel_automation_run(&self, automation_id: Uuid) -> Result<bool> {
+    async fn cancel_local_automation_only(&self, automation_id: Uuid) -> Result<bool> {
         let goal_id = {
             let mut guard =
                 self.inner.active_runs.lock().map_err(|_| {
@@ -549,6 +713,81 @@ impl AutomationScheduler {
             let _ = self.inner.mesh.abort_chat_for_goal(Some(gid)).await;
         }
         Ok(true)
+    }
+
+    /// Cancels an in-flight automation run, forwarding to the owning peer if owned remotely.
+    pub async fn cancel_automation_run(&self, automation_id: Uuid) -> Result<bool> {
+        if self.cancel_local_automation_only(automation_id).await? {
+            return Ok(true);
+        }
+        let Some(automation) = self.inner.runtime.store().get_automation(automation_id)? else {
+            return Ok(false);
+        };
+        let local_node_id = self.local_node_id();
+        if !automation.owner_node_id.trim().is_empty() && automation.owner_node_id != local_node_id
+        {
+            return self
+                .inner
+                .mesh
+                .remote_cancel_automation(&automation.owner_node_id, automation_id)
+                .await;
+        }
+        Ok(false)
+    }
+}
+
+impl AutomationSyncDelegate for AutomationScheduler {
+    fn active_local_runs(&self) -> Vec<ActiveAutomationRunSnapshot> {
+        let owner_node_id = self.local_node_id();
+        self.inner
+            .active_runs
+            .lock()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|(automation_id, handle)| ActiveAutomationRunSnapshot {
+                        automation_id: *automation_id,
+                        run_id: handle.run_id,
+                        goal_id: handle.goal_id,
+                        owner_node_id: owner_node_id.clone(),
+                        started_at: handle.started_at,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn trigger_local_automation(
+        &self,
+        automation_id: Uuid,
+        trigger: AutomationTriggerSource,
+    ) -> BoxAutomationFuture<AutomationRun> {
+        let sched = self.clone();
+        Box::pin(async move {
+            sched
+                .trigger_local_automation_only(automation_id, trigger)
+                .await
+        })
+    }
+
+    fn cancel_local_automation(&self, automation_id: Uuid) -> BoxAutomationFuture<bool> {
+        let sched = self.clone();
+        Box::pin(async move { sched.cancel_local_automation_only(automation_id).await })
+    }
+
+    fn notify_automation_synced(&self, automation_id: Uuid) {
+        let _ = self
+            .inner
+            .events_tx
+            .send(AutomationEvent::AutomationChanged { automation_id });
+        self.inner.wake_notify.notify_one();
+    }
+
+    fn notify_automation_deleted(&self, automation_id: Uuid) {
+        let _ = self
+            .inner
+            .events_tx
+            .send(AutomationEvent::AutomationDeleted { automation_id });
     }
 }
 
@@ -577,6 +816,10 @@ fn normalize_upsert_request(mut req: UpsertAutomationRequest) -> Result<UpsertAu
     };
     req.model_id = req
         .model_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    req.owner_node_id = req
+        .owner_node_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     req.target_node_id = req

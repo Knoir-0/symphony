@@ -11,7 +11,8 @@ use symphony_core::crypto::{
     PairingTicket,
 };
 use symphony_core::domain::{
-    smooth_tok_per_sec, CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch,
+    smooth_tok_per_sec, ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle,
+    AutomationSyncDigest, CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch,
     GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PlatformTarget,
     RegisteredWorkspace,
 };
@@ -30,10 +31,11 @@ use crate::transport::format_reqwest_error;
 use crate::{
     build_local_txt_record, build_mtls_http_client, build_pairing_http_client,
     detect_primary_lan_ip, probe_mtls_websocket_roundtrip, AbortedGoalRecord,
-    ActiveChatStreamSnapshot, ChatSyncDigest, ElectedConductorView, FleetLocalNodeView,
-    FleetOverviewSnapshot, IdleSharePreset, JoinAuthMethod, JoinMeshRequest, LanCachedModelBlob,
-    LivePeerEntry, MeshInner, MeshLiveChatEvent, MeshManager, NodeAnnouncementBundle,
-    PairJoinRequest, PairJoinResponse, PairedPeerStatusView, PairingTicketWithQr,
+    ActiveChatStreamSnapshot, AutomationSyncDelegate, ChatSyncDigest, ElectedConductorView,
+    FleetLocalNodeView, FleetOverviewSnapshot, IdleSharePreset, JoinAuthMethod, JoinMeshRequest,
+    LanCachedModelBlob, LivePeerEntry, MeshInner, MeshLiveChatEvent, MeshManager,
+    NodeAnnouncementBundle, PairJoinRequest, PairJoinResponse, PairedPeerStatusView,
+    PairingTicketWithQr, RemoteActiveAutomationRunsPayload, RemoteAutomationCancelResponse,
     RemoteLiveChatEventsBatch,
 };
 
@@ -366,6 +368,272 @@ impl MeshInner {
         }
     }
 
+    pub(crate) fn build_local_automation_digests(&self) -> Vec<AutomationSyncDigest> {
+        self.runtime
+            .store()
+            .list_automation_digests()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn list_local_active_automation_runs(&self) -> Vec<ActiveAutomationRunSnapshot> {
+        self.automation_delegate
+            .get()
+            .map(|d| d.active_local_runs())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn reconcile_peer_active_automation_runs(
+        &self,
+        peer_id: &NodeId,
+        runs: Vec<ActiveAutomationRunSnapshot>,
+    ) {
+        let filtered: Vec<ActiveAutomationRunSnapshot> = runs
+            .into_iter()
+            .filter(|r| r.owner_node_id == peer_id.as_str())
+            .collect();
+
+        let mut changed_ids: BTreeSet<Uuid> = BTreeSet::new();
+        if let Ok(mut guard) = self.remote_active_automation_runs.write() {
+            let prev = guard.get(peer_id).cloned().unwrap_or_default();
+            if prev != filtered {
+                for r in &prev {
+                    changed_ids.insert(r.automation_id);
+                }
+                for r in &filtered {
+                    changed_ids.insert(r.automation_id);
+                }
+                if filtered.is_empty() {
+                    guard.remove(peer_id);
+                } else {
+                    guard.insert(peer_id.clone(), filtered);
+                }
+            }
+        }
+
+        if let Some(delegate) = self.automation_delegate.get() {
+            for id in changed_ids {
+                delegate.notify_automation_synced(id);
+            }
+        }
+    }
+
+    pub(crate) async fn broadcast_automation_bundle(&self, automation_id: Uuid) {
+        let Ok(Some(bundle)) = self.runtime.store().get_automation_bundle(automation_id) else {
+            return;
+        };
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers: Vec<(NodeId, SocketAddr)> = self
+            .live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.online)
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if peers.is_empty() {
+            return;
+        }
+
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .post(format!("{base_url}/mesh/v1/automations/sync-bundle"))
+                        .timeout(Duration::from_secs(4))
+                        .json(&bundle)
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn broadcast_automation_deleted(&self, automation_id: Uuid) {
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers: Vec<(NodeId, SocketAddr)> = self
+            .live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.online)
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if peers.is_empty() {
+            return;
+        }
+
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .delete(format!("{base_url}/mesh/v1/automations/{automation_id}"))
+                        .timeout(Duration::from_secs(4))
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn broadcast_active_automation_runs(&self) {
+        let runs = self.list_local_active_automation_runs();
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers: Vec<(NodeId, SocketAddr)> = self
+            .live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.online)
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if peers.is_empty() {
+            return;
+        }
+
+        let payload = RemoteActiveAutomationRunsPayload { runs };
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .post(format!("{base_url}/mesh/v1/automations/active-runs"))
+                        .timeout(Duration::from_secs(4))
+                        .json(&payload)
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn reconcile_peer_automations(
+        &self,
+        peer_id: NodeId,
+        endpoint: SocketAddr,
+        remote_digests: Vec<AutomationSyncDigest>,
+        remote_deleted_ids: Vec<Uuid>,
+    ) {
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&peer_id), endpoint)
+        else {
+            return;
+        };
+
+        let remote_deleted_set: BTreeSet<Uuid> = remote_deleted_ids.into_iter().collect();
+        for deleted_id in &remote_deleted_set {
+            if let Some(delegate) = self.automation_delegate.get() {
+                let _ = delegate.cancel_local_automation(*deleted_id).await;
+            }
+            if let Ok(true) = self.runtime.store().delete_automation(*deleted_id) {
+                if let Some(delegate) = self.automation_delegate.get() {
+                    delegate.notify_automation_deleted(*deleted_id);
+                }
+            }
+        }
+
+        let local_deleted_set: BTreeSet<Uuid> = self
+            .runtime
+            .store()
+            .list_deleted_automation_ids()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        let local_map: BTreeMap<Uuid, AutomationSyncDigest> = self
+            .build_local_automation_digests()
+            .into_iter()
+            .map(|d| (d.automation_id, d))
+            .collect();
+
+        let mut remote_map: BTreeMap<Uuid, AutomationSyncDigest> = BTreeMap::new();
+        for d in remote_digests {
+            if local_deleted_set.contains(&d.automation_id) {
+                let _ = client
+                    .delete(format!(
+                        "{base_url}/mesh/v1/automations/{}",
+                        d.automation_id
+                    ))
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await;
+                continue;
+            }
+            let need_pull = match local_map.get(&d.automation_id) {
+                None => true,
+                Some(local) => {
+                    d.updated_at > local.updated_at
+                        || d.run_count > local.run_count
+                        || d.latest_run_activity_at > local.latest_run_activity_at
+                }
+            };
+            remote_map.insert(d.automation_id, d.clone());
+            if need_pull {
+                if let Ok(resp) = client
+                    .get(format!(
+                        "{base_url}/mesh/v1/automations/{}",
+                        d.automation_id
+                    ))
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(bundle) = resp.json::<AutomationSyncBundle>().await {
+                            if let Ok(true) = self.runtime.store().sync_automation_bundle(&bundle) {
+                                if let Some(delegate) = self.automation_delegate.get() {
+                                    delegate.notify_automation_synced(bundle.automation.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (auto_id, local) in local_map {
+            if remote_deleted_set.contains(&auto_id) || local_deleted_set.contains(&auto_id) {
+                continue;
+            }
+            let need_push = match remote_map.get(&auto_id) {
+                None => true,
+                Some(remote) => {
+                    local.updated_at > remote.updated_at
+                        || local.run_count > remote.run_count
+                        || local.latest_run_activity_at > remote.latest_run_activity_at
+                }
+            };
+            if need_push {
+                if let Ok(Some(bundle)) = self.runtime.store().get_automation_bundle(auto_id) {
+                    let _ = client
+                        .post(format!("{base_url}/mesh/v1/automations/sync-bundle"))
+                        .timeout(Duration::from_secs(4))
+                        .json(&bundle)
+                        .send()
+                        .await;
+                }
+            }
+        }
+    }
+
     pub(crate) fn list_active_chat_streams(&self) -> Vec<ActiveChatStreamSnapshot> {
         self.active_chat_streams
             .read()
@@ -687,6 +955,11 @@ impl MeshInner {
             .store()
             .list_deleted_goal_ids()
             .unwrap_or_default();
+        let deleted_automation_ids = self
+            .runtime
+            .store()
+            .list_deleted_automation_ids()
+            .unwrap_or_default();
         Ok(NodeAnnouncementBundle {
             signed_manifest,
             platform: cfg.platform,
@@ -697,6 +970,9 @@ impl MeshInner {
             chat_digests: self.build_local_chat_digests(),
             deleted_goal_ids,
             active_chat_streams: self.list_local_active_chat_streams(),
+            automation_digests: self.build_local_automation_digests(),
+            deleted_automation_ids,
+            active_automation_runs: self.list_local_active_automation_runs(),
         })
     }
 
@@ -1344,6 +1620,8 @@ impl MeshManager {
         for offline_peer in went_offline {
             self.inner
                 .reconcile_peer_live_streams(&offline_peer, Vec::new());
+            self.inner
+                .reconcile_peer_active_automation_runs(&offline_peer, Vec::new());
         }
 
         Ok(())
@@ -1403,6 +1681,9 @@ impl MeshManager {
         let remote_digests = remote_bundle.chat_digests;
         let remote_deleted = remote_bundle.deleted_goal_ids;
         let remote_live_streams = remote_bundle.active_chat_streams;
+        let remote_auto_digests = remote_bundle.automation_digests;
+        let remote_deleted_autos = remote_bundle.deleted_automation_ids;
+        let remote_active_autos = remote_bundle.active_automation_runs;
 
         self.inner.record_authenticated_peer(
             &remote_id,
@@ -1419,6 +1700,8 @@ impl MeshManager {
 
         self.inner
             .reconcile_peer_live_streams(&remote_id, remote_live_streams);
+        self.inner
+            .reconcile_peer_active_automation_runs(&remote_id, remote_active_autos);
 
         self.inner
             .reconcile_peer_chats(
@@ -1426,6 +1709,15 @@ impl MeshManager {
                 remote_endpoint,
                 remote_digests,
                 remote_deleted,
+            )
+            .await;
+
+        self.inner
+            .reconcile_peer_automations(
+                remote_id.clone(),
+                remote_endpoint,
+                remote_auto_digests,
+                remote_deleted_autos,
             )
             .await;
 
@@ -1661,6 +1953,176 @@ impl MeshManager {
             );
         }
         Ok(removed.is_some())
+    }
+
+    pub fn set_automation_delegate(&self, delegate: Arc<dyn AutomationSyncDelegate>) {
+        let _ = self.inner.automation_delegate.set(delegate);
+    }
+
+    pub fn remote_active_automation_runs(&self) -> Vec<ActiveAutomationRunSnapshot> {
+        self.inner
+            .remote_active_automation_runs
+            .read()
+            .map(|g| g.values().flatten().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn peer_display_name(&self, node_id_raw: &str) -> Option<String> {
+        let node_id = NodeId::new(node_id_raw).ok()?;
+        if let Ok(guard) = self.inner.live_peers.read() {
+            if let Some(entry) = guard.get(&node_id) {
+                return Some(entry.manifest.display_name.clone());
+            }
+        }
+        self.inner
+            .runtime
+            .store()
+            .get_peer(&node_id)
+            .ok()
+            .flatten()
+            .map(|p| p.display_name)
+    }
+
+    pub async fn broadcast_automation_bundle(&self, automation_id: Uuid) {
+        self.inner.broadcast_automation_bundle(automation_id).await;
+    }
+
+    pub async fn broadcast_automation_deleted(&self, automation_id: Uuid) {
+        self.inner.broadcast_automation_deleted(automation_id).await;
+    }
+
+    pub async fn broadcast_active_automation_runs(&self) {
+        self.inner.broadcast_active_automation_runs().await;
+    }
+
+    fn resolve_online_peer_endpoint(&self, owner_node_id: &str) -> Result<(NodeId, SocketAddr)> {
+        let node_id = NodeId::new(owner_node_id)?;
+        let display = self
+            .peer_display_name(owner_node_id)
+            .unwrap_or_else(|| owner_node_id.to_string());
+        let entry = self
+            .inner
+            .live_peers
+            .read()
+            .ok()
+            .and_then(|g| g.get(&node_id).cloned());
+        match entry {
+            Some(peer) if peer.online => Ok((peer.node_id, peer.endpoint)),
+            _ => Err(SymphonyError::Network(format!(
+                "Owner device '{display}' is offline"
+            ))),
+        }
+    }
+
+    /// Triggers an immediate manual run of `automation_id` on its owning mesh peer.
+    pub async fn remote_trigger_automation(
+        &self,
+        owner_node_id: &str,
+        automation_id: Uuid,
+    ) -> Result<AutomationRun> {
+        let (peer_id, endpoint) = self.resolve_online_peer_endpoint(owner_node_id)?;
+        let display = self
+            .peer_display_name(owner_node_id)
+            .unwrap_or_else(|| owner_node_id.to_string());
+        let identity = self.inner.current_identity()?;
+        let (client, base_url) = build_mtls_http_client(&identity, Some(&peer_id), endpoint)?;
+
+        // Push our latest local bundle first so any recent offline edits reach the owner before running.
+        if let Ok(Some(bundle)) = self
+            .inner
+            .runtime
+            .store()
+            .get_automation_bundle(automation_id)
+        {
+            let _ = client
+                .post(format!("{base_url}/mesh/v1/automations/sync-bundle"))
+                .timeout(Duration::from_secs(4))
+                .json(&bundle)
+                .send()
+                .await;
+        }
+
+        let resp = client
+            .post(format!(
+                "{base_url}/mesh/v1/automations/{automation_id}/run"
+            ))
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| {
+                SymphonyError::Network(format!(
+                    "Owner device '{display}' is offline or unreachable ({})",
+                    format_reqwest_error(&e)
+                ))
+            })?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                .unwrap_or_else(|| format!("owner node returned HTTP {}", status.as_u16()));
+            return Err(if status == reqwest::StatusCode::BAD_REQUEST {
+                SymphonyError::Validation(err_text)
+            } else if status == reqwest::StatusCode::NOT_FOUND {
+                SymphonyError::NotFound(err_text)
+            } else {
+                SymphonyError::Network(err_text)
+            });
+        }
+
+        resp.json::<AutomationRun>()
+            .await
+            .map_err(|e| SymphonyError::Network(format!("invalid remote automation run: {e}")))
+    }
+
+    /// Cancels an active run of `automation_id` on its owning mesh peer.
+    pub async fn remote_cancel_automation(
+        &self,
+        owner_node_id: &str,
+        automation_id: Uuid,
+    ) -> Result<bool> {
+        let (peer_id, endpoint) = self.resolve_online_peer_endpoint(owner_node_id)?;
+        let display = self
+            .peer_display_name(owner_node_id)
+            .unwrap_or_else(|| owner_node_id.to_string());
+        let identity = self.inner.current_identity()?;
+        let (client, base_url) = build_mtls_http_client(&identity, Some(&peer_id), endpoint)?;
+
+        let resp = client
+            .post(format!(
+                "{base_url}/mesh/v1/automations/{automation_id}/cancel"
+            ))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| {
+                SymphonyError::Network(format!(
+                    "Owner device '{display}' is offline or unreachable ({})",
+                    format_reqwest_error(&e)
+                ))
+            })?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                .unwrap_or_else(|| format!("owner node returned HTTP {}", status.as_u16()));
+            return Err(SymphonyError::Network(err_text));
+        }
+
+        let body = resp
+            .json::<RemoteAutomationCancelResponse>()
+            .await
+            .map_err(|e| {
+                SymphonyError::Network(format!("invalid remote automation cancel response: {e}"))
+            })?;
+        Ok(body.cancelled)
     }
 }
 
