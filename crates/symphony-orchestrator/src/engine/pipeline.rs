@@ -746,6 +746,7 @@ impl OrchestratorEngine {
                 skill_catalog: &catalog,
                 mcp_manager: self.mcp_manager.as_ref(),
                 delegation_port: None,
+                approval_waiter: None,
                 cancel_token: None,
             },
             move |ev| match ev {

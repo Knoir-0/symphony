@@ -2216,7 +2216,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onSelect={handleSelectSlashOption}
               />
             </div>
-            {pendingApprovals.length > 0 && !isGenerating && (
+            {pendingApprovals.length > 0 && (
               <ApprovalQueueCard
                 approvals={pendingApprovals}
                 busy={resolvingApproval}

@@ -642,6 +642,12 @@ impl MeshManager {
             }
         }
 
+        if let Ok(mut waiters) = self.inner.pending_approval_waiters.lock() {
+            if let Some(tx) = waiters.remove(&approval_id) {
+                let _ = tx.send(status);
+            }
+        }
+
         self.inner.publish_live_chat_event(
             crate::transport::MeshLiveChatEvent::BundleSynced {
                 goal_id: resolved.goal_id,

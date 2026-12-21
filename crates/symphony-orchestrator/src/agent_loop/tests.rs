@@ -254,6 +254,7 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| events.push(ev),
@@ -406,6 +407,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -520,6 +522,7 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -626,6 +629,7 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -839,6 +843,7 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -1091,6 +1096,7 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| match ev {
@@ -1357,6 +1363,7 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -1524,6 +1531,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(delegation_port),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -1689,6 +1697,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(delegation_port),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -1965,6 +1974,7 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -2173,6 +2183,7 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -2484,6 +2495,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(delegation_port),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -2668,6 +2680,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(port_ready.clone()),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -2711,6 +2724,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(port_ready),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -2743,6 +2757,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(port_empty),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -3413,6 +3428,7 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: Some(cancel_token),
         },
         |ev| events.push(ev),
@@ -3555,6 +3571,7 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| events.push(ev),
@@ -3817,6 +3834,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(delegation_port),
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| events.push(ev),
@@ -4038,6 +4056,7 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -4215,6 +4234,7 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: Some(delegation_port),
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -4611,6 +4631,7 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| {
@@ -4776,6 +4797,7 @@ async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -4913,6 +4935,7 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -5096,6 +5119,7 @@ async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -5237,6 +5261,7 @@ async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -5394,6 +5419,7 @@ async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -5494,6 +5520,7 @@ async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -5635,6 +5662,7 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -6348,6 +6376,7 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -6536,6 +6565,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -6572,6 +6602,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -6709,6 +6740,7 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -6811,6 +6843,7 @@ async fn non_git_workspace_omits_git_tools_from_agent_loop() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -6932,6 +6965,7 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| {
@@ -7100,6 +7134,7 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
                     skill_catalog: catalog,
                     mcp_manager: None,
                     delegation_port: Some(port),
+                    approval_waiter: None,
                     cancel_token: None,
                 },
                 |_| {},
@@ -7250,6 +7285,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -7282,6 +7318,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -7312,80 +7349,62 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
 }
 
 #[tokio::test]
-async fn ask_user_queues_blocking_questions_and_ends_turn_cleanly() {
+async fn markdown_questions_block_queues_questions_and_strips_fence() {
     let tmp = tempfile::tempdir().unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
         .register_workspace("ask-user-repo", &tmp.path().display().to_string(), "main")
         .unwrap();
     let goal = store
-        .create_goal(Some(ws.id), "Ask user test", "help me", None)
+        .create_goal(Some(ws.id), "Markdown questions test", "help me", None)
         .unwrap();
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let registry = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, None);
 
-    struct AskUserOnceLlm {
+    struct MarkdownQuestionsLlm {
         calls: AtomicUsize,
     }
-    impl AgentLlmPort for AskUserOnceLlm {
+    impl AgentLlmPort for MarkdownQuestionsLlm {
         fn complete_turn<'a>(
             &'a self,
             _messages: Vec<AgentChatMessage>,
             _tools: Vec<Value>,
         ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
-            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                if n == 0 {
-                    Ok(ToolChatCompletionOutput {
-                        content: "Before I begin, please pick your target.".into(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "call_ask_1".into(),
-                            name: "ask_user".into(),
-                            arguments: json!({
-                                "questions": [
-                                    {
-                                        "question": "Which platform should we target?",
-                                        "multi_select": true,
-                                        "options": [
-                                            { "label": "macOS", "description": "Apple Silicon" },
-                                            { "label": "Linux" }
-                                        ]
-                                    }
-                                ]
-                            }),
-                            thought_signature: None,
-                        }],
-                        model_id: "test-model".into(),
-                        tokens_generated: 24,
-                        tok_per_sec: 40.0,
-                        prompt_tokens: Some(120),
-                        ..Default::default()
-                    })
-                } else {
-                    Ok(ToolChatCompletionOutput {
-                        content: "Should not run on turn 2".into(),
-                        tool_calls: vec![],
-                        model_id: "test-model".into(),
-                        tokens_generated: 5,
-                        tok_per_sec: 40.0,
-                        prompt_tokens: Some(150),
-                        ..Default::default()
-                    })
-                }
+                Ok(ToolChatCompletionOutput {
+                    content: concat!(
+                        "<think>Planning options</think>",
+                        "Here is the blueprint for your build.\n\n",
+                        "```questions\n",
+                        "1. Which platforms should we target? [multi]\n",
+                        "   - **macOS** — Apple Silicon\n",
+                        "   - Linux\n",
+                        "2. Any custom deployment notes?\n",
+                        "```\n"
+                    )
+                    .into(),
+                    tool_calls: vec![],
+                    model_id: "test-model".into(),
+                    tokens_generated: 42,
+                    tok_per_sec: 40.0,
+                    prompt_tokens: Some(120),
+                    ..Default::default()
+                })
             })
         }
     }
 
-    let llm = AskUserOnceLlm {
+    let llm = MarkdownQuestionsLlm {
         calls: AtomicUsize::new(0),
     };
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Conductor,
+        role: AgentRole::Researcher,
         max_turns: Some(4),
         context_length: Some(32_768),
-        read_only: false,
+        read_only: true,
         goal_id: goal.id,
         task_id: None,
         workspace: ws,
@@ -7411,6 +7430,7 @@ async fn ask_user_queues_blocking_questions_and_ends_turn_cleanly() {
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},
@@ -7418,19 +7438,227 @@ async fn ask_user_queues_blocking_questions_and_ends_turn_cleanly() {
     .await
     .unwrap();
 
-    assert_eq!(
-        result.turns_used, 1,
-        "ask_user must end the turn immediately"
-    );
+    assert_eq!(result.turns_used, 1);
     assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
     assert!(result
         .final_content
-        .contains("Before I begin, please pick your target."));
+        .contains("Here is the blueprint for your build."));
+    assert!(
+        !result.final_content.contains("```questions"),
+        "parsed questions fence should be stripped from final_content"
+    );
     let persisted = store.list_questions_for_goal(goal.id).unwrap();
-    assert_eq!(persisted.len(), 1);
-    assert_eq!(persisted[0].question, "Which platform should we target?");
+    assert_eq!(persisted.len(), 2);
+    assert_eq!(persisted[0].question, "Which platforms should we target?");
     assert!(persisted[0].multi_select);
     assert_eq!(persisted[0].options.len(), 2);
+    assert_eq!(persisted[0].options[0].label, "macOS");
+    assert_eq!(
+        persisted[0].options[0].description.as_deref(),
+        Some("Apple Silicon")
+    );
+    assert_eq!(persisted[0].options[1].label, "Linux");
+    assert_eq!(persisted[0].options[1].description, None);
+    assert_eq!(persisted[1].question, "Any custom deployment notes?");
+    assert!(!persisted[1].multi_select);
+    assert!(persisted[1].options.is_empty());
+}
+
+#[test]
+fn extract_markdown_questions_gracefully_ignores_plain_markdown() {
+    use super::context::extract_markdown_questions;
+
+    let plain = "### Next steps\n1. Pick a stack\n2. Pick a database\n";
+    let (cleaned, parsed) = extract_markdown_questions(plain);
+    assert!(parsed.is_empty());
+    assert_eq!(cleaned, plain);
+
+    // Fence inside <think> must be ignored.
+    let in_think = "<think>\n```questions\n1. Internal thought?\n```\n</think>Done.";
+    let (cleaned_think, parsed_think) = extract_markdown_questions(in_think);
+    assert!(parsed_think.is_empty());
+    assert_eq!(cleaned_think, in_think);
+}
+
+#[tokio::test]
+async fn in_flight_approval_suspends_and_resumes_transparently() {
+    use symphony_core::permissions::PermissionApprovalStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    std::fs::write(repo.join("keep.txt"), "keep me\n").unwrap();
+    std::fs::write(repo.join("drop.txt"), "drop me\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("inflight-ws", repo.to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "In-flight approval", "Delete drop.txt", None)
+        .unwrap();
+
+    struct AutoResolveWaiter {
+        decision: PermissionApprovalStatus,
+    }
+    impl ApprovalWaiterPort for AutoResolveWaiter {
+        fn register_waiter(
+            &self,
+            _approval_id: Uuid,
+        ) -> BoxFuture<'static, Option<PermissionApprovalStatus>> {
+            let decision = self.decision;
+            Box::pin(async move { Some(decision) })
+        }
+    }
+
+    struct DeleteOnceLlm {
+        turn: AtomicUsize,
+        target: &'static str,
+        saw_denied_error: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl AgentLlmPort for DeleteOnceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<serde_json::Value>,
+        ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            let t = self.turn.fetch_add(1, Ordering::SeqCst);
+            let target = self.target;
+            let saw_denied = Arc::clone(&self.saw_denied_error);
+            Box::pin(async move {
+                if t == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: format!("call_del_{target}"),
+                            name: "file".into(),
+                            arguments: json!({
+                                "action": "delete",
+                                "path": target
+                            }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 50.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                } else {
+                    if messages.iter().any(|m| {
+                        m.content
+                            .as_deref()
+                            .is_some_and(|c| c.contains("Permission denied by user"))
+                    }) {
+                        saw_denied.store(true, Ordering::SeqCst);
+                    }
+                    Ok(ToolChatCompletionOutput {
+                        content: format!("Finished handling {target}."),
+                        tool_calls: vec![],
+                        tokens_generated: 8,
+                        tok_per_sec: 50.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(4),
+        context_length: Some(16_384),
+        model_tier: None,
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: repo.to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        background_tool_grace_ms: None,
+    };
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(repo));
+
+    // Case 1: Approved in-flight -> single run_agent_loop executes deletion transparently.
+    let llm_ok = DeleteOnceLlm {
+        turn: AtomicUsize::new(0),
+        target: "drop.txt",
+        saw_denied_error: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let waiter_ok: Arc<dyn ApprovalWaiterPort> = Arc::new(AutoResolveWaiter {
+        decision: PermissionApprovalStatus::ApprovedOnce,
+    });
+    let res_ok = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "Delete drop.txt",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_ok,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: Some(waiter_ok),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_ok.turns_used, 2);
+    assert_eq!(res_ok.final_content, "Finished handling drop.txt.");
+    assert!(
+        !repo.join("drop.txt").exists(),
+        "drop.txt should be deleted"
+    );
+
+    // Case 2: Denied in-flight -> file stays intact and model receives denial error in same loop.
+    let saw_denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let llm_deny = DeleteOnceLlm {
+        turn: AtomicUsize::new(0),
+        target: "keep.txt",
+        saw_denied_error: Arc::clone(&saw_denied),
+    };
+    let waiter_deny: Arc<dyn ApprovalWaiterPort> = Arc::new(AutoResolveWaiter {
+        decision: PermissionApprovalStatus::Denied,
+    });
+    let res_deny = run_agent_loop(
+        &cfg,
+        "You are a coding agent.",
+        "Delete keep.txt",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_deny,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: Some(waiter_deny),
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_deny.turns_used, 2);
+    assert!(
+        repo.join("keep.txt").exists(),
+        "keep.txt must NOT be deleted when denied"
+    );
+    assert!(
+        saw_denied.load(Ordering::SeqCst),
+        "model should receive permission denied tool error in-flight"
+    );
 }
 
 #[tokio::test]
@@ -7528,6 +7756,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |ev| {
@@ -7579,6 +7808,7 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
             skill_catalog: &catalog,
             mcp_manager: None,
             delegation_port: None,
+            approval_waiter: None,
             cancel_token: None,
         },
         |_| {},

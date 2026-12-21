@@ -934,6 +934,20 @@ export default function App() {
             () => [] as PermissionApproval[],
           ),
         ]);
+      if (!pendingDeleteGoalIdsRef.current.has(goalId)) {
+        setApprovalsByGoal((prev) => ({ ...prev, [goalId]: fetchedApprovals }));
+        const hasPendingApprovals = fetchedApprovals.some(
+          (a) => a.status === "pending",
+        );
+        setPendingApprovalGoalIds((prev) => {
+          if (hasPendingApprovals)
+            return prev[goalId] ? prev : { ...prev, [goalId]: true };
+          if (!(goalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[goalId];
+          return next;
+        });
+      }
       if (
         !pendingDeleteGoalIdsRef.current.has(goalId) &&
         !generatingGoalIdsRef.current[goalId]
@@ -947,18 +961,6 @@ export default function App() {
         const hasPending = fetchedQuestions.some((q) => q.status === "pending");
         setPendingQuestionGoalIds((prev) => {
           if (hasPending) return prev[goalId] ? prev : { ...prev, [goalId]: true };
-          if (!(goalId in prev)) return prev;
-          const next = { ...prev };
-          delete next[goalId];
-          return next;
-        });
-        setApprovalsByGoal((prev) => ({ ...prev, [goalId]: fetchedApprovals }));
-        const hasPendingApprovals = fetchedApprovals.some(
-          (a) => a.status === "pending",
-        );
-        setPendingApprovalGoalIds((prev) => {
-          if (hasPendingApprovals)
-            return prev[goalId] ? prev : { ...prev, [goalId]: true };
           if (!(goalId in prev)) return prev;
           const next = { ...prev };
           delete next[goalId];
@@ -1166,7 +1168,7 @@ export default function App() {
         .catch(() => {});
       listPermissionApprovals(targetGoal)
         .then((fetched) => {
-          if (!cancelled && !generatingGoalIdsRef.current[targetGoal]) {
+          if (!cancelled) {
             setApprovalsByGoal((prev) => ({
               ...prev,
               [targetGoal]: fetched,
@@ -1314,6 +1316,23 @@ export default function App() {
         void refreshSessions();
         if (!generatingGoalIdsRef.current[gid]) {
           void refreshGoalHistory(gid);
+        } else if (isTauriRuntime()) {
+          listPermissionApprovals(gid)
+            .then((fetched) => {
+              if (!cancelled && !pendingDeleteGoalIdsRef.current.has(gid)) {
+                setApprovalsByGoal((prev) => ({ ...prev, [gid]: fetched }));
+                const hasPending = fetched.some((a) => a.status === "pending");
+                setPendingApprovalGoalIds((prev) => {
+                  if (hasPending)
+                    return prev[gid] ? prev : { ...prev, [gid]: true };
+                  if (!(gid in prev)) return prev;
+                  const next = { ...prev };
+                  delete next[gid];
+                  return next;
+                });
+              }
+            })
+            .catch(() => {});
         }
       } else if (payload.kind === "turn_finished") {
         recentlyFinishedGoalAtRef.current.set(gid, Date.now());
@@ -2150,11 +2169,13 @@ export default function App() {
         return next;
       });
 
-      const resumePrompt =
-        status === "denied"
-          ? `Permission denied for \`${approval.summary}\`. Please choose a safe alternative or summarize what is blocked.`
-          : `Approved \`${approval.summary}\` (${status.replace("approved_", "")}). Please continue.`;
-      await dispatchChatPrompt(goalId, resumePrompt);
+      if (!generatingGoalIdsRef.current[goalId]) {
+        const resumePrompt =
+          status === "denied"
+            ? `Permission denied for \`${approval.summary}\`. Please choose a safe alternative or summarize what is blocked.`
+            : `Approved \`${approval.summary}\` (${status.replace("approved_", "")}). Please continue.`;
+        await dispatchChatPrompt(goalId, resumePrompt);
+      }
     } catch (err) {
       setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));
     } finally {

@@ -22,8 +22,9 @@ use symphony_inference::{
     ToolChatCompletionOutput, XmlToolCallStreamFilter, DEFAULT_SYSTEM_PROMPT,
 };
 use symphony_orchestrator::{
-    run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent, BoxFuture,
-    LocalWorkspaceExecPort, SubagentDelegationPort, WorkspaceExecPort,
+    run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent,
+    ApprovalWaiterPort, BoxFuture, LocalWorkspaceExecPort, SubagentDelegationPort,
+    WorkspaceExecPort,
 };
 use symphony_skills::{default_global_skills_dir, McpClientManager, SkillCatalog, ToolRegistry};
 use tokio::sync::mpsc;
@@ -1108,6 +1109,28 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         )
     };
 
+    struct MeshApprovalWaiter {
+        inner: Arc<crate::MeshInner>,
+    }
+
+    impl ApprovalWaiterPort for MeshApprovalWaiter {
+        fn register_waiter(
+            &self,
+            approval_id: Uuid,
+        ) -> BoxFuture<'static, Option<symphony_core::permissions::PermissionApprovalStatus>>
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if let Ok(mut waiters) = self.inner.pending_approval_waiters.lock() {
+                waiters.insert(approval_id, tx);
+            }
+            Box::pin(async move { rx.await.ok() })
+        }
+    }
+
+    let approval_waiter: Arc<dyn ApprovalWaiterPort> = Arc::new(MeshApprovalWaiter {
+        inner: Arc::clone(&mesh.inner),
+    });
+
     let tx_ev = tx.clone();
     let store_ev = runtime.store().clone();
     let node_id_ev = cfg.node_id.clone();
@@ -1126,6 +1149,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             skill_catalog: &catalog,
             mcp_manager: Some(mcp),
             delegation_port: Some(delegation_port),
+            approval_waiter: Some(approval_waiter),
             cancel_token: Some(cancel_token.clone()),
         },
         move |ev| {

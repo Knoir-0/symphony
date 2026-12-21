@@ -205,7 +205,7 @@ pub enum PermissionMatcher {
         #[serde(default)]
         actions: Vec<OrchestrationAction>,
     },
-    /// Catch-all matcher for simple named tools (e.g. `"load_skill"`, `"compact_context"`, `"ask_user"`).
+    /// Catch-all matcher for simple named tools (e.g. `"load_skill"`, `"compact_context"`).
     Tool { name: String },
 }
 
@@ -738,7 +738,6 @@ impl PermissionPolicy {
                         .decision
                         != PermissionDecision::Deny
             }
-            "ask_user" => role == AgentRole::Conductor && self.interactive,
             "symphony_status" => {
                 self.evaluate(&ToolInvocation::Orchestration {
                     action: OrchestrationAction::Status,

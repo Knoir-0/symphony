@@ -15,7 +15,7 @@ use symphony_core::domain::{
 
 pub use agent_loop::{
     run_agent_loop, AgentLlmPort, AgentLoopConfig, AgentLoopContext, AgentLoopEvent,
-    AgentLoopResult, MeshDeviceStatus, MeshStatusReport, SubagentAttachedFile,
+    AgentLoopResult, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusReport, SubagentAttachedFile,
     SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
 };
 pub use engine::{

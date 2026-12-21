@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
+use symphony_core::domain::{GoalQuestionInput, QuestionOption};
 use symphony_inference::AgentChatMessage;
 
 const COMPACT_MIN_TOOL_OUTPUT_CHARS: usize = 500;
@@ -1515,4 +1516,209 @@ pub(crate) fn normalize_rel_path(raw: &str) -> Option<String> {
     } else {
         Some(parts.join("/"))
     }
+}
+
+/// Parses an optional fenced ```` ```questions ```` markdown block from the assistant's final
+/// response into structured [`GoalQuestionInput`] items for the interactive `QuestionQueueCard`.
+///
+/// Format expected inside the fence (1–5 questions, up to 8 options each):
+/// ```text
+/// 1. Which stack do you prefer?
+///    - Full-Stack TypeScript (Recommended) — React + Fastify + SQLite
+///    - React + Python FastAPI — Best for NumPy/SciPy
+/// 2. Which extras should we include? [multi]
+///    - Crypto
+///    - Options
+/// ```
+///
+/// If no valid `questions` block is present (or it fails to yield at least one question),
+/// returns `(content.to_string(), Vec::new())` untouched for graceful markdown degradation.
+pub(crate) fn extract_markdown_questions(content: &str) -> (String, Vec<GoalQuestionInput>) {
+    // Only scan outside `<think>...</think>` blocks so reasoning never triggers question cards.
+    let scan_start = content
+        .rfind("</think>")
+        .map(|idx| idx + "</think>".len())
+        .unwrap_or(0);
+
+    // Collect line byte ranges in the scannable tail.
+    let tail = &content[scan_start..];
+    let mut lines: Vec<(usize, usize, &str)> = Vec::new();
+    let mut offset = scan_start;
+    for seg in tail.split_inclusive('\n') {
+        let end = offset + seg.len();
+        let trimmed_line = seg.trim_end_matches(&['\r', '\n'][..]);
+        lines.push((offset, end, trimmed_line));
+        offset = end;
+    }
+
+    let mut open_idx: Option<usize> = None;
+    let mut close_idx: Option<usize> = None;
+    for (i, (_, _, line)) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if open_idx.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("```") {
+                if rest.trim().eq_ignore_ascii_case("questions") {
+                    open_idx = Some(i);
+                }
+            }
+        } else if trimmed == "```" {
+            close_idx = Some(i);
+            break;
+        }
+    }
+
+    let Some(open_line_idx) = open_idx else {
+        return (content.to_string(), Vec::new());
+    };
+    let body_end_idx = close_idx.unwrap_or(lines.len());
+    let body_lines = &lines[open_line_idx + 1..body_end_idx];
+
+    let mut parsed: Vec<GoalQuestionInput> = Vec::new();
+    let mut current: Option<GoalQuestionInput> = None;
+
+    for (_, _, raw_line) in body_lines {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // Option bullet (`- `, `* `, `• `) attached to the current question.
+        let bullet_rest = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "));
+        if let Some(opt_text) = bullet_rest {
+            if let Some(ref mut q) = current {
+                if q.options.len() < 8 {
+                    let opt_text = opt_text.trim();
+                    if !opt_text.is_empty() {
+                        let (raw_label, raw_desc) = split_option_label_desc(opt_text);
+                        let label = strip_surrounding_bold(raw_label).trim().to_string();
+                        if !label.is_empty() {
+                            let description = raw_desc
+                                .map(|d| d.trim().to_string())
+                                .filter(|d| !d.is_empty());
+                            q.options.push(QuestionOption { label, description });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Otherwise treat as a new question heading / numbered item.
+        if let Some(prev) = current.take() {
+            parsed.push(prev);
+            if parsed.len() >= 5 {
+                break;
+            }
+        }
+        let q_line = strip_question_prefix(trimmed);
+        let (q_text, multi_select) = extract_multi_select_tag(q_line);
+        let q_text = strip_surrounding_bold(q_text).trim().to_string();
+        if !q_text.is_empty() {
+            current = Some(GoalQuestionInput {
+                question: q_text,
+                multi_select,
+                options: Vec::new(),
+            });
+        }
+    }
+    if parsed.len() < 5 {
+        if let Some(last) = current.take() {
+            parsed.push(last);
+        }
+    }
+
+    if parsed.is_empty() {
+        return (content.to_string(), Vec::new());
+    }
+
+    let block_start = lines[open_line_idx].0;
+    let block_end = if let Some(ci) = close_idx {
+        lines[ci].1
+    } else {
+        content.len()
+    };
+
+    let before = content[..block_start].trim_end();
+    let after = content[block_end..].trim_start();
+    let mut cleaned = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => before.to_string(),
+        (true, false) => after.to_string(),
+        (false, false) => format!("{before}\n\n{after}"),
+    };
+
+    if strip_think_blocks_for_history(&cleaned).is_none() {
+        if !cleaned.is_empty() && !cleaned.ends_with('\n') {
+            cleaned.push('\n');
+        }
+        cleaned.push_str("Please answer the questions below so I can continue.");
+    }
+
+    (cleaned, parsed)
+}
+
+fn strip_question_prefix(s: &str) -> &str {
+    let s = s.trim_start_matches('#').trim();
+    // Match `1. `, `1) `, `Q1: `, `Q1. `
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if bytes.first().is_some_and(|b| *b == b'Q' || *b == b'q') {
+        i = 1;
+    }
+    let digit_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > digit_start
+        && bytes
+            .get(i)
+            .is_some_and(|b| matches!(*b, b'.' | b')' | b':'))
+    {
+        return s[i + 1..].trim();
+    }
+    s
+}
+
+fn extract_multi_select_tag(s: &str) -> (&str, bool) {
+    let lower = s.to_ascii_lowercase();
+    for tag in [
+        "[multi-select]",
+        "[multi]",
+        "(multi-select)",
+        "(multi)",
+        "(select all that apply)",
+        "[select all that apply]",
+    ] {
+        if let Some(idx) = lower.rfind(tag) {
+            let trimmed = s[..idx].trim_end();
+            let suffix = s[idx + tag.len()..].trim();
+            if suffix.is_empty() {
+                return (trimmed, true);
+            }
+        }
+    }
+    (s, false)
+}
+
+fn split_option_label_desc(s: &str) -> (&str, Option<&str>) {
+    for sep in [" — ", " – ", " - "] {
+        if let Some(idx) = s.find(sep) {
+            return (&s[..idx], Some(&s[idx + sep.len()..]));
+        }
+    }
+    (s, None)
+}
+
+fn strip_surrounding_bold(s: &str) -> &str {
+    let trimmed = s.trim();
+    if trimmed.len() >= 4 && trimmed.starts_with("**") && trimmed.ends_with("**") {
+        let inner = &trimmed[2..trimmed.len() - 2];
+        if !inner.contains("**") {
+            return inner.trim();
+        }
+    }
+    trimmed
 }

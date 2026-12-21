@@ -17,7 +17,9 @@ use symphony_core::domain::{
     AgentRole, GoalDetailBundle, ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget,
     RegisteredWorkspace, ThermalStatus,
 };
-use symphony_core::permissions::{PermissionApproval, PermissionApprovalInput, PermissionDecision};
+use symphony_core::permissions::{
+    PermissionApproval, PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision,
+};
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::ToolExecutionOutput;
 use symphony_inference::{strip_xml_tool_calls, AgentChatMessage, ToolChatCompletionOutput};
@@ -37,7 +39,7 @@ use background_jobs::{
 };
 use context::{
     calibrated_messages_tokens, compact_conversation_messages, compact_older_tool_outputs,
-    context_warn_trigger_tokens, mechanical_compact_target_tokens,
+    context_warn_trigger_tokens, extract_markdown_questions, mechanical_compact_target_tokens,
     mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
     strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
 };
@@ -399,6 +401,17 @@ pub trait SubagentDelegationPort: Send + Sync {
     }
 }
 
+/// Optional hook allowing the agent loop to suspend a gated tool call in-flight
+/// until the user approves or denies the queued [`PermissionApproval`].
+pub trait ApprovalWaiterPort: Send + Sync {
+    /// Synchronously registers an in-flight waiter for `approval_id` and returns a future
+    /// that resolves with the user's decision (or `None` if the waiter is dropped).
+    fn register_waiter(
+        &self,
+        approval_id: Uuid,
+    ) -> BoxFuture<'static, Option<PermissionApprovalStatus>>;
+}
+
 /// Dependencies and optional hooks supplied to [`run_agent_loop`].
 pub struct AgentLoopContext<'a> {
     pub store: &'a SymphonyStore,
@@ -408,6 +421,7 @@ pub struct AgentLoopContext<'a> {
     pub skill_catalog: &'a SkillCatalog,
     pub mcp_manager: Option<&'a McpClientManager>,
     pub delegation_port: Option<Arc<dyn SubagentDelegationPort>>,
+    pub approval_waiter: Option<Arc<dyn ApprovalWaiterPort>>,
     pub cancel_token: Option<CancellationToken>,
 }
 
@@ -437,6 +451,7 @@ where
         skill_catalog,
         mcp_manager,
         delegation_port,
+        approval_waiter,
         cancel_token,
     } = ctx;
     let cancel_token = cancel_token.unwrap_or_default();
@@ -522,7 +537,7 @@ where
     let allow_dynamic_tool_trim =
         config.trim_tools_to_skills && config.context_length.is_some_and(|c| c > 0 && c <= 16_384);
 
-    let (permission_policy, approved_once_calls) =
+    let (mut permission_policy, mut approved_once_calls) =
         tool_dispatch::build_session_permission_policy(config, store);
 
     let is_git_workspace = std::path::Path::new(&config.worktree_path)
@@ -591,9 +606,9 @@ where
         );
     }
 
-    if allowed_tool_names.contains("ask_user") {
+    if permission_policy.interactive && config.task_id.is_none() {
         enriched_system.push_str(
-            "\n\nAsking the User (`ask_user`): When requirements are ambiguous or you need explicit user choices before proceeding, call `ask_user` with 1–5 structured questions (single-select, multi-select, or custom free-text). Calling `ask_user` pauses your turn until the user submits their answers, which will be delivered in the next turn.",
+            "\n\nAsking the User (Clarifying Questions): When requirements are ambiguous or you need explicit user choices before proceeding, append a `questions` fenced block at the very end of your response (1–5 questions). Use a numbered list for questions (add `[multi]` for multi-select) and `- Option — optional short description` bullets for choices (omit bullets for free-text):\n```questions\n1. Which approach do you prefer?\n   - Option A (Recommended) — short reason\n   - Option B — alternative tradeoff\n2. Which extras should we include? [multi]\n   - Feature X\n   - Feature Y\n```\nThe UI renders this block as an interactive question card; keep any context or plan in normal markdown above it.",
         );
     }
 
@@ -713,7 +728,7 @@ where
     let mut token_scale: f64 = 1.0;
     let mut overflow_recoveries = 0usize;
     let mut truncated_empty_recoveries = 0usize;
-    let final_content;
+    let mut final_content;
 
     loop {
         if cancel_token.is_cancelled() {
@@ -1027,7 +1042,6 @@ where
         // Partition tool calls into consecutive concurrent-safe batches and serial steps.
         let batches = partition_tool_batches(&out.tool_calls);
         let mut cancelled_in_tools = false;
-        let mut asked_user_questions = false;
         let mut approval_paused = false;
 
         for batch in batches {
@@ -1117,7 +1131,7 @@ where
                                     &canon_name,
                                     &canon_args,
                                 );
-                                let out = match store.insert_permission_approval(
+                                match store.insert_permission_approval(
                                     config.goal_id,
                                     &PermissionApprovalInput {
                                         call_id: call.id.clone(),
@@ -1130,25 +1144,87 @@ where
                                 ) {
                                     Ok(approval) => {
                                         let approval_id = approval.id;
-                                        approval_paused = true;
-                                        on_event(AgentLoopEvent::ApprovalRequired { approval });
-                                        ToolExecutionOutput::ok(
-                                            &call.name,
-                                            format!(
-                                                "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
-                                            ),
-                                            0,
-                                        )
+                                        if let Some(waiter) = approval_waiter.as_ref() {
+                                            let waiter_fut = waiter.register_waiter(approval_id);
+                                            on_event(AgentLoopEvent::ApprovalRequired { approval });
+                                            let resolution = tokio::select! {
+                                                biased;
+                                                _ = cancel_token.cancelled() => {
+                                                    cancelled_in_tools = true;
+                                                    break;
+                                                }
+                                                res = waiter_fut => res,
+                                            };
+                                            match resolution {
+                                                Some(
+                                                    PermissionApprovalStatus::ApprovedOnce
+                                                    | PermissionApprovalStatus::ApprovedSession
+                                                    | PermissionApprovalStatus::ApprovedWorkspace,
+                                                ) => {
+                                                    let (next_policy, next_once) =
+                                                        tool_dispatch::build_session_permission_policy(
+                                                            config, store,
+                                                        );
+                                                    permission_policy = next_policy;
+                                                    approved_once_calls = next_once;
+                                                    // Fall through to execute the approved tool call.
+                                                }
+                                                Some(PermissionApprovalStatus::Denied) => {
+                                                    let out = ToolExecutionOutput::err(
+                                                        &call.name,
+                                                        format!(
+                                                            "Permission denied by user for `{summary}`."
+                                                        ),
+                                                        0,
+                                                    );
+                                                    batch_futs.push(Box::pin(async move {
+                                                        BatchCallOutcome::Finished(out)
+                                                    }));
+                                                    continue;
+                                                }
+                                                Some(PermissionApprovalStatus::Pending) | None => {
+                                                    approval_paused = true;
+                                                    let out = ToolExecutionOutput::ok(
+                                                        &call.name,
+                                                        format!(
+                                                            "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
+                                                        ),
+                                                        0,
+                                                    );
+                                                    batch_futs.push(Box::pin(async move {
+                                                        BatchCallOutcome::Finished(out)
+                                                    }));
+                                                    continue;
+                                                }
+                                            }
+                                        } else {
+                                            approval_paused = true;
+                                            on_event(AgentLoopEvent::ApprovalRequired { approval });
+                                            let out = ToolExecutionOutput::ok(
+                                                &call.name,
+                                                format!(
+                                                    "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
+                                                ),
+                                                0,
+                                            );
+                                            batch_futs.push(Box::pin(async move {
+                                                BatchCallOutcome::Finished(out)
+                                            }));
+                                            continue;
+                                        }
                                     }
-                                    Err(e) => ToolExecutionOutput::err(
-                                        &call.name,
-                                        format!("failed to queue permission approval: {e}"),
-                                        0,
-                                    ),
-                                };
-                                batch_futs
-                                    .push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
-                                continue;
+                                    Err(e) => {
+                                        let out = ToolExecutionOutput::err(
+                                            &call.name,
+                                            format!("failed to queue permission approval: {e}"),
+                                            0,
+                                        );
+                                        batch_futs.push(Box::pin(async move {
+                                            BatchCallOutcome::Finished(out)
+                                        }));
+                                        continue;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1285,6 +1361,21 @@ where
                     }
                 }
 
+                if cancelled_in_tools {
+                    for call in &batch.calls {
+                        on_event(AgentLoopEvent::ToolEnd {
+                            turn,
+                            call_id: call.id.clone(),
+                            tool_name: call.name.clone(),
+                            success: false,
+                            duration_ms: 0,
+                            output_preview: "Cancelled by user.".to_string(),
+                            modified_files: Vec::new(),
+                        });
+                    }
+                    break;
+                }
+
                 let outcomes = tokio::select! {
                     biased;
                     _ = cancel_token.cancelled() => {
@@ -1312,9 +1403,6 @@ where
                     if let BatchCallOutcome::Finished(ref exec_out) = outcome {
                         if exec_out.success {
                             succeeded_call_ids.insert(call.id.clone());
-                            if call.name == "ask_user" {
-                                asked_user_questions = true;
-                            }
                         }
                         let status = if exec_out.success { "ok" } else { "error" };
                         let preview: String = exec_out.output.chars().take(600).collect();
@@ -1473,6 +1561,7 @@ where
                                     }
                                 }
                             } else {
+                                let mut approval_resolved = false;
                                 let out = tokio::select! {
                                     biased;
                                     _ = cancel_token.cancelled() => {
@@ -1499,14 +1588,25 @@ where
                                         skill_catalog,
                                         mcp_manager,
                                         delegation_port.as_ref(),
+                                        approval_waiter.as_ref(),
                                         &mut loaded_skills,
                                         &mut approval_paused,
+                                        &mut approval_resolved,
                                         &mut on_event,
                                     ) => res,
                                 };
+                                if approval_resolved {
+                                    let (next_policy, next_once) =
+                                        tool_dispatch::build_session_permission_policy(
+                                            config, store,
+                                        );
+                                    permission_policy = next_policy;
+                                    approved_once_calls = next_once;
+                                }
                                 BatchCallOutcome::Finished(out)
                             }
                         } else {
+                            let mut approval_resolved = false;
                             let out = tokio::select! {
                                 biased;
                                 _ = cancel_token.cancelled() => {
@@ -1533,11 +1633,19 @@ where
                                     skill_catalog,
                                     mcp_manager,
                                     delegation_port.as_ref(),
+                                    approval_waiter.as_ref(),
                                     &mut loaded_skills,
                                     &mut approval_paused,
+                                    &mut approval_resolved,
                                     &mut on_event,
                                 ) => res,
                             };
+                            if approval_resolved {
+                                let (next_policy, next_once) =
+                                    tool_dispatch::build_session_permission_policy(config, store);
+                                permission_policy = next_policy;
+                                approved_once_calls = next_once;
+                            }
                             BatchCallOutcome::Finished(out)
                         }
                     };
@@ -1549,9 +1657,6 @@ where
                     if let BatchCallOutcome::Finished(ref mut exec_out) = outcome {
                         if exec_out.success {
                             succeeded_call_ids.insert(call.id.clone());
-                            if call.name == "ask_user" {
-                                asked_user_questions = true;
-                            }
                         }
                         if call.name == "load_skill"
                             && exec_out.success
@@ -1678,17 +1783,6 @@ where
 
         if cancelled_in_tools || cancel_token.is_cancelled() {
             final_content = String::new();
-            break;
-        }
-
-        if asked_user_questions {
-            let cleaned = strip_xml_tool_calls(&out.content);
-            let visible = strip_think_blocks_for_history(&cleaned);
-            final_content = if visible.is_some() {
-                cleaned
-            } else {
-                "I've queued questions below — please answer them so I can continue.".to_string()
-            };
             break;
         }
 
@@ -2096,6 +2190,21 @@ where
             "Aborted when parent agent turn ended."
         };
         job_manager.abort_all_and_record(abort_reason, config, store, &mut on_event);
+    }
+
+    if permission_policy.interactive
+        && config.task_id.is_none()
+        && !cancel_token.is_cancelled()
+        && !final_content.trim().is_empty()
+    {
+        let (cleaned_content, parsed_questions) = extract_markdown_questions(&final_content);
+        if !parsed_questions.is_empty()
+            && store
+                .insert_goal_questions(config.goal_id, &parsed_questions)
+                .is_ok()
+        {
+            final_content = cleaned_content;
+        }
     }
 
     Ok(AgentLoopResult {

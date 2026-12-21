@@ -4,9 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use symphony_core::domain::{
-    AgentRole, GoalQuestionInput, NodeCapability, QuestionOption, RegisteredWorkspace,
-};
+use symphony_core::domain::{AgentRole, NodeCapability, RegisteredWorkspace};
 use symphony_core::permissions::{
     FileAction, GitAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
     PermissionApprovalStatus, PermissionDecision, PermissionMatcher, PermissionPolicy,
@@ -29,8 +27,9 @@ use super::context::{
     tool_output_context_char_limit, SUBAGENT_MAX_TARGET_FILES, SUBAGENT_TARGET_FILE_MAX_LINES,
 };
 use super::{
-    AgentLoopConfig, AgentLoopEvent, MeshDeviceStatus, MeshStatusReport, SubagentAttachedFile,
-    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec, MAX_DELEGATED_SUBTASKS,
+    AgentLoopConfig, AgentLoopEvent, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusReport,
+    SubagentAttachedFile, SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskSpec,
+    MAX_DELEGATED_SUBTASKS,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -45,8 +44,10 @@ pub(super) async fn dispatch_single_tool<F>(
     skill_catalog: &SkillCatalog,
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
+    approval_waiter: Option<&Arc<dyn ApprovalWaiterPort>>,
     loaded_skills: &mut Vec<String>,
     approval_paused: &mut bool,
+    approval_resolved: &mut bool,
     on_event: &mut F,
 ) -> ToolExecutionOutput
 where
@@ -96,15 +97,47 @@ where
                 ) {
                     Ok(approval) => {
                         let approval_id = approval.id;
-                        *approval_paused = true;
-                        on_event(AgentLoopEvent::ApprovalRequired { approval });
-                        return ToolExecutionOutput::ok(
-                            &call.name,
-                            format!(
-                                "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
-                            ),
-                            started.elapsed().as_millis() as u64,
-                        );
+                        if let Some(waiter) = approval_waiter {
+                            let waiter_fut = waiter.register_waiter(approval_id);
+                            on_event(AgentLoopEvent::ApprovalRequired { approval });
+                            match waiter_fut.await {
+                                Some(
+                                    PermissionApprovalStatus::ApprovedOnce
+                                    | PermissionApprovalStatus::ApprovedSession
+                                    | PermissionApprovalStatus::ApprovedWorkspace,
+                                ) => {
+                                    *approval_resolved = true;
+                                    // Fall through to execute the approved tool call transparently.
+                                }
+                                Some(PermissionApprovalStatus::Denied) => {
+                                    return ToolExecutionOutput::err(
+                                        &call.name,
+                                        format!("Permission denied by user for `{summary}`."),
+                                        started.elapsed().as_millis() as u64,
+                                    );
+                                }
+                                Some(PermissionApprovalStatus::Pending) | None => {
+                                    *approval_paused = true;
+                                    return ToolExecutionOutput::ok(
+                                        &call.name,
+                                        format!(
+                                            "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
+                                        ),
+                                        started.elapsed().as_millis() as u64,
+                                    );
+                                }
+                            }
+                        } else {
+                            *approval_paused = true;
+                            on_event(AgentLoopEvent::ApprovalRequired { approval });
+                            return ToolExecutionOutput::ok(
+                                &call.name,
+                                format!(
+                                    "Action `{summary}` requires user approval (approval_id={approval_id}). Pausing turn until approved or denied."
+                                ),
+                                started.elapsed().as_millis() as u64,
+                            );
+                        }
                     }
                     Err(e) => {
                         return ToolExecutionOutput::err(
@@ -119,90 +152,6 @@ where
     }
 
     match canon_name.as_str() {
-        "ask_user" => {
-            let Some(raw_questions) = call.arguments.get("questions").and_then(Value::as_array)
-            else {
-                return ToolExecutionOutput::err(
-                    "ask_user",
-                    "missing required 'questions' array",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            if raw_questions.is_empty() || raw_questions.len() > 5 {
-                return ToolExecutionOutput::err(
-                    "ask_user",
-                    "questions array must contain between 1 and 5 items",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-            let mut parsed = Vec::with_capacity(raw_questions.len());
-            for (idx, item) in raw_questions.iter().enumerate() {
-                let Some(q_text) = item
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    return ToolExecutionOutput::err(
-                        "ask_user",
-                        format!("questions[{idx}].question must be a non-empty string"),
-                        started.elapsed().as_millis() as u64,
-                    );
-                };
-                let multi_select = item
-                    .get("multi_select")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let mut options = Vec::new();
-                if let Some(raw_opts) = item.get("options").and_then(Value::as_array) {
-                    for opt in raw_opts.iter().take(8) {
-                        if let Some(s) = opt.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            options.push(QuestionOption {
-                                label: s.to_string(),
-                                description: None,
-                            });
-                        } else if let Some(label) = opt
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            let description = opt
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToOwned::to_owned);
-                            options.push(QuestionOption {
-                                label: label.to_string(),
-                                description,
-                            });
-                        }
-                    }
-                }
-                parsed.push(GoalQuestionInput {
-                    question: q_text.to_string(),
-                    multi_select,
-                    options,
-                });
-            }
-
-            match store.insert_goal_questions(config.goal_id, &parsed) {
-                Ok(created) => ToolExecutionOutput::ok(
-                    "ask_user",
-                    format!(
-                        "Queued {} blocking question(s) for the user. Pausing turn until answered.",
-                        created.len()
-                    ),
-                    started.elapsed().as_millis() as u64,
-                ),
-                Err(e) => ToolExecutionOutput::err(
-                    "ask_user",
-                    format!("failed to queue questions: {e}"),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
-        }
         "load_skill" => {
             let name = call
                 .arguments
