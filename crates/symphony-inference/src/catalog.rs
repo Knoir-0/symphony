@@ -407,7 +407,7 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
         },
         ModelCatalogEntry {
             model_id: "qwen4-35b-a3b-ud-q5_k_xl".to_string(),
-            display_name: "Qwen 4 35B-A3B (Q5 · SSD Engram)".to_string(),
+            display_name: "Qwen 4 35B-A3B (SSD Engram)".to_string(),
             quantization: "UD-Q5_K_XL".to_string(),
             param_billions: 35,
             size_bytes: 27_838_636_640 + 15_360_344_256,
@@ -434,7 +434,7 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
         },
         ModelCatalogEntry {
             model_id: "qwen3-coder-next-ud-q3_k_xl".to_string(),
-            display_name: "Qwen 3 Coder Next 80B-A3B (Q3)".to_string(),
+            display_name: "Qwen 3 Coder Next 80B-A3B".to_string(),
             quantization: "UD-Q3_K_XL".to_string(),
             param_billions: 80,
             size_bytes: 36_282_685_440,

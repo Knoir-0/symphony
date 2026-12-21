@@ -774,6 +774,9 @@ export function ModelsView({
                       <span className="text-xs font-semibold text-zinc-100">
                         {entry.display_name}
                       </span>
+                      <span className="hidden sm:inline-flex">
+                        <MetaTag mono>{entry.quantization}</MetaTag>
+                      </span>
                       <FitBadgePill badge={fit_badge} />
                       {entry.supports_vision && (
                         <MetaTag tone="violet">
@@ -795,8 +798,8 @@ export function ModelsView({
                       )}
                     </div>
                     <div className="text-[0.6875rem] text-zinc-400 font-mono truncate">
-                      {entry.param_billions}B · {entry.quantization} ·{" "}
-                      {formatBytes(entry.size_bytes)} ·{" "}
+                      <span className="sm:hidden">{entry.quantization} · </span>
+                      {entry.param_billions}B · {formatBytes(entry.size_bytes)} ·{" "}
                       {Math.round(entry.recommended_context / 1024)}k ctx · SHA{" "}
                       {entry.sha256.slice(0, 10)}…
                     </div>
