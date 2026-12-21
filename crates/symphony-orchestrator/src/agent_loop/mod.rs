@@ -1393,7 +1393,7 @@ where
                                     call.arguments
                                         .get("keep_recent_messages")
                                         .and_then(Value::as_u64)
-                                        .unwrap_or(0)
+                                        .unwrap_or(2)
                                         .min(4) as usize;
                                 pending_compaction = Some((summary.to_string(), keep_recent));
                                 ToolExecutionOutput::ok(

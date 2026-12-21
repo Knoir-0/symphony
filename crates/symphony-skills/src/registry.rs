@@ -524,7 +524,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "keep_recent_messages": {
                         "type": "integer",
-                        "description": "Optional number of recent non-tool text messages to preserve verbatim (default 0, max 4)."
+                        "description": "Optional number of recent non-tool text messages to preserve verbatim (default 2, max 4)."
                     }
                 }
             }),

@@ -553,6 +553,12 @@ fn format_search_not_found_diagnostic(
         format!("{prefix}search block not found in '{path}'")
     };
 
+    if search.contains("[compacted:") {
+        msg.push_str(
+            "\nHint: '[compacted: ...]' is a history summary placeholder, not file text. Re-read the relevant lines and pass exact literal file text as 'target'.",
+        );
+    }
+
     if !anchor_preview.is_empty() {
         msg.push_str(&format!("\nUnmatched anchor: `{anchor_preview}`"));
 
@@ -566,8 +572,9 @@ fn format_search_not_found_diagnostic(
         let anchor_norm = normalize_ws_line(anchor_raw).to_ascii_lowercase();
 
         if !anchor_tokens.is_empty() || !anchor_norm.is_empty() {
+            let file_lines: Vec<&str> = existing.lines().collect();
             let mut scored: Vec<(usize, usize, &str)> = Vec::new();
-            for (idx, line) in existing.lines().enumerate() {
+            for (idx, line) in file_lines.iter().enumerate() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -583,15 +590,25 @@ fn format_search_not_found_diagnostic(
                     }
                 }
                 if score > 0 {
-                    scored.push((score, idx + 1, line));
+                    scored.push((score, idx + 1, *line));
                 }
             }
             scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             if !scored.is_empty() {
                 msg.push_str("\nClosest lines in file:");
-                for (_, line_no, line) in scored.into_iter().take(3) {
-                    let preview: String = line.chars().take(120).collect();
-                    msg.push_str(&format!("\n  {line_no:>5} | {preview}"));
+                let best_line_no = scored[0].1;
+                let win_start = best_line_no.saturating_sub(3).max(1);
+                let win_end = (best_line_no + 3).min(file_lines.len());
+                for line_no in win_start..=win_end {
+                    let marker = if line_no == best_line_no { ">" } else { " " };
+                    let preview: String = file_lines[line_no - 1].chars().take(120).collect();
+                    msg.push_str(&format!("\n{marker} {line_no:>5} | {preview}"));
+                }
+                for (_, line_no, line) in scored.into_iter().skip(1).take(2) {
+                    if line_no < win_start || line_no > win_end {
+                        let preview: String = line.chars().take(120).collect();
+                        msg.push_str(&format!("\n  {line_no:>5} | {preview}"));
+                    }
                 }
             }
         }
@@ -1031,4 +1048,45 @@ fn extract_json_payload(raw: &str) -> Option<&str> {
         return Some(trimmed);
     }
     None
+}
+
+#[cfg(test)]
+mod search_error_tests {
+    use super::format_search_not_found_diagnostic;
+
+    #[test]
+    fn format_search_not_found_includes_context_window_and_compacted_hint() {
+        let existing = "\
+line 1
+line 2
+  const state = {
+    score: 0,
+    shake: 0,
+    combo: 0,
+  };
+line 8
+";
+        let err = format_search_not_found_diagnostic(
+            "games/fish-pond/script.js",
+            "    shake: 0,\n  };",
+            existing,
+            0,
+            1,
+            None,
+        );
+        assert!(err.contains("Closest lines in file:"));
+        assert!(err.contains(">     5 |     shake: 0,"));
+        assert!(err.contains("      6 |     combo: 0,"));
+        assert!(err.contains("      7 |   };"));
+
+        let compacted_err = format_search_not_found_diagnostic(
+            "games/fish-pond/script.js",
+            "[compacted: 1196 chars matched in games/fish-pond/script.js]",
+            existing,
+            0,
+            1,
+            None,
+        );
+        assert!(compacted_err.contains("history summary placeholder, not file text"));
+    }
 }

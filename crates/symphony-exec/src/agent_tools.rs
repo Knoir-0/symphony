@@ -939,13 +939,17 @@ fn tool_edit_file(
             .or_else(|| arguments.get("search"))
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                SymphonyError::Validation("edit_file requires 'target' (or 'edits' array)".into())
+                SymphonyError::Validation(
+                    "file (action='edit') requires 'target' (or 'edits' array)".into(),
+                )
             })?;
         let replace = arguments
             .get("replacement")
             .or_else(|| arguments.get("replace"))
             .and_then(Value::as_str)
-            .ok_or_else(|| SymphonyError::Validation("edit_file requires 'replacement'".into()))?;
+            .ok_or_else(|| {
+                SymphonyError::Validation("file (action='edit') requires 'replacement'".into())
+            })?;
         specs.push(FileChangeSpec::SearchReplace {
             path: path.to_string(),
             search: search.to_string(),

@@ -297,10 +297,14 @@ fn compact_tool_call_arguments(tc: &mut Value, mode: ToolArgCompactMode) -> bool
         if let Some(s) = map.get(key).and_then(Value::as_str) {
             let n = s.chars().count();
             if n > 200 && !s.contains("[compacted:") {
-                map.insert(
-                    key.to_string(),
-                    Value::String(format!("[compacted: {n} chars {verb} {path}]")),
-                );
+                let replacement = if verb == "matched in" {
+                    format!(
+                        "[compacted: {n} chars already matched in {path} — do not reuse this placeholder; pass exact file text]"
+                    )
+                } else {
+                    format!("[compacted: {n} chars {verb} {path}]")
+                };
+                map.insert(key.to_string(), Value::String(replacement));
                 return true;
             }
         }
@@ -746,6 +750,97 @@ pub(super) fn push_user_notice(messages: &mut Vec<AgentChatMessage>, notice: Str
     messages.push(AgentChatMessage::user(notice));
 }
 
+/// Extracts up to 2 of the most recent unmodified `file(action="read")` / `read_file` tool
+/// outputs from `messages` so an LLM `compact_context` turn doesn't immediately wipe code the
+/// model just read before editing. Skips any file that was modified after that read, and bounds
+/// total preserved characters to `max_total_chars`.
+fn extract_recent_unmodified_file_reads(
+    messages: &[AgentChatMessage],
+    max_total_chars: usize,
+) -> Vec<String> {
+    if max_total_chars < 600 || messages.len() <= 1 {
+        return Vec::new();
+    }
+    let mut call_meta: HashMap<String, ToolCallMeta> = HashMap::new();
+    for msg in &messages[1..] {
+        if msg.role == "assistant" {
+            if let Some(calls) = msg.tool_calls.as_ref() {
+                for tc in calls {
+                    if let Some((id, meta)) = parse_tool_call_meta(tc) {
+                        call_meta.insert(id, meta);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut written_paths: HashSet<String> = HashSet::new();
+    let mut kept_paths: HashSet<String> = HashSet::new();
+    let mut kept: Vec<String> = Vec::new();
+    let mut remaining = max_total_chars;
+
+    for msg in messages[1..].iter().rev() {
+        if msg.role == "assistant" {
+            if let Some(calls) = msg.tool_calls.as_ref() {
+                for tc in calls {
+                    if let Some((_, meta)) = parse_tool_call_meta(tc) {
+                        if meta.is_file_write() {
+                            if let Some(path) = meta.path {
+                                written_paths.insert(path);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if msg.role != "tool" {
+            continue;
+        }
+        let Some(call_id) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some(meta) = call_meta.get(call_id) else {
+            continue;
+        };
+        if !meta.is_file_read() {
+            continue;
+        }
+        let Some(path) = meta.path.as_deref() else {
+            continue;
+        };
+        if written_paths.contains(path) || kept_paths.contains(path) {
+            continue;
+        }
+        let Some(content) = msg.content.as_deref() else {
+            continue;
+        };
+        let trimmed = content.trim();
+        if !trimmed.starts_with("File: ") {
+            continue;
+        }
+        let (snippet, clipped) = clip_chars_at_line_boundary(trimmed, remaining);
+        let snippet_chars = snippet.chars().count();
+        if snippet_chars == 0 {
+            continue;
+        }
+        let entry = if clipped {
+            format!("{snippet}\n... [truncated for compaction budget]")
+        } else {
+            snippet
+        };
+        kept_paths.insert(path.to_string());
+        kept.push(entry);
+        remaining = remaining.saturating_sub(snippet_chars);
+        if kept.len() >= 2 || remaining < 400 {
+            break;
+        }
+    }
+
+    kept.reverse();
+    kept
+}
+
 /// Replaces older conversation history with a concise compacted working summary while keeping
 /// the system prompt intact and guaranteeing valid chat-template alternation.
 #[allow(clippy::too_many_arguments)]
@@ -812,13 +907,26 @@ pub(super) fn compact_conversation_messages(
         )
     };
 
+    let recent_reads = extract_recent_unmodified_file_reads(
+        messages,
+        (before_tokens / 5).min(1_500).saturating_mul(4),
+    );
+    let recent_reads_section = if recent_reads.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nRecent file reads preserved verbatim (still current):\n{}\n",
+            recent_reads.join("\n\n")
+        )
+    };
+
     let mut rebuilt = Vec::with_capacity(kept_tail.len() + 3);
     if let Some(sys) = system_msg {
         rebuilt.push(sys);
     }
     let compact_idx = rebuilt.len();
     rebuilt.push(AgentChatMessage::user(format!(
-        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}{same_turn_section}{working_memory_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
+        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}{same_turn_section}{working_memory_section}{recent_reads_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
     )));
 
     // Coalesce any adjacent same-role messages so the compacted transcript strictly alternates

@@ -7592,3 +7592,83 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
         "file should be deleted after ApprovedOnce"
     );
 }
+
+#[test]
+fn compact_conversation_preserves_recent_unmodified_file_reads() {
+    use super::context::compact_conversation_messages;
+
+    let mut messages = vec![
+        AgentChatMessage::system("System"),
+        AgentChatMessage::user("Improve fish pond"),
+        // Older read of a file that gets edited afterward -> should NOT be preserved verbatim
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "r_old".into(),
+                name: "file".into(),
+                arguments: json!({"action": "read", "path": "styles.css"}),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result(
+            "r_old",
+            "File: styles.css (lines 1-2 of 2)\n    1 | body {}\n    2 | canvas {}",
+        ),
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "e_css".into(),
+                name: "file".into(),
+                arguments: json!({
+                    "action": "edit",
+                    "path": "styles.css",
+                    "target": "body {}",
+                    "replacement": "body { margin: 0; }"
+                }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("e_css", "Applied 1 surgical edit(s) to `styles.css`."),
+        // Fresh read of script.js right before compaction -> SHOULD be preserved verbatim
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "r_js".into(),
+                name: "file".into(),
+                arguments: json!({"action": "read", "path": "script.js", "start_line": 10}),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result(
+            "r_js",
+            "File: script.js (lines 10-12 of 50)\n   10 | function drawPond() {\n   11 |   ctx.fillRect(0, 0, W, H);\n   12 | }",
+        ),
+    ];
+
+    compact_conversation_messages(
+        &mut messages,
+        "Improve fish pond",
+        "Updated CSS; next editing drawPond in script.js.",
+        2,
+        &["styles.css".to_string()],
+        &[],
+        &[],
+        &[],
+        12_000,
+        &[],
+    );
+
+    let compacted_text = messages[1].content.as_deref().unwrap_or("");
+    assert!(
+        compacted_text.contains("Recent file reads preserved verbatim"),
+        "expected recent unmodified file read section in compacted message"
+    );
+    assert!(
+        compacted_text.contains("function drawPond()"),
+        "expected fresh script.js read to be preserved verbatim"
+    );
+    assert!(
+        !compacted_text.contains("File: styles.css"),
+        "stale pre-edit read of styles.css should not be preserved"
+    );
+}

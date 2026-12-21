@@ -2094,7 +2094,8 @@ pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
     let name = tool_name.trim();
     if matches!(
         name,
-        "write_file"
+        "file"
+            | "write_file"
             | "edit_file"
             | "delegate_subtasks"
             | "compact_context"
@@ -2243,6 +2244,7 @@ mod jni_tool_prompt_tests {
         assert_eq!(default_tool_turn_max_tokens(None), 8_192);
 
         assert_eq!(tool_call_args_byte_limit("grep_search"), 16_384);
+        assert_eq!(tool_call_args_byte_limit("file"), 131_072);
         assert_eq!(tool_call_args_byte_limit("write_file"), 131_072);
         assert_eq!(tool_call_args_byte_limit("delegate_subtasks"), 131_072);
 
