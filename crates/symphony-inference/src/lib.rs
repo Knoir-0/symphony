@@ -40,15 +40,15 @@ pub use profiler::{
     size_macos_usable_mem_mb, size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
-    build_chat_title_messages, effective_context_for_hardware, fallback_chat_title_from_prompt,
-    is_default_chat_title, sanitize_chat_title, ChatTurnResponse, GoalTurnGuard,
-    LocalInferenceRuntime, ModelsInventorySnapshot, PreemptibleCompletionOutcome,
+    build_chat_title_messages, effective_context_for_hardware, effective_launch_tuning,
+    fallback_chat_title_from_prompt, is_default_chat_title, sanitize_chat_title, ChatTurnResponse,
+    GoalTurnGuard, LocalInferenceRuntime, ModelsInventorySnapshot, PreemptibleCompletionOutcome,
     PreemptibleToolCompletionOutcome, CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE,
     DEFAULT_SYSTEM_PROMPT,
 };
 pub use supervisor::{
-    ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor,
-    SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
+    ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaLaunchTuning,
+    LlamaServerSupervisor, SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
 };
 pub use tool_parser::{
     parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ContentPart, ImageUrlPart,
@@ -1016,6 +1016,22 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
 
         let args = std::fs::read_to_string(&args_log).unwrap();
         assert!(
+            args.contains("--parallel 1"),
+            "expected --parallel 1 in llama-server args: {args}"
+        );
+        assert!(
+            args.contains("--ubatch-size 1024"),
+            "expected --ubatch-size 1024 in llama-server args: {args}"
+        );
+        assert!(
+            args.contains("--no-webui") && args.contains("--no-warmup"),
+            "expected --no-webui and --no-warmup in llama-server args: {args}"
+        );
+        assert!(
+            args.contains("--spec-type ngram-mod"),
+            "expected --spec-type ngram-mod for non-MTP GPU model: {args}"
+        );
+        assert!(
             args.contains("--cache-reuse 256"),
             "expected --cache-reuse 256 in llama-server args: {args}"
         );
@@ -1027,6 +1043,209 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         let req_body: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&req_log).unwrap()).unwrap();
         assert_eq!(req_body["cache_prompt"], serde_json::json!(false));
+
+        sup.unload_model().await.unwrap();
+    }
+
+    #[test]
+    fn effective_launch_tuning_adapts_ubatch_ple_offload_and_mmproj_to_hardware() {
+        use symphony_core::domain::{CpuArch, ModelTier, OsFamily, PlatformTarget};
+
+        let gemma_e4b = InstalledModel {
+            model_id: "gemma-4-e4b-it-qat-ud-q4_k_xl".into(),
+            display_name: "Gemma 4 E4B".into(),
+            file_path: "/tmp/gemma-4-e4b.gguf".into(),
+            size_bytes: 4_215_695_776,
+            sha256: "00".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 4,
+            recommended_context: 32_768,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: Some("/tmp/mmproj.gguf".into()),
+            supports_vision: true,
+            supports_audio: true,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        // Roomy 32 GB Mac: full Gemma 4 E4B (~4 GiB + 2 GiB headroom) fits in 24 GiB usable ->
+        // keep PLE on GPU, ubatch 1024, mmproj offloaded.
+        let mac_32g = HardwareProfile {
+            os: OsFamily::Macos,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Macos,
+            cpu_brand: "Apple M3 Max".into(),
+            cpu_cores: 14,
+            gpu_name: "Apple M3 Max".into(),
+            total_ram_mb: 32_768,
+            usable_mem_mb: 24_576,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Metal,
+            recommended_tier: ModelTier::Large,
+        };
+        let mac_tuning =
+            runtime::effective_launch_tuning(&mac_32g, InferenceBackend::Metal, &gemma_e4b);
+        assert_eq!(mac_tuning.ubatch_size, Some(1_024));
+        assert!(!mac_tuning.ssd_ple_offload);
+        assert!(!mac_tuning.no_mmproj_offload);
+
+        // Constrained 4 GiB CUDA laptop: cap ubatch to 512, offload PLE to CPU/SSD, keep mmproj on CPU.
+        let cuda_4g = HardwareProfile {
+            os: OsFamily::Linux,
+            arch: CpuArch::X86_64,
+            platform: PlatformTarget::LinuxX86_64,
+            cpu_brand: "x86_64".into(),
+            cpu_cores: 8,
+            gpu_name: "RTX 3050".into(),
+            total_ram_mb: 16_384,
+            usable_mem_mb: 3_712,
+            discrete_vram_mb: Some(4_096),
+            recommended_backend: InferenceBackend::Cuda,
+            recommended_tier: ModelTier::Small,
+        };
+        let cuda_4g_tuning =
+            runtime::effective_launch_tuning(&cuda_4g, InferenceBackend::Cuda, &gemma_e4b);
+        assert_eq!(cuda_4g_tuning.ubatch_size, Some(512));
+        assert!(cuda_4g_tuning.ssd_ple_offload);
+        assert!(cuda_4g_tuning.no_mmproj_offload);
+
+        // 8 GiB CUDA desktop: ubatch 1024, Gemma 4 E4B fits with headroom -> no PLE offload,
+        // but <= 8 GiB VRAM still keeps mmproj in host RAM.
+        let cuda_8g = HardwareProfile {
+            usable_mem_mb: 7_424,
+            discrete_vram_mb: Some(8_192),
+            ..cuda_4g.clone()
+        };
+        let cuda_8g_tuning =
+            runtime::effective_launch_tuning(&cuda_8g, InferenceBackend::Cuda, &gemma_e4b);
+        assert_eq!(cuda_8g_tuning.ubatch_size, Some(1_024));
+        assert!(!cuda_8g_tuning.ssd_ple_offload);
+        assert!(cuda_8g_tuning.no_mmproj_offload);
+
+        // Linux ARM64 CPU-only node: leave ubatch at llama-server default (None).
+        let arm_cpu = HardwareProfile {
+            os: OsFamily::Linux,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::LinuxArm64,
+            cpu_brand: "Cortex-A76".into(),
+            cpu_cores: 4,
+            gpu_name: "Linux ARM64 NEON CPU".into(),
+            total_ram_mb: 8_192,
+            usable_mem_mb: 5_800,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::CpuNeon,
+            recommended_tier: ModelTier::Small,
+        };
+        let arm_tuning =
+            runtime::effective_launch_tuning(&arm_cpu, InferenceBackend::CpuNeon, &gemma_e4b);
+        assert_eq!(arm_tuning.ubatch_size, None);
+        assert!(arm_tuning.ssd_ple_offload);
+        assert!(!arm_tuning.no_mmproj_offload);
+    }
+
+    #[tokio::test]
+    async fn supervisor_respects_ple_gating_no_mmproj_offload_and_mtp_selection() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_gguf = tmp.path().join("qwen4-35b-a3b.gguf");
+        let fake_mmproj = tmp.path().join("mmproj.gguf");
+        std::fs::write(&fake_gguf, b"GGUF_MOCK").unwrap();
+        std::fs::write(&fake_mmproj, b"MMPROJ_MOCK").unwrap();
+        let args_log = tmp.path().join("args.txt");
+        let fake_server_script = tmp.path().join("mock-llama-tuning.sh");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import sys, http.server, socketserver
+
+with open({args_log:?}, "w") as f:
+    f.write(" ".join(sys.argv[1:]))
+
+port = 0
+for i, a in enumerate(sys.argv):
+    if a == "--port" and i + 1 < len(sys.argv):
+        port = int(sys.argv[i+1])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{{"status":"ok"}}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
+    httpd.serve_forever()
+"#,
+            args_log = args_log.display().to_string(),
+        );
+        std::fs::write(&fake_server_script, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_server_script)
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_server_script, perms).unwrap();
+
+        let sup = LlamaServerSupervisor::new(InferenceBackend::Cuda).unwrap();
+        let model = InstalledModel {
+            model_id: "qwen4-35b-a3b-ud-q4_k_xl".into(),
+            display_name: "Qwen 4 35B-A3B".into(),
+            file_path: fake_gguf.display().to_string(),
+            size_bytes: 36_000_000_000,
+            sha256: "00".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 35,
+            recommended_context: 65_536,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: Some(fake_mmproj.display().to_string()),
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        sup.load_model_with_tuning(
+            &fake_server_script,
+            InferenceBackend::Cuda,
+            &model,
+            None,
+            LlamaLaunchTuning {
+                cache_ram_mib: Some(2_048),
+                ubatch_size: Some(512),
+                ssd_ple_offload: false,
+                no_mmproj_offload: true,
+            },
+        )
+        .await
+        .expect("start mock server");
+
+        let args = std::fs::read_to_string(&args_log).unwrap();
+        assert!(
+            args.contains("--ubatch-size 512"),
+            "expected --ubatch-size 512: {args}"
+        );
+        assert!(
+            args.contains("--no-mmproj-offload"),
+            "expected --no-mmproj-offload: {args}"
+        );
+        assert!(
+            args.contains("--spec-type draft-mtp --spec-draft-n-max 2"),
+            "expected draft-mtp for Qwen4: {args}"
+        );
+        assert!(
+            !args.contains("ngram-mod"),
+            "MTP model must not also pass ngram-mod: {args}"
+        );
+        assert!(
+            !args.contains("per_layer_token_embd=CPU"),
+            "PLE offload must be skipped when ssd_ple_offload=false: {args}"
+        );
 
         sup.unload_model().await.unwrap();
     }
@@ -2324,6 +2543,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
                 Some(384),
                 None,
                 None,
+                None,
                 |_| {},
             )
             .await
@@ -2348,6 +2568,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
                 Some(512),
                 Some(ThinkingLevel::Low),
                 None,
+                Some(false),
                 None,
                 None,
                 |_| {},

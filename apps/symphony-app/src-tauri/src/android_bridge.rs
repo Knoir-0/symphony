@@ -590,6 +590,7 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
         max_tokens: u32,
         thinking_level: Option<ThinkingLevel>,
         thought_budget_tokens: Option<u32>,
+        cache_prompt: Option<bool>,
         min_token_interval: Option<Duration>,
         cancel: CancellationToken,
         on_delta: &mut (dyn FnMut(&str) + Send),
@@ -643,11 +644,12 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
         let j_msgs = env
             .new_string(&messages_json)
             .map_err(|e| SymphonyError::Inference(e.to_string()))?;
+        let cache_conversation = cache_prompt.unwrap_or(true);
         let cls: &JClass<'_> = cls_ref.as_obj().into();
         let call_res = env.call_static_method(
             cls,
             "generateChatStreaming",
-            "(Ljava/lang/String;FIIIJJ)Ljava/lang/String;",
+            "(Ljava/lang/String;FIIIJJZ)Ljava/lang/String;",
             &[
                 JValue::Object(&j_msgs),
                 JValue::Float(temperature),
@@ -656,6 +658,7 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
                 JValue::Int(budget),
                 JValue::Long(interval_ms),
                 JValue::Long(handle),
+                JValue::Bool(jboolean::from(cache_conversation)),
             ],
         );
 

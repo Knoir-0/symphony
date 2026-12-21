@@ -23,8 +23,8 @@ use crate::catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView}
 use crate::downloader::{CustomModelDownloadRequest, DownloadProgress, GgufDownloadManager};
 use crate::profiler::{profile_local_hardware, HardwareProfile};
 use crate::supervisor::{
-    ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaServerSupervisor,
-    SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
+    ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaLaunchTuning,
+    LlamaServerSupervisor, SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
 };
 use crate::tool_parser::AgentChatMessage;
 use crate::{resolve_llama_server_binary, ResolvedLlamaBinary};
@@ -276,6 +276,46 @@ pub fn effective_cache_ram_mib(hardware: &HardwareProfile, model: &InstalledMode
         return 0;
     }
     ((headroom_mb / 4).clamp(512, 4_096)) as u32
+}
+
+/// Computes hardware-aware `llama-server` launch flags for `model` on `hardware`.
+pub fn effective_launch_tuning(
+    hardware: &HardwareProfile,
+    backend: symphony_core::domain::InferenceBackend,
+    model: &InstalledModel,
+) -> LlamaLaunchTuning {
+    let cache_ram_mib = Some(effective_cache_ram_mib(hardware, model));
+    let ubatch_size = if backend == symphony_core::domain::InferenceBackend::CpuNeon {
+        None
+    } else if hardware
+        .discrete_vram_mb
+        .is_some_and(|vram_mb| vram_mb <= 4_096)
+    {
+        Some(512)
+    } else {
+        Some(1_024)
+    };
+
+    // Only stream Per-Layer Embeddings / Engram tables lazily from SSD via CPU when the full
+    // un-offloaded model does not comfortably fit in usable memory with ~2 GiB KV/runtime headroom.
+    let full_size_bytes = crate::catalog::find_catalog_entry(&model.model_id)
+        .map(|entry| entry.size_bytes)
+        .unwrap_or(model.size_bytes);
+    let full_model_mb = full_size_bytes / (1024 * 1024);
+    let ssd_ple_offload = full_model_mb.saturating_add(2_048) > hardware.usable_mem_mb;
+
+    // On <= 8 GiB discrete GPUs, keep mmproj in host RAM so the 640 MB–2 GB vision projector
+    // does not crowd LLM layers out of VRAM.
+    let no_mmproj_offload = hardware
+        .discrete_vram_mb
+        .is_some_and(|vram_mb| vram_mb <= 8_192);
+
+    LlamaLaunchTuning {
+        cache_ram_mib,
+        ubatch_size,
+        ssd_ple_offload,
+        no_mmproj_offload,
+    }
 }
 
 /// Combined snapshot of hardware sizing, curated GGUF catalog, installed models, and active downloads.
@@ -826,26 +866,27 @@ impl LocalInferenceRuntime {
 
         let effective_ctx =
             effective_context_for_hardware(&self.hardware, &model, context_override);
-        let cache_ram_mib = effective_cache_ram_mib(&self.hardware, &model);
+        let launch_tuning =
+            effective_launch_tuning(&self.hardware, llama_bin.recommended_backend, &model);
 
         let status = if only_if_unloaded {
             self.supervisor
-                .load_model_if_unloaded(
+                .load_model_if_unloaded_with_tuning(
                     &llama_bin.path,
                     llama_bin.recommended_backend,
                     &model,
                     effective_ctx,
-                    Some(cache_ram_mib),
+                    launch_tuning,
                 )
                 .await?
         } else {
             self.supervisor
-                .load_model_with_cache_ram(
+                .load_model_with_tuning(
                     &llama_bin.path,
                     llama_bin.recommended_backend,
                     &model,
                     effective_ctx,
-                    Some(cache_ram_mib),
+                    launch_tuning,
                 )
                 .await?
         };

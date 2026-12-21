@@ -199,6 +199,7 @@ object LiteRtLmEngine {
         thoughtBudgetTokens: Int,
         minTokenIntervalMs: Long,
         callbackHandle: Long,
+        cacheConversation: Boolean = true,
     ): String {
         val (activeEngine, activeModelPath) = synchronized(engineLock) {
             engine to loadedModelPath
@@ -283,20 +284,24 @@ object LiteRtLmEngine {
 
         var conversation: Conversation? = null
         try {
-            val reused = synchronized(engineLock) {
-                val cached = cachedConversation
-                if (cached != null &&
-                    cached.conversation.isAlive &&
-                    cached.systemHash == systemHash &&
-                    cached.configKey == configKey &&
-                    cached.committedTurns == historyPairs
-                ) {
-                    cachedConversation = null
-                    cached.conversation
-                } else {
-                    closeCachedConversationLocked()
-                    null
+            val reused = if (cacheConversation) {
+                synchronized(engineLock) {
+                    val cached = cachedConversation
+                    if (cached != null &&
+                        cached.conversation.isAlive &&
+                        cached.systemHash == systemHash &&
+                        cached.configKey == configKey &&
+                        cached.committedTurns == historyPairs
+                    ) {
+                        cachedConversation = null
+                        cached.conversation
+                    } else {
+                        closeCachedConversationLocked()
+                        null
+                    }
                 }
+            } else {
+                null
             }
             conversation = if (reused != null) {
                 Log.d(TAG, "Reusing warm LiteRT-LM Conversation (${historyPairs.size} cached history turns)")
@@ -361,7 +366,8 @@ object LiteRtLmEngine {
         } finally {
             activeCancelRef.set(null)
             val convToHandle = conversation
-            val canKeepWarm = !abortRequested.get() &&
+            val canKeepWarm = cacheConversation &&
+                !abortRequested.get() &&
                 streamError.get() == null &&
                 convToHandle != null &&
                 convToHandle.isAlive

@@ -86,6 +86,33 @@ impl ChatMessageInput {
     }
 }
 
+/// Hardware- and workload-aware launch tuning passed to `llama-server`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LlamaLaunchTuning {
+    /// Optional `--cache-ram` ceiling in MiB.
+    pub cache_ram_mib: Option<u32>,
+    /// Physical micro-batch size (`--ubatch-size`). `None` uses `1024` on GPU backends and
+    /// `llama-server`'s default (`512`) on `CpuNeon`.
+    pub ubatch_size: Option<u32>,
+    /// When `true` and the model supports SSD PLE/Engram offload (`per_layer_token_embd`),
+    /// stream `per_layer_token_embd` lazily via CPU/mmap instead of pinning it in GPU memory.
+    pub ssd_ple_offload: bool,
+    /// When `true` and an `--mmproj` file is loaded, pass `--no-mmproj-offload` so the vision
+    /// projector stays in host RAM instead of crowding LLM layers out of constrained VRAM.
+    pub no_mmproj_offload: bool,
+}
+
+impl Default for LlamaLaunchTuning {
+    fn default() -> Self {
+        Self {
+            cache_ram_mib: None,
+            ubatch_size: None,
+            ssd_ple_offload: true,
+            no_mmproj_offload: false,
+        }
+    }
+}
+
 /// Optional parameters controlling a chat completion / inference turn.
 #[derive(Debug, Clone, Default)]
 pub struct ChatCompletionOptions {
@@ -407,12 +434,35 @@ impl LlamaServerSupervisor {
         context_override: Option<u32>,
         cache_ram_mib: Option<u32>,
     ) -> Result<SupervisorStatus> {
+        self.load_model_with_tuning(
+            llama_server_bin,
+            backend,
+            model,
+            context_override,
+            LlamaLaunchTuning {
+                cache_ram_mib,
+                ..LlamaLaunchTuning::default()
+            },
+        )
+        .await
+    }
+
+    /// Spawns (or hot-swaps) `llama-server` (or loads via NDK/JNI on Android) for `model` with
+    /// explicit hardware-aware launch tuning.
+    pub async fn load_model_with_tuning(
+        &self,
+        llama_server_bin: &Path,
+        backend: InferenceBackend,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+        tuning: LlamaLaunchTuning,
+    ) -> Result<SupervisorStatus> {
         self.load_model_inner(
             llama_server_bin,
             backend,
             model,
             context_override,
-            cache_ram_mib,
+            tuning,
             false,
         )
         .await
@@ -429,12 +479,35 @@ impl LlamaServerSupervisor {
         context_override: Option<u32>,
         cache_ram_mib: Option<u32>,
     ) -> Result<SupervisorStatus> {
+        self.load_model_if_unloaded_with_tuning(
+            llama_server_bin,
+            backend,
+            model,
+            context_override,
+            LlamaLaunchTuning {
+                cache_ram_mib,
+                ..LlamaLaunchTuning::default()
+            },
+        )
+        .await
+    }
+
+    /// Loads `model` with explicit hardware-aware tuning only if no model is currently `Ready`
+    /// once `load_lock` is acquired.
+    pub async fn load_model_if_unloaded_with_tuning(
+        &self,
+        llama_server_bin: &Path,
+        backend: InferenceBackend,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+        tuning: LlamaLaunchTuning,
+    ) -> Result<SupervisorStatus> {
         self.load_model_inner(
             llama_server_bin,
             backend,
             model,
             context_override,
-            cache_ram_mib,
+            tuning,
             true,
         )
         .await
@@ -446,7 +519,7 @@ impl LlamaServerSupervisor {
         backend: InferenceBackend,
         model: &InstalledModel,
         context_override: Option<u32>,
-        cache_ram_mib: Option<u32>,
+        tuning: LlamaLaunchTuning,
         only_if_unloaded: bool,
     ) -> Result<SupervisorStatus> {
         if let Some(ref jni) = self.embedded_jni {
@@ -536,6 +609,8 @@ impl LlamaServerSupervisor {
             .arg(port.to_string())
             .arg("--ctx-size")
             .arg(ctx_len.to_string())
+            .arg("--parallel")
+            .arg("1")
             .arg("-ngl")
             .arg(gpu_layers)
             .arg("--flash-attn")
@@ -544,10 +619,22 @@ impl LlamaServerSupervisor {
             .arg("q8_0")
             .arg("--cache-type-v")
             .arg("q8_0")
+            .arg("--no-webui")
+            .arg("--no-warmup")
             .arg("--jinja");
+
+        let effective_ubatch = tuning
+            .ubatch_size
+            .or_else(|| (backend != InferenceBackend::CpuNeon).then_some(1_024));
+        if let Some(ubatch) = effective_ubatch {
+            cmd.arg("--ubatch-size").arg(ubatch.to_string());
+        }
 
         if let Some(ref mmproj) = active_mmproj {
             cmd.arg("--mmproj").arg(mmproj);
+            if tuning.no_mmproj_offload {
+                cmd.arg("--no-mmproj-offload");
+            }
         } else {
             // Enable KV-shift chunk reuse for text-only models so mechanical compaction or minor
             // mid-prompt edits can salvage matching KV suffixes (`llama-server` auto-disables this
@@ -555,15 +642,15 @@ impl LlamaServerSupervisor {
             cmd.arg("--cache-reuse").arg("256");
         }
 
-        if let Some(cache_ram) = cache_ram_mib {
+        if let Some(cache_ram) = tuning.cache_ram_mib {
             cmd.arg("--cache-ram").arg(cache_ram.to_string());
         }
 
         // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
         // (Qwen4 MoE ~20.5B engram shard; Gemma 4 E2B/E4B ~1.3–1.6 GB PLE table) keep
-        // `per_layer_token_embd` CPU/mmap-mapped and lazy-streamed from SSD so
-        // memory-constrained GPUs, Macs, and laptops don't pin lookup tables in VRAM/RAM.
-        if supports_ssd_ple_offload(&model.model_id, &model.file_path) {
+        // `per_layer_token_embd` CPU/mmap-mapped and lazy-streamed from SSD when the full
+        // model does not comfortably fit in usable GPU/unified memory.
+        if tuning.ssd_ple_offload && supports_ssd_ple_offload(&model.model_id, &model.file_path) {
             cmd.arg("--load-mode")
                 .arg("mmap")
                 .arg("--lazy-mode")
@@ -572,16 +659,20 @@ impl LlamaServerSupervisor {
                 .arg("per_layer_token_embd=CPU");
         }
 
-        // Models with an embedded Multi-Token Prediction (MTP) head (e.g. Qwen4-35B-A3B)
-        // gain ~1.4x–2x decode throughput via `llama-server --spec-type draft-mtp` with zero
-        // extra downloads. Skip on CPU-only NEON hosts where verification overhead outweighs gain.
-        if backend != InferenceBackend::CpuNeon
-            && supports_bundled_mtp(&model.model_id, &model.file_path)
-        {
-            cmd.arg("--spec-type")
-                .arg("draft-mtp")
-                .arg("--spec-draft-n-max")
-                .arg("2");
+        // Zero-download speculative decoding on GPU backends:
+        // - Models with an embedded Multi-Token Prediction (MTP) head (e.g. Qwen4-35B-A3B)
+        //   use `draft-mtp` (~1.4x–2x decode throughput).
+        // - Other models use `ngram-mod` to draft repeated code/tool tokens from prompt context
+        //   with zero extra weights (`llama-server` auto-skips if unsupported by the model).
+        if backend != InferenceBackend::CpuNeon {
+            if supports_bundled_mtp(&model.model_id, &model.file_path) {
+                cmd.arg("--spec-type")
+                    .arg("draft-mtp")
+                    .arg("--spec-draft-n-max")
+                    .arg("2");
+            } else {
+                cmd.arg("--spec-type").arg("ngram-mod");
+            }
         }
 
         if backend == InferenceBackend::CpuNeon {
@@ -842,6 +933,7 @@ impl LlamaServerSupervisor {
                     max_tokens,
                     thinking_level,
                     thought_budget_tokens,
+                    cache_prompt,
                     throttle_tps,
                     external_cancel,
                     on_delta,
@@ -1157,6 +1249,7 @@ impl LlamaServerSupervisor {
                     max_tokens,
                     thinking_level,
                     thought_budget_tokens,
+                    cache_prompt,
                     throttle_tps,
                     external_cancel,
                     on_delta,
