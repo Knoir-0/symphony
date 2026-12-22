@@ -33,8 +33,11 @@ const DOT_SIZES: Record<"sm" | "md", string> = {
 };
 
 /**
- * Accessible semantic status indicator with shape redundancy:
- * - emerald / violet / neutral: filled circle
+ * Accessible semantic status indicator with full 5-tone shape redundancy
+ * (uniform circular medallion silhouette with distinct inner cutouts):
+ * - neutral: hollow ring (large cutout)
+ * - violet (accent): filled circle with center dot cutout
+ * - emerald (success): filled circle with plus (+) cutout
  * - amber (warning): filled circle with upward triangle cutout
  * - rose (error): filled circle with X cutout
  */
@@ -50,6 +53,16 @@ export function StatusDot({
   className?: string;
 }) {
   const colorClass = /\btext-/.test(className) ? "" : DOT_TONES[tone];
+  const pathData =
+    tone === "amber"
+      ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 2.6 4.2 7.5H3.8L8 3.6Z"
+      : tone === "rose"
+        ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM5.4 3.9 8 6.5l2.6-2.6 1.5 1.5L9.5 8l2.6 2.6-1.5 1.5L8 9.5l-2.6 2.6-1.5-1.5L6.5 8 3.9 5.4 5.4 3.9Z"
+        : tone === "emerald"
+          ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM6.8 3.6h2.4v3.2h3.2v2.4H9.2v3.2H6.8V9.2H3.6V6.8h3.2V3.6Z"
+          : tone === "violet"
+            ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 4.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z"
+            : "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z";
   return (
     <svg
       viewBox="0 0 16 16"
@@ -59,21 +72,7 @@ export function StatusDot({
         pulse ? "animate-pulse" : ""
       } ${className}`}
     >
-      {tone === "amber" ? (
-        <path
-          fillRule="evenodd"
-          clipRule="evenodd"
-          d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 2.6 4.2 7.5H3.8L8 3.6Z"
-        />
-      ) : tone === "rose" ? (
-        <path
-          fillRule="evenodd"
-          clipRule="evenodd"
-          d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM5.4 3.9 8 6.5l2.6-2.6 1.5 1.5L9.5 8l2.6 2.6-1.5 1.5L8 9.5l-2.6 2.6-1.5-1.5L6.5 8 3.9 5.4 5.4 3.9Z"
-        />
-      ) : (
-        <circle cx="8" cy="8" r="7" />
-      )}
+      <path fillRule="evenodd" clipRule="evenodd" d={pathData} />
     </svg>
   );
 }

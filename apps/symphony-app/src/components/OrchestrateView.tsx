@@ -7,6 +7,8 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 import {
@@ -118,6 +120,36 @@ import { InlineConfirm } from "./ui/InlineConfirm";
 
 export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
+
+const RAIL_WIDTH_STORAGE_KEY = "symphony.orchestrateRailWidth";
+const RAIL_DEFAULT_WIDTH = 240;
+const RAIL_MIN_WIDTH = 200;
+const RAIL_MAX_WIDTH = 480;
+const MAIN_COLUMN_MIN_WIDTH = 360;
+const RAIL_KEYBOARD_STEP = 16;
+
+function clampRailWidth(width: number, containerWidth?: number): number {
+  const dynamicMax =
+    containerWidth && containerWidth > 0
+      ? Math.max(
+          RAIL_MIN_WIDTH,
+          Math.min(RAIL_MAX_WIDTH, containerWidth - MAIN_COLUMN_MIN_WIDTH),
+        )
+      : RAIL_MAX_WIDTH;
+  return Math.round(Math.max(RAIL_MIN_WIDTH, Math.min(dynamicMax, width)));
+}
+
+function readStoredRailWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(RAIL_WIDTH_STORAGE_KEY);
+    if (raw === null) return RAIL_DEFAULT_WIDTH;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return RAIL_DEFAULT_WIDTH;
+    return clampRailWidth(parsed);
+  } catch {
+    return RAIL_DEFAULT_WIDTH;
+  }
+}
 
 export interface OrchestrateViewProps {
   status: FoundationStatus;
@@ -348,6 +380,109 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const [railWidth, setRailWidth] = useState<number>(readStoredRailWidth);
+  const [isResizingRail, setIsResizingRail] = useState(false);
+  const railDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  const persistRailWidth = useCallback((width: number) => {
+    try {
+      window.localStorage.setItem(RAIL_WIDTH_STORAGE_KEY, String(width));
+    } catch {
+      // Ignore storage quota or sandbox errors
+    }
+  }, []);
+
+  useEffect(() => {
+    function handleWindowResize() {
+      if (window.innerWidth < 1024) return;
+      const containerWidth = splitContainerRef.current?.clientWidth;
+      if (!containerWidth) return;
+      setRailWidth((prev) => clampRailWidth(prev, containerWidth));
+    }
+    window.addEventListener("resize", handleWindowResize);
+    return () => window.removeEventListener("resize", handleWindowResize);
+  }, []);
+
+  const handleRailResizePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      railDragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startWidth: railWidth,
+      };
+      setIsResizingRail(true);
+    },
+    [railWidth],
+  );
+
+  const handleRailResizePointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = railDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const containerWidth = splitContainerRef.current?.clientWidth;
+      const next = clampRailWidth(
+        drag.startWidth + (e.clientX - drag.startX),
+        containerWidth,
+      );
+      setRailWidth(next);
+    },
+    [],
+  );
+
+  const finishRailResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = railDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      const containerWidth = splitContainerRef.current?.clientWidth;
+      const finalWidth = clampRailWidth(
+        drag.startWidth + (e.clientX - drag.startX),
+        containerWidth,
+      );
+      setRailWidth(finalWidth);
+      persistRailWidth(finalWidth);
+      railDragRef.current = null;
+      setIsResizingRail(false);
+    },
+    [persistRailWidth],
+  );
+
+  const handleRailResizeDoubleClick = useCallback(() => {
+    const containerWidth = splitContainerRef.current?.clientWidth;
+    const resetWidth = clampRailWidth(RAIL_DEFAULT_WIDTH, containerWidth);
+    setRailWidth(resetWidth);
+    persistRailWidth(resetWidth);
+  }, [persistRailWidth]);
+
+  const handleRailResizeKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      let next: number | null = null;
+      const containerWidth = splitContainerRef.current?.clientWidth;
+      if (e.key === "ArrowLeft") {
+        next = clampRailWidth(railWidth - RAIL_KEYBOARD_STEP, containerWidth);
+      } else if (e.key === "ArrowRight") {
+        next = clampRailWidth(railWidth + RAIL_KEYBOARD_STEP, containerWidth);
+      } else if (e.key === "Home" || e.key === "0") {
+        next = clampRailWidth(RAIL_DEFAULT_WIDTH, containerWidth);
+      }
+      if (next === null) return;
+      e.preventDefault();
+      setRailWidth(next);
+      persistRailWidth(next);
+    },
+    [persistRailWidth, railWidth],
+  );
 
   const activeRouteCapabilities = useMemo(() => {
     const checkLocalModel = () => {
@@ -1637,10 +1772,19 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       >
         {liveAnnouncement}
       </div>
-      <div className="flex-1 flex min-h-0 overflow-hidden bg-zinc-950">
+      <div
+        ref={splitContainerRef}
+        className={`flex-1 flex min-h-0 overflow-hidden bg-zinc-950 ${
+          isResizingRail ? "select-none cursor-col-resize" : ""
+        }`}
+      >
         {/* Desktop Flat Thread Rail */}
         {orchestrateRailOpen && (
-          <aside className="hidden lg:flex lg:w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-900/35 p-2.5 flex-col justify-between">
+          <>
+            <aside
+              style={{ width: `${railWidth}px` }}
+              className="hidden lg:flex shrink-0 bg-zinc-900/35 p-2.5 flex-col justify-between min-w-0"
+            >
             <div className="flex flex-col min-h-0 flex-1 space-y-2.5">
               {renderProjectFilterBar(false)}
               {renderAddProjectForms()}
@@ -1706,11 +1850,46 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 )}
               </div>
             </div>
-          </aside>
+            </aside>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize projects and threads panel"
+              aria-valuemin={RAIL_MIN_WIDTH}
+              aria-valuemax={RAIL_MAX_WIDTH}
+              aria-valuenow={railWidth}
+              tabIndex={0}
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={handleRailResizePointerDown}
+              onPointerMove={handleRailResizePointerMove}
+              onPointerUp={finishRailResize}
+              onPointerCancel={finishRailResize}
+              onDoubleClick={handleRailResizeDoubleClick}
+              onKeyDown={handleRailResizeKeyDown}
+              className="hidden lg:flex relative w-px shrink-0 bg-zinc-800/80 cursor-col-resize group focus:outline-none z-10"
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 -left-1 -right-1"
+              />
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 transition-all duration-150 ${
+                  isResizingRail
+                    ? "w-0.5 bg-violet-500"
+                    : "w-px bg-transparent group-hover:w-0.5 group-hover:bg-violet-500/70 group-focus-visible:w-0.5 group-focus-visible:bg-violet-500"
+                }`}
+              />
+            </div>
+          </>
         )}
 
         {/* Main Conversation Column */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
+        <div
+          className={`flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950 ${
+            isResizingRail ? "pointer-events-none" : ""
+          }`}
+        >
           {/* Mobile / Tablet Single-Row Top Bar */}
           <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
             <button
