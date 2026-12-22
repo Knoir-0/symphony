@@ -644,6 +644,11 @@ pub fn apply_file_changes(
     for (op_index, change) in changes.iter().enumerate() {
         match change {
             FileChangeSpec::Write { path, content } => {
+                if content.contains("[compacted:") {
+                    return Err(SymphonyError::Validation(format!(
+                        "refusing to write compaction placeholder text ('[compacted: ...]') into '{path}'; provide real file content"
+                    )));
+                }
                 let target = resolve_confined_relative_path(&canon_wt, path)?;
                 if !staged_writes.contains_key(&target) {
                     write_order.push(target.clone());
@@ -659,6 +664,11 @@ pub fn apply_file_changes(
                 search,
                 replace,
             } => {
+                if replace.contains("[compacted:") {
+                    return Err(SymphonyError::Validation(format!(
+                        "refusing to write compaction placeholder text ('[compacted: ...]') into '{path}'; provide real replacement text"
+                    )));
+                }
                 let target = resolve_confined_relative_path(&canon_wt, path)?;
                 let existing = match staged_writes.get(&target) {
                     Some(Some(buf)) => buf.clone(),
@@ -1088,5 +1098,77 @@ line 8
             None,
         );
         assert!(compacted_err.contains("history summary placeholder, not file text"));
+    }
+
+    #[test]
+    fn apply_file_changes_rejects_compacted_placeholder_in_replace_and_write() {
+        use crate::tools::apply_file_changes;
+        use crate::FileChangeSpec;
+        use symphony_core::domain::{
+            CapabilityManifest, ComputeTelemetry, CpuArch, NodeCapability, NodeId,
+            NodeLifecycleState, OsFamily, PowerTelemetry, ThermalStatus,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("smoke.js");
+        std::fs::write(&file_path, "const a = 1;\n").unwrap();
+
+        let manifest = CapabilityManifest {
+            node_id: NodeId::new("node_test").unwrap(),
+            display_name: "Test Host".into(),
+            os: OsFamily::Macos,
+            arch: CpuArch::Arm64,
+            state: NodeLifecycleState::IdleEligible,
+            power: PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: None,
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+            compute: ComputeTelemetry {
+                share_enabled: true,
+                loaded_model: None,
+                param_billions: 32,
+                context_length: 32_768,
+                bench_tok_per_sec: 28.0,
+                free_mem_mb: 24_000,
+                supports_vision: false,
+                supports_audio: false,
+            },
+            capabilities: vec![NodeCapability::CodeExec],
+        };
+
+        let err_edit = apply_file_changes(
+            &manifest,
+            dir.path(),
+            &[FileChangeSpec::SearchReplace {
+                path: "smoke.js".into(),
+                search: "const a = 1;".into(),
+                replace: "[compacted: 4459 chars written to smoke.js]".into(),
+            }],
+        )
+        .unwrap_err();
+        assert!(err_edit.to_string().contains("compaction placeholder"));
+        assert_eq!(
+            std::fs::read_to_string(&file_path).unwrap(),
+            "const a = 1;\n"
+        );
+
+        let err_write = apply_file_changes(
+            &manifest,
+            dir.path(),
+            &[FileChangeSpec::Write {
+                path: "smoke.js".into(),
+                content: "[compacted: 100 chars written to smoke.js]".into(),
+            }],
+        )
+        .unwrap_err();
+        assert!(err_write.to_string().contains("compaction placeholder"));
+        assert_eq!(
+            std::fs::read_to_string(&file_path).unwrap(),
+            "const a = 1;\n"
+        );
     }
 }

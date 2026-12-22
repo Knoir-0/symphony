@@ -4,14 +4,18 @@ use serde_json::Value;
 use symphony_core::domain::{GoalQuestionInput, QuestionOption};
 use symphony_inference::AgentChatMessage;
 
-const COMPACT_MIN_TOOL_OUTPUT_CHARS: usize = 500;
+const LEDGER_PREFIX: &str = "[Earlier tool turns compacted";
+const LEDGER_BRIDGE_TEXT: &str = "Continuing with the most recent turns below.";
+const COMPACT_CONTINUE_TEXT: &str = "Continue the task from the compacted state above.";
+const MAX_LEDGER_ENTRIES: usize = 24;
 
 #[derive(Debug, Clone)]
 struct ToolCallMeta {
     name: String,
     action: Option<String>,
     path: Option<String>,
-    dedup_key: Option<String>,
+    command: Option<String>,
+    query: Option<String>,
 }
 
 impl ToolCallMeta {
@@ -46,24 +50,8 @@ fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
 
     let action = str_arg("action");
     let path = str_arg("path").and_then(|p| normalize_rel_path(&p).or(Some(p)));
-
-    let dedup_key = match name.as_str() {
-        "grep_search" => {
-            let q = str_arg("query").unwrap_or_default();
-            let p = path.as_deref().unwrap_or("");
-            Some(format!("grep_search:{q}|{p}"))
-        }
-        "list_dir" => {
-            let p = path.as_deref().unwrap_or(".");
-            Some(format!("list_dir:{p}"))
-        }
-        "find_files" => {
-            let pat = str_arg("pattern").unwrap_or_default();
-            let p = path.as_deref().unwrap_or(".");
-            Some(format!("find_files:{pat}|{p}"))
-        }
-        _ => None,
-    };
+    let command = str_arg("command");
+    let query = str_arg("query").or_else(|| str_arg("pattern"));
 
     Some((
         id,
@@ -71,55 +59,181 @@ fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
             name,
             action,
             path,
-            dedup_key,
+            command,
+            query,
         },
     ))
 }
 
-fn index_tool_calls(messages: &[AgentChatMessage]) -> HashMap<String, ToolCallMeta> {
-    let mut map = HashMap::new();
-    for msg in messages {
-        if msg.role != "assistant" {
-            continue;
-        }
-        if let Some(ref calls) = msg.tool_calls {
-            for tc in calls {
-                if let Some((id, meta)) = parse_tool_call_meta(tc) {
-                    map.insert(id, meta);
-                }
-            }
-        }
+fn is_synthetic_context_message(content: &str) -> bool {
+    let trimmed = content.trim();
+    trimmed.starts_with("[Context Compacted]")
+        || trimmed.starts_with("[Context Automatically Compacted]")
+        || trimmed.starts_with("[Earlier turns were trimmed")
+        || trimmed.starts_with("[System Notice]")
+        || trimmed.starts_with(LEDGER_PREFIX)
+        || trimmed == LEDGER_BRIDGE_TEXT
+        || trimmed == COMPACT_CONTINUE_TEXT
+}
+
+fn strip_trailing_system_notices(content: &str) -> &str {
+    let mut current = content.trim();
+    while let Some(idx) = current.rfind("\n\n[System Notice]") {
+        current = current[..idx].trim_end();
     }
-    map
+    current
 }
 
-fn read_file_path_from_content(content: &str) -> Option<String> {
-    let first_line = content.lines().next()?;
-    let rest = first_line.strip_prefix("File: ")?;
-    let raw_path = rest
-        .split_once(" (lines ")
-        .map(|(p, _)| p)
-        .unwrap_or(rest)
-        .trim();
-    normalize_rel_path(raw_path).or_else(|| (!raw_path.is_empty()).then(|| raw_path.to_string()))
+fn clip_inline(s: &str, max_chars: usize) -> String {
+    let single: String = s
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let count = single.chars().count();
+    if count <= max_chars {
+        single
+    } else {
+        let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
-fn build_tool_stub(content: &str, superseded_reason: Option<&str>, ctx_len: u32) -> String {
-    let reason_tag = match superseded_reason {
-        Some(reason) => format!("{reason}; compacted to free {ctx_len}-token context"),
-        None => format!("compacted to free {ctx_len}-token context"),
+fn summarize_tool_outcome(tool_output: Option<&str>) -> &'static str {
+    let Some(raw) = tool_output else {
+        return "ok";
+    };
+    let trimmed = raw.trim();
+    if trimmed.starts_with("ERROR:")
+        || trimmed.starts_with("FAILED ")
+        || trimmed.starts_with("validation error:")
+        || trimmed.starts_with("Permission denied:")
+    {
+        "error"
+    } else {
+        "ok"
+    }
+}
+
+fn format_ledger_entry(tc: &Value, tool_output: Option<&str>) -> String {
+    let outcome = summarize_tool_outcome(tool_output);
+    let Some((_, meta)) = parse_tool_call_meta(tc) else {
+        let fallback_name = tc
+            .get("function")
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool");
+        return format!("- {fallback_name} -> {outcome}");
     };
 
-    if let Some((first_line, rest)) = content.split_once('\n') {
-        if first_line.starts_with("File: ") {
-            let (preview, _) = clip_chars_at_line_boundary(rest, 220);
-            return format!(
-                "{first_line}\n{preview}\n...[earlier file read {reason_tag}; call `read_file` with `start_line`/`end_line` if you need to re-inspect]"
-            );
+    match (meta.name.as_str(), meta.action.as_deref()) {
+        ("file", Some("read")) | ("read_file", _) => {
+            let path = meta.path.as_deref().unwrap_or("file");
+            if let Some(out) = tool_output {
+                if let Some((start, end, _)) = parse_read_file_delivered_range(out) {
+                    return format!("- file(read) `{path}` lines {start}-{end} -> {outcome}");
+                }
+            }
+            format!("- file(read) `{path}` -> {outcome}")
+        }
+        ("file", Some("edit")) | ("edit_file", _) => {
+            let path = meta.path.as_deref().unwrap_or("file");
+            format!("- file(edit) `{path}` -> {outcome}")
+        }
+        ("file", Some("write")) | ("write_file", _) => {
+            let path = meta.path.as_deref().unwrap_or("file");
+            format!("- file(write) `{path}` -> {outcome}")
+        }
+        ("file", Some(act)) => {
+            let path = meta.path.as_deref().unwrap_or("file");
+            format!("- file({act}) `{path}` -> {outcome}")
+        }
+        ("run_shell" | "run_tests" | "run_linter", _) => {
+            let cmd = meta
+                .command
+                .as_deref()
+                .map(|c| clip_inline(c, 56))
+                .unwrap_or_else(|| meta.name.clone());
+            format!("- {} `{cmd}` -> {outcome}", meta.name)
+        }
+        ("grep_search" | "find_files", _) => {
+            let q = meta
+                .query
+                .as_deref()
+                .map(|s| clip_inline(s, 32))
+                .unwrap_or_default();
+            match meta.path.as_deref() {
+                Some(p) if !q.is_empty() => format!("- {} `{q}` in `{p}` -> {outcome}", meta.name),
+                Some(p) => format!("- {} `{p}` -> {outcome}", meta.name),
+                None if !q.is_empty() => format!("- {} `{q}` -> {outcome}", meta.name),
+                None => format!("- {} -> {outcome}", meta.name),
+            }
+        }
+        _ => match meta.path.as_deref() {
+            Some(p) => format!("- {} `{p}` -> {outcome}", meta.name),
+            None => format!("- {} -> {outcome}", meta.name),
+        },
+    }
+}
+
+fn parse_existing_ledger(content: &str) -> (usize, usize, Vec<String>) {
+    let mut collapsed_turns = 0usize;
+    let mut omitted_actions = 0usize;
+    let mut entries = Vec::new();
+    let trimmed = content.trim().trim_end_matches(']');
+    for (idx, line) in trimmed.lines().enumerate() {
+        let l = line.trim();
+        if idx == 0 {
+            if let Some(after) = l.split('(').nth(1) {
+                if let Some(num_str) = after.split_whitespace().next() {
+                    collapsed_turns = num_str.parse::<usize>().unwrap_or(0);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("... (+") {
+            if let Some(num_str) = rest.split_whitespace().next() {
+                omitted_actions = num_str.parse::<usize>().unwrap_or(0);
+            }
+            continue;
+        }
+        if l.starts_with("- ") {
+            entries.push(l.to_string());
         }
     }
-    let (preview, _) = clip_chars_at_line_boundary(content, 360);
-    format!("{preview}\n...[earlier tool output {reason_tag}]")
+    (collapsed_turns, omitted_actions, entries)
+}
+
+fn render_ledger(collapsed_turns: usize, mut omitted_actions: usize, entries: &[String]) -> String {
+    let kept = if entries.len() > MAX_LEDGER_ENTRIES {
+        let drop_n = entries.len() - MAX_LEDGER_ENTRIES;
+        omitted_actions = omitted_actions.saturating_add(drop_n);
+        &entries[drop_n..]
+    } else {
+        entries
+    };
+    let mut out = format!(
+        "{LEDGER_PREFIX} ({collapsed_turns} {}):",
+        if collapsed_turns == 1 {
+            "turn"
+        } else {
+            "turns"
+        }
+    );
+    if omitted_actions > 0 {
+        out.push_str(&format!(
+            "\n... (+{omitted_actions} earlier actions omitted)"
+        ));
+    }
+    for entry in kept {
+        out.push('\n');
+        out.push_str(entry);
+    }
+    out.push(']');
+    out
 }
 
 /// Conservative character-to-token estimate (~3.5 chars/token for code + JSON).
@@ -239,400 +353,299 @@ pub(super) fn context_warn_trigger_tokens(ctx_len: u32) -> usize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolArgCompactMode {
-    /// Compacts only `edit_file.old_string` (and `edits[].old_string`), which is dead text once
-    /// the edit succeeds, while keeping `new_string` and `write_file.content` verbatim.
-    OldStringsOnly,
-    /// Compacts all large `write_file.content` and `edit_file.{old_string,new_string}` payloads.
-    AllWritePayloads,
+enum SegmentKind {
+    ToolTurn,
+    ProseTurn,
+    SystemNotice,
+    UserMessage,
+    OrphanTool,
 }
 
-/// Compacts large `edit_file` / `write_file` argument payloads in a single OpenAI-format
-/// tool-call object while preserving `id`, `name`, `path`, and any provider metadata such as
-/// Gemini `thought_signature`.
-fn compact_tool_call_arguments(tc: &mut Value, mode: ToolArgCompactMode) -> bool {
-    let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut) else {
-        return false;
-    };
-    let Some(name) = func.get("name").and_then(Value::as_str) else {
-        return false;
-    };
-    if !matches!(name, "file" | "edit_file" | "write_file") {
-        return false;
-    }
-    let Some(raw_args) = func.get("arguments").and_then(Value::as_str) else {
-        return false;
-    };
-    let raw_len = raw_args.chars().count();
-    if raw_len <= 200 {
-        return false;
-    }
-    let Ok(mut args_map) = serde_json::from_str::<serde_json::Map<String, Value>>(raw_args) else {
-        return false;
-    };
+#[derive(Debug, Clone)]
+struct MessageSegment {
+    kind: SegmentKind,
+    messages: Vec<AgentChatMessage>,
+}
 
-    let effective_kind = match name {
-        "write_file" => "write",
-        "edit_file" => "edit",
-        "file" => match args_map.get("action").and_then(Value::as_str) {
-            Some("write") => "write",
-            Some("edit") => "edit",
-            _ => return false,
-        },
-        _ => return false,
-    };
-    match (mode, effective_kind) {
-        (ToolArgCompactMode::OldStringsOnly, "edit")
-        | (ToolArgCompactMode::AllWritePayloads, "edit" | "write") => {}
-        _ => return false,
-    }
-
-    let path = args_map
-        .get("path")
-        .and_then(Value::as_str)
-        .unwrap_or("file")
-        .to_string();
-    let mut changed = false;
-
-    let stub_field = |map: &mut serde_json::Map<String, Value>, key: &str, verb: &str| -> bool {
-        if let Some(s) = map.get(key).and_then(Value::as_str) {
-            let n = s.chars().count();
-            if n > 200 && !s.contains("[compacted:") {
-                let replacement = if verb == "matched in" {
-                    format!(
-                        "[compacted: {n} chars already matched in {path} — do not reuse this placeholder; pass exact file text]"
-                    )
-                } else {
-                    format!("[compacted: {n} chars {verb} {path}]")
-                };
-                map.insert(key.to_string(), Value::String(replacement));
-                return true;
+fn partition_segments(slice: &[AgentChatMessage]) -> Vec<MessageSegment> {
+    let mut segments = Vec::new();
+    let mut i = 0usize;
+    while i < slice.len() {
+        let msg = &slice[i];
+        if msg.role == "assistant"
+            && msg
+                .tool_calls
+                .as_ref()
+                .map(|c| !c.is_empty())
+                .unwrap_or(false)
+        {
+            let mut group = vec![msg.clone()];
+            i += 1;
+            while i < slice.len() && slice[i].role == "tool" {
+                group.push(slice[i].clone());
+                i += 1;
             }
+            segments.push(MessageSegment {
+                kind: SegmentKind::ToolTurn,
+                messages: group,
+            });
+        } else if msg.role == "assistant" {
+            segments.push(MessageSegment {
+                kind: SegmentKind::ProseTurn,
+                messages: vec![msg.clone()],
+            });
+            i += 1;
+        } else if msg.role == "user" {
+            let kind = if msg
+                .content
+                .as_deref()
+                .map(is_synthetic_context_message)
+                .unwrap_or(true)
+            {
+                SegmentKind::SystemNotice
+            } else {
+                SegmentKind::UserMessage
+            };
+            segments.push(MessageSegment {
+                kind,
+                messages: vec![msg.clone()],
+            });
+            i += 1;
+        } else {
+            segments.push(MessageSegment {
+                kind: SegmentKind::OrphanTool,
+                messages: vec![msg.clone()],
+            });
+            i += 1;
         }
-        false
-    };
+    }
+    segments
+}
 
-    match effective_kind {
-        "write" => {
-            if mode == ToolArgCompactMode::AllWritePayloads {
-                changed |= stub_field(&mut args_map, "content", "written to");
+fn rebuild_with_ledger(
+    prefix: &[AgentChatMessage],
+    collapsed_turns: usize,
+    omitted_actions: usize,
+    ledger_entries: &[String],
+    segments: &[MessageSegment],
+    collapsed_mask: &[bool],
+) -> Vec<AgentChatMessage> {
+    let mut rebuilt = Vec::with_capacity(prefix.len() + segments.len() * 2 + 2);
+    rebuilt.extend_from_slice(prefix);
+
+    let first_kept = segments
+        .iter()
+        .enumerate()
+        .find(|(idx, _)| !collapsed_mask[*idx])
+        .map(|(_, seg)| seg);
+
+    if collapsed_turns > 0 || !ledger_entries.is_empty() {
+        let ledger_text = render_ledger(collapsed_turns, omitted_actions, ledger_entries);
+        rebuilt.push(AgentChatMessage::assistant(ledger_text));
+        match first_kept.and_then(|s| s.messages.first()) {
+            Some(first_msg) if first_msg.role == "assistant" => {
+                rebuilt.push(AgentChatMessage::user(LEDGER_BRIDGE_TEXT));
             }
+            None => {
+                rebuilt.push(AgentChatMessage::user(COMPACT_CONTINUE_TEXT));
+            }
+            _ => {}
         }
-        "edit" => {
-            changed |= stub_field(&mut args_map, "old_string", "matched in");
-            changed |= stub_field(&mut args_map, "target", "matched in");
-            if mode == ToolArgCompactMode::AllWritePayloads {
-                changed |= stub_field(&mut args_map, "new_string", "written to");
-                changed |= stub_field(&mut args_map, "replacement", "written to");
-            }
-            if let Some(edits) = args_map.get_mut("edits").and_then(Value::as_array_mut) {
-                for item in edits.iter_mut() {
-                    if let Some(obj) = item.as_object_mut() {
-                        changed |= stub_field(obj, "old_string", "matched in");
-                        changed |= stub_field(obj, "target", "matched in");
-                        if mode == ToolArgCompactMode::AllWritePayloads {
-                            changed |= stub_field(obj, "new_string", "written to");
-                            changed |= stub_field(obj, "replacement", "written to");
+    }
+
+    for (idx, seg) in segments.iter().enumerate() {
+        if collapsed_mask[idx] {
+            continue;
+        }
+        for msg in &seg.messages {
+            let can_coalesce = rebuilt
+                .last()
+                .map(|prev| {
+                    prev.role == msg.role && prev.tool_calls.is_none() && msg.tool_calls.is_none()
+                })
+                .unwrap_or(false);
+            if can_coalesce {
+                if let (Some(prev), Some(next_content)) =
+                    (rebuilt.last_mut(), msg.content.as_deref())
+                {
+                    if let Some(ref mut prev_content) = prev.content {
+                        if !prev_content.is_empty() && !next_content.is_empty() {
+                            prev_content.push_str("\n\n");
                         }
+                        prev_content.push_str(next_content);
+                    } else {
+                        prev.content = Some(next_content.to_string());
                     }
                 }
+            } else {
+                rebuilt.push(msg.clone());
             }
         }
-        _ => {}
     }
 
-    if !changed {
-        return false;
-    }
-    let Ok(new_args) = serde_json::to_string(&Value::Object(args_map)) else {
-        return false;
-    };
-    if new_args.chars().count() < raw_len {
-        func.insert("arguments".to_string(), Value::String(new_args));
-        true
-    } else {
-        false
-    }
+    rebuilt
 }
 
-/// Cache-safe append-boundary pre-compaction for the current turn's assistant tool calls.
+/// Mechanically compacts older middle turns into a single concise plain-text ledger while keeping
+/// `messages[0]` (`system`), `messages[1]` (`user` task), and the newest tool-call turn(s)
+/// completely verbatim with real, unmodified `tool_calls` JSON.
 ///
-/// Called immediately after tool execution finishes and **before** the next LLM turn is sent,
-/// so the compacted assistant message is cached in its final form without invalidating any
-/// previously cached prompt prefix.
+/// - **Pass 1 (middle tool-turn collapse):** Collapses oldest-first `(assistant tool_calls + paired
+///   tool[])` turn groups (and stale `[System Notice]` / orphan tool messages) into a single
+///   bounded `[Earlier tool turns compacted]` ledger at `messages[2]`, folding into any existing
+///   ledger instead of stacking.
+/// - **Pass 2 (older prose & notice cleanup):** If still above `target_tokens`, also collapses
+///   older non-tool assistant prose turns before the protected tail (preserving real user
+///   follow-ups).
 ///
-/// Only compacts `edit_file.old_string` (including `edits[].old_string`) for tool calls whose
-/// execution succeeded; failed calls, `edit_file.new_string`, and `write_file.content` are
-/// preserved verbatim so the model can still inspect failures or adjust what it just wrote.
-pub(crate) fn precompact_succeeded_tool_call_arguments(
-    msg: &mut AgentChatMessage,
-    succeeded_call_ids: &HashSet<String>,
-) -> usize {
-    if msg.role != "assistant" || succeeded_call_ids.is_empty() {
-        return 0;
-    }
-    let Some(ref mut calls) = msg.tool_calls else {
-        return 0;
-    };
-    let mut compacted = 0usize;
-    for tc in calls.iter_mut() {
-        let Some(call_id) = tc.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if !succeeded_call_ids.contains(call_id) {
-            continue;
-        }
-        if compact_tool_call_arguments(tc, ToolArgCompactMode::OldStringsOnly) {
-            compacted += 1;
-        }
-    }
-    compacted
-}
-
-/// Mechanically compacts large `role == "tool"` outputs and `edit_file` / `write_file` assistant
-/// tool-call arguments down to compact stubs so long multi-turn runs free context space without
-/// waiting on an LLM `compact_context` turn.
-///
-/// Uses a three-pass supersession- and write-aware strategy:
-/// - **Pass 1 (provably superseded items first):** compacts remaining `edit_file.old_string`
-///   payloads, `write_file.content` / `edit_file.new_string` payloads superseded by a later write
-///   to the same file, `read_file` outputs invalidated by a later edit/write or covering read of
-///   the same file, and earlier duplicate repeatable checks/searches (`run_tests`, `run_linter`,
-///   `grep_search`, `list_dir`, `find_files`).
-/// - **Pass 2 (oldest-first read/tool fallback):** if still above `target_tokens`, stubs
-///   remaining large `role == "tool"` outputs oldest-first while preserving un-superseded writes.
-/// - **Pass 3 (last-resort write fallback):** if still above `target_tokens`, compacts remaining
-///   un-superseded `write_file.content` / `edit_file.new_string` payloads oldest-first.
-///
-/// When `include_latest` is `false`, tool calls and results belonging to the most recent
-/// assistant tool-call turn are preserved verbatim so the model can still act on its fresh reads.
-/// Returns the number of distinct tool messages / tool-call argument payloads compacted.
+/// Returns the number of collapsed turns/segments.
 pub(super) fn compact_older_tool_outputs(
-    messages: &mut [AgentChatMessage],
+    messages: &mut Vec<AgentChatMessage>,
     target_tokens: usize,
     token_scale: f64,
     openai_tools: &[Value],
-    ctx_len: u32,
+    _ctx_len: u32,
     include_latest: bool,
 ) -> usize {
-    if calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens {
+    if messages.len() <= 2
+        || calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens
+    {
         return 0;
     }
 
-    let cutoff_idx = if include_latest {
-        messages.len()
+    let mut collapsed_turns = 0usize;
+    let mut omitted_actions = 0usize;
+    let mut ledger_entries: Vec<String> = Vec::new();
+    let mut content_start = 2usize;
+
+    if let Some(m2) = messages.get(2) {
+        if m2.role == "assistant"
+            && m2.tool_calls.is_none()
+            && m2
+                .content
+                .as_deref()
+                .map(|c| c.trim().starts_with(LEDGER_PREFIX))
+                .unwrap_or(false)
+        {
+            let (prev_turns, prev_omitted, prev_entries) =
+                parse_existing_ledger(m2.content.as_deref().unwrap_or(""));
+            collapsed_turns = prev_turns;
+            omitted_actions = prev_omitted;
+            ledger_entries = prev_entries;
+            content_start = 3;
+            if messages
+                .get(3)
+                .map(|m3| {
+                    m3.role == "user"
+                        && m3.tool_calls.is_none()
+                        && matches!(
+                            m3.content.as_deref().map(str::trim),
+                            Some(LEDGER_BRIDGE_TEXT | COMPACT_CONTINUE_TEXT)
+                        )
+                })
+                .unwrap_or(false)
+            {
+                content_start = 4;
+            }
+        }
+    }
+
+    let segments = partition_segments(&messages[content_start..]);
+    if segments.is_empty() {
+        return 0;
+    }
+
+    let protected_start = if include_latest {
+        segments.len()
     } else {
-        messages
+        segments
             .iter()
-            .rposition(|m| {
-                m.role == "assistant"
-                    && m.tool_calls
-                        .as_ref()
-                        .map(|c| !c.is_empty())
-                        .unwrap_or(false)
-            })
+            .rposition(|s| s.kind == SegmentKind::ToolTurn)
             .unwrap_or(0)
     };
 
-    // Index tool-call metadata across the entire transcript (including the latest turn) so
-    // recent edits/reads/checks accurately mark older turns as superseded.
-    let call_meta = index_tool_calls(messages);
-    let mut last_write_idx: HashMap<String, usize> = HashMap::new();
-    let mut last_dedup_idx: HashMap<String, usize> = HashMap::new();
-    let mut read_ranges_by_path: HashMap<String, Vec<(usize, usize, usize)>> = HashMap::new();
-
-    for (idx, msg) in messages.iter().enumerate().skip(1) {
-        if msg.role == "assistant" {
-            if let Some(ref calls) = msg.tool_calls {
-                for tc in calls {
-                    if let Some((_, meta)) = parse_tool_call_meta(tc) {
-                        if meta.is_file_write() {
-                            if let Some(path) = meta.path {
-                                last_write_idx.insert(path, idx);
-                            }
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if msg.role != "tool" {
-            continue;
-        }
-        let meta = msg.tool_call_id.as_deref().and_then(|id| call_meta.get(id));
-        if let Some(m) = meta {
-            if let Some(ref key) = m.dedup_key {
-                last_dedup_idx.insert(key.clone(), idx);
-            }
-        }
-        let is_read_file = meta.map(ToolCallMeta::is_file_read).unwrap_or(false)
-            || msg
-                .content
-                .as_deref()
-                .map(|c| c.starts_with("File: "))
-                .unwrap_or(false);
-        if is_read_file {
-            if let Some(ref content) = msg.content {
-                let path = meta
-                    .and_then(|m| m.path.clone())
-                    .or_else(|| read_file_path_from_content(content));
-                if let (Some(path), Some((start, end, _))) =
-                    (path, parse_read_file_delivered_range(content))
-                {
-                    read_ranges_by_path
-                        .entry(path)
-                        .or_default()
-                        .push((idx, start, end));
-                }
-            }
-        }
-    }
-
-    let superseded_reason_for = |idx: usize, msg: &AgentChatMessage| -> Option<String> {
-        let meta = msg.tool_call_id.as_deref().and_then(|id| call_meta.get(id));
-        if let Some(m) = meta {
-            if let Some(ref key) = m.dedup_key {
-                if last_dedup_idx.get(key).copied().unwrap_or(0) > idx {
-                    return Some(format!("superseded by later `{}` call", m.name));
-                }
-            }
-        }
-        let is_read_file = meta.map(ToolCallMeta::is_file_read).unwrap_or(false)
-            || msg
-                .content
-                .as_deref()
-                .map(|c| c.starts_with("File: "))
-                .unwrap_or(false);
-        if is_read_file {
-            if let Some(ref content) = msg.content {
-                let path = meta
-                    .and_then(|m| m.path.clone())
-                    .or_else(|| read_file_path_from_content(content));
-                if let Some(path) = path {
-                    if last_write_idx.get(&path).copied().unwrap_or(0) > idx {
-                        return Some(format!("superseded by later edit to `{path}`"));
-                    }
-                    if let Some((start, end, _)) = parse_read_file_delivered_range(content) {
-                        if let Some(ranges) = read_ranges_by_path.get(&path) {
-                            if ranges.iter().any(|&(later_idx, s2, e2)| {
-                                later_idx > idx && s2 <= start && e2 >= end
-                            }) {
-                                return Some(format!("superseded by later read of `{path}`"));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        None
-    };
-
+    let mut collapsed_mask = vec![false; segments.len()];
     let mut compacted_count = 0usize;
-    let mut compacted_calls: HashSet<(usize, usize)> = HashSet::new();
+    let prefix = &messages[..2];
 
-    // Pass 1: evict remaining edit_file.old_string, superseded write/edit payloads, and provably
-    // stale tool outputs first.
-    for idx in 1..cutoff_idx {
-        if messages[idx].role == "assistant" {
-            let mut any_arg_compacted = false;
-            if let Some(ref mut calls) = messages[idx].tool_calls {
-                for (tc_idx, tc) in calls.iter_mut().enumerate() {
-                    let write_superseded = parse_tool_call_meta(tc).is_some_and(|(_, meta)| {
-                        meta.is_file_write()
-                            && meta
-                                .path
-                                .as_deref()
-                                .is_some_and(|p| last_write_idx.get(p).copied().unwrap_or(0) > idx)
-                    });
-                    let mode = if write_superseded {
-                        ToolArgCompactMode::AllWritePayloads
-                    } else {
-                        ToolArgCompactMode::OldStringsOnly
-                    };
-                    if compact_tool_call_arguments(tc, mode) {
-                        if compacted_calls.insert((idx, tc_idx)) {
-                            compacted_count += 1;
-                        }
-                        any_arg_compacted = true;
+    // Pass 1: Collapse oldest-first middle ToolTurn segments (plus stale SystemNotice /
+    // OrphanTool messages) until under `target_tokens`.
+    for idx in 0..protected_start {
+        let seg = &segments[idx];
+        match seg.kind {
+            SegmentKind::ToolTurn => {
+                let assistant_msg = &seg.messages[0];
+                let tool_outputs: HashMap<&str, &str> = seg.messages[1..]
+                    .iter()
+                    .filter_map(|m| Some((m.tool_call_id.as_deref()?, m.content.as_deref()?)))
+                    .collect();
+                if let Some(ref calls) = assistant_msg.tool_calls {
+                    for tc in calls {
+                        let out = tc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| tool_outputs.get(id).copied());
+                        ledger_entries.push(format_ledger_entry(tc, out));
                     }
                 }
+                collapsed_turns += 1;
+                collapsed_mask[idx] = true;
+                compacted_count += 1;
             }
-            if any_arg_compacted
-                && calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens
-            {
-                return compacted_count;
+            SegmentKind::SystemNotice | SegmentKind::OrphanTool => {
+                collapsed_mask[idx] = true;
+                compacted_count += 1;
             }
-            continue;
+            SegmentKind::ProseTurn | SegmentKind::UserMessage => continue,
         }
-        if messages[idx].role != "tool" {
-            continue;
-        }
-        let Some(content) = messages[idx].content.clone() else {
-            continue;
-        };
-        if content.chars().count() <= COMPACT_MIN_TOOL_OUTPUT_CHARS
-            || content.contains("compacted to free")
-        {
-            continue;
-        }
-        let Some(reason) = superseded_reason_for(idx, &messages[idx]) else {
-            continue;
-        };
-        let stub = build_tool_stub(&content, Some(&reason), ctx_len);
-        if stub.chars().count() < content.chars().count() {
-            messages[idx].content = Some(stub);
-            compacted_count += 1;
-            if calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens {
-                return compacted_count;
-            }
+
+        let candidate = rebuild_with_ledger(
+            prefix,
+            collapsed_turns,
+            omitted_actions,
+            &ledger_entries,
+            &segments,
+            &collapsed_mask,
+        );
+        if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= target_tokens {
+            *messages = candidate;
+            return compacted_count;
         }
     }
 
-    // Pass 2: oldest-first fallback for remaining large tool outputs if still above target.
-    for idx in 1..cutoff_idx {
-        if messages[idx].role != "tool" {
+    // Pass 2: If still above `target_tokens`, also collapse older non-tool assistant prose turns
+    // before the protected tail while keeping genuine user follow-ups intact.
+    for idx in 0..protected_start {
+        if collapsed_mask[idx] || segments[idx].kind != SegmentKind::ProseTurn {
             continue;
         }
-        let Some(content) = messages[idx].content.clone() else {
-            continue;
-        };
-        if content.chars().count() <= COMPACT_MIN_TOOL_OUTPUT_CHARS
-            || content.contains("compacted to free")
-        {
-            continue;
-        }
-        let stub = build_tool_stub(&content, None, ctx_len);
-        if stub.chars().count() < content.chars().count() {
-            messages[idx].content = Some(stub);
-            compacted_count += 1;
-            if calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens {
-                return compacted_count;
-            }
+        collapsed_mask[idx] = true;
+        collapsed_turns += 1;
+        compacted_count += 1;
+
+        let candidate = rebuild_with_ledger(
+            prefix,
+            collapsed_turns,
+            omitted_actions,
+            &ledger_entries,
+            &segments,
+            &collapsed_mask,
+        );
+        if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= target_tokens {
+            *messages = candidate;
+            return compacted_count;
         }
     }
 
-    // Pass 3: last-resort fallback for un-superseded write_file.content / edit_file.new_string
-    // payloads if evicting older tool outputs still did not reach target_tokens.
-    for idx in 1..cutoff_idx {
-        if messages[idx].role != "assistant" {
-            continue;
-        }
-        let mut any_arg_compacted = false;
-        if let Some(ref mut calls) = messages[idx].tool_calls {
-            for (tc_idx, tc) in calls.iter_mut().enumerate() {
-                if compact_tool_call_arguments(tc, ToolArgCompactMode::AllWritePayloads) {
-                    if compacted_calls.insert((idx, tc_idx)) {
-                        compacted_count += 1;
-                    }
-                    any_arg_compacted = true;
-                }
-            }
-        }
-        if any_arg_compacted
-            && calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens
-        {
-            break;
-        }
+    if compacted_count > 0 {
+        *messages = rebuild_with_ledger(
+            prefix,
+            collapsed_turns,
+            omitted_actions,
+            &ledger_entries,
+            &segments,
+            &collapsed_mask,
+        );
     }
 
     compacted_count
@@ -817,7 +830,10 @@ fn extract_recent_unmodified_file_reads(
             continue;
         };
         let trimmed = content.trim();
-        if !trimmed.starts_with("File: ") {
+        if !trimmed.starts_with("File: ")
+            || trimmed.contains("compacted to free")
+            || trimmed.contains("[earlier file read")
+        {
             continue;
         }
         let (snippet, clipped) = clip_chars_at_line_boundary(trimmed, remaining);
@@ -859,20 +875,33 @@ pub(super) fn compact_conversation_messages(
 ) {
     let system_msg = messages.first().cloned();
 
+    let initial_trimmed = initial_user_prompt.trim();
     let kept_tail: Vec<AgentChatMessage> = if keep_recent_messages > 0 && messages.len() > 1 {
         messages[1..]
             .iter()
+            .enumerate()
             .rev()
-            .filter(|m| {
-                (m.role == "user" || m.role == "assistant")
-                    && m.tool_calls.is_none()
-                    && m.content
-                        .as_deref()
-                        .map(|s| !s.trim().is_empty())
-                        .unwrap_or(false)
+            .filter_map(|(offset, m)| {
+                if !((m.role == "user" || m.role == "assistant") && m.tool_calls.is_none()) {
+                    return None;
+                }
+                let raw = m.content.as_deref()?;
+                let cleaned = if m.role == "user" {
+                    strip_trailing_system_notices(raw)
+                } else {
+                    raw.trim()
+                };
+                if cleaned.is_empty() || is_synthetic_context_message(cleaned) {
+                    return None;
+                }
+                if offset == 0 && m.role == "user" && cleaned == initial_trimmed {
+                    return None;
+                }
+                let mut cloned = m.clone();
+                cloned.content = Some(cleaned.to_string());
+                Some(cloned)
             })
             .take(keep_recent_messages.min(4))
-            .cloned()
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -1028,6 +1057,15 @@ fn trim_messages_with_header(
     let mut budget_remaining = target_max_tokens.saturating_sub(base_tokens);
 
     for msg in messages[1..].iter().rev() {
+        if msg.tool_calls.is_none()
+            && msg
+                .content
+                .as_deref()
+                .map(is_synthetic_context_message)
+                .unwrap_or(false)
+        {
+            continue;
+        }
         let msg_tokens = estimate_messages_tokens(std::slice::from_ref(msg), &[]);
         if msg_tokens <= budget_remaining {
             budget_remaining -= msg_tokens;

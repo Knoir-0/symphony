@@ -11,9 +11,8 @@ use uuid::Uuid;
 
 use crate::agent_loop::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
-    normalize_rel_path, parse_read_file_delivered_range, precompact_succeeded_tool_call_arguments,
-    render_subagent_user_prompt_with_summary, strip_think_blocks,
-    suggested_read_chunk_lines_for_ctx, SubagentAttachedFile,
+    normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
+    strip_think_blocks, suggested_read_chunk_lines_for_ctx, SubagentAttachedFile,
 };
 use crate::{rank_workers_for_role_with_load, ElectionCandidate};
 
@@ -1231,7 +1230,6 @@ impl OrchestratorEngine {
                 .collect();
             let assistant_text =
                 (!completion.content.trim().is_empty()).then_some(completion.content.clone());
-            let assistant_msg_idx = messages.len();
             messages.push(AgentChatMessage::assistant_with_tool_calls(
                 assistant_text,
                 &capped_calls,
@@ -1284,7 +1282,6 @@ impl OrchestratorEngine {
             };
 
             let mut turn_tool_summaries: Vec<String> = Vec::with_capacity(capped_calls.len());
-            let mut succeeded_call_ids: HashSet<String> = HashSet::new();
             for call in &capped_calls {
                 if let Some(p) = progress {
                     let detail = summarize_subagent_tool_args(&call.name, &call.arguments);
@@ -1470,14 +1467,7 @@ impl OrchestratorEngine {
                 };
                 turn_tool_summaries.push(call_trace);
 
-                if !tool_errored {
-                    succeeded_call_ids.insert(call.id.clone());
-                }
                 messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_output));
-            }
-
-            if let Some(assistant_msg) = messages.get_mut(assistant_msg_idx) {
-                precompact_succeeded_tool_call_arguments(assistant_msg, &succeeded_call_ids);
             }
 
             turn_history.push(format!(

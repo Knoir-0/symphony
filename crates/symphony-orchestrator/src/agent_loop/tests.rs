@@ -4945,28 +4945,41 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
 
     assert!(res.final_content.contains("Finished reading both files"));
     let turn2 = llm.turn2_messages.lock().unwrap();
-    let tool_r1 = turn2
+    assert!(
+        !turn2
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some("r1")),
+        "older r1 tool turn should be collapsed into the ledger"
+    );
+    let ledger = turn2
         .iter()
-        .find(|m| m.tool_call_id.as_deref() == Some("r1"))
+        .find(|m| {
+            m.role == "assistant"
+                && m.tool_calls.is_none()
+                && m.content
+                    .as_deref()
+                    .map(|c| c.starts_with("[Earlier tool turns compacted"))
+                    .unwrap_or(false)
+        })
         .and_then(|m| m.content.as_deref())
-        .expect("r1 tool result should still exist as stub");
+        .expect("expected collapsed ledger for older r1 turn");
+    assert!(
+        ledger.contains("file(read) `a.js`"),
+        "expected ledger to record a.js read, got: {ledger}"
+    );
+    assert!(
+        !turn2.iter().any(|m| m
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("ALPHA_UNIQUE_PAYLOAD_100")),
+        "expected payload of compacted older file r1 to be elided"
+    );
     let tool_r2 = turn2
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("r2"))
         .and_then(|m| m.content.as_deref())
         .expect("r2 tool result should exist verbatim");
-    assert!(
-        tool_r1.contains("earlier file read compacted to free"),
-        "expected older read_file r1 to be mechanically compacted, got: {tool_r1}"
-    );
-    assert!(
-        !tool_r1.contains("ALPHA_UNIQUE_PAYLOAD_100"),
-        "expected tail of compacted older file r1 to be elided"
-    );
-    assert!(
-        !tool_r2.contains("earlier file read compacted"),
-        "expected latest turn's read_file r2 not to be compacted"
-    );
     assert!(
         tool_r2.contains("BETA_UNIQUE_PAYLOAD_100"),
         "expected latest turn's read_file r2 to remain intact"
@@ -5739,7 +5752,7 @@ fn compaction_curve_scales_sublinearly_above_16k() {
 }
 
 #[test]
-fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_signatures() {
+fn compact_older_tool_outputs_collapses_middle_tool_turns_into_concise_ledger() {
     use super::context::compact_older_tool_outputs;
 
     let big_old = "const oldLine = 1;\n".repeat(40);
@@ -5749,7 +5762,7 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
     let mut messages = vec![
         AgentChatMessage::system("System prompt"),
         AgentChatMessage::user("Improve super meadow"),
-        // Turn 1: write_file with large content + Gemini thought_signature
+        // Turn 1: write_file with large content
         AgentChatMessage::assistant_with_tool_calls(
             None,
             &[ToolCallRequest {
@@ -5789,7 +5802,7 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
                     "old_string": big_old,
                     "new_string": big_new,
                 }),
-                thought_signature: None,
+                thought_signature: Some("sig_edit_3".into()),
             }],
         ),
         AgentChatMessage::tool_result("call_edit_3", "Applied latest edit."),
@@ -5798,273 +5811,129 @@ fn compact_older_tool_outputs_stubs_superseded_edit_and_write_args_preserving_si
     let compacted = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 1_048_576, false);
     assert_eq!(
         compacted, 2,
-        "expected turn 1 write_file + turn 2 edit_file compacted"
+        "expected turn 1 write_file + turn 2 edit_file collapsed"
     );
 
-    // Turn 1 write_file compacted & thought_signature preserved
-    let tc1 = &messages[2].tool_calls.as_ref().unwrap()[0];
-    assert_eq!(tc1["thought_signature"], "sig_write_1");
-    let args1: Value =
-        serde_json::from_str(tc1["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert_eq!(args1["path"], "games/super-meadow/script.js");
-    assert!(args1["content"].as_str().unwrap().contains("[compacted:"));
+    // [0] system, [1] user untouched, [2] assistant ledger, [3] user bridge, [4..=5] latest turn verbatim
+    assert_eq!(messages.len(), 6);
+    assert_eq!(messages[0].role, "system");
+    assert_eq!(messages[1].role, "user");
+    assert_eq!(messages[1].content.as_deref(), Some("Improve super meadow"));
 
-    // Turn 2 edit_file compacted & thought_signature preserved
-    let tc2 = &messages[4].tool_calls.as_ref().unwrap()[0];
-    assert_eq!(tc2["thought_signature"], "sig_edit_2");
-    let args2: Value =
-        serde_json::from_str(tc2["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert_eq!(args2["path"], "games/super-meadow/script.js");
-    assert!(args2["old_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
-    assert!(args2["new_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
+    assert_eq!(messages[2].role, "assistant");
+    assert!(messages[2].tool_calls.is_none());
+    let ledger = messages[2].content.as_deref().unwrap();
+    assert!(ledger.starts_with("[Earlier tool turns compacted (2 turns):"));
+    assert!(ledger.contains("file(write) `games/super-meadow/script.js` -> ok"));
+    assert!(ledger.contains("file(edit) `games/super-meadow/script.js` -> ok"));
 
-    // Turn 3 (latest) untouched
-    let tc3 = &messages[6].tool_calls.as_ref().unwrap()[0];
+    assert_eq!(messages[3].role, "user");
+    assert_eq!(
+        messages[3].content.as_deref(),
+        Some("Continuing with the most recent turns below.")
+    );
+
+    // Latest turn untouched, including thought_signature and verbatim JSON arguments
+    let tc3 = &messages[4].tool_calls.as_ref().unwrap()[0];
+    assert_eq!(tc3["thought_signature"], "sig_edit_3");
     let args3: Value =
         serde_json::from_str(tc3["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert!(!args3["old_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
+    assert_eq!(args3["old_string"].as_str().unwrap(), big_old);
+    assert_eq!(args3["new_string"].as_str().unwrap(), big_new);
+    assert_eq!(messages[5].role, "tool");
+    assert_eq!(messages[5].content.as_deref(), Some("Applied latest edit."));
+
+    // No message anywhere should contain `[compacted:` placeholders in tool_calls JSON
+    for msg in &messages {
+        if let Some(ref calls) = msg.tool_calls {
+            let serialized = serde_json::to_string(calls).unwrap();
+            assert!(!serialized.contains("[compacted:"));
+        }
+    }
 }
 
 #[test]
-fn precompact_succeeded_tool_call_arguments_strips_only_succeeded_edit_old_strings() {
-    use super::context::precompact_succeeded_tool_call_arguments;
+fn compact_older_tool_outputs_folds_into_existing_ledger_and_collapses_older_prose() {
+    use super::context::compact_older_tool_outputs;
 
-    let big_old = "const oldLine = 1;\n".repeat(20);
-    let big_new = "const newLine = 2;\n".repeat(20);
-    let big_content = "function keepMe() { return 7; }\n".repeat(30);
-
-    let mut msg = AgentChatMessage::assistant_with_tool_calls(
-        None,
-        &[
-            ToolCallRequest {
-                id: "call_edit_ok".into(),
-                name: "edit_file".into(),
-                arguments: json!({
-                    "path": "src/app.ts",
-                    "old_string": big_old,
-                    "new_string": big_new,
-                }),
-                thought_signature: Some("sig_edit_ok".into()),
-            },
-            ToolCallRequest {
-                id: "call_edit_batch_ok".into(),
-                name: "edit_file".into(),
-                arguments: json!({
-                    "path": "src/util.ts",
-                    "edits": [{
-                        "old_string": big_old,
-                        "new_string": big_new,
-                    }],
-                }),
-                thought_signature: None,
-            },
-            ToolCallRequest {
-                id: "call_edit_failed".into(),
-                name: "edit_file".into(),
-                arguments: json!({
-                    "path": "src/broken.ts",
-                    "old_string": big_old,
-                    "new_string": big_new,
-                }),
-                thought_signature: None,
-            },
-            ToolCallRequest {
-                id: "call_write_ok".into(),
-                name: "write_file".into(),
-                arguments: json!({
-                    "path": "src/new_file.ts",
-                    "content": big_content,
-                }),
-                thought_signature: Some("sig_write_ok".into()),
-            },
-        ],
-    );
-
-    let succeeded: HashSet<String> = [
-        "call_edit_ok".to_string(),
-        "call_edit_batch_ok".to_string(),
-        "call_write_ok".to_string(),
-    ]
-    .into_iter()
-    .collect();
-
-    let count = precompact_succeeded_tool_call_arguments(&mut msg, &succeeded);
-    assert_eq!(
-        count, 2,
-        "only the two succeeded edit_file calls should compact"
-    );
-
-    let calls = msg.tool_calls.as_ref().unwrap();
-
-    // 1. Succeeded edit_file: old_string compacted, new_string + thought_signature preserved.
-    assert_eq!(calls[0]["thought_signature"], "sig_edit_ok");
-    let args0: Value =
-        serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert!(args0["old_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
-    assert_eq!(args0["new_string"].as_str().unwrap(), big_new);
-
-    // 2. Succeeded batched edit_file: edits[0].old_string compacted, edits[0].new_string preserved.
-    let args1: Value =
-        serde_json::from_str(calls[1]["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert!(args1["edits"][0]["old_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
-    assert_eq!(args1["edits"][0]["new_string"].as_str().unwrap(), big_new);
-
-    // 3. Failed edit_file: both old_string and new_string untouched.
-    let args2: Value =
-        serde_json::from_str(calls[2]["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert_eq!(args2["old_string"].as_str().unwrap(), big_old);
-    assert_eq!(args2["new_string"].as_str().unwrap(), big_new);
-
-    // 4. Succeeded write_file: content preserved verbatim.
-    assert_eq!(calls[3]["thought_signature"], "sig_write_ok");
-    let args3: Value =
-        serde_json::from_str(calls[3]["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert_eq!(args3["content"].as_str().unwrap(), big_content);
-}
-
-#[test]
-fn compact_older_tool_outputs_preserves_unsuperseded_writes_until_after_reads() {
-    use super::context::{compact_older_tool_outputs, estimate_messages_tokens};
-
-    let big_content = "pub fn authored_write() -> usize { 42 }\n".repeat(40);
-    let big_old = "pub fn stale_old_impl() -> usize { 0 }\n".repeat(40);
-    let big_new = "pub fn fresh_new_impl() -> usize { 1 }\n".repeat(40);
     let big_read = format!(
-        "File: src/readonly.rs (lines 1-120 of 120)\n{}",
-        (1..=120)
+        "File: src/app.rs (lines 1-80 of 80)\n{}",
+        (1..=80)
             .map(|i| format!("{i:>4} | let line_{i} = \"padding_for_read_file_output\";"))
             .collect::<Vec<_>>()
             .join("\n")
     );
+    let long_prose = "Intermediate narration that is no longer needed. ".repeat(30);
 
     let mut messages = vec![
         AgentChatMessage::system("System prompt"),
         AgentChatMessage::user("Refactor modules"),
-        // Turn 1: un-superseded write_file on src/a.rs
         AgentChatMessage::assistant_with_tool_calls(
             None,
             &[ToolCallRequest {
-                id: "call_write_a".into(),
-                name: "write_file".into(),
-                arguments: json!({
-                    "path": "src/a.rs",
-                    "content": big_content,
-                }),
+                id: "call_read_1".into(),
+                name: "file".into(),
+                arguments: json!({ "action": "read", "path": "src/app.rs" }),
                 thought_signature: None,
             }],
         ),
-        AgentChatMessage::tool_result("call_write_a", "Wrote src/a.rs."),
-        // Turn 2: un-superseded large read_file on src/readonly.rs
+        AgentChatMessage::tool_result("call_read_1", big_read.clone()),
+        AgentChatMessage::assistant(long_prose.clone()),
+        AgentChatMessage::user("Also keep error handling strict."),
         AgentChatMessage::assistant_with_tool_calls(
             None,
             &[ToolCallRequest {
-                id: "call_read_b".into(),
-                name: "read_file".into(),
-                arguments: json!({ "path": "src/readonly.rs" }),
+                id: "call_read_2".into(),
+                name: "file".into(),
+                arguments: json!({ "action": "read", "path": "src/lib.rs" }),
                 thought_signature: None,
             }],
         ),
-        AgentChatMessage::tool_result("call_read_b", big_read),
-        // Turn 3: un-superseded edit_file on src/c.rs
-        AgentChatMessage::assistant_with_tool_calls(
-            None,
-            &[ToolCallRequest {
-                id: "call_edit_c".into(),
-                name: "edit_file".into(),
-                arguments: json!({
-                    "path": "src/c.rs",
-                    "old_string": big_old,
-                    "new_string": big_new,
-                }),
-                thought_signature: None,
-            }],
-        ),
-        AgentChatMessage::tool_result("call_edit_c", "Edited src/c.rs."),
-        // Turn 4 (latest): preserved verbatim
-        AgentChatMessage::assistant_with_tool_calls(
-            None,
-            &[ToolCallRequest {
-                id: "call_read_d".into(),
-                name: "read_file".into(),
-                arguments: json!({ "path": "src/d.rs" }),
-                thought_signature: None,
-            }],
-        ),
-        AgentChatMessage::tool_result("call_read_d", "File: src/d.rs (lines 1-5 of 5)\n   1 | ok"),
+        AgentChatMessage::tool_result("call_read_2", big_read),
     ];
 
-    let initial_tokens = estimate_messages_tokens(&messages, &[]);
-    // Pick a target that requires evicting old_string (Pass 1) + the large read_file (Pass 2),
-    // but leaves enough room to keep un-superseded write_file.content and edit_file.new_string.
-    let mid_target = initial_tokens.saturating_sub(1_200);
-    let compacted = compact_older_tool_outputs(&mut messages, mid_target, 1.0, &[], 16_384, false);
-    assert!(compacted >= 2);
+    // First mechanical compaction collapses Turn 1 and Pass 2 drops older prose while keeping user follow-up.
+    let c1 = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 16_384, false);
+    assert!(c1 >= 2);
+    assert!(messages
+        .iter()
+        .any(|m| m.role == "user"
+            && m.content.as_deref() == Some("Also keep error handling strict.")));
+    assert!(!messages
+        .iter()
+        .any(|m| m.content.as_deref() == Some(long_prose.as_str())));
 
-    // Read output (Pass 2) and edit_file.old_string (Pass 1) should be compacted.
-    assert!(messages[5]
-        .content
-        .as_deref()
-        .unwrap()
-        .contains("compacted to free"));
-    let edit_args: Value = serde_json::from_str(
-        messages[6].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(edit_args["old_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
-    // Un-superseded write payloads must still be preserved!
-    assert_eq!(edit_args["new_string"].as_str().unwrap(), big_new);
-    let write_args: Value = serde_json::from_str(
-        messages[2].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(write_args["content"].as_str().unwrap(), big_content);
+    // Append a new latest turn and compact again: ledger should fold in place (never stack two ledgers).
+    messages.push(AgentChatMessage::assistant_with_tool_calls(
+        None,
+        &[ToolCallRequest {
+            id: "call_shell_3".into(),
+            name: "run_shell".into(),
+            arguments: json!({ "command": "cargo test" }),
+            thought_signature: None,
+        }],
+    ));
+    messages.push(AgentChatMessage::tool_result("call_shell_3", "PASSED"));
 
-    // Under extreme pressure (Pass 3), un-superseded write payloads DO compact — including
-    // edit_file.new_string even though edit_file.old_string was already compacted earlier.
-    let pass3 = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 16_384, false);
-    assert_eq!(pass3, 2);
-    let edit_args_after: Value = serde_json::from_str(
-        messages[6].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(edit_args_after["new_string"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
-    let write_args_after: Value = serde_json::from_str(
-        messages[2].tool_calls.as_ref().unwrap()[0]["function"]["arguments"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(write_args_after["content"]
-        .as_str()
-        .unwrap()
-        .contains("[compacted:"));
+    let c2 = compact_older_tool_outputs(&mut messages, 100, 1.0, &[], 16_384, false);
+    assert!(c2 >= 1);
+
+    let ledger_count = messages
+        .iter()
+        .filter(|m| {
+            m.content
+                .as_deref()
+                .map(|c| c.starts_with("[Earlier tool turns compacted"))
+                .unwrap_or(false)
+        })
+        .count();
+    assert_eq!(
+        ledger_count, 1,
+        "repeated compaction must fold into one ledger"
+    );
+    let ledger = messages[2].content.as_deref().unwrap();
+    assert!(ledger.contains("file(read) `src/app.rs`"));
+    assert!(ledger.contains("file(read) `src/lib.rs`"));
 }
 
 #[test]
@@ -6107,7 +5976,7 @@ fn small_context_tool_output_limit_and_tool_aware_capping() {
 }
 
 #[test]
-fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_reads() {
+fn compact_older_tool_outputs_collapses_oldest_turns_first_until_under_target() {
     use super::context::{compact_older_tool_outputs, estimate_messages_tokens};
 
     let make_file_output = |path: &str, start: usize, end: usize, body: &str| {
@@ -6118,68 +5987,41 @@ fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_re
         lines.join("\n")
     };
 
-    let fresh_a = make_file_output("src/a.rs", 1, 60, "fn keep_a");
-    let stale_b = make_file_output("src/b.rs", 1, 60, "fn stale_b");
-    let old_tests = "FAILED test_one\n".repeat(60);
-    let new_tests = "PASSED test_one\n".repeat(60);
+    let read_a = make_file_output("src/a.rs", 1, 60, "fn read_a");
+    let read_b = make_file_output("src/b.rs", 1, 60, "fn read_b");
+    let new_tests = "PASSED test_one\n".repeat(40);
 
     let mut messages = vec![
         AgentChatMessage::system("System prompt"),
         AgentChatMessage::user("Fix b.rs using a.rs"),
-        // Turn 1 (oldest, still valid): read_file src/a.rs
+        // Turn 1 (oldest)
         AgentChatMessage::assistant_with_tool_calls(
             None,
             &[ToolCallRequest {
                 id: "call_read_a".into(),
-                name: "read_file".into(),
-                arguments: json!({ "path": "src/a.rs", "start_line": 1, "end_line": 60 }),
+                name: "file".into(),
+                arguments: json!({ "action": "read", "path": "src/a.rs", "start_line": 1, "end_line": 60 }),
                 thought_signature: None,
             }],
         ),
-        AgentChatMessage::tool_result("call_read_a", fresh_a),
-        // Turn 2 (newer, will be superseded by edit_file in Turn 4): read_file src/b.rs
+        AgentChatMessage::tool_result("call_read_a", read_a),
+        // Turn 2 (newer middle turn)
         AgentChatMessage::assistant_with_tool_calls(
             None,
             &[ToolCallRequest {
                 id: "call_read_b".into(),
-                name: "read_file".into(),
-                arguments: json!({ "path": "src/b.rs", "start_line": 1, "end_line": 60 }),
+                name: "file".into(),
+                arguments: json!({ "action": "read", "path": "src/b.rs", "start_line": 1, "end_line": 60 }),
                 thought_signature: None,
             }],
         ),
-        AgentChatMessage::tool_result("call_read_b", stale_b),
-        // Turn 3 (will be superseded by Turn 5 run_tests): run_tests
-        AgentChatMessage::assistant_with_tool_calls(
-            None,
-            &[ToolCallRequest {
-                id: "call_test_1".into(),
-                name: "run_tests".into(),
-                arguments: json!({ "command": "cargo test" }),
-                thought_signature: None,
-            }],
-        ),
-        AgentChatMessage::tool_result("call_test_1", old_tests),
-        // Turn 4: edit_file src/b.rs (invalidates Turn 2's read of src/b.rs)
-        AgentChatMessage::assistant_with_tool_calls(
-            None,
-            &[ToolCallRequest {
-                id: "call_edit_b".into(),
-                name: "edit_file".into(),
-                arguments: json!({
-                    "path": "src/b.rs",
-                    "old_string": "old",
-                    "new_string": "new",
-                }),
-                thought_signature: None,
-            }],
-        ),
-        AgentChatMessage::tool_result("call_edit_b", "Applied edit."),
-        // Turn 5 (latest): run_tests (supersedes Turn 3's run_tests)
+        AgentChatMessage::tool_result("call_read_b", read_b),
+        // Turn 3 (latest)
         AgentChatMessage::assistant_with_tool_calls(
             None,
             &[ToolCallRequest {
                 id: "call_test_2".into(),
-                name: "run_tests".into(),
+                name: "run_shell".into(),
                 arguments: json!({ "command": "cargo test" }),
                 thought_signature: None,
             }],
@@ -6187,25 +6029,20 @@ fn compact_older_tool_outputs_evicts_superseded_reads_and_checks_before_fresh_re
         AgentChatMessage::tool_result("call_test_2", new_tests),
     ];
 
-    // Pick a target budget that is met once the two superseded outputs (stale_b + old_tests)
-    // are stubbed, without needing to touch Turn 1's still-valid read of src/a.rs.
     let total_before = estimate_messages_tokens(&messages, &[]);
-    let target = total_before.saturating_sub(600);
+    // Budget met after collapsing only Turn 1, leaving Turn 2 and Turn 3 intact.
+    let target = total_before.saturating_sub(400);
 
     let compacted = compact_older_tool_outputs(&mut messages, target, 1.0, &[], 16_384, false);
-    assert!(compacted >= 1);
+    assert_eq!(compacted, 1);
 
-    // Turn 1's still-valid read of src/a.rs must remain intact!
-    let a_content = messages[3].content.as_deref().unwrap();
-    assert!(
-        !a_content.contains("compacted to free"),
-        "still-valid read of src/a.rs should be preserved when superseded items free enough space"
-    );
-
-    // Turn 2's stale read of src/b.rs must be compacted first with supersession notice.
-    let b_content = messages[5].content.as_deref().unwrap();
-    assert!(b_content.contains("superseded by later edit to `src/b.rs`"));
-    assert!(b_content.contains("call `read_file` with `start_line`/`end_line`"));
+    let ledger = messages[2].content.as_deref().unwrap();
+    assert!(ledger.contains("file(read) `src/a.rs` lines 1-60 -> ok"));
+    assert!(!ledger.contains("src/b.rs"));
+    // Turn 2 and Turn 3 remain verbatim after the bridge message.
+    assert!(messages
+        .iter()
+        .any(|m| m.role == "tool" && m.content.as_deref().unwrap_or("").contains("fn read_b_001")));
 }
 
 #[test]
@@ -7901,4 +7738,83 @@ fn compact_conversation_preserves_recent_unmodified_file_reads() {
         !compacted_text.contains("File: styles.css"),
         "stale pre-edit read of styles.css should not be preserved"
     );
+    assert_eq!(
+        compacted_text.matches("Improve fish pond").count(),
+        1,
+        "initial user prompt must not be duplicated into kept_tail"
+    );
+}
+
+#[test]
+fn repeated_compact_context_does_not_nest_compacted_blocks_or_system_notices() {
+    use super::context::compact_conversation_messages;
+
+    let mut messages = vec![
+        AgentChatMessage::system("System"),
+        AgentChatMessage::user(
+            "[Context Compacted]\nOriginal task:\nFix fish pond\n\nWorking summary from previous turns:\nOld stale summary.\n\nContinue the task from this compacted state.",
+        ),
+        AgentChatMessage::assistant(
+            "[Earlier tool turns compacted (3 turns):\n- file(edit) `games/fish-pond/script.js` -> ok]",
+        ),
+        AgentChatMessage::user("Continuing with the most recent turns below."),
+        AgentChatMessage::user("Also check mobile touch targets.\n\n[System Notice] Context usage is nearing the model's limit (~78%)."),
+        AgentChatMessage::user("[System Notice] Context usage is nearing the model's limit (~82%)."),
+        // Mechanically stubbed read should NOT leak into preserved verbatim reads
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "r_stub".into(),
+                name: "file".into(),
+                arguments: json!({"action": "read", "path": "old.js"}),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result(
+            "r_stub",
+            "File: old.js (lines 1-100 of 100)\n  1 | // snippet\n...[earlier file read compacted to free 16384-token context]",
+        ),
+    ];
+
+    compact_conversation_messages(
+        &mut messages,
+        "Fix fish pond",
+        "Fresh concise summary for turn 20.",
+        2,
+        &["games/fish-pond/script.js".to_string()],
+        &[],
+        &[],
+        &[],
+        18_000,
+        &[],
+    );
+
+    assert_eq!(messages.len(), 2);
+    let text = messages[1].content.as_deref().unwrap();
+    assert_eq!(
+        text.matches("[Context Compacted]").count(),
+        1,
+        "must never nest previous [Context Compacted] block"
+    );
+    assert!(
+        !text.contains("Old stale summary"),
+        "stale summary from prior compaction must not survive"
+    );
+    assert!(
+        !text.contains("[System Notice]"),
+        "stale [System Notice] must not be replayed after compaction"
+    );
+    assert!(
+        !text.contains("[Earlier tool turns compacted"),
+        "mechanical ledger must not leak into Pass 3 kept_tail"
+    );
+    assert!(
+        !text.contains("File: old.js"),
+        "already-stubbed file read must not be preserved verbatim"
+    );
+    assert!(
+        text.contains("Also check mobile touch targets."),
+        "genuine human follow-up should still be preserved"
+    );
+    assert!(text.contains("Fresh concise summary for turn 20."));
 }

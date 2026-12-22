@@ -29,23 +29,24 @@ export function QuestionQueueCard({
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
 
   const questionKey = useMemo(
-    () => questions.map((q) => q.id).join(","),
+    () => JSON.stringify(questions.map((q) => q.id)),
     [questions],
   );
 
   // Reset active step and prune stale draft entries whenever the pending batch changes.
   useEffect(() => {
     setActiveIndex(0);
+    const validIds = JSON.parse(questionKey) as string[];
     setDrafts((prev) => {
       const next: Record<string, QuestionDraft> = {};
-      for (const q of questions) {
-        if (prev[q.id]) {
-          next[q.id] = prev[q.id];
+      for (const id of validIds) {
+        if (prev[id]) {
+          next[id] = prev[id];
         }
       }
       return next;
     });
-  }, [questionKey, questions]);
+  }, [questionKey]);
 
   if (questions.length === 0) {
     return null;
