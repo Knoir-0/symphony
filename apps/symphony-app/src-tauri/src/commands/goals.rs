@@ -62,9 +62,10 @@ pub async fn clone_project_repository(
 pub async fn pick_project_folder() -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     {
-        return Err(
-            "Only orchestrating devices (desktops and laptops) can select local folders to create projects.".to_string(),
-        );
+        return tokio::task::spawn_blocking(crate::android_bridge::pick_android_saf_folder)
+            .await
+            .map_err(|e| format!("Android folder picker task failed: {e}"))?
+            .map_err(|e| log_cmd_err("symphony_app::goals", e));
     }
 
     #[cfg(target_os = "macos")]

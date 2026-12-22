@@ -25,10 +25,16 @@ class MainActivity : TauriActivity() {
     }
 
     private val pendingModelPick = AtomicReference<CompletableFuture<String>?>(null)
+    private val pendingFolderPick = AtomicReference<CompletableFuture<String>?>(null)
 
     private val openModelDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             handlePickedModelUri(uri)
+        }
+
+    private val openDocumentTreeLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+            handlePickedFolderUri(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,6 +55,7 @@ class MainActivity : TauriActivity() {
 
     override fun onDestroy() {
         pendingModelPick.getAndSet(null)?.complete("")
+        pendingFolderPick.getAndSet(null)?.complete("")
         SymphonyNativeBridge.detachActivity(this)
         super.onDestroy()
     }
@@ -167,6 +174,53 @@ class MainActivity : TauriActivity() {
         }, "symphony-saf-model-import").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    /**
+     * Launches Android's Storage Access Framework folder picker (`ACTION_OPEN_DOCUMENT_TREE`),
+     * persists read-only URI permission, and returns the selected `content://` tree URI.
+     * Returns `""` if cancelled or `"ERR:<reason>"` on failure. Must be called off the UI thread.
+     */
+    fun pickScopedFolder(): String {
+        val future = CompletableFuture<String>()
+        pendingFolderPick.getAndSet(future)?.complete("")
+
+        runOnUiThread {
+            try {
+                openDocumentTreeLauncher.launch(null)
+            } catch (err: Throwable) {
+                Log.w(TAG, "Failed to launch SAF folder picker: ${err.message}")
+                if (pendingFolderPick.compareAndSet(future, null)) {
+                    future.complete("ERR:Unable to open Android folder picker: ${err.message ?: err.javaClass.simpleName}")
+                }
+            }
+        }
+
+        return try {
+            future.get()
+        } catch (err: Throwable) {
+            pendingFolderPick.compareAndSet(future, null)
+            "ERR:Folder selection interrupted: ${err.message ?: err.javaClass.simpleName}"
+        }
+    }
+
+    private fun handlePickedFolderUri(uri: Uri?) {
+        val future = pendingFolderPick.getAndSet(null) ?: return
+        if (uri == null) {
+            future.complete("")
+            return
+        }
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+            Log.i(TAG, "Persisted read-only SAF folder access: $uri")
+            future.complete(uri.toString())
+        } catch (err: Throwable) {
+            Log.w(TAG, "Failed to persist SAF folder permission: ${err.message}", err)
+            future.complete("ERR:Unable to persist read access to selected folder: ${err.message ?: err.javaClass.simpleName}")
         }
     }
 

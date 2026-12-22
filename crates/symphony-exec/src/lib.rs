@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod ingest;
 pub mod runner;
+pub mod saf;
 pub mod shell_policy;
 pub mod tools;
 pub mod worktree;
@@ -21,6 +22,10 @@ pub use ingest::truncate_head_tail;
 pub use runner::{
     detect_default_test_command, run_sandboxed_verification, validate_verification_command,
     VerificationReport,
+};
+pub use saf::{
+    is_saf_tree_uri, register_saf_workspace_provider, saf_workspace_provider, SafWorkspaceProvider,
+    MAX_SAF_READ_BYTES,
 };
 pub use shell_policy::{
     evaluate_shell_command, parse_shell_command, DirectWorktreeSandbox, ParsedShellCommand,
@@ -153,6 +158,7 @@ mod tests {
             test_command: Some("python3 -m unittest -v".into()),
             owner_node_id: Some(NodeId::new("node_dev_host").unwrap()),
             owner_display_name: Some("Dev Host".into()),
+            owner_platform: None,
             created_at: Utc::now(),
         }
     }

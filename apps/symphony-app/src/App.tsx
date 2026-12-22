@@ -61,25 +61,26 @@ import {
   toggleExternalProvider,
   upsertExternalProvider,
 } from "./api";
-import type {
-  AgentMessage,
-  ChatSession,
-  ExternalProviderConfig,
-  GoalQuestion,
-  GoalQuestionAnswerInput,
-  PermissionApproval,
-  PermissionApprovalStatus,
-  ExternalProviderPolicy,
-  ExternalProviderProtocol,
-  FleetOverviewSnapshot,
-  FoundationStatus,
-  LiveStreamBlock,
-  ModelsInventorySnapshot,
-  PendingAttachment,
-  QueuedPrompt,
-  ToolInvocationRecord,
-  ThinkingLevel,
-  UpsertExternalProviderRequest,
+import {
+  isAndroidHostedWorkspace,
+  type AgentMessage,
+  type ChatSession,
+  type ExternalProviderConfig,
+  type GoalQuestion,
+  type GoalQuestionAnswerInput,
+  type PermissionApproval,
+  type PermissionApprovalStatus,
+  type ExternalProviderPolicy,
+  type ExternalProviderProtocol,
+  type FleetOverviewSnapshot,
+  type FoundationStatus,
+  type LiveStreamBlock,
+  type ModelsInventorySnapshot,
+  type PendingAttachment,
+  type QueuedPrompt,
+  type ToolInvocationRecord,
+  type ThinkingLevel,
+  type UpsertExternalProviderRequest,
 } from "./types";
 import {
   OrchestrateView,
@@ -1793,7 +1794,19 @@ export default function App() {
       clearInput?: boolean;
     },
   ) {
-    const effectiveMode = opts?.composeMode ?? composeMode;
+    const requestedMode = opts?.composeMode ?? composeMode;
+    const targetSessionForMode = initialGoalId
+      ? sessions.find((s) => s.id === initialGoalId) ?? null
+      : activeSession;
+    const targetWsIdForMode =
+      targetSessionForMode?.workspace_id ?? activeProjectId;
+    const targetWsForMode = targetWsIdForMode
+      ? projects.find((p) => p.id === targetWsIdForMode) ?? null
+      : null;
+    const effectiveMode: OrchestrateComposeMode =
+      isAndroidHostedWorkspace(targetWsForMode) && requestedMode === "agent"
+        ? "plan"
+        : requestedMode;
     const effectiveTargetNode = opts?.targetNodeId ?? targetNodeId;
     const effectiveThinking = opts?.thinkingLevel ?? thinkingLevel;
     const effectiveAttachments = opts?.attachments ?? [];
@@ -2802,7 +2815,11 @@ export default function App() {
             isMeshBusy={isMeshBusy}
             mobileProjectsOpen={mobileProjectsOpen}
             orchestrateRailOpen={orchestrateRailOpen}
-            composeMode={composeMode}
+            composeMode={
+              isAndroidHostedWorkspace(activeProject) && composeMode === "agent"
+                ? "plan"
+                : composeMode
+            }
             thinkingLevel={thinkingLevel}
             routePopoverOpen={routePopoverOpen}
             modelPopoverOpen={modelPopoverOpen}

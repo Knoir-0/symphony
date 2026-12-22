@@ -171,6 +171,7 @@ mod workspace_sync_tests {
             test_command: None,
             owner_node_id: Some(linux_id.clone()),
             owner_display_name: Some("Linux Workstation".into()),
+            owner_platform: None,
             created_at: Utc::now(),
         };
         store.upsert_workspace_record(&remote_ws).unwrap();

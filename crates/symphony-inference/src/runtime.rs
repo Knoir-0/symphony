@@ -315,6 +315,7 @@ pub fn effective_launch_tuning(
         ubatch_size,
         ssd_ple_offload,
         no_mmproj_offload,
+        load_mmproj: false,
     }
 }
 

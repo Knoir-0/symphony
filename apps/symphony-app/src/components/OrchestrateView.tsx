@@ -54,26 +54,27 @@ import {
   upsertConversationMemory,
   upsertWorkspaceMemory,
 } from "../api";
-import type {
-  AgentMessage,
-  ChatSession,
-  ElectedConductorView,
-  ExternalProviderConfig,
-  FleetOverviewSnapshot,
-  FoundationStatus,
-  LiveStreamBlock,
-  ModelsInventorySnapshot,
-  PairedPeerStatusView,
-  PendingAttachment,
-  QueuedPrompt,
-  RegisteredWorkspace,
-  SupervisorStatus,
-  ThinkingLevel,
-  ToolInvocationRecord,
-  GoalQuestion,
-  GoalQuestionAnswerInput,
-  PermissionApproval,
-  PermissionApprovalStatus,
+import {
+  isAndroidHostedWorkspace,
+  type AgentMessage,
+  type ChatSession,
+  type ElectedConductorView,
+  type ExternalProviderConfig,
+  type FleetOverviewSnapshot,
+  type FoundationStatus,
+  type LiveStreamBlock,
+  type ModelsInventorySnapshot,
+  type PairedPeerStatusView,
+  type PendingAttachment,
+  type QueuedPrompt,
+  type RegisteredWorkspace,
+  type SupervisorStatus,
+  type ThinkingLevel,
+  type ToolInvocationRecord,
+  type GoalQuestion,
+  type GoalQuestionAnswerInput,
+  type PermissionApproval,
+  type PermissionApprovalStatus,
 } from "../types";
 import { formatBytes } from "../api";
 import { AddProjectForms } from "./orchestrate/AddProjectForms";
@@ -1199,6 +1200,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           ? "emerald"
           : "amber";
 
+  const isAndroidWorkspaceActive = isAndroidHostedWorkspace(activeProject);
   const modeDisplayLabel =
     composeMode === "agent"
       ? "Agent"
@@ -1335,23 +1337,37 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             <>
               <div className="space-y-1">
                 <div className="text-xs font-medium text-zinc-200">
-                  Waiting for projects
+                  No projects yet
                 </div>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Projects created on paired desktop or laptop devices sync here
-                  automatically.
+                  Select a folder on this device (Chat &amp; Plan) or pair a
+                  desktop.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={isMeshBusy}
-                onClick={() =>
-                  fleet.paired_peers.length > 0
-                    ? onSyncFleet()
-                    : onSetSection("network")
-                }
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-              >
+              <div className="space-y-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isProjectBusy}
+                  onClick={onSelectProjectFolder}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                >
+                  {isProjectBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  Select Folder
+                </button>
+                <button
+                  type="button"
+                  disabled={isMeshBusy}
+                  onClick={() =>
+                    fleet.paired_peers.length > 0
+                      ? onSyncFleet()
+                      : onSetSection("network")
+                  }
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
+                >
                 {fleet.paired_peers.length > 0 ? (
                   <>
                     <RefreshCw
@@ -1365,7 +1381,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     Connect in Network
                   </>
                 )}
-              </button>
+                </button>
+              </div>
             </>
           )}
         </div>
@@ -1591,8 +1608,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   !fleet.paired_peers.some(
                     (peer) => peer.node_id === proj.owner_node_id,
                   );
-                const canRemove =
-                  (canCreateProjects && isLocalOwner) || isOrphanedRemote;
+                const canRemove = isLocalOwner || isOrphanedRemote;
 
                 return (
                   <div
@@ -1727,7 +1743,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </div>
 
             <div className="pt-2.5 mt-2 border-t border-zinc-800/80 space-y-2">
-              {canCreateProjects && (
+              {canCreateProjects ? (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -1758,6 +1774,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     Clone
                   </button>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isProjectBusy}
+                  onClick={onSelectProjectFolder}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50"
+                  title="Select a read-only folder on this device (Chat & Plan)"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                  Add Folder
+                </button>
               )}
 
               <div className="flex items-center justify-between gap-2 px-1 text-[0.6875rem] text-zinc-500 font-mono">
@@ -1988,7 +2015,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       {projects.length === 0 && canCreateProjects ? (
                         "Select a local folder or clone a Git repository on this device. Projects and threads sync automatically over mTLS 1.3."
                       ) : projects.length === 0 && !canCreateProjects ? (
-                        "Create a project on a paired desktop or laptop device. It will appear here automatically so you can orchestrate from mobile."
+                        "Select a folder on this device (Chat & Plan) or pair a desktop or laptop to access full projects over mTLS 1.3."
                       ) : (
                         <>
                           Local-first workspace synced over mTLS 1.3, running on{" "}
@@ -2001,7 +2028,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </p>
                   </div>
 
-                  {projects.length === 0 && canCreateProjects && (
+                  {projects.length === 0 && (
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       <button
                         type="button"
@@ -2012,15 +2039,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <FolderOpen className="h-4 w-4" aria-hidden="true" />
                         Select Folder
                       </button>
-                      <button
-                        type="button"
-                        disabled={isProjectBusy}
-                        onClick={() => onSetProjectAddMode("clone")}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
-                      >
-                        <GitBranch className="h-4 w-4 text-violet-300" aria-hidden="true" />
-                        Clone Repository
-                      </button>
+                      {canCreateProjects && (
+                        <button
+                          type="button"
+                          disabled={isProjectBusy}
+                          onClick={() => onSetProjectAddMode("clone")}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
+                        >
+                          <GitBranch className="h-4 w-4 text-violet-300" aria-hidden="true" />
+                          Clone Repository
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -2638,31 +2667,41 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
                       {modePopoverOpen && (
                         <div className="absolute bottom-full left-0 mb-2 w-56 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1 z-30 space-y-0.5">
-                          {MODE_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => {
-                                onSetComposeMode(opt.id);
-                                setModePopoverOpen(false);
-                              }}
-                              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
-                                composeMode === opt.id
-                                  ? "bg-violet-500/15 text-violet-100"
-                                  : "hover:bg-zinc-800/80 text-zinc-200"
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="font-medium">{opt.label}</div>
-                                <div className="text-[0.6875rem] text-zinc-400 truncate">
-                                  {opt.description}
+                          {MODE_OPTIONS.map((opt) => {
+                            const disabled =
+                              isAndroidWorkspaceActive && opt.id === "agent";
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => {
+                                  if (disabled) return;
+                                  onSetComposeMode(opt.id);
+                                  setModePopoverOpen(false);
+                                }}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
+                                  disabled
+                                    ? "opacity-50 cursor-not-allowed text-zinc-500"
+                                    : composeMode === opt.id
+                                      ? "bg-violet-500/15 text-violet-100"
+                                      : "hover:bg-zinc-800/80 text-zinc-200"
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium">{opt.label}</div>
+                                  <div className="text-[0.6875rem] text-zinc-400 truncate">
+                                    {disabled
+                                      ? "Unavailable for Android folders"
+                                      : opt.description}
+                                  </div>
                                 </div>
-                              </div>
-                              {composeMode === opt.id && (
-                                <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
-                              )}
-                            </button>
-                          ))}
+                                {composeMode === opt.id && !disabled && (
+                                  <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -2859,7 +2898,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             </div>
 
             <div className="pt-3 mt-2 border-t border-zinc-800/80 space-y-2.5">
-              {canCreateProjects && (
+              {canCreateProjects ? (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -2888,6 +2927,16 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     Clone Repo
                   </button>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isProjectBusy}
+                  onClick={onSelectProjectFolder}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/50 text-xs font-medium text-zinc-200 disabled:opacity-50 transition"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                  Add Folder
+                </button>
               )}
 
               <div className="flex items-center justify-between gap-2">
@@ -2953,21 +3002,40 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   Execution Mode
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {MODE_OPTIONS.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => onSetComposeMode(m.id)}
-                      className={`py-2 rounded-xl border text-xs font-medium transition ${
-                        composeMode === m.id
-                          ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
-                          : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
+                  {MODE_OPTIONS.map((m) => {
+                    const disabled =
+                      isAndroidWorkspaceActive && m.id === "agent";
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          if (!disabled) onSetComposeMode(m.id);
+                        }}
+                        title={
+                          disabled
+                            ? "Unavailable for Android folders (Chat & Plan only)"
+                            : m.description
+                        }
+                        className={`py-2 rounded-xl border text-xs font-medium transition ${
+                          disabled
+                            ? "border-zinc-800/60 bg-zinc-950/30 text-zinc-600 cursor-not-allowed"
+                            : composeMode === m.id
+                              ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
+                              : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
                 </div>
+                {isAndroidWorkspaceActive && (
+                  <p className="text-[0.6875rem] text-zinc-500">
+                    Android folders support Chat &amp; Plan (read-only) modes.
+                  </p>
+                )}
               </div>
             )}
 

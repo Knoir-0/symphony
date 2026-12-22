@@ -1220,12 +1220,21 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
                 ubatch_size: Some(512),
                 ssd_ple_offload: false,
                 no_mmproj_offload: true,
+                load_mmproj: true,
             },
         )
         .await
         .expect("start mock server");
 
         let args = std::fs::read_to_string(&args_log).unwrap();
+        assert!(
+            args.contains("--cache-type-k q8_0"),
+            "expected --cache-type-k q8_0: {args}"
+        );
+        assert!(
+            args.contains("--cache-type-v q4_0"),
+            "expected --cache-type-v q4_0: {args}"
+        );
         assert!(
             args.contains("--ubatch-size 512"),
             "expected --ubatch-size 512: {args}"
@@ -1245,6 +1254,185 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(
             !args.contains("per_layer_token_embd=CPU"),
             "PLE offload must be skipped when ssd_ple_offload=false: {args}"
+        );
+
+        sup.unload_model().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn supervisor_lazily_loads_mmproj_only_on_first_multimodal_turn() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_gguf = tmp.path().join("gemma-4-e2b.gguf");
+        let fake_mmproj = tmp.path().join("gemma-4-mmproj.gguf");
+        std::fs::write(&fake_gguf, b"GGUF_MOCK").unwrap();
+        std::fs::write(&fake_mmproj, b"MMPROJ_MOCK").unwrap();
+        let launches_log = tmp.path().join("launches.jsonl");
+        let fake_server_script = tmp.path().join("mock-llama-lazy-mmproj.sh");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys, http.server, socketserver
+
+with open({launches_log:?}, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+
+port = 0
+for i, a in enumerate(sys.argv):
+    if a == "--port" and i + 1 < len(sys.argv):
+        port = int(sys.argv[i+1])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{{"status":"ok"}}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 0:
+            self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunk = {{"choices": [{{"delta": {{"content": "ok"}}}}]}}
+        self.wfile.write(f"data: {{json.dumps(chunk)}}\n\ndata: [DONE]\n\n".encode())
+        self.wfile.flush()
+
+with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
+    httpd.serve_forever()
+"#,
+            launches_log = launches_log.display().to_string(),
+        );
+        std::fs::write(&fake_server_script, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_server_script)
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_server_script, perms).unwrap();
+
+        let sup = LlamaServerSupervisor::new(InferenceBackend::Cuda).unwrap();
+        let model = InstalledModel {
+            model_id: "gemma-4-e2b-it-qat-ud-q4_k_xl".into(),
+            display_name: "Gemma 4 E2B".into(),
+            file_path: fake_gguf.display().to_string(),
+            size_bytes: 2_600_000_000,
+            sha256: "00".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 2,
+            recommended_context: 32_768,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: Some(fake_mmproj.display().to_string()),
+            supports_vision: true,
+            supports_audio: true,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        // 1. Default load starts text-only (no --mmproj, --cache-reuse 256 active) while still
+        // advertising vision/audio capability for UI pickers and LAN peer routing.
+        let status = sup
+            .load_model_with_tuning(
+                &fake_server_script,
+                InferenceBackend::Cuda,
+                &model,
+                None,
+                LlamaLaunchTuning {
+                    no_mmproj_offload: true,
+                    ..LlamaLaunchTuning::default()
+                },
+            )
+            .await
+            .expect("start text-only mock server");
+        assert!(status.supports_vision);
+        assert!(status.supports_audio);
+
+        // 2. A text-only completion reuses the warm server without restarting.
+        let text_out = sup
+            .stream_chat_completion(
+                &[ChatMessageInput::text("user", "hello")],
+                ChatCompletionOptions::new(),
+                |_| {},
+            )
+            .await
+            .expect("text completion");
+        assert_eq!(text_out.content, "ok");
+
+        let launches_after_text: Vec<String> = std::fs::read_to_string(&launches_log)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(launches_after_text.len(), 1);
+        assert!(
+            !launches_after_text[0].contains("--mmproj"),
+            "initial text-only launch must omit --mmproj: {}",
+            launches_after_text[0]
+        );
+        assert!(
+            launches_after_text[0].contains("--cache-reuse 256"),
+            "initial text-only launch should keep --cache-reuse 256: {}",
+            launches_after_text[0]
+        );
+        assert!(
+            launches_after_text[0].contains("--cache-type-k q8_0 --cache-type-v q4_0"),
+            "expected q8_0 K / q4_0 V KV cache: {}",
+            launches_after_text[0]
+        );
+
+        // 3. First multimodal turn transparently reloads with --mmproj and --no-mmproj-offload.
+        let mm_msg = ChatMessageInput {
+            role: "user".into(),
+            content: MessageContent::Parts(vec![
+                ContentPart::Text {
+                    text: "describe this".into(),
+                },
+                ContentPart::ImageUrl {
+                    image_url: ImageUrlPart {
+                        url: "data:image/png;base64,iVBORw0KGgo=".into(),
+                    },
+                },
+            ]),
+        };
+        let mm_out = sup
+            .stream_chat_completion(&[mm_msg.clone()], ChatCompletionOptions::new(), |_| {})
+            .await
+            .expect("multimodal completion");
+        assert_eq!(mm_out.content, "ok");
+
+        // 4. Subsequent multimodal turn reuses the already-upgraded server (no 3rd restart).
+        let mm_out_2 = sup
+            .stream_chat_completion(&[mm_msg], ChatCompletionOptions::new(), |_| {})
+            .await
+            .expect("second multimodal completion");
+        assert_eq!(mm_out_2.content, "ok");
+
+        let launches_after_mm: Vec<String> = std::fs::read_to_string(&launches_log)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(launches_after_mm.len(), 2);
+        assert!(
+            launches_after_mm[1].contains("--mmproj"),
+            "reloaded multimodal server must include --mmproj: {}",
+            launches_after_mm[1]
+        );
+        assert!(
+            launches_after_mm[1].contains("--no-mmproj-offload"),
+            "reloaded multimodal server must preserve --no-mmproj-offload: {}",
+            launches_after_mm[1]
+        );
+        assert!(
+            !launches_after_mm[1].contains("--cache-reuse"),
+            "reloaded multimodal server must omit --cache-reuse: {}",
+            launches_after_mm[1]
         );
 
         sup.unload_model().await.unwrap();

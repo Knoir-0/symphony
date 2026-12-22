@@ -832,6 +832,12 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     exec_port_override: Option<Arc<dyn WorkspaceExecPort>>,
     external_cancel: Option<CancellationToken>,
 ) -> Result<ChatTurnResponse> {
+    if workspace.is_android_hosted() && !read_only {
+        return Err(SymphonyError::Validation(
+            "Workspaces hosted on Android are restricted to Chat and Plan modes.".into(),
+        ));
+    }
+
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(
@@ -1020,7 +1026,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         .is_none_or(|owner| *owner == cfg.node_id);
     let catalog = SkillCatalog::discover(
         Some(&gdir),
-        is_local_ws.then(|| std::path::Path::new(&workspace.root_path)),
+        (is_local_ws && !workspace.is_android_hosted())
+            .then(|| std::path::Path::new(&workspace.root_path)),
     );
 
     let (active_context_length, active_model_tier) = match &route {
@@ -1320,6 +1327,12 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     external_cancel: Option<CancellationToken>,
 ) -> Result<ChatTurnResponse> {
+    if workspace.is_android_hosted() && !read_only {
+        return Err(SymphonyError::Validation(
+            "Workspaces hosted on Android are restricted to Chat and Plan modes.".into(),
+        ));
+    }
+
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(

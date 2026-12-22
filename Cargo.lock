@@ -4238,6 +4238,7 @@ dependencies = [
  "serde_json",
  "symphony-core",
  "symphony-daemon",
+ "symphony-exec",
  "symphony-idle",
  "symphony-inference",
  "symphony-mesh",

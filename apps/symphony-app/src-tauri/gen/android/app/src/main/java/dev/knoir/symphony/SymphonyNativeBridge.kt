@@ -148,6 +148,66 @@ object SymphonyNativeBridge {
     }
 
     @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`pick_android_saf_folder`)
+    fun pickScopedFolder(): String {
+        val activity = activityRef?.get()
+            ?: return "ERR:Android activity is not active to open the folder picker"
+        return activity.pickScopedFolder()
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safFolderDisplayName(treeUri: String): String {
+        val ctx = appContext ?: return ""
+        return SymphonySafBridge.resolveTreeDisplayName(ctx, Uri.parse(treeUri)).orEmpty()
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safListDir(treeUri: String, relPath: String, maxDepth: Int): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.listDir(ctx, treeUri, relPath, maxDepth)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safFindFiles(treeUri: String, pattern: String, maxResults: Int): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.findFiles(ctx, treeUri, pattern, maxResults)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safReadFileBase64(treeUri: String, relPath: String, maxBytes: Int): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.readFileBase64(ctx, treeUri, relPath, maxBytes)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safGrepSearch(
+        treeUri: String,
+        query: String,
+        pathFilter: String,
+        fileGlob: String,
+        contextLines: Int,
+        caseSensitive: Boolean,
+        maxMatches: Int,
+    ): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.grepSearch(
+            ctx,
+            treeUri,
+            query,
+            pathFilter,
+            fileGlob,
+            contextLines,
+            caseSensitive,
+            maxMatches,
+        )
+    }
+
+    @JvmStatic
     @Suppress("unused") // Invoked from Rust (`launch_android_battery_exemption_prompt`)
     fun requestBatteryOptimizationExemption(): Boolean {
         val ctx = appContext ?: return false

@@ -2,7 +2,7 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
-use crate::domain::{NodeId, RegisteredWorkspace};
+use crate::domain::{NodeId, PlatformTarget, RegisteredWorkspace};
 use crate::error::Result;
 
 use super::{append_event_tx, parse_dt, parse_uuid, SymphonyStore};
@@ -26,6 +26,28 @@ impl SymphonyStore {
         owner_node_id: Option<NodeId>,
         owner_display_name: Option<String>,
     ) -> Result<RegisteredWorkspace> {
+        self.register_workspace_with_platform(
+            name,
+            root_path,
+            default_branch,
+            test_command,
+            owner_node_id,
+            owner_display_name,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_workspace_with_platform(
+        &self,
+        name: impl Into<String>,
+        root_path: impl Into<String>,
+        default_branch: impl Into<String>,
+        test_command: Option<String>,
+        owner_node_id: Option<NodeId>,
+        owner_display_name: Option<String>,
+        owner_platform: Option<PlatformTarget>,
+    ) -> Result<RegisteredWorkspace> {
         let ws = RegisteredWorkspace {
             id: Uuid::now_v7(),
             name: name.into(),
@@ -36,11 +58,13 @@ impl SymphonyStore {
                 .filter(|s| !s.is_empty()),
             owner_node_id,
             owner_display_name,
+            owner_platform,
             created_at: Utc::now(),
         };
         let mut guard = self.lock()?;
         let tx = guard.transaction()?;
         let owner_str = ws.owner_node_id.as_ref().map(|n| n.as_str());
+        let platform_str = ws.owner_platform.map(PlatformTarget::as_str);
         let existing_id: Option<String> = tx
             .query_row(
                 "SELECT id FROM workspaces WHERE root_path = ?1 AND owner_node_id IS ?2",
@@ -56,7 +80,8 @@ impl SymphonyStore {
                     default_branch = ?3,
                     test_command = COALESCE(?4, test_command),
                     owner_node_id = COALESCE(?5, owner_node_id),
-                    owner_display_name = COALESCE(?6, owner_display_name)
+                    owner_display_name = COALESCE(?6, owner_display_name),
+                    owner_platform = COALESCE(?7, owner_platform)
                  WHERE id = ?1",
                 params![
                     &existing,
@@ -65,6 +90,7 @@ impl SymphonyStore {
                     &ws.test_command,
                     owner_str,
                     &ws.owner_display_name,
+                    platform_str,
                 ],
             )?;
             existing
@@ -73,8 +99,8 @@ impl SymphonyStore {
             tx.execute(
                 "INSERT INTO workspaces (
                     id, name, root_path, default_branch, test_command,
-                    owner_node_id, owner_display_name, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    owner_node_id, owner_display_name, owner_platform, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     &new_id,
                     &ws.name,
@@ -83,13 +109,14 @@ impl SymphonyStore {
                     &ws.test_command,
                     owner_str,
                     &ws.owner_display_name,
+                    platform_str,
                     ws.created_at.to_rfc3339(),
                 ],
             )?;
             new_id
         };
         let saved: RegisteredWorkspace = tx.query_row(
-            "SELECT id, name, root_path, default_branch, test_command, owner_node_id, owner_display_name, created_at
+            "SELECT id, name, root_path, default_branch, test_command, owner_node_id, owner_display_name, owner_platform, created_at
              FROM workspaces WHERE id = ?1",
             params![&target_id],
             map_workspace_row,
@@ -108,6 +135,7 @@ impl SymphonyStore {
         let mut guard = self.lock()?;
         let tx = guard.transaction()?;
         let owner_str = ws.owner_node_id.as_ref().map(|n| n.as_str());
+        let platform_str = ws.owner_platform.map(PlatformTarget::as_str);
         // Avoid UNIQUE(owner_node_id, root_path) collision for the same owner without deleting other peers' workspaces.
         tx.execute(
             "DELETE FROM workspaces WHERE root_path = ?1 AND owner_node_id IS ?2 AND id != ?3",
@@ -116,15 +144,16 @@ impl SymphonyStore {
         tx.execute(
             "INSERT INTO workspaces (
                 id, name, root_path, default_branch, test_command,
-                owner_node_id, owner_display_name, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                owner_node_id, owner_display_name, owner_platform, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 root_path = excluded.root_path,
                 default_branch = excluded.default_branch,
                 test_command = excluded.test_command,
                 owner_node_id = excluded.owner_node_id,
-                owner_display_name = excluded.owner_display_name",
+                owner_display_name = excluded.owner_display_name,
+                owner_platform = COALESCE(excluded.owner_platform, workspaces.owner_platform)",
             params![
                 ws.id.to_string(),
                 &ws.name,
@@ -133,6 +162,7 @@ impl SymphonyStore {
                 &ws.test_command,
                 owner_str,
                 &ws.owner_display_name,
+                platform_str,
                 ws.created_at.to_rfc3339(),
             ],
         )?;
@@ -176,7 +206,7 @@ impl SymphonyStore {
         let guard = self.lock()?;
         let row = guard
             .query_row(
-                "SELECT id, name, root_path, default_branch, test_command, owner_node_id, owner_display_name, created_at
+                "SELECT id, name, root_path, default_branch, test_command, owner_node_id, owner_display_name, owner_platform, created_at
                  FROM workspaces WHERE id = ?1",
                 params![workspace_id.to_string()],
                 map_workspace_row,
@@ -209,7 +239,7 @@ impl SymphonyStore {
     pub fn list_workspaces(&self) -> Result<Vec<RegisteredWorkspace>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT id, name, root_path, default_branch, test_command, owner_node_id, owner_display_name, created_at
+            "SELECT id, name, root_path, default_branch, test_command, owner_node_id, owner_display_name, owner_platform, created_at
              FROM workspaces ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], map_workspace_row)?;
@@ -220,6 +250,7 @@ impl SymphonyStore {
 
 pub(super) fn map_workspace_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RegisteredWorkspace> {
     let owner_node: Option<String> = row.get(5)?;
+    let owner_platform_raw: Option<String> = row.get(7)?;
     Ok(RegisteredWorkspace {
         id: parse_uuid(&row.get::<_, String>(0)?),
         name: row.get(1)?,
@@ -228,6 +259,9 @@ pub(super) fn map_workspace_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reg
         test_command: row.get(4)?,
         owner_node_id: owner_node.and_then(|s| NodeId::new(s).ok()),
         owner_display_name: row.get(6)?,
-        created_at: parse_dt(&row.get::<_, String>(7)?),
+        owner_platform: owner_platform_raw
+            .as_deref()
+            .and_then(PlatformTarget::from_str_opt),
+        created_at: parse_dt(&row.get::<_, String>(8)?),
     })
 }

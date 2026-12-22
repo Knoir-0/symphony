@@ -645,7 +645,18 @@ export interface RegisteredWorkspace {
   test_command?: string | null;
   owner_node_id?: string | null;
   owner_display_name?: string | null;
+  owner_platform?: PlatformTarget | null;
   created_at: string;
+}
+
+export function isAndroidHostedWorkspace(
+  ws: Pick<RegisteredWorkspace, "owner_platform" | "root_path"> | null | undefined,
+): boolean {
+  if (!ws) return false;
+  return (
+    ws.owner_platform === "android" ||
+    ws.root_path.trim().startsWith("content://")
+  );
 }
 
 export interface CodingGoal {

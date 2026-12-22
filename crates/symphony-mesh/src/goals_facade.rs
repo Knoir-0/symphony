@@ -32,9 +32,9 @@ impl MeshManager {
         Ok(updated)
     }
 
-    /// Validates a local folder (or Git repository), registers it as a project in SQLite,
-    /// and broadcasts its metadata to all connected mesh peers.
-    /// Only orchestrating devices (desktops, laptops, etc.) are allowed to create projects.
+    /// Validates a local folder (or Git repository on desktop, or a read-only SAF tree URI on
+    /// Android), registers it as a project in SQLite, and broadcasts its metadata to all connected
+    /// mesh peers.
     pub async fn register_workspace(
         &self,
         path: &str,
@@ -42,18 +42,53 @@ impl MeshManager {
         test_command: Option<String>,
     ) -> Result<RegisteredWorkspace> {
         let cfg = self.inner.runtime.node_config()?;
-        if !cfg.platform.can_create_projects() {
-            return Err(SymphonyError::Validation(
-                "Only orchestrating devices (desktops and laptops) can create projects. Access projects created on your paired orchestrating devices instead.".into(),
-            ));
-        }
-
         let trimmed_path = path.trim();
         if trimmed_path.is_empty() {
             return Err(SymphonyError::Validation(
                 "project folder path cannot be empty".into(),
             ));
         }
+
+        if cfg.platform == symphony_core::domain::PlatformTarget::Android {
+            if !symphony_exec::is_saf_tree_uri(trimmed_path) {
+                return Err(SymphonyError::Validation(
+                    "Android workspaces must be selected via the system folder picker (scoped storage URI).".into(),
+                ));
+            }
+            let final_name = name_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    symphony_exec::saf_workspace_provider()
+                        .and_then(|p| p.folder_display_name(trimmed_path))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| "Android Folder".to_string());
+
+            let ws = self
+                .inner
+                .runtime
+                .store()
+                .register_workspace_with_platform(
+                    final_name,
+                    trimmed_path.to_string(),
+                    "readonly".to_string(),
+                    None,
+                    Some(cfg.node_id),
+                    Some(cfg.display_name),
+                    Some(cfg.platform),
+                )?;
+            let _ = self.sync_peers_now().await;
+            return Ok(ws);
+        }
+
+        if !cfg.platform.can_create_projects() {
+            return Err(SymphonyError::Validation(
+                "Only orchestrating devices (desktops and laptops) can create projects. Access projects created on your paired orchestrating devices instead.".into(),
+            ));
+        }
+
         let candidate = Path::new(trimmed_path);
         if !candidate.exists() {
             return Err(SymphonyError::NotFound(format!(
@@ -106,14 +141,19 @@ impl MeshManager {
             .filter(|s| !s.is_empty())
             .or(suggested_test);
 
-        let ws = self.inner.runtime.store().register_workspace_with_meta(
-            final_name,
-            root_path,
-            default_branch,
-            final_test_cmd,
-            Some(cfg.node_id),
-            Some(cfg.display_name),
-        )?;
+        let ws = self
+            .inner
+            .runtime
+            .store()
+            .register_workspace_with_platform(
+                final_name,
+                root_path,
+                default_branch,
+                final_test_cmd,
+                Some(cfg.node_id),
+                Some(cfg.display_name),
+                Some(cfg.platform),
+            )?;
 
         // Explicitly registering a local project folder on a desktop/laptop host
         // opts this node into `code_exec` so agent tools can operate inside it.
@@ -274,6 +314,13 @@ impl MeshManager {
         &self,
         req: SubmitCodingGoalRequest,
     ) -> Result<GoalDetailBundle> {
+        if let Ok(Some(ws)) = self.inner.runtime.store().get_workspace(req.workspace_id) {
+            if ws.is_android_hosted() {
+                return Err(SymphonyError::Validation(
+                    "Autonomous coding goals are unavailable for Android-hosted workspaces (Chat & Plan only).".into(),
+                ));
+            }
+        }
         if let Some((conductor_id, addr)) = self.resolve_remote_conductor_peer().await? {
             let ident = self.inner.current_identity()?;
             let (client, base_url) = build_mtls_http_client(&ident, Some(&conductor_id), addr)?;

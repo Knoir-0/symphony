@@ -278,8 +278,26 @@ impl AutomationScheduler {
         Ok(item.map(|a| self.enrich(a)))
     }
 
+    fn validate_workspace_agent_mode(
+        &self,
+        workspace_id: Option<Uuid>,
+        agent_mode: &str,
+    ) -> Result<()> {
+        if let Some(ws_id) = workspace_id {
+            if let Ok(Some(ws)) = self.inner.runtime.store().get_workspace(ws_id) {
+                if ws.is_android_hosted() && agent_mode.trim().eq_ignore_ascii_case("agent") {
+                    return Err(SymphonyError::Validation(
+                        "Automations targeting Android-hosted workspaces are restricted to Chat and Plan modes.".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn create_automation(&self, req: UpsertAutomationRequest) -> Result<AutomationView> {
         let normalized = normalize_upsert_request(req)?;
+        self.validate_workspace_agent_mode(normalized.workspace_id, &normalized.agent_mode)?;
         let now = Utc::now();
         let next_run_at = if normalized.enabled {
             Some(compute_next_run_at(&normalized.schedule, now)?)
@@ -336,6 +354,7 @@ impl AutomationScheduler {
             .ok_or_else(|| SymphonyError::NotFound(format!("automation {id} not found")))?;
 
         let normalized = normalize_upsert_request(req)?;
+        self.validate_workspace_agent_mode(normalized.workspace_id, &normalized.agent_mode)?;
         let now = Utc::now();
         let next_run_at = if normalized.enabled {
             Some(compute_next_run_at(&normalized.schedule, now)?)
@@ -457,6 +476,7 @@ impl AutomationScheduler {
             .ok_or_else(|| {
                 SymphonyError::NotFound(format!("automation {automation_id} not found"))
             })?;
+        self.validate_workspace_agent_mode(automation.workspace_id, &automation.agent_mode)?;
 
         let local_node_id = self.local_node_id();
         let owner_node_id = if automation.owner_node_id.trim().is_empty() {
@@ -502,6 +522,7 @@ impl AutomationScheduler {
             .ok_or_else(|| {
                 SymphonyError::NotFound(format!("automation {automation_id} not found"))
             })?;
+        self.validate_workspace_agent_mode(automation.workspace_id, &automation.agent_mode)?;
 
         let local_node_id = self.local_node_id();
         if !automation.owner_node_id.trim().is_empty() && automation.owner_node_id != local_node_id

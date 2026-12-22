@@ -101,15 +101,15 @@ export function useWorkspacesControl({
   }
 
   async function handleSelectProjectFolder() {
-    if (!canCreateProjects) {
-      setBannerError(
-        "Only orchestrating devices (desktops and laptops) can create projects.",
-      );
-      return;
-    }
     setBannerError(null);
     setBannerSuccess(null);
     if (!isTauriRuntime()) {
+      if (!canCreateProjects) {
+        setBannerError(
+          "Selecting a folder on Android requires the native Android app.",
+        );
+        return;
+      }
       setProjectAddMode("manual_folder");
       return;
     }

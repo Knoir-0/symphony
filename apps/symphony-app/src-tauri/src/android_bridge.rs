@@ -20,6 +20,7 @@ use symphony_core::domain::{
     IdlePolicyConfig, InferenceBackend, InstalledModel, ThinkingLevel, YieldReason,
 };
 use symphony_core::{Result, SymphonyError};
+use symphony_exec::{register_saf_workspace_provider, SafWorkspaceProvider};
 #[cfg(target_os = "android")]
 use symphony_idle::IdleTransitionEvent;
 use symphony_idle::{
@@ -291,6 +292,271 @@ pub fn pick_android_local_model_file() -> Result<Option<String>> {
     Ok(Some(trimmed.to_string()))
 }
 
+/// Opens Android's Storage Access Framework folder picker (`ACTION_OPEN_DOCUMENT_TREE`),
+/// persists read-only permission, and returns the selected `content://` tree URI.
+/// Returns `Ok(None)` when the user cancels the picker.
+#[cfg(target_os = "android")]
+pub fn pick_android_saf_folder() -> Result<Option<String>> {
+    let handles = JVM_HANDLES
+        .get()
+        .ok_or_else(|| SymphonyError::Validation("Android JVM bridge not attached".into()))?;
+    let mut env = handles
+        .vm
+        .attach_current_thread()
+        .map_err(|e| SymphonyError::Validation(format!("JNI attach failed: {e}")))?;
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let ret = env
+        .call_static_method(cls, "pickScopedFolder", "()Ljava/lang/String;", &[])
+        .and_then(|v| v.l())
+        .map_err(|e| SymphonyError::Validation(format!("pickScopedFolder JNI failed: {e}")))?;
+    if ret.is_null() {
+        return Ok(None);
+    }
+    let jstr = JString::from(ret);
+    let raw: String = env
+        .get_string(&jstr)
+        .map_err(|e| SymphonyError::Validation(e.to_string()))?
+        .into();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(err_msg) = trimmed.strip_prefix("ERR:") {
+        return Err(SymphonyError::Validation(err_msg.trim().to_string()));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+struct AndroidSafWorkspaceProvider;
+
+impl AndroidSafWorkspaceProvider {
+    fn parse_bridge_result(raw: String) -> Result<String> {
+        if let Some(err_msg) = raw.strip_prefix("ERR:") {
+            Err(SymphonyError::Validation(err_msg.trim().to_string()))
+        } else {
+            Ok(raw)
+        }
+    }
+}
+
+impl SafWorkspaceProvider for AndroidSafWorkspaceProvider {
+    fn folder_display_name(&self, tree_uri: &str) -> Option<String> {
+        let handles = JVM_HANDLES.get()?;
+        let mut env = handles.vm.attach_current_thread().ok()?;
+        let j_uri = env.new_string(tree_uri).ok()?;
+        let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+        let ret = env
+            .call_static_method(
+                cls,
+                "safFolderDisplayName",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&j_uri)],
+            )
+            .and_then(|v| v.l())
+            .ok()?;
+        if ret.is_null() {
+            return None;
+        }
+        let jstr = JString::from(ret);
+        let raw: String = env.get_string(&jstr).ok()?.into();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    fn list_dir(&self, tree_uri: &str, rel_path: &str, max_depth: usize) -> Result<String> {
+        let handles = JVM_HANDLES
+            .get()
+            .ok_or_else(|| SymphonyError::Validation("Android JVM bridge not attached".into()))?;
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Validation(format!("JNI attach failed: {e}")))?;
+        let j_uri = env
+            .new_string(tree_uri)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let j_rel = env
+            .new_string(rel_path)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+        let ret = env
+            .call_static_method(
+                cls,
+                "safListDir",
+                "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",
+                &[
+                    JValue::Object(&j_uri),
+                    JValue::Object(&j_rel),
+                    JValue::Int(max_depth as jint),
+                ],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| SymphonyError::Validation(format!("safListDir JNI failed: {e}")))?;
+        if ret.is_null() {
+            return Err(SymphonyError::Validation(
+                "Android SAF listDir returned null".into(),
+            ));
+        }
+        let jstr = JString::from(ret);
+        let raw: String = env
+            .get_string(&jstr)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?
+            .into();
+        Self::parse_bridge_result(raw)
+    }
+
+    fn find_files(&self, tree_uri: &str, pattern: &str, max_results: usize) -> Result<String> {
+        let handles = JVM_HANDLES
+            .get()
+            .ok_or_else(|| SymphonyError::Validation("Android JVM bridge not attached".into()))?;
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Validation(format!("JNI attach failed: {e}")))?;
+        let j_uri = env
+            .new_string(tree_uri)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let j_pat = env
+            .new_string(pattern)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+        let ret = env
+            .call_static_method(
+                cls,
+                "safFindFiles",
+                "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",
+                &[
+                    JValue::Object(&j_uri),
+                    JValue::Object(&j_pat),
+                    JValue::Int(max_results as jint),
+                ],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| SymphonyError::Validation(format!("safFindFiles JNI failed: {e}")))?;
+        if ret.is_null() {
+            return Err(SymphonyError::Validation(
+                "Android SAF findFiles returned null".into(),
+            ));
+        }
+        let jstr = JString::from(ret);
+        let raw: String = env
+            .get_string(&jstr)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?
+            .into();
+        Self::parse_bridge_result(raw)
+    }
+
+    fn read_file_bytes(&self, tree_uri: &str, rel_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        let handles = JVM_HANDLES
+            .get()
+            .ok_or_else(|| SymphonyError::Validation("Android JVM bridge not attached".into()))?;
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Validation(format!("JNI attach failed: {e}")))?;
+        let j_uri = env
+            .new_string(tree_uri)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let j_rel = env
+            .new_string(rel_path)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+        let ret = env
+            .call_static_method(
+                cls,
+                "safReadFileBase64",
+                "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",
+                &[
+                    JValue::Object(&j_uri),
+                    JValue::Object(&j_rel),
+                    JValue::Int(max_bytes as jint),
+                ],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| SymphonyError::Validation(format!("safReadFileBase64 JNI failed: {e}")))?;
+        if ret.is_null() {
+            return Err(SymphonyError::Validation(
+                "Android SAF readFile returned null".into(),
+            ));
+        }
+        let jstr = JString::from(ret);
+        let raw: String = env
+            .get_string(&jstr)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?
+            .into();
+        if let Some(err_msg) = raw.strip_prefix("ERR:") {
+            return Err(SymphonyError::Validation(err_msg.trim().to_string()));
+        }
+        let b64 = raw.strip_prefix("OK:").unwrap_or(&raw);
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| SymphonyError::Validation(format!("invalid SAF base64 payload: {e}")))
+    }
+
+    fn grep_search(
+        &self,
+        tree_uri: &str,
+        query: &str,
+        path_filter: Option<&str>,
+        file_glob: Option<&str>,
+        context_lines: usize,
+        case_sensitive: bool,
+        max_matches: usize,
+    ) -> Result<String> {
+        let handles = JVM_HANDLES
+            .get()
+            .ok_or_else(|| SymphonyError::Validation("Android JVM bridge not attached".into()))?;
+        let mut env = handles
+            .vm
+            .attach_current_thread()
+            .map_err(|e| SymphonyError::Validation(format!("JNI attach failed: {e}")))?;
+        let j_uri = env
+            .new_string(tree_uri)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let j_query = env
+            .new_string(query)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let j_path = env
+            .new_string(path_filter.unwrap_or(""))
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let j_glob = env
+            .new_string(file_glob.unwrap_or(""))
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?;
+        let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+        let ret = env
+            .call_static_method(
+                cls,
+                "safGrepSearch",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IZI)Ljava/lang/String;",
+                &[
+                    JValue::Object(&j_uri),
+                    JValue::Object(&j_query),
+                    JValue::Object(&j_path),
+                    JValue::Object(&j_glob),
+                    JValue::Int(context_lines as jint),
+                    JValue::Bool(jboolean::from(case_sensitive)),
+                    JValue::Int(max_matches as jint),
+                ],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| SymphonyError::Validation(format!("safGrepSearch JNI failed: {e}")))?;
+        if ret.is_null() {
+            return Err(SymphonyError::Validation(
+                "Android SAF grepSearch returned null".into(),
+            ));
+        }
+        let jstr = JString::from(ret);
+        let raw: String = env
+            .get_string(&jstr)
+            .map_err(|e| SymphonyError::Validation(e.to_string()))?
+            .into();
+        Self::parse_bridge_result(raw)
+    }
+}
+
 // ============================================================================
 // Exported JNI Entrypoints (`dev.knoir.symphony.SymphonyNativeBridge`)
 // ============================================================================
@@ -326,6 +592,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeRegist
             keystore_obj: ks_ref,
         });
         register_platform_secret_store(Arc::new(AndroidKeystoreSecretStore), "android_keystore");
+        register_saf_workspace_provider(Arc::new(AndroidSafWorkspaceProvider));
         if has_litert {
             register_embedded_driver(Arc::new(AndroidLiteRtDriver));
         }

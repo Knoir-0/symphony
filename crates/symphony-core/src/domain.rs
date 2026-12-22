@@ -152,15 +152,41 @@ impl PlatformTarget {
         }
     }
 
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Macos => "macos",
+            Self::LinuxX86_64 => "linux_x86_64",
+            Self::LinuxArm64 => "linux_arm64",
+            Self::Android => "android",
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "macos" => Some(Self::Macos),
+            "linux_x86_64" => Some(Self::LinuxX86_64),
+            "linux_arm64" => Some(Self::LinuxArm64),
+            "android" => Some(Self::Android),
+            _ => None,
+        }
+    }
+
     /// Whether this platform is permitted to opt into `code_exec` by default policy.
     pub fn supports_code_exec_host(self) -> bool {
         matches!(self, Self::Macos | Self::LinuxX86_64 | Self::LinuxArm64)
     }
 
-    /// Whether this platform is an orchestrating device (desktop/laptop) allowed to create projects.
-    /// Mobile devices (Android) access projects created on orchestrating devices and create chats within them.
+    /// Whether this platform is an orchestrating device (desktop/laptop) allowed to clone Git repos
+    /// and host full read/write Agent workspaces.
+    /// Mobile devices (Android) can still register read-only SAF document folders for Chat & Plan.
     pub fn can_create_projects(self) -> bool {
         !matches!(self, Self::Android)
+    }
+
+    /// Whether this platform can register a local folder workspace (POSIX folder on desktop,
+    /// or scoped read-only SAF folder on Android).
+    pub fn can_register_local_folder(self) -> bool {
+        true
     }
 
     /// Stability bonus in `[0.0, 1.0]` used during Conductor election.
@@ -1139,7 +1165,8 @@ pub struct Artifact {
     pub created_at: DateTime<Utc>,
 }
 
-/// Explicitly registered local git repository eligible for `code_exec` git worktrees.
+/// Explicitly registered project folder (Git repository or desktop folder on orchestrating
+/// hosts, or a read-only SAF document tree on Android).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegisteredWorkspace {
     pub id: Uuid,
@@ -1152,7 +1179,18 @@ pub struct RegisteredWorkspace {
     pub owner_node_id: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_platform: Option<PlatformTarget>,
     pub created_at: DateTime<Utc>,
+}
+
+impl RegisteredWorkspace {
+    /// Returns `true` when this workspace is hosted on an Android device (or backed by an Android
+    /// SAF `content://` tree URI). Android-hosted workspaces are strictly restricted to Chat & Plan.
+    pub fn is_android_hosted(&self) -> bool {
+        self.owner_platform == Some(PlatformTarget::Android)
+            || self.root_path.starts_with("content://")
+    }
 }
 
 /// Option presented on a structured agent question (`ask_user`).

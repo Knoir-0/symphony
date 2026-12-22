@@ -539,9 +539,10 @@ where
     let (mut permission_policy, mut approved_once_calls) =
         tool_dispatch::build_session_permission_policy(config, store);
 
-    let is_git_workspace = std::path::Path::new(&config.worktree_path)
-        .join(".git")
-        .exists();
+    let is_git_workspace = !config.workspace.is_android_hosted()
+        && std::path::Path::new(&config.worktree_path)
+            .join(".git")
+            .exists();
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         role: Some(config.role),
         read_only: config.read_only,

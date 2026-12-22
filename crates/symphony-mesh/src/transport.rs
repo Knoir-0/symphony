@@ -1152,6 +1152,14 @@ async fn handle_remote_agent_chat(
         .into_response();
     };
 
+    if workspace.is_android_hosted() && !req.read_only {
+        return mesh_err(
+            StatusCode::BAD_REQUEST,
+            "Workspaces hosted on Android are restricted to Chat and Plan modes.",
+        )
+        .into_response();
+    }
+
     if let Some(ref owner) = workspace.owner_node_id {
         if *owner != local_cfg.node_id {
             return mesh_err(

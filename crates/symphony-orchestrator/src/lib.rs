@@ -1329,6 +1329,7 @@ if __name__ == "__main__":
             test_command: None,
             owner_node_id: Some(local_id.clone()),
             owner_display_name: Some("Conductor".into()),
+            owner_platform: None,
             created_at: Utc::now(),
         };
 
@@ -1539,6 +1540,7 @@ if __name__ == "__main__":
             test_command: None,
             owner_node_id: Some(local_id.clone()),
             owner_display_name: Some("Conductor".into()),
+            owner_platform: None,
             created_at: Utc::now(),
         };
 
@@ -1762,6 +1764,7 @@ if __name__ == "__main__":
             test_command: None,
             owner_node_id: Some(local_id.clone()),
             owner_display_name: Some("macOS".into()),
+            owner_platform: None,
             created_at: Utc::now(),
         };
 

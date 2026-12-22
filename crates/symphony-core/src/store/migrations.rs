@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
     test_command TEXT,
     owner_node_id TEXT,
     owner_display_name TEXT,
+    owner_platform TEXT,
     UNIQUE(owner_node_id, root_path)
 );
 
@@ -382,6 +383,7 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
         "owner_node_id",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    ensure_column_exists(conn, "workspaces", "owner_platform", "TEXT")?;
 
     Ok(())
 }

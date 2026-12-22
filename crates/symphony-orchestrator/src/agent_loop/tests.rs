@@ -2962,6 +2962,7 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
         test_command: None,
         owner_node_id: Some(NodeId::new("node_local").unwrap()),
         owner_display_name: Some("Local".into()),
+        owner_platform: None,
         created_at: Utc::now(),
     };
 
@@ -3066,6 +3067,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
         test_command: None,
         owner_node_id: Some(NodeId::new("node_local").unwrap()),
         owner_display_name: Some("Local".into()),
+        owner_platform: None,
         created_at: Utc::now(),
     };
 
@@ -3175,6 +3177,7 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
         test_command: None,
         owner_node_id: Some(NodeId::new("node_local").unwrap()),
         owner_display_name: Some("Local".into()),
+        owner_platform: None,
         created_at: Utc::now(),
     };
 
@@ -4403,6 +4406,7 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
         test_command: None,
         owner_node_id: None,
         owner_display_name: None,
+        owner_platform: None,
         created_at: chrono::Utc::now(),
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);

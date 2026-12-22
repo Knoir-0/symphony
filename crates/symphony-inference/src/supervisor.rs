@@ -16,7 +16,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::jni_backend::InProcessLlamaEngine;
 use crate::tool_parser::{
-    parse_xml_tool_calls, AgentChatMessage, MessageContent, ToolCallRequest,
+    parse_xml_tool_calls, AgentChatMessage, ContentPart, MessageContent, ToolCallRequest,
     MALFORMED_TOOL_ARGS_ERROR_KEY,
 };
 
@@ -100,6 +100,11 @@ pub struct LlamaLaunchTuning {
     /// When `true` and an `--mmproj` file is loaded, pass `--no-mmproj-offload` so the vision
     /// projector stays in host RAM instead of crowding LLM layers out of constrained VRAM.
     pub no_mmproj_offload: bool,
+    /// When `true` and the model has an on-disk `--mmproj` file, pass `--mmproj` to
+    /// `llama-server`. Defaults to `false` so text-only sessions save 0.6–2 GB RAM/VRAM and
+    /// keep `--cache-reuse 256` active; [`LlamaServerSupervisor`] transparently hot-reloads with
+    /// `load_mmproj = true` on the first turn containing image/audio media.
+    pub load_mmproj: bool,
 }
 
 impl Default for LlamaLaunchTuning {
@@ -109,6 +114,7 @@ impl Default for LlamaLaunchTuning {
             ubatch_size: None,
             ssd_ple_offload: true,
             no_mmproj_offload: false,
+            load_mmproj: false,
         }
     }
 }
@@ -207,6 +213,16 @@ pub struct ToolChatCompletionOutput {
     pub truncated: bool,
 }
 
+#[derive(Clone)]
+struct LoadedServerSpec {
+    llama_server_bin: PathBuf,
+    backend: InferenceBackend,
+    model: InstalledModel,
+    context_override: Option<u32>,
+    tuning: LlamaLaunchTuning,
+    mmproj_loaded: bool,
+}
+
 struct RunningProcess {
     child: Child,
     port: u16,
@@ -214,6 +230,7 @@ struct RunningProcess {
     model_name: String,
     context_length: u32,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    spec: LoadedServerSpec,
 }
 
 /// Supervises a child `llama-server` process (Metal on macOS, CUDA/Vulkan on Linux) or an
@@ -552,10 +569,23 @@ impl LlamaServerSupervisor {
         let _load_guard = self.load_lock.lock().await;
 
         // If the exact model is already loaded and healthy (or any model is ready for a
-        // non-destructive warm-up / default ensure), reuse the warm process!
+        // non-destructive warm-up / default ensure), reuse the warm process unless the caller
+        // explicitly requested `--mmproj` and the warm process was started text-only.
         {
             let current = self.status().await;
+            let already_loaded_mmproj = {
+                let guard = self.proc_lock.lock().await;
+                guard.as_ref().is_some_and(|p| p.spec.mmproj_loaded)
+            };
+            let needs_mmproj_upgrade = tuning.load_mmproj
+                && !already_loaded_mmproj
+                && model
+                    .mmproj_path
+                    .as_deref()
+                    .map(Path::new)
+                    .is_some_and(Path::is_file);
             if current.state == SupervisorState::Ready
+                && !needs_mmproj_upgrade
                 && (only_if_unloaded
                     || current.loaded_model_id.as_deref() == Some(model.model_id.as_str()))
             {
@@ -578,14 +608,21 @@ impl LlamaServerSupervisor {
             InferenceBackend::CpuNeon => "0",
         };
 
-        let active_mmproj = model
+        let available_mmproj = model
             .mmproj_path
             .as_deref()
             .map(Path::new)
             .filter(|p| p.is_file())
             .map(Path::to_path_buf);
-        let active_vision = active_mmproj.is_some() && model.supports_vision;
-        let active_audio = active_mmproj.is_some() && model.supports_audio;
+        let active_mmproj = if tuning.load_mmproj {
+            available_mmproj.clone()
+        } else {
+            None
+        };
+        // Report vision/audio capability whenever a valid projector is present on disk so UI
+        // attachment pickers and LAN peer routing stay enabled even while `--mmproj` is deferred.
+        let supports_vision = available_mmproj.is_some() && model.supports_vision;
+        let supports_audio = available_mmproj.is_some() && model.supports_audio;
 
         self.mutate_status(|s| {
             s.state = SupervisorState::Starting;
@@ -595,8 +632,8 @@ impl LlamaServerSupervisor {
             s.endpoint = Some(endpoint.clone());
             s.context_length = Some(ctx_len);
             s.last_error = None;
-            s.supports_vision = active_vision;
-            s.supports_audio = active_audio;
+            s.supports_vision = supports_vision;
+            s.supports_audio = supports_audio;
             s.thinking_levels = model.thinking_levels.clone();
         });
 
@@ -618,7 +655,7 @@ impl LlamaServerSupervisor {
             .arg("--cache-type-k")
             .arg("q8_0")
             .arg("--cache-type-v")
-            .arg("q8_0")
+            .arg("q4_0")
             .arg("--no-webui")
             .arg("--no-warmup")
             .arg("--jinja");
@@ -740,6 +777,14 @@ impl LlamaServerSupervisor {
                 model_name: model.display_name.clone(),
                 context_length: ctx_len,
                 stderr_tail: stderr_tail.clone(),
+                spec: LoadedServerSpec {
+                    llama_server_bin: llama_server_bin.to_path_buf(),
+                    backend,
+                    model: model.clone(),
+                    context_override,
+                    tuning,
+                    mmproj_loaded: active_mmproj.is_some(),
+                },
             });
         }
 
@@ -885,6 +930,52 @@ impl LlamaServerSupervisor {
         Ok(self.status_snapshot_sync())
     }
 
+    /// If `needs_media` is `true` and the currently running `llama-server` was started text-only
+    /// despite the loaded model having an on-disk `--mmproj`, transparently hot-reloads the same
+    /// model with `load_mmproj = true`.
+    async fn ensure_mmproj_loaded_if_needed(&self, needs_media: bool) -> Result<()> {
+        if !needs_media {
+            return Ok(());
+        }
+        let upgrade_spec = {
+            let guard = self.proc_lock.lock().await;
+            guard.as_ref().and_then(|proc_state| {
+                if proc_state.spec.mmproj_loaded {
+                    return None;
+                }
+                let has_mmproj_file = proc_state
+                    .spec
+                    .model
+                    .mmproj_path
+                    .as_deref()
+                    .map(Path::new)
+                    .is_some_and(Path::is_file);
+                if has_mmproj_file {
+                    Some(proc_state.spec.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(mut spec) = upgrade_spec {
+            info!(
+                model_id = %spec.model.model_id,
+                "lazily reloading llama-server with --mmproj for multimodal turn"
+            );
+            spec.tuning.load_mmproj = true;
+            self.load_model_inner(
+                &spec.llama_server_bin,
+                spec.backend,
+                &spec.model,
+                spec.context_override,
+                spec.tuning,
+                false,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Streams chat completion tokens from `llama-server` (`/v1/chat/completions`),
     /// honoring optional `temperature`, `max_tokens`, `thinking_level`, and `<500ms` preemption `cancel_token`.
     pub async fn stream_chat_completion<F>(
@@ -956,6 +1047,24 @@ impl LlamaServerSupervisor {
             }
             permit = self.generation_lock.lock() => permit,
         };
+
+        let needs_media = messages.iter().any(|m| m.content.has_media());
+        if needs_media {
+            tokio::select! {
+                biased;
+                _ = ext_token.cancelled() => {
+                    let fallback_model_id = self
+                        .status_snapshot_sync()
+                        .loaded_model_id
+                        .unwrap_or_else(|| "local-model".to_string());
+                    return Ok(ChatCompletionOutput {
+                        model_id: fallback_model_id,
+                        ..Default::default()
+                    });
+                }
+                res = self.ensure_mmproj_loaded_if_needed(true) => res?,
+            }
+        }
 
         let current = self.status().await;
         if current.state != SupervisorState::Ready {
@@ -1283,6 +1392,24 @@ impl LlamaServerSupervisor {
             }
             permit = self.generation_lock.lock() => permit,
         };
+
+        let needs_media = agent_messages_have_media(messages);
+        if needs_media {
+            tokio::select! {
+                biased;
+                _ = ext_token.cancelled() => {
+                    let fallback_model_id = self
+                        .status_snapshot_sync()
+                        .loaded_model_id
+                        .unwrap_or_else(|| "local-model".to_string());
+                    return Ok(ToolChatCompletionOutput {
+                        model_id: fallback_model_id,
+                        ..Default::default()
+                    });
+                }
+                res = self.ensure_mmproj_loaded_if_needed(true) => res?,
+            }
+        }
 
         let current = self.status().await;
         if current.state != SupervisorState::Ready {
@@ -2217,6 +2344,19 @@ pub(crate) fn has_degenerate_repetition(text: &str, min_repeat_bytes: usize) -> 
         }
     }
     false
+}
+
+fn agent_messages_have_media(messages: &[AgentChatMessage]) -> bool {
+    messages.iter().any(|m| {
+        m.content_parts.as_ref().is_some_and(|parts| {
+            parts.iter().any(|p| {
+                matches!(
+                    p,
+                    ContentPart::ImageUrl { .. } | ContentPart::InputAudio { .. }
+                )
+            })
+        })
+    })
 }
 
 /// Finalizes a streamed OpenAI tool call, surfacing runaway-guard aborts or JSON syntax errors

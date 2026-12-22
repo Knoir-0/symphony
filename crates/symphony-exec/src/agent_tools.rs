@@ -14,6 +14,7 @@ use crate::ingest::{
     cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
 };
 use crate::runner::run_sandboxed_verification;
+use crate::saf::{is_saf_tree_uri, saf_workspace_provider, MAX_SAF_READ_BYTES};
 use crate::tools::{
     apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
 };
@@ -141,7 +142,6 @@ pub async fn execute_exec_tool(
             host_manifest.node_id
         )));
     }
-    let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_root)?;
 
     // Normalize legacy split tool names (`read_file`, `edit_file`, `write_file`, `delete_file`,
     // `move_file`, `git_read`, `git_commit`, `git_remote`) into canonical `file` / `git` calls.
@@ -157,6 +157,15 @@ pub async fn execute_exec_tool(
     };
     let canon_name = canon_name_owned.as_str();
     let canon_args = &canon_args_owned;
+
+    // Android Storage Access Framework (`content://`) workspaces are strictly read-only
+    // (Chat & Plan only) and dispatch through the registered SAF provider instead of `std::fs`.
+    if let Some(tree_uri) = workspace_root.to_str().filter(|p| is_saf_tree_uri(p)) {
+        return execute_saf_readonly_tool(tree_uri, tool_name, canon_name, canon_args, started)
+            .await;
+    }
+
+    let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_root)?;
 
     let res: Result<(String, Vec<String>)> = match canon_name {
         "list_dir" => {
@@ -741,25 +750,18 @@ fn simple_glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-fn tool_read_file_range(
-    canon_wt: &Path,
+fn format_numbered_text_file(
     path: &str,
+    raw: &[u8],
     start_line: Option<usize>,
     end_line: Option<usize>,
 ) -> Result<String> {
-    let full = resolve_confined_relative_path(canon_wt, path)?;
-    if !full.is_file() {
-        return Err(SymphonyError::NotFound(format!(
-            "file '{path}' does not exist"
-        )));
-    }
-    let raw = std::fs::read(&full)?;
     if raw.iter().take(2048).any(|&b| b == 0) {
         return Err(SymphonyError::Validation(format!(
             "file '{path}' appears to be binary"
         )));
     }
-    let text = String::from_utf8_lossy(&raw);
+    let text = String::from_utf8_lossy(raw);
     let all_lines: Vec<&str> = text.lines().collect();
     let total = all_lines.len();
     let start = start_line.unwrap_or(1).max(1);
@@ -775,6 +777,139 @@ fn tool_read_file_range(
         }
     }
     Ok(out)
+}
+
+async fn execute_saf_readonly_tool(
+    tree_uri: &str,
+    tool_name: &str,
+    canon_name: &str,
+    canon_args: &Value,
+    started: Instant,
+) -> Result<ToolExecutionOutput> {
+    let Some(provider) = saf_workspace_provider() else {
+        return Ok(ToolExecutionOutput::err(
+            tool_name,
+            "Android scoped folder access is unavailable on this host.",
+            started.elapsed().as_millis() as u64,
+        ));
+    };
+
+    let uri = tree_uri.to_string();
+    let res: Result<String> = match canon_name {
+        "list_dir" => {
+            let rel = opt_str(canon_args, "path").unwrap_or(".").to_string();
+            let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
+            tokio::task::spawn_blocking(move || provider.list_dir(&uri, &rel, max_depth))
+                .await
+                .map_err(|e| SymphonyError::Validation(format!("SAF list_dir join failed: {e}")))?
+        }
+        "find_files" => {
+            let pattern = opt_str(canon_args, "pattern").unwrap_or("").to_string();
+            let max_results = opt_usize(canon_args, "max_results")
+                .unwrap_or(80)
+                .clamp(1, 300);
+            tokio::task::spawn_blocking(move || provider.find_files(&uri, &pattern, max_results))
+                .await
+                .map_err(|e| {
+                    SymphonyError::Validation(format!("SAF find_files join failed: {e}"))
+                })?
+        }
+        "file" => {
+            let action = req_str(canon_args, "action")?;
+            if action != "read" {
+                return Ok(ToolExecutionOutput::err(
+                    tool_name,
+                    "Android folder workspaces are read-only (Chat & Plan only).",
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
+            let path = req_str(canon_args, "path")?.to_string();
+            let start_line = opt_usize(canon_args, "start_line");
+            let end_line = opt_usize(canon_args, "end_line");
+            let path_for_read = path.clone();
+            let raw = tokio::task::spawn_blocking(move || {
+                provider.read_file_bytes(&uri, &path_for_read, MAX_SAF_READ_BYTES)
+            })
+            .await
+            .map_err(|e| SymphonyError::Validation(format!("SAF read_file join failed: {e}")))??;
+            format_numbered_text_file(&path, &raw, start_line, end_line)
+        }
+        "grep_search" => {
+            let query = req_str(canon_args, "query")?.to_string();
+            let path_filter = opt_str(canon_args, "path").map(str::to_string);
+            let file_glob = opt_str(canon_args, "file_glob").map(str::to_string);
+            let context_lines = opt_usize(canon_args, "context_lines")
+                .unwrap_or(0)
+                .clamp(0, 5);
+            let case_sensitive = canon_args
+                .get("case_sensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let max_matches = opt_usize(canon_args, "max_matches")
+                .unwrap_or(50)
+                .clamp(1, 200);
+            tokio::task::spawn_blocking(move || {
+                provider.grep_search(
+                    &uri,
+                    &query,
+                    path_filter.as_deref(),
+                    file_glob.as_deref(),
+                    context_lines,
+                    case_sensitive,
+                    max_matches,
+                )
+            })
+            .await
+            .map_err(|e| SymphonyError::Validation(format!("SAF grep_search join failed: {e}")))?
+        }
+        "git" => {
+            return Ok(ToolExecutionOutput::err(
+                tool_name,
+                "Git tools are unavailable for Android scoped folder workspaces.",
+                started.elapsed().as_millis() as u64,
+            ));
+        }
+        "run_shell" => {
+            return Ok(ToolExecutionOutput::err(
+                tool_name,
+                "Shell commands are unavailable for Android scoped folder workspaces.",
+                started.elapsed().as_millis() as u64,
+            ));
+        }
+        other => {
+            return Ok(ToolExecutionOutput::err(
+                tool_name,
+                format!("Tool '{other}' is unavailable for Android scoped folder workspaces."),
+                started.elapsed().as_millis() as u64,
+            ));
+        }
+    };
+
+    let elapsed = started.elapsed().as_millis() as u64;
+    match res {
+        Ok(output) => Ok(ToolExecutionOutput::ok(tool_name, output, elapsed)),
+        Err(err) => Ok(ToolExecutionOutput::err(
+            tool_name,
+            err.to_string(),
+            elapsed,
+        )),
+    }
+}
+
+fn tool_read_file_range(
+    canon_wt: &Path,
+    path: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<String> {
+    let full = resolve_confined_relative_path(canon_wt, path)?;
+    if !full.is_file() {
+        return Err(SymphonyError::NotFound(format!(
+            "file '{path}' does not exist"
+        )));
+    }
+    let raw = std::fs::read(&full)?;
+    format_numbered_text_file(path, &raw, start_line, end_line)
 }
 
 async fn tool_grep_search(
