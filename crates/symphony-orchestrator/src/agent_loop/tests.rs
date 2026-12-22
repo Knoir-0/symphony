@@ -7818,3 +7818,104 @@ fn repeated_compact_context_does_not_nest_compacted_blocks_or_system_notices() {
     );
     assert!(text.contains("Fresh concise summary for turn 20."));
 }
+
+#[test]
+fn cap_tool_output_for_unified_file_read_includes_start_line_hint() {
+    use super::context::cap_tool_output_for_context_named;
+
+    let mut file_lines = vec!["File: games/fish-pond/script.js (lines 1-200 of 200)".to_string()];
+    for i in 1..=200 {
+        file_lines.push(format!(
+            "{i:4} | function fish_helper_{i:03}() {{ return {i} + 42; }}"
+        ));
+    }
+    let big_file = file_lines.join("\n");
+
+    let capped = cap_tool_output_for_context_named("file", true, &big_file, Some(4_096));
+    assert!(
+        capped.contains("call `file` (`action=\"read\"`) with `start_line="),
+        "expected unified file continuation hint, got: {capped}"
+    );
+    assert!(capped.contains("of 200"));
+}
+
+#[test]
+fn dedup_redundant_file_read_skips_duplicate_but_allows_post_edit_or_changed_reads() {
+    use super::context::dedup_redundant_file_read_for_context;
+
+    let make_chunk = |start: usize, end: usize, tag: &str| {
+        let mut lines = vec![format!(
+            "File: games/fish-pond/script.js (lines {start}-{end} of 200)"
+        )];
+        for i in start..=end {
+            lines.push(format!(
+                "{i:4} | const {tag}_{i:03} = \"padding_to_exceed_dedup_threshold\";"
+            ));
+        }
+        lines.join("\n")
+    };
+
+    let full_read = make_chunk(1, 40, "line");
+    let sub_read = make_chunk(10, 25, "line");
+    let modified_read = make_chunk(10, 25, "changed");
+    let read_args = json!({ "action": "read", "path": "games/fish-pond/script.js" });
+
+    let mut messages = vec![
+        AgentChatMessage::system("System"),
+        AgentChatMessage::user("Inspect script.js"),
+        AgentChatMessage::assistant_with_tool_calls(
+            None,
+            &[ToolCallRequest {
+                id: "r1".into(),
+                name: "file".into(),
+                arguments: read_args.clone(),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("r1", full_read.clone()),
+    ];
+
+    // 1. Exact duplicate read is deduplicated to a 1-line pointer.
+    let dup =
+        dedup_redundant_file_read_for_context(&messages, "file", &read_args, true, &full_read)
+            .expect("exact duplicate read should be deduplicated");
+    assert!(dup.contains("lines 1-40 of 200"));
+    assert!(dup.contains("unchanged since your earlier read still in context above"));
+
+    // 2. Covered sub-range with identical numbered lines is also deduplicated.
+    let sub = dedup_redundant_file_read_for_context(&messages, "file", &read_args, true, &sub_read)
+        .expect("covered sub-range read should be deduplicated");
+    assert!(sub.contains("lines 10-25 of 200"));
+
+    // 3. Modified content on disk (e.g., changed by a shell command) is NEVER deduplicated.
+    assert!(
+        dedup_redundant_file_read_for_context(&messages, "file", &read_args, true, &modified_read)
+            .is_none(),
+        "changed content must not be deduplicated"
+    );
+
+    // 4. After an explicit file edit on the same path, even matching lines are not deduplicated.
+    messages.push(AgentChatMessage::assistant_with_tool_calls(
+        None,
+        &[ToolCallRequest {
+            id: "e1".into(),
+            name: "file".into(),
+            arguments: json!({
+                "action": "edit",
+                "path": "games/fish-pond/script.js",
+                "target": "old",
+                "replacement": "new"
+            }),
+            thought_signature: None,
+        }],
+    ));
+    messages.push(AgentChatMessage::tool_result(
+        "e1",
+        "Applied 1 surgical edit(s).",
+    ));
+    assert!(
+        dedup_redundant_file_read_for_context(&messages, "file", &read_args, true, &full_read)
+            .is_none(),
+        "post-edit read must not be deduplicated against pre-edit read"
+    );
+}

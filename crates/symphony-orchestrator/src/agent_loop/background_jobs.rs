@@ -14,8 +14,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::engine::WorkspaceExecPort;
 
 use super::context::{
-    build_tool_output_preview, cap_tool_output_for_context_named, push_user_notice,
-    TOOL_OUTPUT_PREVIEW_MAX_CHARS,
+    build_tool_output_preview, cap_tool_output_for_context_named,
+    dedup_redundant_file_read_for_context, push_user_notice, TOOL_OUTPUT_PREVIEW_MAX_CHARS,
 };
 use super::tool_dispatch::execute_delegate_subtasks;
 use super::{AgentLoopConfig, AgentLoopEvent, SubagentDelegationPort, SubagentProgressUpdate};
@@ -715,12 +715,20 @@ pub(super) fn record_call_outcome<F>(
             } else {
                 format!("ERROR: {}", exec_out.output)
             };
-            let tool_msg = cap_tool_output_for_context_named(
+            let capped_tool_msg = cap_tool_output_for_context_named(
                 &call.name,
                 exec_out.success,
                 &raw_tool_msg,
                 config.context_length,
             );
+            let tool_msg = dedup_redundant_file_read_for_context(
+                messages,
+                &call.name,
+                &call.arguments,
+                exec_out.success,
+                &capped_tool_msg,
+            )
+            .unwrap_or(capped_tool_msg);
             messages.push(AgentChatMessage::tool_result(call.id.clone(), tool_msg));
         }
         BatchCallOutcome::Detached(detached) => {

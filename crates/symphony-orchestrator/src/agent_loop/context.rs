@@ -723,12 +723,19 @@ pub(super) fn cap_tool_output_for_context_named(
     }
 
     let (clipped, _) = clip_chars_at_line_boundary(text, max_chars);
-    if tool_name == "read_file" {
+    let is_file_read =
+        tool_name == "read_file" || (tool_name == "file" && clipped.starts_with("File: "));
+    if is_file_read {
         if let Some((_, delivered_end, total)) = parse_read_file_delivered_range(&clipped) {
             if delivered_end < total {
                 let next_start = delivered_end.saturating_add(1);
+                let hint_tool = if tool_name == "file" {
+                    "`file` (`action=\"read\"`)"
+                } else {
+                    "`read_file`"
+                };
                 return format!(
-                    "{clipped}\n...[truncated at line {delivered_end} of {total} to fit {ctx_len}-token context window; call `read_file` with `start_line={next_start}` to continue]..."
+                    "{clipped}\n...[truncated at line {delivered_end} of {total} to fit {ctx_len}-token context window; call {hint_tool} with `start_line={next_start}` to continue]..."
                 );
             }
         }
@@ -743,6 +750,89 @@ pub(super) fn cap_tool_output_for_context_named(
 #[cfg(test)]
 pub(super) fn cap_tool_output_for_context(text: &str, context_length: Option<u32>) -> String {
     cap_tool_output_for_context_named("", true, text, context_length)
+}
+
+const REDUNDANT_READ_DEDUP_MIN_CHARS: usize = 400;
+
+fn file_read_header_path(content: &str) -> Option<String> {
+    let first_line = content.lines().next()?;
+    let rest = first_line.strip_prefix("File: ")?;
+    let raw_path = rest
+        .split_once(" (lines ")
+        .map(|(p, _)| p)
+        .unwrap_or(rest)
+        .trim();
+    normalize_rel_path(raw_path).or_else(|| (!raw_path.is_empty()).then(|| raw_path.to_string()))
+}
+
+/// Cache-safe append-boundary deduplication for redundant `file(action="read")` / `read_file`
+/// results. If an earlier, still-verbatim `role == "tool"` message in `messages` already contains
+/// the exact same numbered lines for `path` (and no edit/write to `path` occurred afterward),
+/// returns a 1-line pointer instead of appending duplicate code.
+pub(super) fn dedup_redundant_file_read_for_context(
+    messages: &[AgentChatMessage],
+    tool_name: &str,
+    tool_args: &Value,
+    success: bool,
+    candidate_output: &str,
+) -> Option<String> {
+    if !success || candidate_output.chars().count() < REDUNDANT_READ_DEDUP_MIN_CHARS {
+        return None;
+    }
+    let is_read_call = tool_name == "read_file"
+        || (tool_name == "file" && tool_args.get("action").and_then(Value::as_str) == Some("read"));
+    if !is_read_call || !candidate_output.starts_with("File: ") {
+        return None;
+    }
+
+    let path = tool_args
+        .get("path")
+        .and_then(Value::as_str)
+        .and_then(|p| normalize_rel_path(p).or_else(|| Some(p.trim().to_string())))
+        .or_else(|| file_read_header_path(candidate_output))?;
+    let (start, end, total) = parse_read_file_delivered_range(candidate_output)?;
+    let (_, new_body) = candidate_output.split_once('\n')?;
+    if new_body.trim().is_empty() {
+        return None;
+    }
+
+    for msg in messages.iter().skip(1).rev() {
+        if msg.role == "assistant" {
+            if let Some(ref calls) = msg.tool_calls {
+                for tc in calls {
+                    if let Some((_, meta)) = parse_tool_call_meta(tc) {
+                        if meta.is_file_write() && meta.path.as_deref() == Some(path.as_str()) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if msg.role != "tool" {
+            continue;
+        }
+        let Some(prev) = msg.content.as_deref() else {
+            continue;
+        };
+        if !prev.starts_with("File: ") {
+            continue;
+        }
+        if file_read_header_path(prev).as_deref() != Some(path.as_str()) {
+            continue;
+        }
+        let Some((prev_start, prev_end, prev_total)) = parse_read_file_delivered_range(prev) else {
+            continue;
+        };
+        if prev_total == total && prev_start <= start && prev_end >= end && prev.contains(new_body)
+        {
+            return Some(format!(
+                "File: {path} (lines {start}-{end} of {total}) — unchanged since your earlier read still in context above."
+            ));
+        }
+    }
+
+    None
 }
 
 /// Appends a user-role notice while preventing consecutive `user` messages, which strict
