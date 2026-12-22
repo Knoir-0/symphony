@@ -959,7 +959,6 @@ pub(super) fn compact_conversation_messages(
     modified_files: &[String],
     running_jobs: &[String],
     same_turn_tool_summaries: &[String],
-    working_memories: &[String],
     before_tokens: usize,
     openai_tools: &[Value],
 ) {
@@ -1018,14 +1017,6 @@ pub(super) fn compact_conversation_messages(
             same_turn_tool_summaries.join("\n")
         )
     };
-    let working_memory_section = if working_memories.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\nConversation working memory notes:\n{}\n",
-            working_memories.join("\n")
-        )
-    };
 
     let recent_reads = extract_recent_unmodified_file_reads(
         messages,
@@ -1046,7 +1037,7 @@ pub(super) fn compact_conversation_messages(
     }
     let compact_idx = rebuilt.len();
     rebuilt.push(AgentChatMessage::user(format!(
-        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}{same_turn_section}{working_memory_section}{recent_reads_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
+        "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}{same_turn_section}{recent_reads_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
     )));
 
     // Coalesce any adjacent same-role messages so the compacted transcript strictly alternates

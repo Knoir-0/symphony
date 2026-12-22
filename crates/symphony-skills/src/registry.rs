@@ -481,7 +481,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memory".into(),
-            description: "Save, recall, or delete memory notes in SQLite. Use scope 'conversation' (default) for working notes/plans that survive compaction, or 'workspace' for durable repo conventions shared across chats.".into(),
+            description: "Save, recall, or delete persistent workspace memory notes in SQLite (shared across all chats and scheduled runs in this project).".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
@@ -495,11 +495,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "key": { "type": "string", "description": "Short unique memory key (required for 'save' and 'delete')." },
                     "content": { "type": "string", "description": "Concise technical note to remember (required for 'save')." },
                     "query": { "type": "string", "description": "Optional keyword filter for 'recall'." },
-                    "scope": {
-                        "type": "string",
-                        "enum": ["conversation", "workspace", "all"],
-                        "description": "Memory scope: 'conversation' (default for save/delete), 'workspace', or 'all' (default for recall)."
-                    },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save'." }
                 }
             }),

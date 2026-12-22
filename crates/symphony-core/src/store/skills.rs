@@ -2,7 +2,7 @@ use chrono::Utc;
 use rusqlite::params;
 use uuid::Uuid;
 
-use crate::domain::{ConversationMemory, McpServerRecord, ToolInvocationRecord, WorkspaceMemory};
+use crate::domain::{McpServerRecord, ToolInvocationRecord, WorkspaceMemory};
 use crate::error::Result;
 
 use super::{parse_dt, parse_uuid, SymphonyStore};
@@ -193,108 +193,6 @@ impl SymphonyStore {
         Ok(affected)
     }
 
-    /// Saves or updates a conversation working-memory note keyed by `(goal_id, key)`.
-    pub fn upsert_conversation_memory(
-        &self,
-        goal_id: Uuid,
-        key: &str,
-        content: &str,
-        tags: Vec<String>,
-    ) -> Result<ConversationMemory> {
-        let now = Utc::now();
-        let mem = ConversationMemory {
-            id: Uuid::now_v7(),
-            goal_id,
-            key: key.trim().to_string(),
-            content: content.trim().to_string(),
-            tags,
-            updated_at: now,
-        };
-        let tags_json = serde_json::to_string(&mem.tags)?;
-        let guard = self.lock()?;
-        guard.execute(
-            "INSERT INTO conversation_memories (id, goal_id, key, content, tags_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(goal_id, key) DO UPDATE SET
-                content = excluded.content,
-                tags_json = excluded.tags_json,
-                updated_at = excluded.updated_at",
-            params![
-                mem.id.to_string(),
-                mem.goal_id.to_string(),
-                &mem.key,
-                &mem.content,
-                tags_json,
-                mem.updated_at.to_rfc3339(),
-            ],
-        )?;
-        Ok(mem)
-    }
-
-    pub fn list_conversation_memories(
-        &self,
-        goal_id: Uuid,
-        query: Option<&str>,
-    ) -> Result<Vec<ConversationMemory>> {
-        let guard = self.lock()?;
-        let mut stmt = guard.prepare(
-            "SELECT id, goal_id, key, content, tags_json, updated_at
-             FROM conversation_memories
-             WHERE goal_id = ?1
-             ORDER BY updated_at DESC",
-        )?;
-        let mut rows = stmt
-            .query_map(params![goal_id.to_string()], |row| {
-                let tags_s: String = row.get(4)?;
-                Ok(ConversationMemory {
-                    id: parse_uuid(&row.get::<_, String>(0)?),
-                    goal_id: parse_uuid(&row.get::<_, String>(1)?),
-                    key: row.get(2)?,
-                    content: row.get(3)?,
-                    tags: serde_json::from_str(&tags_s).unwrap_or_default(),
-                    updated_at: parse_dt(&row.get::<_, String>(5)?),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-            let ql = q.to_ascii_lowercase();
-            rows.retain(|m| {
-                m.key.to_ascii_lowercase().contains(&ql)
-                    || m.content.to_ascii_lowercase().contains(&ql)
-                    || m.tags.iter().any(|t| t.to_ascii_lowercase().contains(&ql))
-            });
-        }
-        Ok(rows)
-    }
-
-    pub fn delete_conversation_memory(&self, memory_id: Uuid) -> Result<bool> {
-        let guard = self.lock()?;
-        let affected = guard.execute(
-            "DELETE FROM conversation_memories WHERE id = ?1",
-            params![memory_id.to_string()],
-        )?;
-        Ok(affected > 0)
-    }
-
-    pub fn delete_conversation_memory_by_key(&self, goal_id: Uuid, key: &str) -> Result<bool> {
-        let guard = self.lock()?;
-        let affected = guard.execute(
-            "DELETE FROM conversation_memories WHERE goal_id = ?1 AND key = ?2",
-            params![goal_id.to_string(), key.trim()],
-        )?;
-        Ok(affected > 0)
-    }
-
-    pub fn clear_conversation_memories(&self, goal_id: Uuid) -> Result<usize> {
-        let guard = self.lock()?;
-        let affected = guard.execute(
-            "DELETE FROM conversation_memories WHERE goal_id = ?1",
-            params![goal_id.to_string()],
-        )?;
-        Ok(affected)
-    }
-
     /// Upserts an MCP server configuration in SQLite.
     pub fn upsert_mcp_server(
         &self,
@@ -365,84 +263,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conversation_memory_crud_and_cascade_delete() {
+    fn workspace_memory_crud_and_clear() {
         let store = SymphonyStore::open_in_memory().unwrap();
         let ws = store
             .register_workspace("demo", "/tmp/demo", "main")
-            .unwrap();
-        let goal = store
-            .create_goal(Some(ws.id), "Chat", "Test working memory", None)
             .unwrap();
 
         let saved = store
-            .upsert_conversation_memory(goal.id, "active-plan", "Step 1 done", vec!["plan".into()])
+            .upsert_workspace_memory(ws.id, "k1", "v1", vec!["tag".into()])
             .unwrap();
-        assert_eq!(saved.key, "active-plan");
+        assert_eq!(saved.key, "k1");
 
         // Upsert updates existing key in place
         store
-            .upsert_conversation_memory(goal.id, "active-plan", "Step 2 done", vec!["plan".into()])
-            .unwrap();
-        store
-            .upsert_conversation_memory(goal.id, "open-bug", "Null deref in parser", vec![])
-            .unwrap();
-
-        let all = store.list_conversation_memories(goal.id, None).unwrap();
-        assert_eq!(all.len(), 2);
-        let filtered = store
-            .list_conversation_memories(goal.id, Some("Step 2"))
-            .unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].key, "active-plan");
-
-        assert!(store
-            .delete_conversation_memory_by_key(goal.id, "open-bug")
-            .unwrap());
-        assert_eq!(
-            store
-                .list_conversation_memories(goal.id, None)
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // Cascade delete when chat session / goal is deleted
-        assert!(store.delete_goal(goal.id).unwrap());
-        assert!(store
-            .list_conversation_memories(goal.id, None)
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
-    fn clear_workspace_and_conversation_memories() {
-        let store = SymphonyStore::open_in_memory().unwrap();
-        let ws = store
-            .register_workspace("demo", "/tmp/demo", "main")
-            .unwrap();
-        let goal = store
-            .create_goal(Some(ws.id), "Chat", "Clear test", None)
-            .unwrap();
-
-        store
-            .upsert_workspace_memory(ws.id, "k1", "v1", vec![])
+            .upsert_workspace_memory(ws.id, "k1", "v1-updated", vec!["tag".into()])
             .unwrap();
         store
             .upsert_workspace_memory(ws.id, "k2", "v2", vec![])
             .unwrap();
-        store
-            .upsert_conversation_memory(goal.id, "c1", "cv1", vec![])
-            .unwrap();
 
-        assert_eq!(store.clear_conversation_memories(goal.id).unwrap(), 1);
-        assert!(store
-            .list_conversation_memories(goal.id, None)
-            .unwrap()
-            .is_empty());
-        // Workspace memories remain untouched
         assert_eq!(store.list_workspace_memories(ws.id, None).unwrap().len(), 2);
+        let filtered = store
+            .list_workspace_memories(ws.id, Some("updated"))
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].key, "k1");
 
-        assert_eq!(store.clear_workspace_memories(ws.id).unwrap(), 2);
+        assert!(store.delete_workspace_memory_by_key(ws.id, "k2").unwrap());
+        assert_eq!(store.list_workspace_memories(ws.id, None).unwrap().len(), 1);
+
+        assert_eq!(store.clear_workspace_memories(ws.id).unwrap(), 1);
         assert!(store
             .list_workspace_memories(ws.id, None)
             .unwrap()

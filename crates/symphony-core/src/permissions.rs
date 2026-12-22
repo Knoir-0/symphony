@@ -193,7 +193,7 @@ pub enum PermissionMatcher {
     },
     /// Matches MCP server tools (`server` and `tool_glob` support `*` wildcards).
     Mcp { server: String, tool_glob: String },
-    /// Matches SQLite memory operations (`actions` empty = any; optional scope `"conversation"` / `"workspace"`).
+    /// Matches SQLite workspace memory operations (`actions` empty = any; optional legacy `scope` kept for backwards-compatible deserialization).
     Memory {
         #[serde(default)]
         actions: Vec<MemoryAction>,
@@ -1028,20 +1028,7 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
             format!("MCP tool `{server}:{tool}` requires approval in Plan mode"),
             suggest_grant_rule(invocation),
         ),
-        ToolInvocation::Memory {
-            action: MemoryAction::Recall,
-            ..
-        } => allow("memory recall allowed in Plan mode"),
-        ToolInvocation::Memory {
-            action: MemoryAction::Save | MemoryAction::Delete,
-            scope,
-        } if scope.as_deref().unwrap_or("conversation") == "conversation" => {
-            allow("conversation working memory allowed in Plan mode")
-        }
-        ToolInvocation::Memory { action, .. } => deny(format!(
-            "workspace memory {} is not permitted in read-only Plan mode",
-            action.as_str()
-        )),
+        ToolInvocation::Memory { .. } => allow("workspace memory allowed in Plan mode"),
         ToolInvocation::Orchestration {
             action: OrchestrationAction::Status | OrchestrationAction::Delegate,
         } => allow("read-only orchestration allowed in Plan mode"),
@@ -1707,6 +1694,24 @@ mod tests {
                 })
                 .decision,
             PermissionDecision::Deny
+        );
+        assert_eq!(
+            policy
+                .evaluate(&ToolInvocation::Memory {
+                    action: MemoryAction::Save,
+                    scope: Some("workspace".into()),
+                })
+                .decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            policy
+                .evaluate(&ToolInvocation::Memory {
+                    action: MemoryAction::Delete,
+                    scope: Some("workspace".into()),
+                })
+                .decision,
+            PermissionDecision::Allow
         );
     }
 

@@ -930,15 +930,6 @@ export interface WorkspaceMemory {
   updated_at: string;
 }
 
-export interface ConversationMemory {
-  id: string;
-  goal_id: string;
-  key: string;
-  content: string;
-  tags: string[];
-  updated_at: string;
-}
-
 export type AutomationSchedule =
   | { kind: "interval"; every_minutes: number; start_at?: string | null }
   | { kind: "daily"; hour: number; minute: number }

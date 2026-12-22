@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentToolDefinition,
-  ConversationMemory,
   McpServerStatus,
   McpServerView,
   McpTransport,
@@ -247,82 +246,6 @@ export async function clearWorkspaceMemories(
   return daemonFetch<{ cleared: number }>(
     daemonPort,
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/memories`,
-    { method: "DELETE" },
-  );
-}
-
-export async function listConversationMemories(
-  daemonPort: number,
-  goalId: string,
-): Promise<ConversationMemory[]> {
-  if (isTauriRuntime()) {
-    return invoke<ConversationMemory[]>("list_conversation_memories", {
-      goalId,
-    });
-  }
-  return daemonFetch<ConversationMemory[]>(
-    daemonPort,
-    `/v1/goals/${encodeURIComponent(goalId)}/memories`,
-  );
-}
-
-export async function upsertConversationMemory(
-  daemonPort: number,
-  goalId: string,
-  key: string,
-  content: string,
-  tags: string[] = [],
-): Promise<ConversationMemory> {
-  if (isTauriRuntime()) {
-    return invoke<ConversationMemory>("upsert_conversation_memory", {
-      goalId,
-      key,
-      content,
-      tags,
-    });
-  }
-  return daemonFetch<ConversationMemory>(
-    daemonPort,
-    `/v1/goals/${encodeURIComponent(goalId)}/memories`,
-    {
-      method: "POST",
-      body: JSON.stringify({ key, content, tags }),
-    },
-  );
-}
-
-export async function deleteConversationMemory(
-  daemonPort: number,
-  goalId: string,
-  memoryId: string,
-): Promise<{ deleted: boolean }> {
-  if (isTauriRuntime()) {
-    const deleted = await invoke<boolean>("delete_conversation_memory", {
-      goalId,
-      memoryId,
-    });
-    return { deleted };
-  }
-  return daemonFetch<{ deleted: boolean }>(
-    daemonPort,
-    `/v1/goals/${encodeURIComponent(goalId)}/memories/${encodeURIComponent(memoryId)}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function clearConversationMemories(
-  daemonPort: number,
-  goalId: string,
-): Promise<{ cleared: number }> {
-  if (isTauriRuntime()) {
-    const cleared = await invoke<number>("clear_conversation_memories", {
-      goalId,
-    });
-    return { cleared };
-  }
-  return daemonFetch<{ cleared: number }>(
-    daemonPort,
-    `/v1/goals/${encodeURIComponent(goalId)}/memories`,
     { method: "DELETE" },
   );
 }

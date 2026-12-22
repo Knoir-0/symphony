@@ -211,13 +211,6 @@ where
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    let scope = call
-                        .arguments
-                        .get("scope")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("conversation");
                     let tags: Vec<String> = call
                         .arguments
                         .get("tags")
@@ -235,84 +228,32 @@ where
                             0,
                         );
                     }
-                    match scope {
-                        "conversation" => match store.upsert_conversation_memory(
-                            config.goal_id,
-                            key,
-                            content,
-                            tags,
-                        ) {
-                            Ok(mem) => ToolExecutionOutput::ok(
-                                "memory",
-                                format!(
-                                    "Saved conversation working memory `{}` ({}).",
-                                    mem.key, mem.id
-                                ),
-                                started.elapsed().as_millis() as u64,
-                            ),
-                            Err(e) => ToolExecutionOutput::err(
-                                "memory",
-                                e.to_string(),
-                                started.elapsed().as_millis() as u64,
-                            ),
-                        },
-                        "workspace" => match store.upsert_workspace_memory(
-                            config.workspace.id,
-                            key,
-                            content,
-                            tags,
-                        ) {
-                            Ok(mem) => ToolExecutionOutput::ok(
-                                "memory",
-                                format!("Saved workspace memory `{}` ({}).", mem.key, mem.id),
-                                started.elapsed().as_millis() as u64,
-                            ),
-                            Err(e) => ToolExecutionOutput::err(
-                                "memory",
-                                e.to_string(),
-                                started.elapsed().as_millis() as u64,
-                            ),
-                        },
-                        other => ToolExecutionOutput::err(
+                    match store.upsert_workspace_memory(config.workspace.id, key, content, tags) {
+                        Ok(mem) => ToolExecutionOutput::ok(
                             "memory",
-                            format!(
-                                "invalid scope '{other}': expected 'conversation' or 'workspace'"
-                            ),
-                            0,
+                            format!("Saved workspace memory `{}` ({}).", mem.key, mem.id),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                        Err(e) => ToolExecutionOutput::err(
+                            "memory",
+                            e.to_string(),
+                            started.elapsed().as_millis() as u64,
                         ),
                     }
                 }
                 "recall" => {
-                    let mut out = execute_recall_memory(
-                        store,
-                        config.workspace.id,
-                        config.goal_id,
-                        &call.arguments,
-                    );
+                    let mut out =
+                        execute_recall_memory(store, config.workspace.id, &call.arguments);
                     out.tool_name = "memory".to_string();
                     out
                 }
                 "delete" => {
-                    if config.read_only {
-                        return ToolExecutionOutput::err(
-                            "memory",
-                            "memory delete is disabled in read-only / Plan mode",
-                            0,
-                        );
-                    }
                     let key = call
                         .arguments
                         .get("key")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    let scope = call
-                        .arguments
-                        .get("scope")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("conversation");
                     if key.is_empty() {
                         return ToolExecutionOutput::err(
                             "memory",
@@ -320,53 +261,21 @@ where
                             0,
                         );
                     }
-                    match scope {
-                        "conversation" => {
-                            match store.delete_conversation_memory_by_key(config.goal_id, key) {
-                                Ok(true) => ToolExecutionOutput::ok(
-                                    "memory",
-                                    format!("Deleted conversation working memory `{key}`."),
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                                Ok(false) => ToolExecutionOutput::ok(
-                                    "memory",
-                                    format!(
-                                        "No conversation working memory found with key `{key}`."
-                                    ),
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                                Err(e) => ToolExecutionOutput::err(
-                                    "memory",
-                                    e.to_string(),
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                            }
-                        }
-                        "workspace" => {
-                            match store.delete_workspace_memory_by_key(config.workspace.id, key) {
-                                Ok(true) => ToolExecutionOutput::ok(
-                                    "memory",
-                                    format!("Deleted workspace memory `{key}`."),
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                                Ok(false) => ToolExecutionOutput::ok(
-                                    "memory",
-                                    format!("No workspace memory found with key `{key}`."),
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                                Err(e) => ToolExecutionOutput::err(
-                                    "memory",
-                                    e.to_string(),
-                                    started.elapsed().as_millis() as u64,
-                                ),
-                            }
-                        }
-                        other => ToolExecutionOutput::err(
+                    match store.delete_workspace_memory_by_key(config.workspace.id, key) {
+                        Ok(true) => ToolExecutionOutput::ok(
                             "memory",
-                            format!(
-                                "invalid scope '{other}': expected 'conversation' or 'workspace'"
-                            ),
-                            0,
+                            format!("Deleted workspace memory `{key}`."),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                        Ok(false) => ToolExecutionOutput::ok(
+                            "memory",
+                            format!("No workspace memory found with key `{key}`."),
+                            started.elapsed().as_millis() as u64,
+                        ),
+                        Err(e) => ToolExecutionOutput::err(
+                            "memory",
+                            e.to_string(),
+                            started.elapsed().as_millis() as u64,
                         ),
                     }
                 }
@@ -935,11 +844,10 @@ pub(super) fn evaluate_tool_call(
                 "delete" => MemoryAction::Delete,
                 _ => MemoryAction::Recall,
             };
-            let scope = canon_args
-                .get("scope")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            policy.evaluate(&ToolInvocation::Memory { action, scope })
+            policy.evaluate(&ToolInvocation::Memory {
+                action,
+                scope: Some("workspace".to_string()),
+            })
         }
         "symphony_status" => policy.evaluate(&ToolInvocation::Orchestration {
             action: OrchestrationAction::Status,
@@ -1014,88 +922,35 @@ pub(super) async fn execute_symphony_status(
 pub(super) fn execute_recall_memory(
     store: &SymphonyStore,
     workspace_id: Uuid,
-    goal_id: Uuid,
     arguments: &Value,
 ) -> ToolExecutionOutput {
     let started = Instant::now();
     let query = arguments.get("query").and_then(Value::as_str);
-    let scope = arguments
-        .get("scope")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("all");
 
-    let (include_conv, include_ws) = match scope {
-        "all" => (true, true),
-        "conversation" => (true, false),
-        "workspace" => (false, true),
-        other => {
-            return ToolExecutionOutput::err(
+    match store.list_workspace_memories(workspace_id, query) {
+        Ok(mems) if !mems.is_empty() => {
+            let lines = mems
+                .iter()
+                .map(|m| format!("- `{}`: {}", m.key, m.content))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ToolExecutionOutput::ok(
                 "recall_memory",
-                format!("invalid scope '{other}': expected 'all', 'conversation', or 'workspace'"),
-                0,
-            );
+                format!("Workspace Memory:\n{lines}"),
+                started.elapsed().as_millis() as u64,
+            )
         }
-    };
-
-    let mut sections: Vec<String> = Vec::new();
-    if include_conv {
-        match store.list_conversation_memories(goal_id, query) {
-            Ok(mems) if !mems.is_empty() => {
-                let lines = mems
-                    .iter()
-                    .map(|m| format!("- `{}`: {}", m.key, m.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                sections.push(format!("Conversation Working Memory:\n{lines}"));
-            }
-            Ok(_) => {}
-            Err(e) => {
-                return ToolExecutionOutput::err(
-                    "recall_memory",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-        }
+        Ok(_) => ToolExecutionOutput::ok(
+            "recall_memory",
+            "No workspace memories found.",
+            started.elapsed().as_millis() as u64,
+        ),
+        Err(e) => ToolExecutionOutput::err(
+            "recall_memory",
+            e.to_string(),
+            started.elapsed().as_millis() as u64,
+        ),
     }
-
-    if include_ws {
-        match store.list_workspace_memories(workspace_id, query) {
-            Ok(mems) if !mems.is_empty() => {
-                let lines = mems
-                    .iter()
-                    .map(|m| format!("- `{}`: {}", m.key, m.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                sections.push(format!("Workspace Memory:\n{lines}"));
-            }
-            Ok(_) => {}
-            Err(e) => {
-                return ToolExecutionOutput::err(
-                    "recall_memory",
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-        }
-    }
-
-    if sections.is_empty() {
-        let msg = match scope {
-            "conversation" => "No conversation working memories found.",
-            "workspace" => "No workspace memories found.",
-            _ => "No conversation or workspace memories found.",
-        };
-        return ToolExecutionOutput::ok("recall_memory", msg, started.elapsed().as_millis() as u64);
-    }
-
-    ToolExecutionOutput::ok(
-        "recall_memory",
-        sections.join("\n\n"),
-        started.elapsed().as_millis() as u64,
-    )
 }
 
 /// Builds the static, cache-stable Mesh Orchestration rules injected into `messages[0]` whenever

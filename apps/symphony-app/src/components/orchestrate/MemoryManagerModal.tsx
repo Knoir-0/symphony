@@ -10,26 +10,17 @@ import {
   X,
 } from "lucide-react";
 import {
-  clearConversationMemories,
   clearWorkspaceMemories,
-  deleteConversationMemory,
   deleteWorkspaceMemory,
-  listConversationMemories,
   listWorkspaceMemories,
-  upsertConversationMemory,
   upsertWorkspaceMemory,
 } from "../../api";
-import type { ConversationMemory, WorkspaceMemory } from "../../types";
+import type { WorkspaceMemory } from "../../types";
 import { InlineConfirm } from "../ui/InlineConfirm";
-import { SegmentedControl } from "../ui/SegmentedControl";
-
-export type MemoryScopeTab = "conversation" | "workspace";
 
 interface MemoryManagerModalProps {
   open: boolean;
-  initialScope?: MemoryScopeTab;
   daemonPort: number;
-  goalId: string | null;
   workspaceId: string | null;
   workspaceName: string | null;
   onClose: () => void;
@@ -51,17 +42,13 @@ function formatRelativeTime(iso: string): string {
 
 export function MemoryManagerModal({
   open,
-  initialScope = "conversation",
   daemonPort,
-  goalId,
   workspaceId,
   workspaceName,
   onClose,
   onStatusNotice,
 }: MemoryManagerModalProps) {
-  const [scope, setScope] = useState<MemoryScopeTab>(initialScope);
-  const [convMemories, setConvMemories] = useState<ConversationMemory[]>([]);
-  const [wsMemories, setWsMemories] = useState<WorkspaceMemory[]>([]);
+  const [memories, setMemories] = useState<WorkspaceMemory[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
@@ -74,43 +61,36 @@ export function MemoryManagerModal({
   const [draftTags, setDraftTags] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Per-item delete & clear-scope confirmation
+  // Per-item delete & clear-all confirmation
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setScope(
-      initialScope === "conversation" && !goalId && workspaceId
-        ? "workspace"
-        : initialScope,
-    );
     setEditorOpen(false);
     setEditingOriginalKey(null);
     setConfirmClear(false);
     setFilter("");
     setError(null);
-  }, [open, initialScope, goalId, workspaceId]);
+  }, [open, workspaceId]);
 
   const loadMemories = useCallback(async () => {
+    if (!workspaceId) {
+      setMemories([]);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const [conv, ws] = await Promise.all([
-        goalId ? listConversationMemories(daemonPort, goalId) : Promise.resolve([]),
-        workspaceId
-          ? listWorkspaceMemories(daemonPort, workspaceId)
-          : Promise.resolve([]),
-      ]);
-      setConvMemories(conv);
-      setWsMemories(ws);
+      const ws = await listWorkspaceMemories(daemonPort, workspaceId);
+      setMemories(ws);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [daemonPort, goalId, workspaceId]);
+  }, [daemonPort, workspaceId]);
 
   useEffect(() => {
     if (open) {
@@ -130,23 +110,20 @@ export function MemoryManagerModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  const activeItems = useMemo(() => {
-    const raw = scope === "conversation" ? convMemories : wsMemories;
+  const filteredItems = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return raw;
-    return raw.filter(
+    if (!q) return memories;
+    return memories.filter(
       (m) =>
         m.key.toLowerCase().includes(q) ||
         m.content.toLowerCase().includes(q) ||
         m.tags.some((t) => t.toLowerCase().includes(q)),
     );
-  }, [scope, convMemories, wsMemories, filter]);
+  }, [memories, filter]);
 
   if (!open) return null;
 
-  const scopeUnavailable =
-    (scope === "conversation" && !goalId) ||
-    (scope === "workspace" && !workspaceId);
+  const workspaceUnavailable = !workspaceId;
 
   const openAddForm = () => {
     setEditingOriginalKey(null);
@@ -158,7 +135,7 @@ export function MemoryManagerModal({
     setError(null);
   };
 
-  const openEditForm = (item: ConversationMemory | WorkspaceMemory) => {
+  const openEditForm = (item: WorkspaceMemory) => {
     setEditingOriginalKey(item.key);
     setDraftKey(item.key);
     setDraftContent(item.content);
@@ -175,6 +152,10 @@ export function MemoryManagerModal({
       setError("Both key and content are required.");
       return;
     }
+    if (!workspaceId) {
+      setError("Select a project workspace before saving memory.");
+      return;
+    }
     const tags = draftTags
       .split(",")
       .map((t) => t.trim())
@@ -183,46 +164,20 @@ export function MemoryManagerModal({
     setSaving(true);
     setError(null);
     try {
-      if (scope === "conversation") {
-        if (!goalId) {
-          setError("Start a chat session before saving conversation memory.");
-          return;
+      const saved = await upsertWorkspaceMemory(
+        daemonPort,
+        workspaceId,
+        key,
+        content,
+        tags,
+      );
+      if (editingOriginalKey && editingOriginalKey !== key) {
+        const old = memories.find((m) => m.key === editingOriginalKey);
+        if (old) {
+          await deleteWorkspaceMemory(daemonPort, workspaceId, old.id);
         }
-        const saved = await upsertConversationMemory(
-          daemonPort,
-          goalId,
-          key,
-          content,
-          tags,
-        );
-        // If user renamed an existing key, delete the old entry
-        if (editingOriginalKey && editingOriginalKey !== key) {
-          const old = convMemories.find((m) => m.key === editingOriginalKey);
-          if (old) {
-            await deleteConversationMemory(daemonPort, goalId, old.id);
-          }
-        }
-        onStatusNotice?.(`Saved conversation memory "${saved.key}".`);
-      } else {
-        if (!workspaceId) {
-          setError("Select a project workspace before saving workspace memory.");
-          return;
-        }
-        const saved = await upsertWorkspaceMemory(
-          daemonPort,
-          workspaceId,
-          key,
-          content,
-          tags,
-        );
-        if (editingOriginalKey && editingOriginalKey !== key) {
-          const old = wsMemories.find((m) => m.key === editingOriginalKey);
-          if (old) {
-            await deleteWorkspaceMemory(daemonPort, workspaceId, old.id);
-          }
-        }
-        onStatusNotice?.(`Saved workspace memory "${saved.key}".`);
       }
+      onStatusNotice?.(`Saved workspace memory "${saved.key}".`);
       setEditorOpen(false);
       setEditingOriginalKey(null);
       await loadMemories();
@@ -233,19 +188,14 @@ export function MemoryManagerModal({
     }
   };
 
-  const handleDelete = async (item: ConversationMemory | WorkspaceMemory) => {
+  const handleDelete = async (item: WorkspaceMemory) => {
+    if (!workspaceId) return;
     setDeletingId(item.id);
     setError(null);
     try {
-      if (scope === "conversation" && goalId) {
-        await deleteConversationMemory(daemonPort, goalId, item.id);
-        setConvMemories((prev) => prev.filter((m) => m.id !== item.id));
-        onStatusNotice?.(`Deleted conversation memory "${item.key}".`);
-      } else if (scope === "workspace" && workspaceId) {
-        await deleteWorkspaceMemory(daemonPort, workspaceId, item.id);
-        setWsMemories((prev) => prev.filter((m) => m.id !== item.id));
-        onStatusNotice?.(`Deleted workspace memory "${item.key}".`);
-      }
+      await deleteWorkspaceMemory(daemonPort, workspaceId, item.id);
+      setMemories((prev) => prev.filter((m) => m.id !== item.id));
+      onStatusNotice?.(`Deleted workspace memory "${item.key}".`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -253,23 +203,16 @@ export function MemoryManagerModal({
     }
   };
 
-  const handleClearScope = async () => {
+  const handleClearAll = async () => {
+    if (!workspaceId) return;
     setClearing(true);
     setError(null);
     try {
-      if (scope === "conversation" && goalId) {
-        const res = await clearConversationMemories(daemonPort, goalId);
-        setConvMemories([]);
-        onStatusNotice?.(
-          `Cleared ${res.cleared} working memory note${res.cleared === 1 ? "" : "s"} for this chat.`,
-        );
-      } else if (scope === "workspace" && workspaceId) {
-        const res = await clearWorkspaceMemories(daemonPort, workspaceId);
-        setWsMemories([]);
-        onStatusNotice?.(
-          `Cleared ${res.cleared} workspace memory note${res.cleared === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}.`,
-        );
-      }
+      const res = await clearWorkspaceMemories(daemonPort, workspaceId);
+      setMemories([]);
+      onStatusNotice?.(
+        `Cleared ${res.cleared} workspace memory note${res.cleared === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}.`,
+      );
       setConfirmClear(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -278,8 +221,7 @@ export function MemoryManagerModal({
     }
   };
 
-  const totalInScope =
-    scope === "conversation" ? convMemories.length : wsMemories.length;
+  const totalCount = memories.length;
 
   return (
     <div
@@ -301,9 +243,11 @@ export function MemoryManagerModal({
               <Brain className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-zinc-100">Memory</h2>
+              <h2 className="text-sm font-semibold text-zinc-100 truncate">
+                Memory{workspaceName ? ` · ${workspaceName}` : ""}
+              </h2>
               <p className="text-[0.6875rem] text-zinc-400">
-                Notes injected into agent context at turn start and across compaction.
+                Shared workspace notes injected into agent context.
               </p>
             </div>
           </div>
@@ -317,57 +261,34 @@ export function MemoryManagerModal({
           </button>
         </div>
 
-        {/* Toolbar: Scope Tabs + Filter + Add */}
-        <div className="px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <SegmentedControl<MemoryScopeTab>
-            size="sm"
-            ariaLabel="Memory scope"
-            value={scope}
-            onChange={(next) => {
-              setScope(next);
-              setEditorOpen(false);
-              setConfirmClear(false);
-              setError(null);
-            }}
-            options={[
-              {
-                value: "conversation",
-                label: "This Chat",
-                badge: convMemories.length,
-              },
-              {
-                value: "workspace",
-                label: workspaceName ? workspaceName : "Workspace",
-                badge: wsMemories.length,
-              },
-            ]}
-          />
-
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="relative flex-1 sm:w-44">
-              <label htmlFor="memory-filter-input" className="sr-only">
-                Filter memory keys
-              </label>
-              <Search className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-              <input
-                id="memory-filter-input"
-                type="text"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter keys…"
-                className="w-full pl-8 pr-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
-              />
-            </div>
-            <button
-              type="button"
-              disabled={scopeUnavailable}
-              onClick={openAddForm}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium shrink-0 transition"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Add
-            </button>
+        {/* Toolbar: Filter + Add */}
+        <div className="px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-950/35 flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <label htmlFor="memory-filter-input" className="sr-only">
+              Filter memory keys
+            </label>
+            <Search
+              className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id="memory-filter-input"
+              type="text"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter keys…"
+              className="w-full pl-8 pr-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
+            />
           </div>
+          <button
+            type="button"
+            disabled={workspaceUnavailable}
+            onClick={openAddForm}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium shrink-0 transition"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add
+          </button>
         </div>
 
         {/* Error Banner */}
@@ -394,8 +315,7 @@ export function MemoryManagerModal({
           <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950/60 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-violet-300">
-                {editingOriginalKey ? "Edit Note" : "New Note"} ·{" "}
-                {scope === "conversation" ? "This Chat" : "Workspace"}
+                {editingOriginalKey ? "Edit Note" : "New Note"}
               </span>
               <button
                 type="button"
@@ -419,7 +339,7 @@ export function MemoryManagerModal({
                   value={draftKey}
                   onChange={(e) => setDraftKey(e.target.value)}
                   aria-describedby={error ? "memory-modal-error" : undefined}
-                  placeholder="Key (e.g. active-plan, test-setup)"
+                  placeholder="Key (e.g. architecture, test-setup)"
                   className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
                 />
               </div>
@@ -447,7 +367,7 @@ export function MemoryManagerModal({
                 value={draftContent}
                 onChange={(e) => setDraftContent(e.target.value)}
                 aria-describedby={error ? "memory-modal-error" : undefined}
-                placeholder="Concise technical note or working context…"
+                placeholder="Concise technical note or project convention…"
                 className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 resize-y"
               />
             </div>
@@ -487,30 +407,24 @@ export function MemoryManagerModal({
               <Loader2 className="h-4 w-4 animate-spin text-violet-400" aria-hidden="true" />
               Loading memories…
             </div>
-          ) : scopeUnavailable ? (
+          ) : workspaceUnavailable ? (
             <div className="py-10 text-center text-xs text-zinc-400">
-              {scope === "conversation"
-                ? "Start or select a chat thread to manage working memory."
-                : "Select a registered project workspace to manage workspace memory."}
+              Select a registered project workspace to manage memory.
             </div>
-          ) : activeItems.length === 0 ? (
+          ) : filteredItems.length === 0 ? (
             <div className="py-10 text-center space-y-1.5">
               <p className="text-xs text-zinc-300 font-medium">
                 {filter.trim()
                   ? "No memory notes match your filter."
-                  : scope === "conversation"
-                    ? "No working memory notes in this chat yet."
-                    : "No saved workspace memory notes yet."}
+                  : "No saved workspace memory notes yet."}
               </p>
               <p className="text-[0.6875rem] text-zinc-500 max-w-sm mx-auto">
-                {scope === "conversation"
-                  ? "Working notes persist across turns and compaction in this chat, and are removed automatically when the chat is deleted."
-                  : "Workspace notes persist across all chats and goals in this project."}
+                Workspace notes persist across all chats, goals, and scheduled runs in this project.
               </p>
             </div>
           ) : (
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/45 divide-y divide-zinc-800/80 overflow-hidden">
-              {activeItems.map((item) => (
+              {filteredItems.map((item) => (
                 <div
                   key={item.id}
                   className="px-3.5 py-2.5 flex items-start justify-between gap-3 hover:bg-zinc-900/50 transition"
@@ -571,32 +485,25 @@ export function MemoryManagerModal({
         {confirmClear ? (
           <InlineConfirm
             variant="bar"
-            prompt={
-              scope === "conversation"
-                ? `Clear all ${totalInScope} working memory note${totalInScope === 1 ? "" : "s"} for this chat?`
-                : `Clear all ${totalInScope} workspace memory note${totalInScope === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}?`
-            }
+            prompt={`Clear all ${totalCount} workspace memory note${totalCount === 1 ? "" : "s"}${workspaceName ? ` for ${workspaceName}` : ""}?`}
             confirmLabel="Clear all"
             busy={clearing}
-            onConfirm={() => void handleClearScope()}
+            onConfirm={() => void handleClearAll()}
             onCancel={() => setConfirmClear(false)}
           />
         ) : (
           <div className="px-4 py-2.5 border-t border-zinc-800 bg-zinc-950/35 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-zinc-400">
             <span>
-              {totalInScope} note{totalInScope === 1 ? "" : "s"} ·{" "}
-              {scope === "conversation"
-                ? "auto-cleared when chat is deleted"
-                : "shared across all chats in this workspace"}
+              {totalCount} note{totalCount === 1 ? "" : "s"} · shared across all chats in this workspace
             </span>
-            {totalInScope > 0 && !scopeUnavailable && (
+            {totalCount > 0 && !workspaceUnavailable && (
               <button
                 type="button"
                 onClick={() => setConfirmClear(true)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium transition"
               >
                 <Trash2 className="h-3 w-3" aria-hidden="true" />
-                {scope === "conversation" ? "Clear This Chat" : "Clear Workspace"}
+                Clear All
               </button>
             )}
           </div>

@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use symphony_core::domain::{ConversationMemory, ToolInvocationRecord, WorkspaceMemory};
+use symphony_core::domain::{ToolInvocationRecord, WorkspaceMemory};
 use symphony_skills::{
     default_global_skills_dir, delete_custom_skill, save_custom_skill, set_skill_enabled,
     McpClientManager, McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument,
@@ -332,67 +332,6 @@ pub async fn handle_clear_workspace_memories(
         .runtime
         .store()
         .clear_workspace_memories(workspace_id)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(ClearMemoriesResponse { cleared }))
-}
-
-pub async fn handle_list_conversation_memories(
-    State(st): State<Arc<SkillsRouterState>>,
-    Path(goal_id): Path<Uuid>,
-) -> ApiResult<Vec<ConversationMemory>> {
-    let list = st
-        .daemon
-        .runtime
-        .store()
-        .list_conversation_memories(goal_id, None)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(list))
-}
-
-pub async fn handle_upsert_conversation_memory(
-    State(st): State<Arc<SkillsRouterState>>,
-    Path(goal_id): Path<Uuid>,
-    Json(req): Json<UpsertMemoryRequest>,
-) -> ApiResult<ConversationMemory> {
-    let key = req.key.trim();
-    let content = req.content.trim();
-    if key.is_empty() || content.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "key and content must be non-empty",
-        ));
-    }
-    let mem = st
-        .daemon
-        .runtime
-        .store()
-        .upsert_conversation_memory(goal_id, key, content, req.tags)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(mem))
-}
-
-pub async fn handle_delete_conversation_memory(
-    State(st): State<Arc<SkillsRouterState>>,
-    Path((_goal_id, memory_id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<DeleteResponse> {
-    let deleted = st
-        .daemon
-        .runtime
-        .store()
-        .delete_conversation_memory(memory_id)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(DeleteResponse { deleted }))
-}
-
-pub async fn handle_clear_conversation_memories(
-    State(st): State<Arc<SkillsRouterState>>,
-    Path(goal_id): Path<Uuid>,
-) -> ApiResult<ClearMemoriesResponse> {
-    let cleared = st
-        .daemon
-        .runtime
-        .store()
-        .clear_conversation_memories(goal_id)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(ClearMemoriesResponse { cleared }))
 }

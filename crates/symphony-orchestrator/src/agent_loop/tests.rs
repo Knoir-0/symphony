@@ -6050,7 +6050,7 @@ fn compact_older_tool_outputs_collapses_oldest_turns_first_until_under_target() 
 }
 
 #[test]
-fn compact_conversation_messages_preserves_working_memory_notes() {
+fn compact_conversation_messages_omits_recall_context() {
     use super::context::compact_conversation_messages;
 
     let big_grep = (1..=80)
@@ -6073,7 +6073,6 @@ fn compact_conversation_messages_preserves_working_memory_notes() {
         AgentChatMessage::tool_result("call_grep_1", big_grep),
     ];
 
-    let working_notes = vec!["- `active-plan`: Audit auth helpers first".to_string()];
     compact_conversation_messages(
         &mut messages,
         "Audit auth",
@@ -6082,14 +6081,12 @@ fn compact_conversation_messages_preserves_working_memory_notes() {
         &[],
         &[],
         &[],
-        &working_notes,
         2_000,
         &[],
     );
 
     let compacted_msg = messages[1].content.as_deref().unwrap();
-    assert!(compacted_msg.contains("Conversation working memory notes:"));
-    assert!(compacted_msg.contains("`active-plan`: Audit auth helpers first"));
+    assert!(compacted_msg.contains("Found 80 auth_check definitions."));
     assert!(!compacted_msg.contains("recall_context"));
 }
 
@@ -6274,13 +6271,13 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         .create_goal(Some(ws.id), "Scoped memory", "Test working memory", None)
         .unwrap();
 
-    struct ScopedMemoryMockLlm {
+    struct WorkspaceMemoryMockLlm {
         turn: AtomicUsize,
-        saw_working_memory_in_system: std::sync::atomic::AtomicBool,
-        saw_recall_both_scopes: std::sync::atomic::AtomicBool,
+        saw_workspace_memory_in_turn: std::sync::atomic::AtomicBool,
+        saw_recall_workspace: std::sync::atomic::AtomicBool,
     }
 
-    impl AgentLlmPort for ScopedMemoryMockLlm {
+    impl AgentLlmPort for WorkspaceMemoryMockLlm {
         fn complete_turn<'a>(
             &'a self,
             messages: Vec<AgentChatMessage>,
@@ -6294,21 +6291,22 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                     .find(|m| m.role == "user")
                     .and_then(|m| m.content.as_deref())
                 {
-                    if user_turn.contains("Conversation Working Memory Notes:")
+                    if user_turn.contains("Workspace Memory Notes:")
                         && user_turn.contains("`active-hypothesis`: race in worker loop")
                     {
-                        self.saw_working_memory_in_system
+                        self.saw_workspace_memory_in_turn
                             .store(true, Ordering::SeqCst);
                     }
                 }
                 if messages.iter().any(|m| {
                     m.role == "tool"
                         && m.content.as_deref().is_some_and(|c| {
-                            c.contains("Conversation Working Memory:")
-                                && c.contains("Workspace Memory:")
+                            c.contains("Workspace Memory:")
+                                && c.contains("`active-hypothesis`: race in worker loop")
+                                && c.contains("`repo-rule`: always run cargo fmt")
                         })
                 }) {
-                    self.saw_recall_both_scopes.store(true, Ordering::SeqCst);
+                    self.saw_recall_workspace.store(true, Ordering::SeqCst);
                 }
 
                 match n {
@@ -6331,8 +6329,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                                 arguments: json!({
                                     "action": "save",
                                     "key": "repo-rule",
-                                    "content": "always run cargo fmt",
-                                    "scope": "workspace"
+                                    "content": "always run cargo fmt"
                                 }),
                                 thought_signature: None,
                             },
@@ -6372,10 +6369,10 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(dir.path()));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
+        role: AgentRole::Conductor,
         max_turns: Some(6),
         context_length: Some(16_384),
-        read_only: false,
+        read_only: true,
         goal_id: goal.id,
         task_id: None,
         workspace: ws.clone(),
@@ -6388,10 +6385,10 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         background_tool_grace_ms: None,
     };
 
-    let llm1 = ScopedMemoryMockLlm {
+    let llm1 = WorkspaceMemoryMockLlm {
         turn: AtomicUsize::new(0),
-        saw_working_memory_in_system: std::sync::atomic::AtomicBool::new(false),
-        saw_recall_both_scopes: std::sync::atomic::AtomicBool::new(false),
+        saw_workspace_memory_in_turn: std::sync::atomic::AtomicBool::new(false),
+        saw_recall_workspace: std::sync::atomic::AtomicBool::new(false),
     };
     let _ = run_agent_loop(
         &cfg,
@@ -6414,21 +6411,14 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
     .await
     .unwrap();
 
-    assert!(llm1.saw_recall_both_scopes.load(Ordering::SeqCst));
-    assert_eq!(
-        store
-            .list_conversation_memories(goal.id, None)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(store.list_workspace_memories(ws.id, None).unwrap().len(), 1);
+    assert!(llm1.saw_recall_workspace.load(Ordering::SeqCst));
+    assert_eq!(store.list_workspace_memories(ws.id, None).unwrap().len(), 2);
 
-    // Next user turn in the same conversation should inject working memory into the system prompt
-    let llm2 = ScopedMemoryMockLlm {
+    // Next user turn should inject workspace memory into the turn context
+    let llm2 = WorkspaceMemoryMockLlm {
         turn: AtomicUsize::new(2),
-        saw_working_memory_in_system: std::sync::atomic::AtomicBool::new(false),
-        saw_recall_both_scopes: std::sync::atomic::AtomicBool::new(false),
+        saw_workspace_memory_in_turn: std::sync::atomic::AtomicBool::new(false),
+        saw_recall_workspace: std::sync::atomic::AtomicBool::new(false),
     };
     let _ = run_agent_loop(
         &cfg,
@@ -6452,8 +6442,8 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
     .unwrap();
 
     assert!(
-        llm2.saw_working_memory_in_system.load(Ordering::SeqCst),
-        "expected conversation working memory to be injected into next turn's system prompt"
+        llm2.saw_workspace_memory_in_turn.load(Ordering::SeqCst),
+        "expected workspace memory to be injected into next turn's context"
     );
 }
 
@@ -7136,7 +7126,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
 
     // Mutate memory and send a different follow-up user prompt that matches a different skill.
     store
-        .upsert_conversation_memory(goal.id, "finding", "checked layout", vec![])
+        .upsert_workspace_memory(ws.id, "finding", "checked layout", vec![])
         .unwrap();
     let llm2 = CaptureTurnLlm {
         systems: Arc::clone(&systems),
@@ -7724,7 +7714,6 @@ fn compact_conversation_preserves_recent_unmodified_file_reads() {
         &["styles.css".to_string()],
         &[],
         &[],
-        &[],
         12_000,
         &[],
     );
@@ -7786,7 +7775,6 @@ fn repeated_compact_context_does_not_nest_compacted_blocks_or_system_notices() {
         "Fresh concise summary for turn 20.",
         2,
         &["games/fish-pond/script.js".to_string()],
-        &[],
         &[],
         &[],
         18_000,

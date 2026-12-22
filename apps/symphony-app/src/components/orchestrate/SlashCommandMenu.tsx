@@ -14,23 +14,7 @@ export const SLASH_COMMANDS: SlashCommandOption[] = [
     id: "memory-open",
     command: "/memory",
     insertText: "/memory",
-    description: "Open Memory Manager (this chat & workspace)",
-    executeImmediately: true,
-    category: "memory",
-  },
-  {
-    id: "memory-clear-conv",
-    command: "/memory clear conversation",
-    insertText: "/memory clear conversation",
-    description: "Clear working memory for this chat",
-    executeImmediately: true,
-    category: "memory",
-  },
-  {
-    id: "memory-clear-ws",
-    command: "/memory clear workspace",
-    insertText: "/memory clear workspace",
-    description: "Clear all saved workspace memory notes",
+    description: "Open Workspace Memory Manager",
     executeImmediately: true,
     category: "memory",
   },
@@ -38,15 +22,7 @@ export const SLASH_COMMANDS: SlashCommandOption[] = [
     id: "memory-set",
     command: "/memory set <key> <note>",
     insertText: "/memory set ",
-    description: "Save a working memory note for this chat",
-    executeImmediately: false,
-    category: "memory",
-  },
-  {
-    id: "memory-set-ws",
-    command: "/memory set --workspace <key> <note>",
-    insertText: "/memory set --workspace ",
-    description: "Save a durable workspace memory note",
+    description: "Save a workspace memory note",
     executeImmediately: false,
     category: "memory",
   },
@@ -54,24 +30,30 @@ export const SLASH_COMMANDS: SlashCommandOption[] = [
     id: "memory-delete",
     command: "/memory delete <key>",
     insertText: "/memory delete ",
-    description: "Delete a working memory note by key",
+    description: "Delete a workspace memory note by key",
     executeImmediately: false,
+    category: "memory",
+  },
+  {
+    id: "memory-clear",
+    command: "/memory clear",
+    insertText: "/memory clear",
+    description: "Clear all saved workspace memory notes",
+    executeImmediately: true,
     category: "memory",
   },
 ];
 
 export type ParsedSlashAction =
-  | { kind: "open_memory"; initialScope?: "conversation" | "workspace" }
-  | { kind: "clear_memory"; scope: "conversation" | "workspace" }
+  | { kind: "open_memory" }
+  | { kind: "clear_memory" }
   | {
       kind: "set_memory";
-      scope: "conversation" | "workspace";
       key: string;
       content: string;
     }
   | {
       kind: "delete_memory";
-      scope: "conversation" | "workspace";
       key: string;
     }
   | { kind: "error"; message: string };
@@ -79,7 +61,7 @@ export type ParsedSlashAction =
 /**
  * Returns filtered slash command suggestions when the composer starts with `/`.
  * Returns an empty list if the user is typing free-form arguments past a command prefix
- * (e.g. `/memory set active-plan ...`) or when the input does not begin with `/`.
+ * (e.g. `/memory set architecture ...`) or when the input does not begin with `/`.
  */
 export function filterSlashCommands(input: string): SlashCommandOption[] {
   const trimmedStart = input.trimStart();
@@ -88,13 +70,7 @@ export function filterSlashCommands(input: string): SlashCommandOption[] {
   }
   const needle = trimmedStart.toLowerCase();
   // Once the user is typing arguments after `/memory set ` or `/memory delete `, hide menu.
-  if (
-    /^\/memory\s+(set|delete)\s+\S+/.test(needle) &&
-    !needle.startsWith("/memory set --workspace")
-  ) {
-    return [];
-  }
-  if (/^\/memory\s+set\s+--workspace\s+\S+/.test(needle)) {
+  if (/^\/memory\s+(set|delete)\s+\S+/.test(needle)) {
     return [];
   }
   return SLASH_COMMANDS.filter(
@@ -114,45 +90,36 @@ export function parseSlashCommand(input: string): ParsedSlashAction | null {
   if (!trimmed.startsWith("/")) return null;
 
   const lower = trimmed.toLowerCase();
-  if (lower === "/memory" || lower === "/memory list") {
+  if (
+    lower === "/memory" ||
+    lower === "/memory list" ||
+    lower === "/memory list workspace" ||
+    lower === "/memory workspace"
+  ) {
     return { kind: "open_memory" };
-  }
-  if (lower === "/memory list conversation" || lower === "/memory conversation") {
-    return { kind: "open_memory", initialScope: "conversation" };
-  }
-  if (lower === "/memory list workspace" || lower === "/memory workspace") {
-    return { kind: "open_memory", initialScope: "workspace" };
   }
 
   if (lower.startsWith("/memory clear")) {
     const rest = trimmed.slice("/memory clear".length).trim().toLowerCase();
-    if (!rest || rest === "conversation" || rest === "chat" || rest === "working") {
-      return { kind: "clear_memory", scope: "conversation" };
-    }
-    if (rest === "workspace" || rest === "repo") {
-      return { kind: "clear_memory", scope: "workspace" };
+    if (!rest || rest === "workspace" || rest === "repo") {
+      return { kind: "clear_memory" };
     }
     return {
       kind: "error",
-      message: "Usage: /memory clear [conversation|workspace]",
+      message: "Usage: /memory clear",
     };
   }
 
   if (lower.startsWith("/memory set")) {
     let rest = trimmed.slice("/memory set".length).trim();
-    let scope: "conversation" | "workspace" = "conversation";
     if (rest.toLowerCase().startsWith("--workspace")) {
-      scope = "workspace";
       rest = rest.slice("--workspace".length).trim();
-    } else if (rest.toLowerCase().startsWith("--conversation")) {
-      scope = "conversation";
-      rest = rest.slice("--conversation".length).trim();
     }
     const firstSpace = rest.search(/\s/);
     if (firstSpace === -1) {
       return {
         kind: "error",
-        message: "Usage: /memory set [--workspace] <key> <content>",
+        message: "Usage: /memory set <key> <content>",
       };
     }
     const key = rest.slice(0, firstSpace).trim();
@@ -160,10 +127,10 @@ export function parseSlashCommand(input: string): ParsedSlashAction | null {
     if (!key || !content) {
       return {
         kind: "error",
-        message: "Usage: /memory set [--workspace] <key> <content>",
+        message: "Usage: /memory set <key> <content>",
       };
     }
-    return { kind: "set_memory", scope, key, content };
+    return { kind: "set_memory", key, content };
   }
 
   if (lower.startsWith("/memory delete") || lower.startsWith("/memory rm")) {
@@ -171,43 +138,24 @@ export function parseSlashCommand(input: string): ParsedSlashAction | null {
       ? "/memory delete".length
       : "/memory rm".length;
     let rest = trimmed.slice(prefixLen).trim();
-    let scope: "conversation" | "workspace" = "conversation";
     if (rest.toLowerCase().startsWith("--workspace")) {
-      scope = "workspace";
       rest = rest.slice("--workspace".length).trim();
-    } else if (rest.toLowerCase().startsWith("--conversation")) {
-      scope = "conversation";
-      rest = rest.slice("--conversation".length).trim();
     }
     const parts = rest.split(/\s+/).filter(Boolean);
     if (parts.length === 0) {
       return {
         kind: "error",
-        message: "Usage: /memory delete <key> [conversation|workspace]",
+        message: "Usage: /memory delete <key>",
       };
     }
-    const key = parts[0];
-    if (parts[1]) {
-      const s = parts[1].toLowerCase();
-      if (s === "workspace" || s === "repo") {
-        scope = "workspace";
-      } else if (s === "conversation" || s === "chat" || s === "working") {
-        scope = "conversation";
-      } else {
-        return {
-          kind: "error",
-          message: `Unknown scope "${parts[1]}". Expected "conversation" or "workspace".`,
-        };
-      }
-    }
-    return { kind: "delete_memory", scope, key };
+    return { kind: "delete_memory", key: parts[0] };
   }
 
   if (lower.startsWith("/memory")) {
     return {
       kind: "error",
       message:
-        "Unknown /memory subcommand. Try /memory, /memory clear [conversation|workspace], /memory set <key> <note>, or /memory delete <key>.",
+        "Unknown /memory subcommand. Try /memory, /memory set <key> <note>, /memory delete <key>, or /memory clear.",
     };
   }
 
