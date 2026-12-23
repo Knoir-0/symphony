@@ -11,11 +11,8 @@ import {
 import {
   Activity,
   ArrowLeft,
-  ChevronRight,
-  Cpu,
   HardDrive,
   KeyRound,
-  Laptop,
   Link2,
   Loader2,
   Menu,
@@ -23,10 +20,7 @@ import {
   PanelLeftOpen,
   Plus,
   QrCode,
-  RefreshCw,
-  Server,
   ShieldCheck,
-  Smartphone,
   TerminalSquare,
   Trash2,
   Wifi,
@@ -38,17 +32,23 @@ import type {
   IdlePolicyConfig,
   PairingPreview,
 } from "../types";
-
-type PairedPeerItem = FleetOverviewSnapshot["paired_peers"][number];
-import { SharingView, resolveSharingMode, type SharingMode } from "./SharingView";
+import { SharingView, resolveSharingMode } from "./SharingView";
+import {
+  MeshRailPanel,
+  PeerPlatformIcon,
+  friendlyLifecycle,
+  type MeshRailFilter,
+  type MeshSelection,
+} from "./mesh/MeshRailPanel";
 import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { CopyButton, CopyableField } from "./ui/CopyableField";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 
+type PairedPeerItem = FleetOverviewSnapshot["paired_peers"][number];
+
 export type PairingWizardTab = "host" | "join";
-type MeshRailFilter = "all" | "online" | "sharing";
-type MeshSelection = "local" | "pair" | "transport" | string;
+type JoinMethod = "pin" | "uri";
 
 const MESH_RAIL_WIDTH_KEY = "symphony.meshRailWidth";
 const MESH_RAIL_OPEN_KEY = "symphony.meshRailOpen";
@@ -102,37 +102,6 @@ function formatCountdown(secs: number): string {
 
 function formatPinDisplay(pin: string): string {
   return pin.length === 6 ? `${pin.slice(0, 3)} ${pin.slice(3)}` : pin;
-}
-
-function friendlyLifecycle(state: string): string {
-  switch (state) {
-    case "COMPUTING":
-      return "Computing";
-    case "MODEL_WARM":
-      return "Warm";
-    case "IDLE_ELIGIBLE":
-      return "Idle Ready";
-    case "YIELDING":
-      return "Stopping";
-    default:
-      return "Active User";
-  }
-}
-
-function PeerPlatformIcon({
-  platform,
-  className = "h-4 w-4",
-}: {
-  platform: string;
-  className?: string;
-}) {
-  if (platform === "android") {
-    return <Smartphone className={className} aria-hidden="true" />;
-  }
-  if (platform === "macos") {
-    return <Laptop className={className} aria-hidden="true" />;
-  }
-  return <Server className={className} aria-hidden="true" />;
 }
 
 export interface MeshViewProps {
@@ -230,7 +199,6 @@ export function MeshView({
   onToggleAndroidFgs,
   onRequestDozeExemption,
 }: MeshViewProps) {
-  // Split-studio rail state (mirrors PermissionsView / AutomateView)
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [railOpen, setRailOpen] = useState<boolean>(() => readStoredRailOpen());
   const [railWidth, setRailWidth] = useState<number>(() =>
@@ -244,9 +212,10 @@ export function MeshView({
   } | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  // Default to "local" (This Device) on open
   const [selectedId, setSelectedId] = useState<MeshSelection>("local");
   const [railFilter, setRailFilter] = useState<MeshRailFilter>("all");
+  const [railSearch, setRailSearch] = useState("");
+  const [joinMethod, setJoinMethod] = useState<JoinMethod>("pin");
   const [confirmRevokeNodeId, setConfirmRevokeNodeId] = useState<string | null>(
     null,
   );
@@ -258,7 +227,6 @@ export function MeshView({
 
   const localSharingMode = resolveSharingMode(localNode.idle_policy);
   const localIsSharing = localSharingMode !== "off";
-  const localIsConductor = electedConductor?.is_local === true;
 
   const onlinePeers = useMemo(
     () => pairedPeers.filter((p) => p.online),
@@ -269,35 +237,11 @@ export function MeshView({
     [onlinePeers],
   );
 
-  const sortedPeers = useMemo(() => {
-    return [...pairedPeers].sort((a, b) => {
-      if (a.online !== b.online) return a.online ? -1 : 1;
-      const aShare = a.manifest?.compute.share_enabled ? 1 : 0;
-      const bShare = b.manifest?.compute.share_enabled ? 1 : 0;
-      if (aShare !== bShare) return bShare - aShare;
-      const aCond = electedConductor?.node_id === a.node_id ? 1 : 0;
-      const bCond = electedConductor?.node_id === b.node_id ? 1 : 0;
-      if (aCond !== bCond) return bCond - aCond;
-      return a.display_name.localeCompare(b.display_name);
-    });
-  }, [pairedPeers, electedConductor?.node_id]);
-
-  const filteredPeers = useMemo(() => {
-    if (railFilter === "online") {
-      return sortedPeers.filter((p) => p.online);
-    }
-    if (railFilter === "sharing") {
-      return sortedPeers.filter(
-        (p) => p.online && Boolean(p.manifest?.compute.share_enabled),
-      );
-    }
-    return sortedPeers;
-  }, [sortedPeers, railFilter]);
-
   const selectedPeer: PairedPeerItem | null = useMemo(() => {
     if (
       selectedId === "local" ||
-      selectedId === "pair" ||
+      selectedId === "host" ||
+      selectedId === "join" ||
       selectedId === "transport"
     ) {
       return null;
@@ -309,7 +253,8 @@ export function MeshView({
   useEffect(() => {
     if (
       selectedId !== "local" &&
-      selectedId !== "pair" &&
+      selectedId !== "host" &&
+      selectedId !== "join" &&
       selectedId !== "transport" &&
       !pairedPeers.some((p) => p.node_id === selectedId)
     ) {
@@ -420,28 +365,26 @@ export function MeshView({
     const prev = prevPairingPanelOpenRef.current;
     prevPairingPanelOpenRef.current = pairingPanelOpen;
     if (!prev && pairingPanelOpen) {
-      setSelectedId("pair");
+      setSelectedId(wizardTab === "join" ? "join" : "host");
       setMobileDetailOpen(true);
-    } else if (prev && !pairingPanelOpen && selectedId === "pair") {
+    } else if (
+      prev &&
+      !pairingPanelOpen &&
+      (selectedId === "host" || selectedId === "join")
+    ) {
       setSelectedId("local");
       setMobileDetailOpen(false);
     }
-  }, [pairingPanelOpen, selectedId]);
-
-  const openPairingView = (tab: PairingWizardTab = "host", openMobile = true) => {
-    onSetWizardTab(tab);
-    onSetPairingPanelOpen(true);
-    setSelectedId("pair");
-    setConfirmRevokeNodeId(null);
-    if (openMobile) {
-      setMobileDetailOpen(true);
-    }
-  };
+  }, [pairingPanelOpen, wizardTab, selectedId]);
 
   const handleSelectItem = (id: MeshSelection, openMobile = false) => {
     setSelectedId(id);
     setConfirmRevokeNodeId(null);
-    if (id === "pair") {
+    if (id === "host") {
+      onSetWizardTab("host");
+      onSetPairingPanelOpen(true);
+    } else if (id === "join") {
+      onSetWizardTab("join");
       onSetPairingPanelOpen(true);
     } else if (pairingPanelOpen) {
       onSetPairingPanelOpen(false);
@@ -451,19 +394,10 @@ export function MeshView({
     }
   };
 
-  const handleQuickSharingMode = (next: SharingMode) => {
-    if (next === "on") {
+  const handleToggleLocalSharing = (nextEnabled: boolean) => {
+    if (nextEnabled) {
       void onPatchIdlePolicy({
         share_enabled: true,
-        share_while_active: true,
-        screen_guard: false,
-        paused_until_epoch_secs: null,
-      });
-    } else if (next === "idle") {
-      void onPatchIdlePolicy({
-        share_enabled: true,
-        share_while_active: false,
-        screen_guard: true,
         paused_until_epoch_secs: null,
       });
     } else {
@@ -477,7 +411,6 @@ export function MeshView({
   // Mesh aggregates for Transport & header summaries
   const totalMeshDevices = pairedPeers.length + 1;
   const totalOnlineDevices = onlinePeers.length + 1;
-  const totalSharingDevices = sharingPeers.length + (localIsSharing ? 1 : 0);
 
   const onlineFreeMemMb =
     (localNode.manifest.compute.share_enabled
@@ -493,7 +426,7 @@ export function MeshView({
 
   const meshHeadline =
     pairedPeers.length === 0
-      ? "Standalone mode — pair a device to form a mesh"
+      ? "Standalone mode — add a device or join a mesh"
       : onlinePeers.length === pairedPeers.length
         ? `All ${pairedPeers.length} mesh device${pairedPeers.length === 1 ? "" : "s"} online`
         : onlinePeers.length > 0
@@ -543,33 +476,130 @@ export function MeshView({
           : "Idle"
         : "Off";
 
+  const detailGroup =
+    selectedId === "local"
+      ? "This Device"
+      : selectedId === "host" || selectedId === "join"
+        ? "Pairing"
+        : selectedId === "transport"
+          ? "Network"
+          : "Paired";
+
   const detailTitle =
     selectedId === "local"
-      ? `This Device (${localNode.manifest.display_name})`
-      : selectedId === "pair"
-        ? "Pair & Join"
-        : selectedId === "transport"
-          ? "Mesh Transport & Static Peers"
-          : (selectedPeer?.display_name ?? "Device");
+      ? localNode.manifest.display_name
+      : selectedId === "host"
+        ? "Add Device"
+        : selectedId === "join"
+          ? "Join Mesh"
+          : selectedId === "transport"
+            ? "Transport & Static Peers"
+            : (selectedPeer?.display_name ?? "Device");
 
-  const detailSubtitle =
-    selectedId === "local"
-      ? `${localModeShort} · ${(localNode.manifest.compute.free_mem_mb / 1024).toFixed(1)} GB free`
-      : selectedId === "pair"
-        ? wizardTab === "host"
-          ? "Host QR code & 6-digit PIN"
-          : discoveredUnpaired.length > 0
-            ? `${discoveredUnpaired.length} nearby LAN node${discoveredUnpaired.length === 1 ? "" : "s"}`
-            : "Join an existing mesh over LAN"
-        : selectedId === "transport"
-          ? `mTLS 1.3 · :${localNode.mesh_port} · ${staticPeers.length} static`
-          : selectedPeer
-            ? selectedPeer.online
-              ? selectedPeer.manifest?.compute.share_enabled
-                ? `${selectedPeer.latency_ms != null ? `${selectedPeer.latency_ms}ms · ` : ""}${selectedPeer.manifest.compute.loaded_model ?? "No model"}`
-                : "Online · Sharing Off"
-              : "Offline"
-            : "";
+  const renderHeaderStatusPill = () => {
+    if (selectedId === "local") {
+      const label = !localIsSharing
+        ? "OFF"
+        : localNode.idle_status.thermal_throttled
+          ? "THERMAL PACING"
+          : localNode.manifest.state === "YIELDING"
+            ? "STOPPING"
+            : localNode.manifest.state;
+      return (
+        <StatusPill
+          tone={localStateTone}
+          mono
+          dotColor={
+            localStateTone === "emerald"
+              ? "bg-emerald-400"
+              : localStateTone === "amber"
+                ? "bg-amber-400"
+                : localStateTone === "violet"
+                  ? "bg-violet-400"
+                  : "bg-zinc-500"
+          }
+          pulse={localNode.manifest.state === "COMPUTING" && localIsSharing}
+        >
+          {label}
+        </StatusPill>
+      );
+    }
+
+    if (selectedId === "host") {
+      return (
+        <StatusPill
+          tone={pairing ? (pairingExpired ? "rose" : "emerald") : "violet"}
+          mono
+        >
+          {pairing
+            ? pairingExpired
+              ? "Ticket Expired"
+              : `Active · ${formatCountdown(pairingRemainingSecs)}`
+            : "Host QR / PIN"}
+        </StatusPill>
+      );
+    }
+
+    if (selectedId === "join") {
+      return (
+        <StatusPill
+          tone="violet"
+          mono
+          dotColor={discoveredUnpaired.length > 0 ? "bg-violet-400" : undefined}
+          pulse={discoveredUnpaired.length > 0}
+        >
+          {discoveredUnpaired.length > 0
+            ? `${discoveredUnpaired.length} Nearby`
+            : "LAN Join"}
+        </StatusPill>
+      );
+    }
+
+    if (selectedId === "transport") {
+      return (
+        <StatusPill
+          tone={meshPillTone}
+          mono
+          dotColor={onlinePeers.length > 0 ? "bg-emerald-400" : undefined}
+          pulse={onlinePeers.length > 0}
+        >
+          {meshPillLabel}
+        </StatusPill>
+      );
+    }
+
+    if (selectedPeer) {
+      const m = selectedPeer.manifest;
+      const isSharing = Boolean(selectedPeer.online && m?.compute.share_enabled);
+      const isSharingOff = Boolean(
+        selectedPeer.online && m && !m.compute.share_enabled,
+      );
+      return (
+        <StatusPill
+          tone={isSharing ? "emerald" : isSharingOff ? "amber" : "neutral"}
+          mono
+          dotColor={
+            isSharing
+              ? "bg-emerald-400"
+              : isSharingOff
+                ? "bg-amber-400"
+                : "bg-zinc-500"
+          }
+          pulse={isSharing && m?.state === "COMPUTING"}
+        >
+          {!selectedPeer.online
+            ? "Offline"
+            : isSharingOff
+              ? "Sharing Off"
+              : selectedPeer.latency_ms != null
+                ? `Online · ${selectedPeer.latency_ms}ms`
+                : "Online"}
+        </StatusPill>
+      );
+    }
+
+    return null;
+  };
 
   const renderComputePill = () => {
     if (!isDeviceComputing) return null;
@@ -593,375 +623,6 @@ export function MeshView({
         />
         {isServingRemoteCompute ? "Serving" : "Computing"}
       </button>
-    );
-  };
-
-  const renderDeviceRail = (variant: "desktop" | "mobile") => {
-    const isMobile = variant === "mobile";
-
-    const filterChips: Array<{
-      id: MeshRailFilter;
-      label: string;
-      count: number;
-    }> = [
-      { id: "all", label: "All", count: totalMeshDevices },
-      { id: "online", label: "Online", count: totalOnlineDevices },
-      { id: "sharing", label: "Sharing", count: totalSharingDevices },
-    ];
-
-    const localSelected = !isMobile && selectedId === "local";
-    const pairSelected = !isMobile && selectedId === "pair";
-    const transportSelected = !isMobile && selectedId === "transport";
-
-    return (
-      <div className="flex flex-col flex-1 min-h-0">
-        {/* Mobile 1-Tap Local Sharing Quick-Toggle Bar */}
-        {isMobile && (
-          <div className="px-3 pt-3 pb-2.5 border-b border-zinc-800/70 shrink-0">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 px-3 py-2.5 flex items-center justify-between gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleSelectItem("local", true)}
-                className="min-w-0 text-left flex-1"
-              >
-                <div className="flex items-center gap-1.5">
-                  <StatusDot
-                    tone={localStateTone}
-                    pulse={
-                      localNode.manifest.state === "COMPUTING" && localIsSharing
-                    }
-                  />
-                  <span className="text-xs font-semibold text-zinc-100 truncate">
-                    {localNode.manifest.display_name}
-                  </span>
-                </div>
-                <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
-                  This Device · {localModeShort} · Tap for rules
-                </div>
-              </button>
-
-              <SegmentedControl
-                size="sm"
-                ariaLabel="Quick sharing mode"
-                value={localSharingMode}
-                onChange={(val) => handleQuickSharingMode(val as SharingMode)}
-                options={[
-                  { value: "on", label: "On" },
-                  { value: "idle", label: "Idle" },
-                  { value: "off", label: "Off" },
-                ]}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Filter Chips */}
-        <div
-          className={`${
-            isMobile ? "px-3 py-2" : "px-2.5 pt-2.5 pb-2"
-          } shrink-0 border-b border-zinc-800/70`}
-        >
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {filterChips.map((chip) => {
-              const active = railFilter === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => setRailFilter(chip.id)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[0.6875rem] font-medium border transition shrink-0 ${
-                    active
-                      ? "bg-violet-500/20 border-violet-400/35 text-violet-200"
-                      : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  <span>{chip.label}</span>
-                  <span className="font-mono text-[0.625rem] opacity-80">
-                    {chip.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Scrollable Device List */}
-        <div
-          className={`flex-1 overflow-y-auto ${
-            isMobile ? "px-3 py-3 space-y-4" : "px-2.5 py-2.5 space-y-3"
-          }`}
-        >
-          {/* THIS DEVICE (Desktop always; Mobile has quick-toggle above, plus row if not hidden by sharing filter) */}
-          {(!isMobile || railFilter !== "sharing" || localIsSharing) && (
-            <div className="space-y-1">
-              <div className="px-2 text-[0.625rem] font-semibold uppercase tracking-wider text-zinc-500">
-                This Device
-              </div>
-              <button
-                type="button"
-                onClick={() => handleSelectItem("local", isMobile)}
-                className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
-                  localSelected
-                    ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
-                    : "border-transparent hover:border-zinc-800 hover:bg-zinc-900/60 text-zinc-200"
-                }`}
-              >
-                <div className="flex items-start gap-2 min-w-0 flex-1">
-                  <PeerPlatformIcon
-                    platform={localNode.manifest.os}
-                    className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
-                      localSelected ? "text-violet-300" : "text-zinc-400"
-                    }`}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold truncate">
-                        {localNode.manifest.display_name}
-                      </span>
-                      {localIsConductor && (
-                        <MetaTag tone="violet">Conductor</MetaTag>
-                      )}
-                      {localNode.is_ca_issuer && (
-                        <MetaTag tone="emerald">Root CA</MetaTag>
-                      )}
-                    </div>
-                    <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5 font-mono">
-                      {localModeShort} ·{" "}
-                      {(localNode.manifest.compute.free_mem_mb / 1024).toFixed(
-                        1,
-                      )}{" "}
-                      GB free
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
-                  <StatusDot
-                    tone={localStateTone}
-                    pulse={
-                      localNode.manifest.state === "COMPUTING" &&
-                      localIsSharing
-                    }
-                  />
-                  {isMobile && (
-                    <ChevronRight
-                      className="h-3.5 w-3.5 text-zinc-500 shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
-              </button>
-            </div>
-          )}
-
-          {/* PAIRED DEVICES */}
-          <div className="space-y-1">
-            <div className="px-2 flex items-center justify-between gap-2">
-              <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-zinc-500">
-                Paired Devices ({pairedPeers.length})
-              </span>
-              {pairedPeers.length > 0 && (
-                <span className="text-[0.625rem] font-mono text-zinc-500">
-                  {onlinePeers.length}/{pairedPeers.length} online
-                </span>
-              )}
-            </div>
-
-            {filteredPeers.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-800/90 bg-zinc-950/40 p-4 text-center space-y-2.5">
-                <div className="text-xs font-medium text-zinc-300">
-                  {pairedPeers.length === 0
-                    ? "No paired devices yet"
-                    : `No ${railFilter} peers`}
-                </div>
-                <p className="text-[0.6875rem] text-zinc-500">
-                  {pairedPeers.length === 0
-                    ? "Pair macOS, Linux, or Android nodes over LAN mTLS 1.3."
-                    : "Switch filter to All to see offline or non-sharing peers."}
-                </p>
-                {pairedPeers.length === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => openPairingView("host", isMobile)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Pair Device
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-1">
-                {filteredPeers.map((peer) => {
-                  const m = peer.manifest;
-                  const isSelected = !isMobile && selectedId === peer.node_id;
-                  const isConductor =
-                    electedConductor?.node_id === peer.node_id;
-                  const isSharing = Boolean(
-                    peer.online && m?.compute.share_enabled,
-                  );
-                  const isSharingOff = Boolean(
-                    peer.online && m && !m.compute.share_enabled,
-                  );
-                  const dotTone: "emerald" | "amber" | "neutral" = isSharing
-                    ? "emerald"
-                    : isSharingOff
-                      ? "amber"
-                      : "neutral";
-
-                  const subLine =
-                    peer.online && m
-                      ? isSharingOff
-                        ? `Sharing Off${peer.latency_ms != null ? ` · ${peer.latency_ms}ms` : ""}`
-                        : `${peer.latency_ms != null ? `${peer.latency_ms}ms · ` : ""}${
-                            m.compute.loaded_model ?? friendlyLifecycle(m.state)
-                          }${
-                            m.compute.loaded_model &&
-                            m.compute.bench_tok_per_sec > 0
-                              ? ` · ${m.compute.bench_tok_per_sec.toFixed(1)} tok/s`
-                              : ""
-                          }`
-                      : `Offline · ${new Date(peer.last_seen_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-
-                  return (
-                    <button
-                      key={peer.node_id}
-                      type="button"
-                      onClick={() => handleSelectItem(peer.node_id, isMobile)}
-                      className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
-                        isSelected
-                          ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
-                          : "border-transparent hover:border-zinc-800 hover:bg-zinc-900/60 text-zinc-200"
-                      }`}
-                    >
-                      <div className="flex items-start gap-2 min-w-0 flex-1">
-                        <PeerPlatformIcon
-                          platform={peer.platform}
-                          className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
-                            isSelected
-                              ? "text-violet-300"
-                              : peer.online
-                                ? "text-zinc-400"
-                                : "text-zinc-500"
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs font-semibold truncate">
-                              {peer.display_name}
-                            </span>
-                            {isConductor && (
-                              <MetaTag tone="violet">Conductor</MetaTag>
-                            )}
-                          </div>
-                          <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5 font-mono">
-                            {subLine}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
-                        <StatusDot
-                          tone={dotTone}
-                          pulse={
-                            isSharing && m?.state === "COMPUTING"
-                          }
-                        />
-                        {isMobile && (
-                          <ChevronRight
-                            className="h-3.5 w-3.5 text-zinc-500 shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom Pinned Utility Group: Pair & Join + Mesh Transport & Static Peers */}
-        <div
-          className={`${
-            isMobile ? "px-3 py-2.5 safe-bottom" : "p-2.5"
-          } border-t border-zinc-800/70 shrink-0 space-y-1.5`}
-        >
-          <button
-            type="button"
-            onClick={() => handleSelectItem("pair", isMobile)}
-            className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
-              pairSelected
-                ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
-                : "border-zinc-800/80 bg-zinc-950/50 hover:bg-zinc-900/70 hover:border-zinc-700 text-zinc-200"
-            }`}
-          >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              <QrCode
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
-                  pairSelected ? "text-violet-300" : "text-zinc-400"
-                }`}
-                aria-hidden="true"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-xs font-medium text-zinc-100 truncate">
-                    Pair &amp; Join
-                  </span>
-                  {discoveredUnpaired.length > 0 && (
-                    <span className="inline-flex items-center gap-1 text-[0.625rem] font-mono text-violet-300 shrink-0">
-                      <StatusDot tone="violet" pulse />
-                      {discoveredUnpaired.length} nearby
-                    </span>
-                  )}
-                </div>
-                <div className="mt-0.5 text-[0.6875rem] text-zinc-400 truncate">
-                  Host QR/PIN · Join existing mesh
-                </div>
-              </div>
-            </div>
-            {isMobile && (
-              <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500 mt-0.5 shrink-0"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectItem("transport", isMobile)}
-            className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
-              transportSelected
-                ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
-                : "border-zinc-800/80 bg-zinc-950/50 hover:bg-zinc-900/70 hover:border-zinc-700 text-zinc-200"
-            }`}
-          >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              <Wifi
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
-                  transportSelected ? "text-violet-300" : "text-zinc-400"
-                }`}
-                aria-hidden="true"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-zinc-100 truncate">
-                  Mesh Transport &amp; Static Peers
-                </div>
-                <div className="flex items-center gap-2 mt-0.5 text-[0.6875rem] font-mono text-zinc-400">
-                  <span className="truncate">_symphony._tcp.local</span>
-                  <span className="shrink-0">:{localNode.mesh_port}</span>
-                </div>
-              </div>
-            </div>
-            {isMobile && (
-              <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500 mt-0.5 shrink-0"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-        </div>
-      </div>
     );
   };
 
@@ -1039,46 +700,16 @@ export function MeshView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <StatusPill
-                tone={
-                  isSharing
-                    ? "emerald"
-                    : isSharingOff
-                      ? "amber"
-                      : "neutral"
-                }
-                mono
-                dotColor={
-                  isSharing
-                    ? "bg-emerald-400"
-                    : isSharingOff
-                      ? "bg-amber-400"
-                      : "bg-zinc-500"
-                }
-                pulse={isSharing && m?.state === "COMPUTING"}
-                className="py-1"
+            {peer.online && m?.compute.share_enabled && (
+              <button
+                type="button"
+                onClick={() => onRouteChatToPeer(peer.node_id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition shrink-0"
               >
-                {!peer.online
-                  ? "Offline"
-                  : isSharingOff
-                    ? "Sharing Off"
-                    : peer.latency_ms != null
-                      ? `${peer.latency_ms}ms`
-                      : "Online"}
-              </StatusPill>
-
-              {peer.online && m?.compute.share_enabled && (
-                <button
-                  type="button"
-                  onClick={() => onRouteChatToPeer(peer.node_id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-                >
-                  <TerminalSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                  Route Chat
-                </button>
-              )}
-            </div>
+                <TerminalSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                Route Chat
+              </button>
+            )}
           </div>
         </div>
 
@@ -1259,44 +890,32 @@ export function MeshView({
     <section className="mx-auto w-full max-w-3xl space-y-4">
       {/* 1. Mesh Overview & Local Transport Hero */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 md:p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-              <span className="font-medium text-zinc-300">
-                Local Compute Mesh
-              </span>
-              <span>·</span>
-              <span className="font-mono">
-                mTLS 1.3 · :{localNode.mesh_port}
-              </span>
-              {localNode.is_ca_issuer && (
-                <MetaTag tone="emerald">Root CA</MetaTag>
-              )}
-            </div>
-            <h2 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100">
-              {meshHeadline}
-            </h2>
-            <p className="text-xs text-zinc-400">
-              Conductor:{" "}
-              <span className="font-mono text-zinc-200">
-                {electedConductor
-                  ? `${electedConductor.display_name}${electedConductor.loaded_model ? ` · ${electedConductor.loaded_model}` : ""}`
-                  : "Awaiting Model"}
-              </span>{" "}
-              · {(onlineFreeMemMb / 1024).toFixed(1)} GB mesh free ·{" "}
-              {totalCachedBlobs} cached GGUF(s)
-            </p>
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span className="font-medium text-zinc-300">
+              Local Compute Mesh
+            </span>
+            <span>·</span>
+            <span className="font-mono">
+              mTLS 1.3 · :{localNode.mesh_port}
+            </span>
+            {localNode.is_ca_issuer && (
+              <MetaTag tone="emerald">Root CA</MetaTag>
+            )}
           </div>
-
-          <StatusPill
-            tone={meshPillTone}
-            mono
-            dotColor={onlinePeers.length > 0 ? "bg-emerald-400" : undefined}
-            pulse={onlinePeers.length > 0}
-            className="py-1"
-          >
-            {meshPillLabel}
-          </StatusPill>
+          <h2 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100">
+            {meshHeadline}
+          </h2>
+          <p className="text-xs text-zinc-400">
+            Conductor:{" "}
+            <span className="font-mono text-zinc-200">
+              {electedConductor
+                ? `${electedConductor.display_name}${electedConductor.loaded_model ? ` · ${electedConductor.loaded_model}` : ""}`
+                : "Awaiting Model"}
+            </span>{" "}
+            · {(onlineFreeMemMb / 1024).toFixed(1)} GB mesh free ·{" "}
+            {totalCachedBlobs} cached GGUF(s)
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
@@ -1330,71 +949,7 @@ export function MeshView({
         </div>
       </div>
 
-      {/* 2. Nearby Unpaired LAN Nodes */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
-        <div className="px-4 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Wifi className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
-            <span className="text-xs font-semibold text-zinc-200">
-              Nearby LAN Discovery
-            </span>
-            {discoveredUnpaired.length > 0 && (
-              <MetaTag tone="violet" mono>
-                {discoveredUnpaired.length} unpaired
-              </MetaTag>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => openPairingView("join")}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-300 transition"
-          >
-            <KeyRound className="h-3 w-3" aria-hidden="true" />
-            Join Mesh
-          </button>
-        </div>
-
-        {discoveredUnpaired.length === 0 ? (
-          <div className="p-4 text-xs text-zinc-400">
-            Listening on <code className="font-mono text-zinc-300">_symphony._tcp.local</code>{" "}
-            for unpaired Symphony devices on your LAN.
-          </div>
-        ) : (
-          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {discoveredUnpaired.map((d) => {
-              const addr = d.addresses[0] ?? "";
-              return (
-                <div
-                  key={d.txt.node_id}
-                  className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-mono text-zinc-200 truncate">
-                      {d.txt.node_id}
-                    </div>
-                    <div className="font-mono text-[0.6875rem] text-zinc-400 truncate">
-                      {addr} · CA {d.txt.mesh_fingerprint.slice(0, 10)}…
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetJoinEndpoint(addr);
-                      onSetJoinExpectedFp(d.txt.mesh_fingerprint);
-                      openPairingView("join");
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[0.6875rem] font-medium shrink-0 transition"
-                  >
-                    Pair
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* 3. Static Peer Endpoints Fallback */}
+      {/* 2. Static Peer Endpoints Fallback */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 md:p-5 space-y-3">
         <div>
           <div className="text-xs font-semibold text-zinc-100">
@@ -1438,7 +993,7 @@ export function MeshView({
                 <button
                   type="button"
                   onClick={() => onRemoveStaticPeer(ep)}
-                  className="text-zinc-500 hover:text-rose-400"
+                  className="text-zinc-500 hover:text-rose-400 transition"
                   title="Remove static endpoint"
                   aria-label={`Remove ${ep}`}
                 >
@@ -1452,283 +1007,353 @@ export function MeshView({
     </section>
   );
 
-  const renderPairingView = () => (
+  const renderHostView = () => (
     <section className="mx-auto w-full max-w-3xl space-y-4">
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 md:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0 flex-1">
+            <h2 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100 flex items-center gap-2">
+              <QrCode
+                className="h-4 w-4 text-violet-400 shrink-0"
+                aria-hidden="true"
+              />
+              Add a Device to This Mesh
+            </h2>
+            <p className="text-xs text-zinc-400">
+              Generate a single-use 2-minute enrollment ticket bound to your
+              Mesh Root CA (mTLS 1.3 + Ed25519).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={isMeshBusy}
+            onClick={onGeneratePairing}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
+          >
+            {isMeshBusy ? (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin"
+                aria-hidden="true"
+              />
+            ) : (
+              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {pairing
+              ? "Regenerate QR & 6-Digit PIN"
+              : "Generate 2-Min QR & 6-Digit PIN"}
+          </button>
+        </div>
+
+        {pairing ? (
+          <div className="rounded-2xl border border-violet-500/25 bg-zinc-950/60 p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-5 items-center">
+            <div className="flex flex-col items-center gap-3">
+              <div className="rounded-xl bg-white p-2.5 shrink-0 shadow-md">
+                <img
+                  src={`data:image/svg+xml;utf8,${encodeURIComponent(pairing.qr_svg)}`}
+                  alt="Symphony Pairing QR Code"
+                  className="h-44 w-44"
+                />
+              </div>
+
+              <StatusPill tone={pairingExpired ? "rose" : "emerald"} mono>
+                {pairingExpired
+                  ? "Expired"
+                  : `Expires in ${formatCountdown(pairingRemainingSecs)}`}
+              </StatusPill>
+            </div>
+
+            <div className="space-y-3 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[0.6875rem] uppercase tracking-wider text-violet-300 font-semibold">
+                    6-Digit Pairing PIN
+                  </div>
+                  <div className="text-2xl font-mono font-bold tracking-widest text-zinc-50 mt-0.5">
+                    {formatPinDisplay(pairing.pin_code)}
+                  </div>
+                </div>
+                <CopyButton
+                  copied={copiedDeviceField === "pair_pin"}
+                  onCopy={() =>
+                    onCopyDeviceField("pair_pin", pairing.pin_code)
+                  }
+                  label="Copy PIN"
+                  title="Copy 6-digit PIN"
+                />
+              </div>
+
+              <div className="text-xs text-zinc-400 font-mono truncate">
+                Host:{" "}
+                <span className="text-zinc-200">{pairing.host_endpoint}</span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={pairing.qr_uri}
+                  aria-label="Pairing URI"
+                  className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-[0.6875rem] font-mono text-zinc-300 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                />
+                <CopyButton
+                  copied={copiedDeviceField === "pair_uri"}
+                  onCopy={() => onCopyDeviceField("pair_uri", pairing.qr_uri)}
+                  label="Copy URI"
+                  title="Copy Pairing URI"
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-zinc-800/90 bg-zinc-950/50 p-6 text-center space-y-1.5">
+            <div className="text-xs font-medium text-zinc-300">
+              No active enrollment ticket
+            </div>
+            <p className="text-[0.6875rem] text-zinc-500 max-w-md mx-auto">
+              Generate a short-lived QR code and 6-digit PIN above, then enter
+              it in <span className="text-zinc-300">Join Mesh</span> on your
+              other Symphony device.
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
+  const renderJoinView = () => (
+    <section className="mx-auto w-full max-w-3xl space-y-4">
+      {/* 1. Nearby LAN Nodes (lives exclusively in Join Mesh) */}
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+        <div className="px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wifi className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+            <span className="text-xs font-semibold text-zinc-200">
+              Nearby LAN Nodes
+            </span>
+            {discoveredUnpaired.length > 0 && (
+              <MetaTag tone="violet" mono>
+                {discoveredUnpaired.length} found
+              </MetaTag>
+            )}
+          </div>
+          <span className="text-[0.6875rem] text-zinc-500">
+            {discoveredUnpaired.length > 0
+              ? "Click a node to pre-fill"
+              : "_symphony._tcp.local"}
+          </span>
+        </div>
+
+        {discoveredUnpaired.length === 0 ? (
+          <div className="p-4 text-xs text-zinc-400">
+            Listening on{" "}
+            <code className="font-mono text-zinc-300">
+              _symphony._tcp.local
+            </code>{" "}
+            for unpaired Symphony devices on your LAN. You can also enter a host
+            endpoint manually below.
+          </div>
+        ) : (
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {discoveredUnpaired.map((d) => {
+              const addr = d.addresses[0] ?? "";
+              const selected = joinEndpoint === addr && addr !== "";
+              return (
+                <button
+                  key={d.txt.node_id}
+                  type="button"
+                  onClick={() => {
+                    onSetJoinEndpoint(addr);
+                    onSetJoinExpectedFp(d.txt.mesh_fingerprint);
+                    setJoinMethod("pin");
+                  }}
+                  className={`rounded-xl border px-3 py-2.5 text-left flex items-center justify-between gap-2 text-xs transition ${
+                    selected
+                      ? "border-violet-400/50 bg-violet-500/15"
+                      : "border-zinc-800/80 bg-zinc-950/60 hover:bg-zinc-900/80 hover:border-zinc-700"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono text-zinc-200 truncate">
+                      {d.txt.node_id}
+                    </div>
+                    <div className="font-mono text-[0.6875rem] text-zinc-400 truncate mt-0.5">
+                      {addr} · CA {d.txt.mesh_fingerprint.slice(0, 10)}…
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[0.6875rem] font-medium shrink-0 ${
+                      selected ? "text-violet-200" : "text-violet-400"
+                    }`}
+                  >
+                    {selected ? "Selected" : "Select"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 2. Join an Existing Mesh Card (Host + PIN or Pairing URI) */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 md:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <h2 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100 flex items-center gap-2">
-              {wizardTab === "host" ? (
-                <QrCode
-                  className="h-4 w-4 text-violet-400 shrink-0"
-                  aria-hidden="true"
-                />
-              ) : (
+              {joinMethod === "pin" ? (
                 <KeyRound
                   className="h-4 w-4 text-violet-400 shrink-0"
                   aria-hidden="true"
                 />
+              ) : (
+                <Link2
+                  className="h-4 w-4 text-violet-400 shrink-0"
+                  aria-hidden="true"
+                />
               )}
-              Pair &amp; Join Mesh
+              Join an Existing Mesh
             </h2>
             <p className="text-xs text-zinc-400">
-              Mutual TLS 1.3 + Ed25519 certificate exchange over local LAN
+              Enter the host&apos;s IP:Port and 6-digit PIN, or paste a pairing
+              URI.
             </p>
           </div>
 
           <SegmentedControl
-            ariaLabel="Pairing mode"
+            ariaLabel="Join method"
             fullWidthMobile
-            value={wizardTab}
-            onChange={(v) => onSetWizardTab(v as PairingWizardTab)}
+            value={joinMethod}
+            onChange={(v) => setJoinMethod(v as JoinMethod)}
             options={[
               {
-                value: "host",
-                label: "Add Device (QR / PIN)",
-                icon: <QrCode className="h-3.5 w-3.5" aria-hidden="true" />,
+                value: "pin",
+                label: "Host + PIN",
+                icon: <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />,
               },
               {
-                value: "join",
-                label: "Join Existing Mesh",
-                icon: <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />,
-                badge:
-                  discoveredUnpaired.length > 0
-                    ? discoveredUnpaired.length
-                    : undefined,
+                value: "uri",
+                label: "Pairing URI",
+                icon: <Link2 className="h-3.5 w-3.5" aria-hidden="true" />,
               },
             ]}
           />
         </div>
 
-        {wizardTab === "host" ? (
-          <div className="space-y-4 pt-2 border-t border-zinc-800/70">
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={isMeshBusy}
-                onClick={onGeneratePairing}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-              >
-                {isMeshBusy ? (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {pairing
-                  ? "Regenerate QR & 6-Digit PIN"
-                  : "Generate 2-Min QR & 6-Digit PIN"}
-              </button>
-              <p className="text-[0.6875rem] text-zinc-400">
-                Single-use enrollment ticket bound to your Mesh Root CA
-              </p>
-            </div>
-
-            {pairing && (
-              <div className="rounded-2xl border border-violet-500/25 bg-zinc-950/60 p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-5 items-center">
-                <div className="flex flex-col items-center gap-3">
-                  <div className="rounded-xl bg-white p-2.5 shrink-0 shadow-md">
-                    <img
-                      src={`data:image/svg+xml;utf8,${encodeURIComponent(pairing.qr_svg)}`}
-                      alt="Symphony Pairing QR Code"
-                      className="h-44 w-44"
-                    />
-                  </div>
-
-                  <StatusPill
-                    tone={pairingExpired ? "rose" : "emerald"}
-                    mono
-                  >
-                    {pairingExpired
-                      ? "Expired"
-                      : `Expires in ${formatCountdown(pairingRemainingSecs)}`}
-                  </StatusPill>
-                </div>
-
-                <div className="space-y-3 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[0.6875rem] uppercase tracking-wider text-violet-300 font-semibold">
-                        6-Digit Pairing PIN
-                      </div>
-                      <div className="text-2xl font-mono font-bold tracking-widest text-zinc-50 mt-0.5">
-                        {formatPinDisplay(pairing.pin_code)}
-                      </div>
-                    </div>
-                    <CopyButton
-                      copied={copiedDeviceField === "pair_pin"}
-                      onCopy={() =>
-                        onCopyDeviceField("pair_pin", pairing.pin_code)
-                      }
-                      label="Copy PIN"
-                      title="Copy 6-digit PIN"
-                    />
-                  </div>
-
-                  <div className="text-xs text-zinc-400 font-mono truncate">
-                    Host:{" "}
-                    <span className="text-zinc-200">
-                      {pairing.host_endpoint}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={pairing.qr_uri}
-                      className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-[0.6875rem] font-mono text-zinc-300 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-                    />
-                    <CopyButton
-                      copied={copiedDeviceField === "pair_uri"}
-                      onCopy={() =>
-                        onCopyDeviceField("pair_uri", pairing.qr_uri)
-                      }
-                      label="Copy URI"
-                      title="Copy Pairing URI"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-4 pt-2 border-t border-zinc-800/70">
-            {discoveredUnpaired.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[0.6875rem] font-medium text-zinc-400">
-                  Nearby LAN Nodes (click to pre-fill)
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {discoveredUnpaired.map((d) => {
-                    const addr = d.addresses[0] ?? "";
-                    const selected =
-                      joinEndpoint === addr && addr !== "";
-                    return (
-                      <button
-                        key={d.txt.node_id}
-                        type="button"
-                        onClick={() => {
-                          onSetJoinEndpoint(addr);
-                          onSetJoinExpectedFp(d.txt.mesh_fingerprint);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono transition ${
-                          selected
-                            ? "border-violet-400/50 bg-violet-500/15 text-violet-200"
-                            : "border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300"
-                        }`}
-                      >
-                        {d.txt.node_id} · {addr}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <form
-              onSubmit={onJoinByPin}
-              className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-2.5"
-            >
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-                <KeyRound
-                  className="h-3.5 w-3.5 text-violet-400"
-                  aria-hidden="true"
-                />
-                Host IP:Port + 6-Digit PIN
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {joinMethod === "pin" ? (
+          <form
+            onSubmit={onJoinByPin}
+            className="space-y-3 pt-3 border-t border-zinc-800/70"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="mesh-join-endpoint"
+                  className="text-[0.6875rem] font-medium text-zinc-400"
+                >
+                  Host Endpoint
+                </label>
                 <input
+                  id="mesh-join-endpoint"
                   type="text"
                   required
                   value={joinEndpoint}
                   onChange={(e) => onSetJoinEndpoint(e.target.value)}
                   placeholder="192.168.1.10:51740"
-                  className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                  className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="mesh-join-pin"
+                  className="text-[0.6875rem] font-medium text-zinc-400"
+                >
+                  6-Digit Pairing PIN
+                </label>
                 <input
+                  id="mesh-join-pin"
                   type="text"
                   required
                   maxLength={6}
                   value={joinPin}
                   onChange={(e) => onSetJoinPin(e.target.value)}
-                  placeholder="6-Digit PIN (e.g. 482910)"
-                  className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs font-mono tracking-widest text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                  placeholder="e.g. 482910"
+                  className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono tracking-widest text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
                 />
               </div>
-              {joinExpectedFp && (
-                <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-mono text-violet-300 bg-violet-500/10 border border-violet-400/25 rounded-lg px-2.5 py-1">
-                  <span className="truncate">
-                    Pinned CA {joinExpectedFp.slice(0, 12)}…
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onSetJoinExpectedFp("")}
-                    className="text-zinc-400 hover:text-zinc-200"
-                    title="Clear pinned fingerprint"
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-              <button
-                type="submit"
-                disabled={isMeshBusy}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-              >
-                {isMeshBusy ? (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <ShieldCheck
-                    className="h-3.5 w-3.5"
-                    aria-hidden="true"
-                  />
-                )}
-                Verify PIN &amp; Pair
-              </button>
-            </form>
+            </div>
 
-            <form
-              onSubmit={onJoinByQrUri}
-              className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-2.5"
+            {joinExpectedFp && (
+              <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-mono text-violet-300 bg-violet-500/10 border border-violet-400/25 rounded-lg px-2.5 py-1.5">
+                <span className="truncate">
+                  Pinned CA {joinExpectedFp.slice(0, 12)}…
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSetJoinExpectedFp("")}
+                  className="text-zinc-400 hover:text-zinc-200 transition"
+                  title="Clear pinned fingerprint"
+                  aria-label="Clear pinned fingerprint"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isMeshBusy}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-                <Link2
-                  className="h-3.5 w-3.5 text-emerald-400"
+              {isMeshBusy ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
                   aria-hidden="true"
                 />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Verify PIN &amp; Join Mesh
+            </button>
+          </form>
+        ) : (
+          <form
+            onSubmit={onJoinByQrUri}
+            className="space-y-3 pt-3 border-t border-zinc-800/70"
+          >
+            <div className="space-y-1">
+              <label
+                htmlFor="mesh-join-uri"
+                className="text-[0.6875rem] font-medium text-zinc-400"
+              >
                 Pairing URI
-              </div>
+              </label>
               <textarea
+                id="mesh-join-uri"
                 rows={3}
                 required
                 value={joinQrUri}
                 onChange={(e) => onSetJoinQrUri(e.target.value)}
                 placeholder="Paste symphony://pair?fp=...&ep=...&pin=..."
-                className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
               />
-              <button
-                type="submit"
-                disabled={isMeshBusy}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition"
-              >
-                {isMeshBusy ? (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                Join via URI
-              </button>
-            </form>
-          </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isMeshBusy}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+            >
+              {isMeshBusy ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Join via URI
+            </button>
+          </form>
         )}
       </div>
     </section>
@@ -1749,7 +1374,23 @@ export function MeshView({
             aria-label="Mesh devices"
             className="hidden lg:flex flex-col shrink-0 bg-zinc-900/35 min-h-0 overflow-hidden"
           >
-            {renderDeviceRail("desktop")}
+            <MeshRailPanel
+              variant="desktop"
+              fleet={fleet}
+              electedConductor={electedConductor}
+              selectedId={selectedId}
+              railFilter={railFilter}
+              searchQuery={railSearch}
+              localIsSharing={localIsSharing}
+              localModeShort={localModeShort}
+              localStateTone={localStateTone}
+              isMeshBusy={isMeshBusy}
+              onSetRailFilter={setRailFilter}
+              onSetSearchQuery={setRailSearch}
+              onSelectItem={handleSelectItem}
+              onToggleLocalSharing={handleToggleLocalSharing}
+              onSyncFleet={onSyncFleet}
+            />
           </aside>
           <div
             role="separator"
@@ -1813,22 +1454,26 @@ export function MeshView({
 
             <div className="flex items-center gap-1.5 shrink-0">
               {renderComputePill()}
-              <button
-                type="button"
-                disabled={isMeshBusy}
-                onClick={onSyncFleet}
-                aria-label="Refresh mesh peers"
-                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 flex items-center justify-center transition"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isMeshBusy ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-              </button>
             </div>
           </header>
 
-          {renderDeviceRail("mobile")}
+          <MeshRailPanel
+            variant="mobile"
+            fleet={fleet}
+            electedConductor={electedConductor}
+            selectedId={selectedId}
+            railFilter={railFilter}
+            searchQuery={railSearch}
+            localIsSharing={localIsSharing}
+            localModeShort={localModeShort}
+            localStateTone={localStateTone}
+            isMeshBusy={isMeshBusy}
+            onSetRailFilter={setRailFilter}
+            onSetSearchQuery={setRailSearch}
+            onSelectItem={handleSelectItem}
+            onToggleLocalSharing={handleToggleLocalSharing}
+            onSyncFleet={onSyncFleet}
+          />
         </div>
       )}
 
@@ -1840,34 +1485,37 @@ export function MeshView({
           isResizingRail ? "pointer-events-none" : ""
         }`}
       >
-        {/* Mobile / Tablet Page 2: Sticky Detail Header */}
+        {/* Mobile / Tablet Page 2: Navigation-Only Sticky Detail Header */}
         <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMobileDetailOpen(false)}
-            aria-label="Back to mesh devices"
-            className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDetailOpen(false)}
+              aria-label="Back to mesh devices"
+              className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0 transition"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
 
-          <div className="flex-1 min-w-0 px-0.5">
-            <div className="text-sm font-semibold text-zinc-100 truncate leading-tight">
-              {detailTitle}
-            </div>
-            <div className="text-[0.6875rem] font-mono text-zinc-400 truncate leading-tight mt-0.5">
-              {detailSubtitle}
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-zinc-100 truncate leading-tight">
+                {detailTitle}
+              </div>
+              <div className="text-[0.6875rem] text-zinc-400 truncate">
+                Mesh / {detailGroup}
+              </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             {renderComputePill()}
+            {renderHeaderStatusPill()}
           </div>
         </header>
 
-        {/* Desktop Quiet Single-Line Studio Top Bar */}
+        {/* Desktop Navigation-Only Single-Line Studio Top Bar */}
         <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 text-xs">
             <button
               type="button"
               onClick={() => setRailOpen((prev) => !prev)}
@@ -1882,32 +1530,38 @@ export function MeshView({
               )}
             </button>
 
-            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
-              <Cpu className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
-              <span>Mesh</span>
-            </span>
-            <span className="text-zinc-600 text-xs shrink-0">/</span>
-
-            <h1 className="text-sm font-semibold text-zinc-100 truncate">
+            <span className="text-zinc-500 shrink-0">Mesh</span>
+            <span className="text-zinc-700 shrink-0">/</span>
+            <span className="text-zinc-400 shrink-0">{detailGroup}</span>
+            <span className="text-zinc-700 shrink-0">/</span>
+            <h1 className="font-semibold text-zinc-100 truncate">
               {detailTitle}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {!railOpen && selectedId !== "host" && (
+              <button
+                type="button"
+                onClick={() => handleSelectItem("host", false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+              >
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Device
+              </button>
+            )}
+            {!railOpen && selectedId !== "join" && (
+              <button
+                type="button"
+                onClick={() => handleSelectItem("join", false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                Join Mesh
+              </button>
+            )}
             {renderComputePill()}
-            <button
-              type="button"
-              disabled={isMeshBusy}
-              onClick={onSyncFleet}
-              title="Probe peers over mTLS 1.3 and refresh LAN discovery"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isMeshBusy ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-              Refresh
-            </button>
+            {renderHeaderStatusPill()}
           </div>
         </header>
 
@@ -1931,8 +1585,10 @@ export function MeshView({
               onToggleAndroidFgs={onToggleAndroidFgs}
               onRequestDozeExemption={onRequestDozeExemption}
             />
-          ) : selectedId === "pair" ? (
-            renderPairingView()
+          ) : selectedId === "host" ? (
+            renderHostView()
+          ) : selectedId === "join" ? (
+            renderJoinView()
           ) : selectedId === "transport" ? (
             renderTransportView()
           ) : selectedPeer ? (

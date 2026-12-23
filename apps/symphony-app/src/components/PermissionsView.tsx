@@ -12,18 +12,15 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Folder,
-  Globe,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   RotateCcw,
-  Search,
   Shield,
   ShieldCheck,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   deletePermissionRule,
@@ -33,26 +30,32 @@ import {
   upsertPermissionRule,
 } from "../api";
 import type {
-  FileAction,
-  GitAction,
   PermissionDecision,
-  PermissionMatcher,
   PermissionRule,
-  PermissionScopeLevel,
+  PermissionRuleInput,
   RegisteredWorkspace,
   TrustProfile,
   TrustProfileState,
-  WebAction,
 } from "../types";
 import { formatPermissionMatcher } from "./orchestrate/ApprovalQueueCard";
+import {
+  DECISION_BADGE_STYLES,
+  InlineRuleEditor,
+} from "./permissions/InlineRuleEditor";
+import {
+  PermissionsRailPanel,
+  type PermissionsRailFilter,
+} from "./permissions/PermissionsRailPanel";
 import { StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { useToast } from "./ui/Toast";
 
-type RuleDomain = "shell" | "file" | "git" | "web" | "mcp";
-type RailFilter = "all" | "custom" | "inherited";
 type DecisionFilter = "all" | PermissionDecision;
+type InlineRuleEditorState =
+  | null
+  | { mode: "create" }
+  | { mode: "edit"; ruleId: string };
 
 const PERMISSIONS_RAIL_WIDTH_KEY = "symphony.permissionsRailWidth";
 const PERMISSIONS_RAIL_OPEN_KEY = "symphony.permissionsRailOpen";
@@ -61,35 +64,6 @@ const RAIL_MIN_WIDTH = 200;
 const RAIL_MAX_WIDTH = 480;
 const MAIN_COLUMN_MIN_WIDTH = 360;
 const RAIL_KEYBOARD_STEP = 16;
-
-const FILE_ACTIONS: FileAction[] = [
-  "read",
-  "write",
-  "edit",
-  "delete",
-  "move",
-  "list",
-  "search",
-];
-
-const GIT_ACTIONS: GitAction[] = [
-  "status",
-  "diff",
-  "show",
-  "log",
-  "blame",
-  "commit",
-  "push",
-  "create_pr",
-];
-
-const WEB_ACTIONS: WebAction[] = ["search", "fetch"];
-
-const DECISION_BADGE_STYLES: Record<PermissionDecision, string> = {
-  allow: "bg-emerald-500/15 border-emerald-400/35 text-emerald-300",
-  ask: "bg-amber-500/15 border-amber-400/35 text-amber-300",
-  deny: "bg-rose-500/15 border-rose-400/35 text-rose-300",
-};
 
 interface TrustProfileOption {
   id: TrustProfile;
@@ -259,32 +233,17 @@ export function PermissionsView({
 
   // UI filters & toggles
   const [railSearch, setRailSearch] = useState("");
-  const [railFilter, setRailFilter] = useState<RailFilter>("all");
+  const [railFilter, setRailFilter] = useState<PermissionsRailFilter>("all");
   const [decisionFilter, setDecisionFilter] = useState<DecisionFilter>("all");
   const [showProfileMatrix, setShowProfileMatrix] = useState(false);
   const [showInheritedGlobal, setShowInheritedGlobal] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Slide-over Add Rule Drawer state
-  const [showAddDrawer, setShowAddDrawer] = useState(false);
+  // Inline Rule Editor state (replaces slide-over drawer)
+  const rulesCardRef = useRef<HTMLDivElement | null>(null);
+  const [ruleEditor, setRuleEditor] = useState<InlineRuleEditorState>(null);
   const [savingRule, setSavingRule] = useState(false);
-  const [drawerScopeTarget, setDrawerScopeTarget] = useState<string>("global");
-  const [decision, setDecision] = useState<PermissionDecision>("allow");
-  const [domain, setDomain] = useState<RuleDomain>("shell");
-  const [shellPattern, setShellPattern] = useState("cargo test *");
-  const [fileActions, setFileActions] = useState<FileAction[]>([
-    "write",
-    "edit",
-  ]);
-  const [fileGlob, setFileGlob] = useState("src/**");
-  const [gitActions, setGitActions] = useState<GitAction[]>(["push"]);
-  const [gitTarget, setGitTarget] = useState("");
-  const [webActions, setWebActions] = useState<WebAction[]>(["fetch"]);
-  const [webDomain, setWebDomain] = useState("docs.rs");
-  const [mcpServer, setMcpServer] = useState("*");
-  const [mcpTool, setMcpTool] = useState("*");
-  const [description, setDescription] = useState("");
 
   // Keep selectedScopeId valid if workspaces list changes
   useEffect(() => {
@@ -391,18 +350,6 @@ export function PermissionsView({
     },
     [persistRailWidth, railWidth],
   );
-
-  // Close drawer on Escape
-  useEffect(() => {
-    if (!showAddDrawer) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowAddDrawer(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showAddDrawer]);
 
   const workspaceIdsKey = useMemo(
     () =>
@@ -523,17 +470,6 @@ export function PermissionsView({
     return total;
   }, [globalRules, workspaceRulesMap]);
 
-  const isWorkspaceCustom = useCallback(
-    (wsId: string) => {
-      const hasProfile =
-        workspaceProfiles[wsId] !== null &&
-        workspaceProfiles[wsId] !== undefined;
-      const hasRules = (workspaceRulesMap[wsId]?.length ?? 0) > 0;
-      return hasProfile || hasRules;
-    },
-    [workspaceProfiles, workspaceRulesMap],
-  );
-
   const inheritingWorkspaceCount = useMemo(
     () =>
       workspaces.filter(
@@ -544,37 +480,34 @@ export function PermissionsView({
     [workspaces, workspaceProfiles],
   );
 
-  const customWorkspaceCount = useMemo(
-    () => workspaces.filter((w) => isWorkspaceCustom(w.id)).length,
-    [workspaces, isWorkspaceCustom],
-  );
-
-  const filteredWorkspaces = useMemo(() => {
-    const q = railSearch.trim().toLowerCase();
-    return workspaces.filter((ws) => {
-      const custom = isWorkspaceCustom(ws.id);
-      if (railFilter === "custom" && !custom) return false;
-      if (railFilter === "inherited" && custom) return false;
-      if (!q) return true;
-      return (
-        ws.name.toLowerCase().includes(q) ||
-        ws.root_path.toLowerCase().includes(q)
-      );
-    });
-  }, [workspaces, railSearch, railFilter, isWorkspaceCustom]);
-
   // Handlers
   const handleSelectScope = (scopeId: string, openMobile = false) => {
     setSelectedScopeId(scopeId);
     setConfirmDeleteId(null);
+    setRuleEditor(null);
     if (openMobile) {
       setMobileDetailOpen(true);
     }
   };
 
-  const openAddRuleDrawer = (targetScopeId?: string) => {
-    setDrawerScopeTarget(targetScopeId ?? selectedScopeId);
-    setShowAddDrawer(true);
+  const openCreateRuleInline = (targetScopeId?: string) => {
+    if (targetScopeId && targetScopeId !== selectedScopeId) {
+      setSelectedScopeId(targetScopeId);
+    }
+    setConfirmDeleteId(null);
+    setRuleEditor({ mode: "create" });
+    setMobileDetailOpen(true);
+    requestAnimationFrame(() => {
+      rulesCardRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+  };
+
+  const openEditRuleInline = (rule: PermissionRule) => {
+    setConfirmDeleteId(null);
+    setRuleEditor({ mode: "edit", ruleId: rule.id });
   };
 
   const handleSelectProfile = async (next: TrustProfile) => {
@@ -622,64 +555,21 @@ export function PermissionsView({
     }
   };
 
-  const buildMatcher = (): PermissionMatcher | null => {
-    switch (domain) {
-      case "shell": {
-        const pat = shellPattern.trim();
-        if (!pat) return null;
-        return { kind: "shell", pattern: pat };
-      }
-      case "file": {
-        const glob = fileGlob.trim();
-        if (!glob) return null;
-        return { kind: "file", actions: fileActions, glob };
-      }
-      case "git":
-        return {
-          kind: "git",
-          actions: gitActions,
-          target_glob: gitTarget.trim() || null,
-        };
-      case "web":
-        return {
-          kind: "web",
-          actions: webActions,
-          domain_glob: webDomain.trim() || null,
-        };
-      case "mcp": {
-        const srv = mcpServer.trim();
-        const tl = mcpTool.trim();
-        if (!srv || !tl) return null;
-        return { kind: "mcp", server: srv, tool_glob: tl };
-      }
-    }
-  };
-
-  const handleSaveRule = async () => {
-    const matcher = buildMatcher();
-    if (!matcher) {
-      toast.warning("Provide a valid pattern before saving.");
-      return;
-    }
-    const isGlobalTarget = drawerScopeTarget === "global";
-    const effectiveScope: PermissionScopeLevel = isGlobalTarget
-      ? "global"
-      : "workspace";
-
+  const handleSaveRule = async (input: PermissionRuleInput) => {
     setSavingRule(true);
     try {
-      await upsertPermissionRule({
-        scope: effectiveScope,
-        workspace_id: isGlobalTarget ? null : drawerScopeTarget,
-        matcher,
-        decision,
-        description: description.trim() || null,
-      });
-      setDescription("");
-      setShowAddDrawer(false);
-      setSelectedScopeId(drawerScopeTarget);
+      const isEdit = Boolean(input.id);
+      await upsertPermissionRule(input);
+      setRuleEditor(null);
+      setSelectedScopeId(
+        input.scope === "workspace" && input.workspace_id
+          ? input.workspace_id
+          : "global",
+      );
       await refreshAll();
-      toast.success(`Saved rule: ${formatPermissionMatcher(matcher)}`);
+      toast.success(
+        `${isEdit ? "Updated" : "Saved"} rule: ${formatPermissionMatcher(input.matcher)}`,
+      );
     } catch (e) {
       toast.error(`Failed to save rule: ${String(e)}`);
     } finally {
@@ -691,22 +581,13 @@ export function PermissionsView({
     try {
       await deletePermissionRule(ruleId);
       setConfirmDeleteId(null);
+      if (ruleEditor?.mode === "edit" && ruleEditor.ruleId === ruleId) {
+        setRuleEditor(null);
+      }
       await refreshAll();
       toast.info("Permission rule removed");
     } catch (e) {
       toast.error(`Failed to delete rule: ${String(e)}`);
-    }
-  };
-
-  const toggleChip = <T extends string>(
-    list: T[],
-    item: T,
-    setter: (next: T[]) => void,
-  ) => {
-    if (list.includes(item)) {
-      setter(list.filter((x) => x !== item));
-    } else {
-      setter([...list, item]);
     }
   };
 
@@ -733,235 +614,28 @@ export function PermissionsView({
     );
   };
 
-  const renderScopeTree = (variant: "desktop" | "mobile") => {
-    const isMobile = variant === "mobile";
-    const globalSelected = !isMobile && isGlobalSelected;
-
-    const filterChips: Array<{ id: RailFilter; label: string; count: number }> =
-      [
-        { id: "all", label: "All", count: workspaces.length },
-        { id: "custom", label: "Custom", count: customWorkspaceCount },
-        {
-          id: "inherited",
-          label: "Inherited",
-          count: Math.max(0, workspaces.length - customWorkspaceCount),
-        },
-      ];
-
-    return (
-      <div className="flex flex-col flex-1 min-h-0">
-        {/* Search + Filter Chips */}
-        <div
-          className={`${
-            isMobile ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
-          } space-y-2 shrink-0 border-b border-zinc-800/70`}
-        >
-          <div className="relative flex items-center">
-            <label
-              htmlFor={`permissions-filter-${variant}`}
-              className="sr-only"
-            >
-              Filter workspaces
-            </label>
-            <Search
-              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              id={`permissions-filter-${variant}`}
-              type="text"
-              value={railSearch}
-              onChange={(e) => setRailSearch(e.target.value)}
-              placeholder="Filter workspaces…"
-              className={`w-full min-w-0 rounded-full border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
-                isMobile ? "h-9" : "h-8"
-              } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
-            />
-            {railSearch && (
-              <button
-                type="button"
-                onClick={() => setRailSearch("")}
-                aria-label="Clear filter"
-                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          {workspaces.length > 0 && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              {filterChips.map((chip) => {
-                const active = railFilter === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => setRailFilter(chip.id)}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium border transition shrink-0 ${
-                      active
-                        ? "bg-violet-500/20 border-violet-400/35 text-violet-200"
-                        : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    <span>{chip.label}</span>
-                    <span className="font-mono text-[0.625rem] opacity-80">
-                      {chip.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Scrollable Scope List */}
-        <div
-          className={`flex-1 overflow-y-auto ${
-            isMobile ? "px-3 py-3" : "px-2.5 py-2"
-          } space-y-3 min-h-0`}
-        >
-          {/* Pinned Global Defaults (no "System-Wide" label) */}
-          <div
-            onClick={() => handleSelectScope("global", isMobile)}
-            className={`group flex items-start justify-between gap-2 rounded-xl border cursor-pointer transition ${
-              isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
-            } ${
-              globalSelected
-                ? "bg-violet-500/15 border-violet-500/30 text-violet-100 font-medium"
-                : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
-            }`}
-          >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              <Globe
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
-                  globalSelected ? "text-violet-300" : "text-zinc-400"
-                }`}
-                aria-hidden="true"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-zinc-100 truncate">
-                  Global Defaults
-                </div>
-                <div className="text-[0.6875rem] font-mono text-zinc-400 truncate mt-0.5">
-                  {getTrustProfileOption(globalProfile).name} ·{" "}
-                  {globalRules.length}{" "}
-                  {globalRules.length === 1 ? "rule" : "rules"}
-                </div>
-              </div>
-            </div>
-            {isMobile && (
-              <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-600 mt-0.5 shrink-0"
-                aria-hidden="true"
-              />
-            )}
-          </div>
-
-          {/* Workspaces Section */}
-          <div className="space-y-1">
-            <div className="px-2 flex items-center justify-between text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-500">
-              <span>Workspaces</span>
-              <span className="font-mono text-[0.625rem]">
-                {filteredWorkspaces.length}
-              </span>
-            </div>
-
-            {workspaces.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                No workspaces registered yet. Add a folder in Orchestrate to
-                configure per-workspace overrides.
-              </div>
-            ) : filteredWorkspaces.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                No matching workspaces.
-              </div>
-            ) : (
-              filteredWorkspaces.map((ws) => {
-                const selected = !isMobile && selectedScopeId === ws.id;
-                const localRules = workspaceRulesMap[ws.id] ?? [];
-                const customProf = workspaceProfiles[ws.id] ?? null;
-                const effProf = customProf ?? globalProfile;
-                const hasCustomProfile = customProf !== null;
-
-                return (
-                  <div
-                    key={ws.id}
-                    onClick={() => handleSelectScope(ws.id, isMobile)}
-                    className={`group flex items-start justify-between gap-2 rounded-xl border cursor-pointer transition ${
-                      isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
-                    } ${
-                      selected
-                        ? "bg-violet-500/15 border-violet-500/30 text-violet-100 font-medium"
-                        : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
-                    }`}
-                  >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <Folder
-                        className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
-                          selected ? "text-violet-300" : "text-zinc-400"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-medium text-zinc-100 truncate">
-                            {ws.name}
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 shrink-0">
-                            <StatusDot
-                              tone={
-                                hasCustomProfile || localRules.length > 0
-                                  ? "violet"
-                                  : "neutral"
-                              }
-                              className={
-                                !hasCustomProfile && localRules.length === 0
-                                  ? "text-zinc-600"
-                                  : ""
-                              }
-                            />
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[0.625rem] font-medium shrink-0 ${
-                                hasCustomProfile
-                                  ? "bg-violet-500/20 text-violet-200 border border-violet-400/35"
-                                  : "bg-zinc-800 text-zinc-400"
-                              }`}
-                            >
-                              {getTrustProfileOption(effProf).name}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="text-[0.6875rem] font-mono text-zinc-500 truncate mt-0.5">
-                          {localRules.length > 0
-                            ? `${localRules.length} ${localRules.length === 1 ? "rule" : "rules"}`
-                            : "Inheriting global"}
-                        </div>
-                      </div>
-                    </div>
-                    {isMobile && (
-                      <ChevronRight
-                        className="h-3.5 w-3.5 text-zinc-600 mt-0.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* Rail Footer */}
-        <div className="px-3 py-2 border-t border-zinc-800/80 bg-zinc-950/60 text-[0.6875rem] text-zinc-500 flex items-center justify-between gap-2 shrink-0 safe-bottom md:pb-2">
-          <span className="truncate">Hard safety always enforced</span>
-          <span className="font-mono text-zinc-400 shrink-0">
-            {totalRulesCount} {totalRulesCount === 1 ? "rule" : "rules"}
-          </span>
-        </div>
-      </div>
-    );
-  };
+  const renderScopeRail = (variant: "desktop" | "mobile") => (
+    <PermissionsRailPanel
+      variant={variant}
+      workspaces={workspaces}
+      selectedScopeId={selectedScopeId}
+      isCreatingRule={ruleEditor?.mode === "create"}
+      loading={loading}
+      globalProfile={globalProfile}
+      globalRules={globalRules}
+      workspaceProfiles={workspaceProfiles}
+      workspaceRulesMap={workspaceRulesMap}
+      railSearch={railSearch}
+      railFilter={railFilter}
+      totalRulesCount={totalRulesCount}
+      getProfileName={(profile) => getTrustProfileOption(profile).name}
+      onSetRailSearch={setRailSearch}
+      onSetRailFilter={setRailFilter}
+      onSelectScope={handleSelectScope}
+      onCreateRule={(scopeId) => openCreateRuleInline(scopeId)}
+      onRefresh={() => void refreshAll()}
+    />
+  );
 
   return (
     <section className="flex-1 flex flex-col min-h-0">
@@ -978,7 +652,7 @@ export function PermissionsView({
               style={{ width: `${railWidth}px` }}
               className="hidden lg:flex shrink-0 bg-zinc-900/35 flex-col min-w-0 min-h-0"
             >
-              {renderScopeTree("desktop")}
+              {renderScopeRail("desktop")}
             </aside>
             <div
               role="separator"
@@ -1045,7 +719,7 @@ export function PermissionsView({
               </div>
             </header>
 
-            {renderScopeTree("mobile")}
+            {renderScopeRail("mobile")}
           </div>
         )}
 
@@ -1367,7 +1041,10 @@ export function PermissionsView({
               </div>
 
               {/* Card 2: Scoped Rules */}
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 overflow-hidden divide-y divide-zinc-800/80">
+              <div
+                ref={rulesCardRef}
+                className="rounded-2xl border border-zinc-800 bg-zinc-900/50 overflow-hidden divide-y divide-zinc-800/80"
+              >
                 <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <div className="flex items-center gap-2">
@@ -1395,81 +1072,141 @@ export function PermissionsView({
 
                   <button
                     type="button"
-                    onClick={() => openAddRuleDrawer()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                    onClick={() => openCreateRuleInline()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      ruleEditor?.mode === "create"
+                        ? "bg-violet-500/20 border border-violet-400/40 text-violet-200"
+                        : "bg-violet-600 hover:bg-violet-500 text-white"
+                    }`}
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     Add Rule
                   </button>
                 </div>
 
+                {/* Inline New Rule Composer */}
+                {ruleEditor?.mode === "create" && (
+                  <InlineRuleEditor
+                    key={`create-${selectedScopeId}`}
+                    mode="create"
+                    defaultScopeId={selectedScopeId}
+                    workspaces={workspaces}
+                    saving={savingRule}
+                    onSave={handleSaveRule}
+                    onCancel={() => setRuleEditor(null)}
+                  />
+                )}
+
                 {loading ? (
                   <div className="p-6 text-center text-xs text-zinc-500">
                     Loading permission rules...
                   </div>
                 ) : filteredScopeRules.length === 0 ? (
-                  <div className="p-6 text-center space-y-1">
-                    <p className="text-xs text-zinc-300">
-                      No{" "}
-                      {decisionFilter === "all" ? "" : `${decisionFilter} `}
-                      rules in this scope yet.
-                    </p>
-                    <p className="text-[0.6875rem] text-zinc-500">
-                      Built-in trust profile defaults apply automatically. Add a
-                      rule above or click &ldquo;Workspace&rdquo; on any
-                      approval prompt in Orchestrate.
-                    </p>
-                  </div>
-                ) : (
-                  filteredScopeRules.map((rule) => (
-                    <div
-                      key={rule.id}
-                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span
-                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.625rem] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES[rule.decision]}`}
-                          >
-                            {rule.decision}
-                          </span>
-                          <code className="font-mono text-xs text-zinc-100 break-all">
-                            {formatPermissionMatcher(rule.matcher)}
-                          </code>
-                        </div>
-                        {rule.description && (
-                          <p className="text-[0.6875rem] text-zinc-400">
-                            {rule.description}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="shrink-0 flex items-center justify-end">
-                        {confirmDeleteId === rule.id ? (
-                          <InlineConfirm
-                            variant="inline"
-                            prompt="Remove rule?"
-                            confirmLabel="Remove"
-                            onConfirm={() => void handleDeleteRule(rule.id)}
-                            onCancel={() => setConfirmDeleteId(null)}
-                          />
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(rule.id)}
-                            title="Delete rule"
-                            aria-label="Delete rule"
-                            className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition-colors"
-                          >
-                            <Trash2
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                          </button>
-                        )}
-                      </div>
+                  ruleEditor?.mode !== "create" && (
+                    <div className="p-6 text-center space-y-1">
+                      <p className="text-xs text-zinc-300">
+                        No{" "}
+                        {decisionFilter === "all" ? "" : `${decisionFilter} `}
+                        rules in this scope yet.
+                      </p>
+                      <p className="text-[0.6875rem] text-zinc-500">
+                        Built-in trust profile defaults apply automatically. Add
+                        a rule above or click &ldquo;Workspace&rdquo; on any
+                        approval prompt in Orchestrate.
+                      </p>
                     </div>
-                  ))
+                  )
+                ) : (
+                  filteredScopeRules.map((rule) => {
+                    const isEditingThis =
+                      ruleEditor?.mode === "edit" &&
+                      ruleEditor.ruleId === rule.id;
+
+                    if (isEditingThis) {
+                      return (
+                        <InlineRuleEditor
+                          key={`edit-${rule.id}`}
+                          mode="edit"
+                          initialRule={rule}
+                          defaultScopeId={selectedScopeId}
+                          workspaces={workspaces}
+                          saving={savingRule}
+                          onSave={handleSaveRule}
+                          onCancel={() => setRuleEditor(null)}
+                        />
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={rule.id}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-zinc-950/35 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openEditRuleInline(rule)}
+                          className="min-w-0 flex-1 text-left space-y-1 focus:outline-none"
+                          title="Click to edit rule"
+                        >
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.625rem] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES[rule.decision]}`}
+                            >
+                              {rule.decision}
+                            </span>
+                            <code className="font-mono text-xs text-zinc-100 break-all">
+                              {formatPermissionMatcher(rule.matcher)}
+                            </code>
+                          </div>
+                          {rule.description && (
+                            <p className="text-[0.6875rem] text-zinc-400">
+                              {rule.description}
+                            </p>
+                          )}
+                        </button>
+
+                        <div className="shrink-0 flex items-center justify-end gap-1">
+                          {confirmDeleteId === rule.id ? (
+                            <InlineConfirm
+                              variant="inline"
+                              prompt="Remove rule?"
+                              confirmLabel="Remove"
+                              onConfirm={() => void handleDeleteRule(rule.id)}
+                              onCancel={() => setConfirmDeleteId(null)}
+                            />
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditRuleInline(rule)}
+                                title="Edit rule"
+                                aria-label="Edit rule"
+                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 hover:border-zinc-700 px-2 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition-colors"
+                              >
+                                <Pencil
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(rule.id)}
+                                title="Delete rule"
+                                aria-label="Delete rule"
+                                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition-colors"
+                              >
+                                <Trash2
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
 
@@ -1546,312 +1283,6 @@ export function PermissionsView({
         </div>
       </div>
 
-      {/* Right Slide-Over Drawer / Mobile Bottom Sheet: Add Scoped Rule */}
-      {showAddDrawer && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex justify-end items-end md:items-stretch"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddDrawer(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="New Permission Rule"
-            className="w-full md:max-w-md bg-zinc-900 border-t md:border-t-0 md:border-l border-zinc-800 rounded-t-3xl md:rounded-none shadow-2xl flex flex-col max-h-[88dvh] md:max-h-none safe-bottom"
-          >
-            <div className="md:hidden pt-2.5 pb-1 flex justify-center shrink-0">
-              <span className="w-10 h-1 rounded-full bg-zinc-700" />
-            </div>
-
-            <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-zinc-100">
-                  New Permission Rule
-                </h3>
-                <p className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
-                  {drawerScopeTarget === "global"
-                    ? "Applies across all workspaces"
-                    : `Scoped to ${workspaces.find((w) => w.id === drawerScopeTarget)?.name ?? "workspace"}`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAddDrawer(false)}
-                aria-label="Close"
-                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-              {/* Scope Selector */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="rule-scope-select"
-                  className="text-[0.6875rem] font-medium text-zinc-400"
-                >
-                  Applies To
-                </label>
-                <select
-                  id="rule-scope-select"
-                  value={drawerScopeTarget}
-                  onChange={(e) => setDrawerScopeTarget(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-violet-500 focus:outline-none"
-                >
-                  <option value="global">
-                    Global Defaults (all workspaces)
-                  </option>
-                  {workspaces.map((ws) => (
-                    <option key={ws.id} value={ws.id}>
-                      Workspace · {ws.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Decision */}
-              <div className="space-y-1.5">
-                <label className="text-[0.6875rem] font-medium text-zinc-400">
-                  Decision
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(["allow", "ask", "deny"] as PermissionDecision[]).map(
-                    (d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => setDecision(d)}
-                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium capitalize transition-colors ${
-                          decision === d
-                            ? DECISION_BADGE_STYLES[d]
-                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        {d}
-                      </button>
-                    ),
-                  )}
-                </div>
-              </div>
-
-              {/* Tool Domain */}
-              <div className="space-y-1.5">
-                <label className="text-[0.6875rem] font-medium text-zinc-400">
-                  Tool Domain
-                </label>
-                <SegmentedControl
-                  size="sm"
-                  value={domain}
-                  onChange={(v) => setDomain(v as RuleDomain)}
-                  options={[
-                    { value: "shell", label: "Shell" },
-                    { value: "file", label: "File" },
-                    { value: "git", label: "Git" },
-                    { value: "web", label: "Web" },
-                    { value: "mcp", label: "MCP" },
-                  ]}
-                />
-              </div>
-
-              {domain === "shell" && (
-                <div className="space-y-2">
-                  <label className="text-[0.6875rem] font-medium text-zinc-400">
-                    Command pattern (trailing{" "}
-                    <code className="font-mono">*</code> matches arguments)
-                  </label>
-                  <input
-                    type="text"
-                    value={shellPattern}
-                    onChange={(e) => setShellPattern(e.target.value)}
-                    placeholder="cargo test *"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                  />
-                  <div className="flex flex-wrap gap-1.5">
-                    {[
-                      "cargo clippy *",
-                      "npm run *",
-                      "pytest *",
-                      "docker compose *",
-                      "curl https://docs.rs/*",
-                    ].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setShellPattern(preset)}
-                        className="rounded-md border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[0.625rem] text-zinc-400 hover:text-zinc-200"
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {domain === "file" && (
-                <div className="space-y-2.5">
-                  <div className="space-y-1">
-                    <label className="text-[0.6875rem] font-medium text-zinc-400">
-                      Actions (empty = all)
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {FILE_ACTIONS.map((act) => (
-                        <button
-                          key={act}
-                          type="button"
-                          onClick={() =>
-                            toggleChip(fileActions, act, setFileActions)
-                          }
-                          className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
-                            fileActions.includes(act)
-                              ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                              : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                          }`}
-                        >
-                          {act}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[0.6875rem] font-medium text-zinc-400">
-                      Workspace-relative glob
-                    </label>
-                    <input
-                      type="text"
-                      value={fileGlob}
-                      onChange={(e) => setFileGlob(e.target.value)}
-                      placeholder="src/** or **/.env*"
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {domain === "git" && (
-                <div className="space-y-2.5">
-                  <div className="space-y-1">
-                    <label className="text-[0.6875rem] font-medium text-zinc-400">
-                      Git actions (empty = all)
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {GIT_ACTIONS.map((act) => (
-                        <button
-                          key={act}
-                          type="button"
-                          onClick={() =>
-                            toggleChip(gitActions, act, setGitActions)
-                          }
-                          className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
-                            gitActions.includes(act)
-                              ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                              : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                          }`}
-                        >
-                          {act}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[0.6875rem] font-medium text-zinc-400">
-                      Optional remote/branch glob
-                    </label>
-                    <input
-                      type="text"
-                      value={gitTarget}
-                      onChange={(e) => setGitTarget(e.target.value)}
-                      placeholder="origin or feat/*"
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {domain === "web" && (
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {WEB_ACTIONS.map((act) => (
-                      <button
-                        key={act}
-                        type="button"
-                        onClick={() =>
-                          toggleChip(webActions, act, setWebActions)
-                        }
-                        className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
-                          webActions.includes(act)
-                            ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        {act}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="text"
-                    value={webDomain}
-                    onChange={(e) => setWebDomain(e.target.value)}
-                    placeholder="Optional domain glob (e.g. *.rust-lang.org)"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                  />
-                </div>
-              )}
-
-              {domain === "mcp" && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    value={mcpServer}
-                    onChange={(e) => setMcpServer(e.target.value)}
-                    placeholder="MCP server name or *"
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={mcpTool}
-                    onChange={(e) => setMcpTool(e.target.value)}
-                    placeholder="Tool name or *"
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                  />
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label className="text-[0.6875rem] font-medium text-zinc-400">
-                  Optional Note
-                </label>
-                <input
-                  type="text"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="e.g. Allow local CI checks"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="px-4 py-3 border-t border-zinc-800 bg-zinc-900/80 flex items-center justify-end gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowAddDrawer(false)}
-                className="rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 text-xs text-zinc-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingRule}
-                onClick={() => void handleSaveRule()}
-                className="rounded-lg bg-violet-600 hover:bg-violet-500 px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                {savingRule ? "Saving..." : "Save Rule"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   );
 }
