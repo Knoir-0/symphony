@@ -101,6 +101,7 @@ import { SkillsView } from "./components/SkillsView";
 import { PermissionsView } from "./components/PermissionsView";
 import { SettingsView } from "./components/SettingsView";
 import { ErrorLogView } from "./components/ErrorLogView";
+import { LicensesView } from "./components/LicensesView";
 import { resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
 import { StatusDot } from "./components/ui/Badge";
@@ -212,9 +213,9 @@ export default function App() {
   const [modelsInitialFocus, setModelsInitialFocus] = useState<
     "local" | "external"
   >("local");
-  const [settingsSubView, setSettingsSubView] = useState<"root" | "error-log">(
-    "root",
-  );
+  const [settingsSubView, setSettingsSubView] = useState<
+    "root" | "error-log" | "licenses"
+  >("root");
   const [errorLogCount, setErrorLogCount] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
@@ -2553,7 +2554,9 @@ export default function App() {
               ? "Permissions"
               : settingsSubView === "error-log"
                 ? "Error Log"
-                : "Settings";
+                : settingsSubView === "licenses"
+                  ? "Licenses & Attributions"
+                  : "Settings";
   const mobileSectionSubtitle = electedConductor
     ? `Conductor: ${electedConductor.display_name}`
     : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
@@ -3026,7 +3029,7 @@ export default function App() {
         {!isFullBleedStudio && (
           <header className="hidden md:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
             <div className="flex items-center gap-2 min-w-0 text-xs">
-              {settingsSubView === "error-log" ? (
+              {settingsSubView !== "root" ? (
                 <>
                   <button
                     type="button"
@@ -3037,7 +3040,9 @@ export default function App() {
                   </button>
                   <span className="text-zinc-700">/</span>
                   <span className="font-semibold text-zinc-100 truncate">
-                    Error Log
+                    {settingsSubView === "error-log"
+                      ? "Error Log"
+                      : "Licenses & Attributions"}
                   </span>
                 </>
               ) : (
@@ -3399,6 +3404,8 @@ export default function App() {
               onBack={() => setSettingsSubView("root")}
               onCountChange={setErrorLogCount}
             />
+          ) : settingsSubView === "licenses" ? (
+            <LicensesView onBack={() => setSettingsSubView("root")} />
           ) : (
             <SettingsView
               themePreference={themePreference}
@@ -3411,6 +3418,7 @@ export default function App() {
               status={status}
               errorLogCount={errorLogCount}
               onOpenErrorLog={() => setSettingsSubView("error-log")}
+              onOpenLicenses={() => setSettingsSubView("licenses")}
             />
           ))}
           </div>

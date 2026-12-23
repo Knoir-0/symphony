@@ -3,6 +3,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  Scale,
   ScrollText,
   ShieldCheck,
   Sun,
@@ -27,6 +28,7 @@ interface SettingsViewProps {
   status: FoundationStatus;
   errorLogCount: number;
   onOpenErrorLog: () => void;
+  onOpenLicenses: () => void;
 }
 
 const THEME_OPTIONS: Array<{
@@ -131,6 +133,7 @@ export function SettingsView({
   status,
   errorLogCount,
   onOpenErrorLog,
+  onOpenLicenses,
 }: SettingsViewProps) {
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
@@ -497,6 +500,40 @@ export function SettingsView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-700 bg-zinc-950/80 hover:border-violet-500/50 hover:bg-violet-500/15 text-zinc-100 text-xs font-medium transition shrink-0"
           >
             Open Error Log
+            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Licenses & Attributions Card */}
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+              <Scale className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Licenses &amp; Attributions
+                </h3>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-400">
+                  MIT / Apache-2.0
+                </span>
+              </div>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                View Symphony&apos;s dual license and open-source attributions
+                for bundled engines, Rust crates, and UI libraries.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenLicenses}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-700 bg-zinc-950/80 hover:border-violet-500/50 hover:bg-violet-500/15 text-zinc-100 text-xs font-medium transition shrink-0"
+          >
+            View Licenses
             <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
           </button>
         </div>
