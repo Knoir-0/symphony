@@ -1835,6 +1835,9 @@ export function AutomateView({
       {/* Responsive Create / Edit Drawer (Desktop right-dock, Mobile bottom sheet) */}
       {drawerOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingId ? "Edit Automation" : "New Automation"}
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end md:items-stretch md:justify-end"
           onClick={() => setDrawerOpen(false)}
         >

@@ -170,7 +170,7 @@ export function QuestionQueueCard({
                     aria-selected={active}
                     onClick={() => setActiveIndex(idx)}
                     disabled={busy}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono transition border ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-mono transition border ${
                       active
                         ? "bg-violet-500/20 border-violet-400/45 text-violet-200 font-semibold"
                         : answered
@@ -192,7 +192,7 @@ export function QuestionQueueCard({
             onClick={() => void onDismiss()}
             disabled={busy}
             title="Dismiss questions"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
           >
             <X className="h-3 w-3" aria-hidden="true" />
             <span className="hidden sm:inline">Dismiss</span>
@@ -203,7 +203,7 @@ export function QuestionQueueCard({
       {/* Body */}
       <div className="px-3.5 sm:px-4 py-3 space-y-2.5 max-h-[45dvh] overflow-y-auto">
         <div className="space-y-1">
-          <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">
+          <div className="text-[0.6875rem] uppercase tracking-wider text-zinc-400 font-medium">
             {hasMultiple ? `${clampedIndex + 1} of ${questions.length} · ` : ""}
             {current.options.length === 0
               ? "Free-text reply"
@@ -254,7 +254,7 @@ export function QuestionQueueCard({
                       {opt.label}
                     </span>
                     {opt.description && (
-                      <span className="block text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                      <span className="block text-[0.6875rem] text-zinc-400 mt-0.5 leading-snug">
                         {opt.description}
                       </span>
                     )}
@@ -304,7 +304,7 @@ export function QuestionQueueCard({
               Previous
             </button>
           ) : (
-            <span className="text-[11px] text-zinc-500 font-mono">
+            <span className="text-[0.6875rem] text-zinc-500 font-mono">
               {answeredCount}/{questions.length} answered
             </span>
           )}

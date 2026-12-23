@@ -421,14 +421,9 @@ export function SkillsView({
           persistRailWidth(next);
           return next;
         });
-      } else if (e.key === "Home") {
+      } else if (e.key === "Home" || e.key === "0") {
         e.preventDefault();
-        const next = clampRailWidth(RAIL_MIN_WIDTH, containerW);
-        setRailWidth(next);
-        persistRailWidth(next);
-      } else if (e.key === "End") {
-        e.preventDefault();
-        const next = clampRailWidth(RAIL_MAX_WIDTH, containerW);
+        const next = clampRailWidth(RAIL_DEFAULT_WIDTH, containerW);
         setRailWidth(next);
         persistRailWidth(next);
       }
@@ -861,34 +856,18 @@ export function SkillsView({
           } space-y-2 shrink-0 border-b border-zinc-800/70`}
         >
           {/* Compact 3-way Mode Switcher */}
-          <div
-            role="tablist"
-            aria-label="Intelligence sections"
-            className="grid grid-cols-3 rounded-xl border border-zinc-800 bg-zinc-950 p-1 gap-1"
-          >
-            {modeTabs.map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleTabChange(item.id)}
-                  className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded-lg text-[0.6875rem] border transition min-w-0 ${
-                    active
-                      ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold shadow-sm"
-                      : "border-transparent text-zinc-400 hover:text-zinc-200 font-medium"
-                  }`}
-                >
-                  <span className="truncate">{item.label}</span>
-                  <span className="font-mono text-[0.625rem] opacity-80 shrink-0">
-                    {item.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            ariaLabel="Intelligence sections"
+            value={tab}
+            onChange={handleTabChange}
+            options={modeTabs.map((item) => ({
+              value: item.id,
+              label: item.label,
+              badge: item.count,
+            }))}
+          />
 
           {/* Search + Contextual Primary Action (Desktop) */}
           <div className="flex items-center gap-1.5">
@@ -2307,6 +2286,9 @@ export function SkillsView({
       {/* NEW SKILL SHEET / DRAWER */}
       {showNewSkill && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="New SKILL.md Playbook"
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end md:items-stretch md:justify-end"
           onClick={() => setShowNewSkill(false)}
         >
@@ -2406,6 +2388,9 @@ export function SkillsView({
       {/* ADD MCP SERVER SHEET / DRAWER */}
       {showAddMcp && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect MCP Server"
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end md:items-stretch md:justify-end"
           onClick={() => setShowAddMcp(false)}
         >

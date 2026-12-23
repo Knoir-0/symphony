@@ -13,7 +13,6 @@ import {
   HardDriveDownload,
   Menu,
   PanelLeftClose,
-  Power,
   Radio,
   Settings,
   ShieldCheck,
@@ -3025,35 +3024,37 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         {!isFullBleedStudio && (
-          <header className="hidden md:flex shrink-0 flex-wrap items-center justify-between gap-3 md:px-7 md:pt-7 md:pb-5 border-b border-zinc-800/80">
-            <div>
-              <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {electedConductor
-                    ? `Conductor: ${electedConductor.display_name}${electedConductor.loaded_model ? ` · ${electedConductor.loaded_model}` : ""} (mTLS 1.3)`
-                    : `In-Process Engine · :${status.daemon_port} · Zero-Cloud LAN Mesh`}
+          <header className="hidden md:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              {settingsSubView === "error-log" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsSubView("root")}
+                    className="text-zinc-400 hover:text-zinc-100 transition"
+                  >
+                    Settings
+                  </button>
+                  <span className="text-zinc-700">/</span>
+                  <span className="font-semibold text-zinc-100 truncate">
+                    Error Log
+                  </span>
+                </>
+              ) : (
+                <span className="font-semibold text-zinc-100 truncate">
+                  Settings
                 </span>
-              </div>
-              <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
-                {section === "settings" &&
-                  (settingsSubView === "error-log" ? "Error Log" : "Settings")}
-              </h2>
+              )}
             </div>
 
-            <div className="hidden md:flex items-center gap-2.5">
-              {sup.state === "ready" && (
-                <button
-                  type="button"
-                  onClick={handleUnloadModel}
-                  disabled={isModelBusy === "__unload__"}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 transition"
-                  title="Stop llama-server and free RAM/VRAM"
-                >
-                  <Power className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                  Unload Model
-                </button>
-              )}
+            <div className="flex items-center gap-2 text-[0.6875rem] text-zinc-500 font-mono shrink-0">
+              <span>:{status.daemon_port}</span>
+              <span className="text-zinc-700">·</span>
+              <span>
+                {electedConductor
+                  ? `Conductor: ${electedConductor.display_name}`
+                  : "Zero-Cloud LAN Mesh"}
+              </span>
             </div>
           </header>
         )}
@@ -3389,7 +3390,7 @@ export default function App() {
         ) : (
           <div
             key={section}
-            className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
+            className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 safe-bottom"
           >
         {/* SETTINGS VIEW */}
         {section === "settings" &&

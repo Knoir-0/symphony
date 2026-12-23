@@ -839,7 +839,7 @@ export function PermissionsView({
                 <div className="text-xs font-semibold text-zinc-100 truncate">
                   Global Defaults
                 </div>
-                <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
+                <div className="text-[0.6875rem] font-mono text-zinc-400 truncate mt-0.5">
                   {getTrustProfileOption(globalProfile).name} ·{" "}
                   {globalRules.length}{" "}
                   {globalRules.length === 1 ? "rule" : "rules"}
@@ -913,7 +913,7 @@ export function PermissionsView({
                             {ws.name}
                           </span>
                           <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                            className={`rounded-md px-1.5 py-0.5 text-[0.625rem] font-medium shrink-0 ${
                               hasCustomProfile
                                 ? "bg-violet-500/20 text-violet-200 border border-violet-400/35"
                                 : "bg-zinc-800 text-zinc-400"
@@ -922,7 +922,7 @@ export function PermissionsView({
                             {getTrustProfileOption(effProf).name}
                           </span>
                         </div>
-                        <div className="text-[11px] font-mono text-zinc-500 truncate mt-0.5">
+                        <div className="text-[0.6875rem] font-mono text-zinc-500 truncate mt-0.5">
                           {localRules.length > 0
                             ? `${localRules.length} ${localRules.length === 1 ? "rule" : "rules"}`
                             : "Inheriting global"}
@@ -1120,7 +1120,7 @@ export function PermissionsView({
               </h1>
 
               {!isGlobalSelected && selectedWorkspace?.root_path && (
-                <span className="hidden xl:inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 font-mono text-[11px] text-zinc-400 truncate max-w-[260px]">
+                <span className="hidden xl:inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 font-mono text-[0.6875rem] text-zinc-400 truncate max-w-[260px]">
                   {selectedWorkspace.root_path}
                 </span>
               )}
@@ -1159,7 +1159,7 @@ export function PermissionsView({
                       </strong>{" "}
                       and all unassigned chats &amp; automations.
                     </span>
-                    <span className="font-mono text-[11px] text-zinc-400">
+                    <span className="font-mono text-[0.6875rem] text-zinc-400">
                       {globalRules.length} global{" "}
                       {globalRules.length === 1 ? "rule" : "rules"} active
                       everywhere
@@ -1174,7 +1174,7 @@ export function PermissionsView({
                       </strong>{" "}
                       across Orchestrate chats and scheduled Automations.
                     </span>
-                    <span className="font-mono text-[11px] text-zinc-400">
+                    <span className="font-mono text-[0.6875rem] text-zinc-400">
                       {currentScopeRules.length} local + {globalRules.length}{" "}
                       inherited global
                     </span>
@@ -1195,12 +1195,12 @@ export function PermissionsView({
                         Trust Profile
                       </h2>
                     </div>
-                    <p className="text-[11px] text-zinc-400">
+                    <p className="text-[0.6875rem] text-zinc-400">
                       Baseline permissions for Agent &amp; Autonomous runs ·
                       Plan mode stays read-only
                     </p>
                   </div>
-                  <span className="text-[11px] text-zinc-400">
+                  <span className="text-[0.6875rem] text-zinc-400">
                     {isGlobalSelected
                       ? "Applies by default to all workspaces"
                       : isInheritingGlobal
@@ -1236,7 +1236,7 @@ export function PermissionsView({
                               <span className="text-xs font-semibold text-zinc-100">
                                 {opt.name}
                               </span>
-                              <span className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                              <span className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[0.625rem] text-zinc-400">
                                 {opt.tag}
                               </span>
                             </div>
@@ -1252,7 +1252,7 @@ export function PermissionsView({
                               )}
                             </span>
                           </div>
-                          <p className="text-[11px] text-zinc-400 leading-relaxed">
+                          <p className="text-[0.6875rem] text-zinc-400 leading-relaxed">
                             {opt.tagline}
                           </p>
                         </button>
@@ -1275,7 +1275,7 @@ export function PermissionsView({
                           {effectiveProfileOption.name}
                         </span>
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
+                      <span className="inline-flex items-center gap-1 text-[0.6875rem] text-zinc-500">
                         {showProfileMatrix ? (
                           <>
                             Hide <ChevronUp className="h-3.5 w-3.5" />
@@ -1296,11 +1296,11 @@ export function PermissionsView({
                               key={row.domain}
                               className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5"
                             >
-                              <span className="text-[11px] text-zinc-300">
+                              <span className="text-[0.6875rem] text-zinc-300">
                                 {row.domain}
                               </span>
                               <span
-                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide shrink-0 ${DECISION_BADGE_STYLES[row.decision]}`}
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.625rem] font-mono font-semibold uppercase tracking-wide shrink-0 ${DECISION_BADGE_STYLES[row.decision]}`}
                               >
                                 {row.decision}
                               </span>
@@ -1308,7 +1308,7 @@ export function PermissionsView({
                           ))}
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60 text-[0.6875rem]">
                           <p className="text-zinc-500">
                             Hard Safety (<code className="font-mono">sudo</code>
                             , <code className="font-mono">mkfs</code>,{" "}
@@ -1319,13 +1319,13 @@ export function PermissionsView({
                             never overridable.
                           </p>
                           <span
-                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES.deny}`}
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.625rem] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES.deny}`}
                           >
                             deny
                           </span>
                         </div>
 
-                        <p className="text-[10px] text-zinc-500">
+                        <p className="text-[0.625rem] text-zinc-500">
                           Precedence: Hard Safety → Deny Rules → Allow Rules →
                           Ask Rules → {effectiveProfileOption.name} Profile
                         </p>
@@ -1339,7 +1339,7 @@ export function PermissionsView({
                   selectedWorkspace &&
                   !isInheritingGlobal && (
                     <div className="px-4 py-2.5 bg-zinc-900/70 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] text-zinc-400">
+                      <span className="text-[0.6875rem] text-zinc-400">
                         This workspace overrides the Global Default (
                         {getTrustProfileOption(globalProfile).name}).
                       </span>
@@ -1404,7 +1404,7 @@ export function PermissionsView({
                       {decisionFilter === "all" ? "" : `${decisionFilter} `}
                       rules in this scope yet.
                     </p>
-                    <p className="text-[11px] text-zinc-500">
+                    <p className="text-[0.6875rem] text-zinc-500">
                       Built-in trust profile defaults apply automatically. Add a
                       rule above or click &ldquo;Workspace&rdquo; on any
                       approval prompt in Orchestrate.
@@ -1419,7 +1419,7 @@ export function PermissionsView({
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span
-                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES[rule.decision]}`}
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.625rem] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES[rule.decision]}`}
                           >
                             {rule.decision}
                           </span>
@@ -1428,7 +1428,7 @@ export function PermissionsView({
                           </code>
                         </div>
                         {rule.description && (
-                          <p className="text-[11px] text-zinc-400">
+                          <p className="text-[0.6875rem] text-zinc-400">
                             {rule.description}
                           </p>
                         )}
@@ -1486,7 +1486,7 @@ export function PermissionsView({
                       <span className="text-xs font-medium text-zinc-300">
                         Inherited from Global Defaults ({globalRules.length})
                       </span>
-                      <span className="rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                      <span className="rounded-md bg-zinc-800 px-1.5 py-0.5 text-[0.625rem] text-zinc-400">
                         Read-only here
                       </span>
                     </button>
@@ -1502,7 +1502,7 @@ export function PermissionsView({
 
                   {showInheritedGlobal &&
                     (globalRules.length === 0 ? (
-                      <div className="px-4 py-3 text-[11px] text-zinc-500">
+                      <div className="px-4 py-3 text-[0.6875rem] text-zinc-500">
                         No global custom rules configured.
                       </div>
                     ) : (
@@ -1513,7 +1513,7 @@ export function PermissionsView({
                         >
                           <div className="flex items-center gap-2 flex-wrap min-w-0">
                             <span
-                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES[rule.decision]}`}
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.625rem] font-mono font-semibold uppercase tracking-wide ${DECISION_BADGE_STYLES[rule.decision]}`}
                             >
                               {rule.decision}
                             </span>
@@ -1522,7 +1522,7 @@ export function PermissionsView({
                             </code>
                           </div>
                           {rule.description && (
-                            <span className="text-[11px] text-zinc-500 truncate max-w-[200px] hidden sm:inline">
+                            <span className="text-[0.6875rem] text-zinc-500 truncate max-w-[200px] hidden sm:inline">
                               {rule.description}
                             </span>
                           )}
@@ -1559,7 +1559,7 @@ export function PermissionsView({
                 <h3 className="text-sm font-semibold text-zinc-100">
                   New Permission Rule
                 </h3>
-                <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                <p className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
                   {drawerScopeTarget === "global"
                     ? "Applies across all workspaces"
                     : `Scoped to ${workspaces.find((w) => w.id === drawerScopeTarget)?.name ?? "workspace"}`}
@@ -1580,7 +1580,7 @@ export function PermissionsView({
               <div className="space-y-1.5">
                 <label
                   htmlFor="rule-scope-select"
-                  className="text-[11px] font-medium text-zinc-400"
+                  className="text-[0.6875rem] font-medium text-zinc-400"
                 >
                   Applies To
                 </label>
@@ -1603,7 +1603,7 @@ export function PermissionsView({
 
               {/* Decision */}
               <div className="space-y-1.5">
-                <label className="text-[11px] font-medium text-zinc-400">
+                <label className="text-[0.6875rem] font-medium text-zinc-400">
                   Decision
                 </label>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -1628,7 +1628,7 @@ export function PermissionsView({
 
               {/* Tool Domain */}
               <div className="space-y-1.5">
-                <label className="text-[11px] font-medium text-zinc-400">
+                <label className="text-[0.6875rem] font-medium text-zinc-400">
                   Tool Domain
                 </label>
                 <SegmentedControl
@@ -1647,7 +1647,7 @@ export function PermissionsView({
 
               {domain === "shell" && (
                 <div className="space-y-2">
-                  <label className="text-[11px] font-medium text-zinc-400">
+                  <label className="text-[0.6875rem] font-medium text-zinc-400">
                     Command pattern (trailing{" "}
                     <code className="font-mono">*</code> matches arguments)
                   </label>
@@ -1670,7 +1670,7 @@ export function PermissionsView({
                         key={preset}
                         type="button"
                         onClick={() => setShellPattern(preset)}
-                        className="rounded-md border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[10px] text-zinc-400 hover:text-zinc-200"
+                        className="rounded-md border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[0.625rem] text-zinc-400 hover:text-zinc-200"
                       >
                         {preset}
                       </button>
@@ -1682,7 +1682,7 @@ export function PermissionsView({
               {domain === "file" && (
                 <div className="space-y-2.5">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-zinc-400">
+                    <label className="text-[0.6875rem] font-medium text-zinc-400">
                       Actions (empty = all)
                     </label>
                     <div className="flex flex-wrap gap-1.5">
@@ -1693,7 +1693,7 @@ export function PermissionsView({
                           onClick={() =>
                             toggleChip(fileActions, act, setFileActions)
                           }
-                          className={`rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
+                          className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
                             fileActions.includes(act)
                               ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                               : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -1705,7 +1705,7 @@ export function PermissionsView({
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-zinc-400">
+                    <label className="text-[0.6875rem] font-medium text-zinc-400">
                       Workspace-relative glob
                     </label>
                     <input
@@ -1722,7 +1722,7 @@ export function PermissionsView({
               {domain === "git" && (
                 <div className="space-y-2.5">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-zinc-400">
+                    <label className="text-[0.6875rem] font-medium text-zinc-400">
                       Git actions (empty = all)
                     </label>
                     <div className="flex flex-wrap gap-1.5">
@@ -1733,7 +1733,7 @@ export function PermissionsView({
                           onClick={() =>
                             toggleChip(gitActions, act, setGitActions)
                           }
-                          className={`rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
+                          className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
                             gitActions.includes(act)
                               ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                               : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -1745,7 +1745,7 @@ export function PermissionsView({
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-zinc-400">
+                    <label className="text-[0.6875rem] font-medium text-zinc-400">
                       Optional remote/branch glob
                     </label>
                     <input
@@ -1769,7 +1769,7 @@ export function PermissionsView({
                         onClick={() =>
                           toggleChip(webActions, act, setWebActions)
                         }
-                        className={`rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
+                        className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
                           webActions.includes(act)
                             ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                             : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -1809,7 +1809,7 @@ export function PermissionsView({
               )}
 
               <div className="space-y-1.5">
-                <label className="text-[11px] font-medium text-zinc-400">
+                <label className="text-[0.6875rem] font-medium text-zinc-400">
                   Optional Note
                 </label>
                 <input

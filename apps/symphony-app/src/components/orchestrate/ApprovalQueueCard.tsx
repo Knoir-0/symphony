@@ -137,7 +137,7 @@ export function ApprovalQueueCard({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {pending.length > 1 && (
-            <span className="text-[11px] font-mono text-zinc-400 tabular-nums">
+            <span className="text-[0.6875rem] font-mono text-zinc-400 tabular-nums">
               1 of {pending.length}
             </span>
           )}
@@ -156,7 +156,7 @@ export function ApprovalQueueCard({
       {/* Body */}
       <div className="px-3.5 sm:px-4 py-3 space-y-2.5">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="inline-flex items-center rounded-md bg-amber-500/15 border border-amber-400/30 px-2 py-0.5 text-[11px] font-mono text-amber-300">
+          <span className="inline-flex items-center rounded-md bg-amber-500/15 border border-amber-400/30 px-2 py-0.5 text-[0.6875rem] font-mono text-amber-300">
             {current.tool_name}
           </span>
           <span className="text-xs text-zinc-300 truncate">
@@ -170,7 +170,7 @@ export function ApprovalQueueCard({
           </code>
         </div>
 
-        <div className="space-y-1 text-[11px]">
+        <div className="space-y-1 text-[0.6875rem]">
           <p className="text-zinc-400">
             <span className="text-zinc-500">Reason: </span>
             {current.reason}
@@ -178,7 +178,7 @@ export function ApprovalQueueCard({
           {suggestedText && (
             <p className="text-zinc-500 flex items-center gap-1.5 flex-wrap">
               <span>Rule if saved:</span>
-              <code className="rounded-md bg-zinc-800/80 border border-zinc-700/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">
+              <code className="rounded-md bg-zinc-800/80 border border-zinc-700/80 px-1.5 py-0.5 font-mono text-[0.625rem] text-zinc-200">
                 {suggestedText}
               </code>
             </p>

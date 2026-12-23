@@ -53,9 +53,9 @@ type MeshSelection = "local" | "transport" | string;
 
 const MESH_RAIL_WIDTH_KEY = "symphony.meshRailWidth";
 const MESH_RAIL_OPEN_KEY = "symphony.meshRailOpen";
-const RAIL_DEFAULT_WIDTH = 272;
-const RAIL_MIN_WIDTH = 210;
-const RAIL_MAX_WIDTH = 440;
+const RAIL_DEFAULT_WIDTH = 264;
+const RAIL_MIN_WIDTH = 200;
+const RAIL_MAX_WIDTH = 480;
 const MAIN_COLUMN_MIN_WIDTH = 360;
 const RAIL_KEYBOARD_STEP = 16;
 
@@ -1567,7 +1567,7 @@ export function MeshView({
         </header>
 
         {/* Scrollable Detail Pane */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-5 md:px-6 md:py-6 safe-bottom">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 safe-bottom">
           {selectedId === "local" ? (
             <SharingView
               status={status}

@@ -607,7 +607,7 @@ export function LocalRuntimePane({
                             type="button"
                             onClick={() => onCatalogDownload(m.model_id)}
                             title="Download multimodal vision/audio projector (keeps existing weights)"
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-medium transition"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-violet-500/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
                           >
                             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                             <span className="hidden sm:inline">Add Vision</span>

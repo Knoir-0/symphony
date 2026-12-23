@@ -14,6 +14,7 @@ interface SegmentedControlProps<T extends string> {
   onChange: (value: T) => void;
   size?: "sm" | "md";
   mono?: boolean;
+  fullWidth?: boolean;
   fullWidthMobile?: boolean;
   ariaLabel?: string;
   className?: string;
@@ -25,21 +26,27 @@ export function SegmentedControl<T extends string>({
   onChange,
   size = "md",
   mono = false,
+  fullWidth = false,
   fullWidthMobile = false,
   ariaLabel,
   className = "",
 }: SegmentedControlProps<T>) {
-  const trackClasses = fullWidthMobile
-    ? `grid lg:inline-flex rounded-xl border border-zinc-800 bg-zinc-950 ${
+  const trackClasses = fullWidth
+    ? `grid w-full rounded-xl border border-zinc-800 bg-zinc-950 ${
         size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
       }`
-    : `inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-950 ${
-        size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
-      }`;
+    : fullWidthMobile
+      ? `grid lg:inline-flex rounded-xl border border-zinc-800 bg-zinc-950 ${
+          size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
+        }`
+      : `inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-950 ${
+          size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
+        }`;
 
-  const gridStyle = fullWidthMobile
-    ? { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }
-    : undefined;
+  const gridStyle =
+    fullWidth || fullWidthMobile
+      ? { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }
+      : undefined;
 
   return (
     <div

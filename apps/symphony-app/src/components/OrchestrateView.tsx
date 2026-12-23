@@ -2694,6 +2694,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       {/* Mobile Unified Runtime Bottom Sheet (< sm) */}
       {mobileRuntimeSheetOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Runtime and routing"
           className="sm:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex flex-col justify-end"
           onClick={() => setMobileRuntimeSheetOpen(false)}
         >

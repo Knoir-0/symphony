@@ -52,9 +52,9 @@ import { protocolLabel } from "./models/providerPresets";
 
 const MODELS_RAIL_WIDTH_KEY = "symphony.modelsRailWidth";
 const MODELS_RAIL_OPEN_KEY = "symphony.modelsRailOpen";
-const RAIL_DEFAULT_WIDTH = 272;
-const RAIL_MIN_WIDTH = 220;
-const RAIL_MAX_WIDTH = 440;
+const RAIL_DEFAULT_WIDTH = 264;
+const RAIL_MIN_WIDTH = 200;
+const RAIL_MAX_WIDTH = 480;
 const MAIN_COLUMN_MIN_WIDTH = 360;
 const RAIL_KEYBOARD_STEP = 16;
 
@@ -459,44 +459,49 @@ export function ModelsView({
 
   const renderRailContent = (mode: "desktop" | "mobile") => (
     <div className="flex-1 flex flex-col min-h-0">
-      {mode === "desktop" && (
-        <div className="h-12 px-3.5 border-b border-zinc-800/70 flex items-center justify-between gap-2 shrink-0">
-          <span className="text-xs font-semibold tracking-tight text-zinc-100">
-            Models
-          </span>
-          <button
-            type="button"
-            onClick={() => openAddProviderDrawer("anthropic")}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[0.6875rem] font-medium transition"
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            Provider
-          </button>
-        </div>
-      )}
-
-      {/* Search */}
-      <div className="p-2.5 border-b border-zinc-800/60 shrink-0">
-        <div className="relative">
-          <Search
-            className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-2"
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            value={railSearch}
-            onChange={(e) => setRailSearch(e.target.value)}
-            placeholder="Filter models or providers…"
-            className="w-full rounded-full bg-zinc-950 border border-zinc-800 pl-9 pr-8 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-          />
-          {railSearch && (
+      {/* Search + Contextual Add Provider */}
+      <div
+        className={`${
+          mode === "mobile" ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
+        } border-b border-zinc-800/70 shrink-0`}
+      >
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0 flex items-center">
+            <Search
+              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={railSearch}
+              onChange={(e) => setRailSearch(e.target.value)}
+              placeholder="Filter models or providers…"
+              aria-label="Filter models or providers"
+              className={`w-full min-w-0 rounded-full bg-zinc-950/80 border border-zinc-800 pl-8 pr-7 ${
+                mode === "mobile" ? "h-9" : "h-8"
+              } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
+            />
+            {railSearch && (
+              <button
+                type="button"
+                onClick={() => setRailSearch("")}
+                aria-label="Clear filter"
+                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {mode === "desktop" && (
             <button
               type="button"
-              onClick={() => setRailSearch("")}
-              aria-label="Clear filter"
-              className="absolute right-2.5 top-2 text-zinc-500 hover:text-zinc-300"
+              onClick={() => openAddProviderDrawer("anthropic")}
+              title="Add external provider"
+              aria-label="Add external provider"
+              className="h-8 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Provider</span>
             </button>
           )}
         </div>
