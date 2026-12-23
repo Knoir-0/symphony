@@ -26,7 +26,9 @@ use symphony_orchestrator::{
     ApprovalWaiterPort, BoxFuture, LocalWorkspaceExecPort, SubagentDelegationPort,
     WorkspaceExecPort,
 };
-use symphony_skills::{default_global_skills_dir, McpClientManager, SkillCatalog, ToolRegistry};
+use symphony_skills::{
+    default_global_skills_dir, load_disabled_tools, McpClientManager, SkillCatalog, ToolRegistry,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -1015,9 +1017,10 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         last_responder: Arc::clone(&last_responder),
     };
 
-    let mut registry = ToolRegistry::with_builtins();
-    mcp.sync_into_registry(&mut registry);
     let gdir = default_global_skills_dir(&runtime.paths().data_dir);
+    let disabled_tools = load_disabled_tools(&gdir);
+    let mut registry = ToolRegistry::with_builtins_and_disabled(&disabled_tools);
+    mcp.sync_into_registry(&mut registry);
     let is_local_ws = workspace
         .owner_node_id
         .as_ref()

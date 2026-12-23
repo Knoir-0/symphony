@@ -8056,6 +8056,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         permissions: vec![ToolPermission::Read],
         read_only: true,
         requires_code_exec: false,
+        enabled: true,
         mcp_server: Some("demo".into()),
     });
 

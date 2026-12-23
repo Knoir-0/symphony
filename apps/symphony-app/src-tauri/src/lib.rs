@@ -506,6 +506,7 @@ pub fn run() {
             commands::skills::delete_custom_skill,
             commands::skills::set_skill_enabled,
             commands::skills::list_agent_tools,
+            commands::skills::set_tool_enabled,
             commands::skills::list_mcp_servers,
             commands::skills::upsert_mcp_server,
             commands::skills::delete_mcp_server,

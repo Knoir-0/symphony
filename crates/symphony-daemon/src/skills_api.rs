@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use symphony_core::domain::{ToolInvocationRecord, WorkspaceMemory};
 use symphony_skills::{
-    default_global_skills_dir, delete_custom_skill, save_custom_skill, set_skill_enabled,
-    McpClientManager, McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument,
-    SkillSummary, ToolDefinition, ToolRegistry,
+    default_global_skills_dir, delete_custom_skill, load_disabled_tools, save_custom_skill,
+    set_skill_enabled, set_tool_enabled, McpClientManager, McpServerConfig, McpServerStatus,
+    McpTransport, SkillCatalog, SkillDocument, SkillSummary, ToolDefinition, ToolRegistry,
 };
 use uuid::Uuid;
 
@@ -42,7 +42,8 @@ impl SkillsRouterState {
     }
 
     pub fn build_tool_registry(&self) -> ToolRegistry {
-        let mut reg = ToolRegistry::with_builtins();
+        let disabled = load_disabled_tools(&self.global_skills_dir());
+        let mut reg = ToolRegistry::with_builtins_and_disabled(&disabled);
         self.mcp.sync_into_registry(&mut reg);
         reg
     }
@@ -78,6 +79,17 @@ pub struct SetSkillEnabledRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SetSkillEnabledResponse {
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetToolEnabledRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetToolEnabledResponse {
     pub name: String,
     pub enabled: bool,
 }
@@ -157,6 +169,17 @@ pub async fn handle_list_tools(
 ) -> ApiResult<Vec<ToolDefinition>> {
     let reg = st.build_tool_registry();
     Ok(Json(reg.list_all()))
+}
+
+pub async fn handle_set_tool_enabled(
+    State(st): State<Arc<SkillsRouterState>>,
+    Path(name): Path<String>,
+    Json(req): Json<SetToolEnabledRequest>,
+) -> ApiResult<SetToolEnabledResponse> {
+    let dir = st.global_skills_dir();
+    let enabled = set_tool_enabled(&dir, &name, req.enabled)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(SetToolEnabledResponse { name, enabled }))
 }
 
 pub async fn handle_list_mcp_servers(

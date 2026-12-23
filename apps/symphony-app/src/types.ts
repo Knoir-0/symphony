@@ -918,6 +918,7 @@ export interface AgentToolDefinition {
   permissions?: ToolPermission[];
   read_only: boolean;
   requires_code_exec: boolean;
+  enabled: boolean;
   mcp_server?: string | null;
 }
 

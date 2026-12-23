@@ -13,8 +13,8 @@ pub use loader::{
 };
 pub use mcp::{McpClientManager, McpServerConfig, McpServerStatus, McpTransport};
 pub use registry::{
-    normalize_legacy_tool_call, ToolCategory, ToolDefinition, ToolFilter, ToolPermission,
-    ToolRegistry,
+    is_builtin_tool_name, load_disabled_tools, normalize_legacy_tool_call, set_tool_enabled,
+    ToolCategory, ToolDefinition, ToolFilter, ToolPermission, ToolRegistry,
 };
 pub use symphony_core::permissions::{
     FileAction, GitAction, MemoryAction, OrchestrationAction, PermissionApproval,
@@ -770,5 +770,41 @@ min_model_tier: medium
         assert_eq!(doc.detect_files, vec!["custom.toml"]);
         assert_eq!(doc.min_model_tier, Some(ModelTier::Medium));
         assert!(doc.instructions.contains("Follow the steps."));
+    }
+
+    #[test]
+    fn disabled_builtin_tools_persist_and_filter_out_of_agent_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global_dir = tmp.path().join("global_skills");
+
+        assert!(is_builtin_tool_name("run_shell"));
+        assert!(!is_builtin_tool_name("nonexistent_tool"));
+        assert!(!is_builtin_tool_name("mcp__demo__ping"));
+
+        // Reject unknown or MCP tool names.
+        assert!(set_tool_enabled(&global_dir, "nonexistent_tool", false).is_err());
+        assert!(set_tool_enabled(&global_dir, "mcp__demo__ping", false).is_err());
+
+        // Disable run_shell and verify persistence + filtering.
+        assert!(!set_tool_enabled(&global_dir, "run_shell", false).unwrap());
+        let disabled = load_disabled_tools(&global_dir);
+        assert!(disabled.contains("run_shell"));
+
+        let reg = ToolRegistry::with_builtins_and_disabled(&disabled);
+        assert!(!reg.get("run_shell").unwrap().enabled);
+        assert!(reg.get("file").unwrap().enabled);
+
+        let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
+        assert!(!coder_tools.iter().any(|t| t.name == "run_shell"));
+        assert!(coder_tools.iter().any(|t| t.name == "file"));
+
+        // Re-enable run_shell and verify it returns to role tools.
+        assert!(set_tool_enabled(&global_dir, "run_shell", true).unwrap());
+        let disabled_after = load_disabled_tools(&global_dir);
+        assert!(!disabled_after.contains("run_shell"));
+        let reg_after = ToolRegistry::with_builtins_and_disabled(&disabled_after);
+        assert!(reg_after.get("run_shell").unwrap().enabled);
+        let coder_tools_after = reg_after.tools_for_role(AgentRole::Coder, false);
+        assert!(coder_tools_after.iter().any(|t| t.name == "run_shell"));
     }
 }

@@ -102,6 +102,28 @@ export async function listAgentTools(
   return daemonFetch<AgentToolDefinition[]>(daemonPort, `/v1/tools`);
 }
 
+export async function setToolEnabled(
+  daemonPort: number,
+  name: string,
+  enabled: boolean,
+): Promise<{ name: string; enabled: boolean }> {
+  if (isTauriRuntime()) {
+    const nextEnabled = await invoke<boolean>("set_tool_enabled", {
+      name,
+      enabled,
+    });
+    return { name, enabled: nextEnabled };
+  }
+  return daemonFetch<{ name: string; enabled: boolean }>(
+    daemonPort,
+    `/v1/tools/${encodeURIComponent(name)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
 export async function listMcpServers(
   daemonPort: number,
 ): Promise<McpServerView[]> {

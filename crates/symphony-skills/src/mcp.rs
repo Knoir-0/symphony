@@ -479,6 +479,7 @@ fn map_mcp_tools(server_name: &str, resp: &Value) -> Vec<ToolDefinition> {
                 permissions,
                 read_only: read_only_hint,
                 requires_code_exec: false,
+                enabled: true,
                 mcp_server: Some(server_name.to_string()),
             })
         })

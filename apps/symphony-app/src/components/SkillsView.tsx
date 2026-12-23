@@ -38,6 +38,7 @@ import {
   refreshMcpServer,
   saveCustomSkill,
   setSkillEnabled,
+  setToolEnabled,
   upsertMcpServer,
 } from "../api";
 import type {
@@ -169,6 +170,7 @@ function getToolPermissions(tool: AgentToolDefinition): ToolPermission[] {
 }
 
 function getToolDotTone(tool: AgentToolDefinition): SemanticTone {
+  if (tool.enabled === false) return "neutral";
   if (SCOPED_TOOL_NAMES.has(tool.name) || tool.mcp_server) return "violet";
   const perms = getToolPermissions(tool);
   if (perms.includes("delete")) return "rose";
@@ -497,6 +499,11 @@ export function SkillsView({
     [skills],
   );
 
+  const enabledToolsCount = useMemo(
+    () => tools.filter((t) => t.enabled !== false).length,
+    [tools],
+  );
+
   const connectedMcpCount = useMemo(
     () => mcpServers.filter((m) => m.status.connected).length,
     [mcpServers],
@@ -693,6 +700,27 @@ export function SkillsView({
       reportError(
         e,
         `Failed to ${nextEnabled ? "enable" : "disable"} playbook "${name}"`,
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleToggleToolEnabled(name: string, nextEnabled: boolean) {
+    setBusyKey(`toggle-tool-${name}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await setToolEnabled(daemonPort, name, nextEnabled);
+      setTools((prev) =>
+        prev.map((t) =>
+          t.name === name ? { ...t, enabled: res.enabled } : t,
+        ),
+      );
+    } catch (e) {
+      reportError(
+        e,
+        `Failed to ${nextEnabled ? "enable" : "disable"} tool "${name}"`,
       );
     } finally {
       setBusyKey(null);
@@ -1220,6 +1248,9 @@ export function SkillsView({
                     !isMobile && selectedToolName === tool.name;
                   const isScoped = SCOPED_TOOL_NAMES.has(tool.name);
                   const primaryPerm = getToolPermissions(tool)[0];
+                  const isEnabled = tool.enabled !== false;
+                  const isBuiltin = !tool.mcp_server;
+                  const isTogglingThis = busyKey === `toggle-tool-${tool.name}`;
                   return (
                     <div
                       key={tool.name}
@@ -1234,14 +1265,17 @@ export function SkillsView({
                         isSelected
                           ? "bg-violet-500/15 border-violet-500/30 text-violet-100 font-medium"
                           : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
-                      }`}
+                      } ${!isEnabled ? "opacity-65" : ""}`}
                     >
                       <div className="flex items-start gap-2 min-w-0 flex-1">
                         <span className="pt-1.5 inline-flex shrink-0">
-                          <StatusDot tone={getToolDotTone(tool)} />
+                          <StatusDot
+                            tone={getToolDotTone(tool)}
+                            className={!isEnabled ? "text-zinc-600" : ""}
+                          />
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <span className="font-mono text-xs font-medium text-zinc-100 truncate">
                               {tool.name}
                             </span>
@@ -1267,12 +1301,31 @@ export function SkillsView({
                           </div>
                         </div>
                       </div>
-                      {isMobile && (
-                        <ChevronRight
-                          className="h-3.5 w-3.5 text-zinc-600 shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {isBuiltin && (
+                          <PlaybookSwitch
+                            compact
+                            checked={isEnabled}
+                            disabled={isTogglingThis}
+                            label={`${isEnabled ? "Disable" : "Enable"} ${tool.name} tool`}
+                            onChange={() =>
+                              void handleToggleToolEnabled(
+                                tool.name,
+                                !isEnabled,
+                              )
+                            }
+                          />
+                        )}
+                        {isMobile && (
+                          <ChevronRight
+                            className="h-3.5 w-3.5 text-zinc-600 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -1383,8 +1436,10 @@ export function SkillsView({
               </>
             ) : tab === "tools" ? (
               <>
-                <span className="text-zinc-200">{tools.length}</span> registered{" "}
-                {tools.length === 1 ? "tool" : "tools"}
+                <span className="text-zinc-200">
+                  {enabledToolsCount}/{tools.length}
+                </span>{" "}
+                active
               </>
             ) : (
               <>
@@ -1595,20 +1650,7 @@ export function SkillsView({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {tab === "playbooks" && selectedSkill && (
-                <PlaybookSwitch
-                  checked={selectedSkill.enabled}
-                  disabled={busyKey === `toggle-skill-${selectedSkill.name}`}
-                  label={`${selectedSkill.enabled ? "Disable" : "Enable"} ${selectedSkill.name} playbook`}
-                  onChange={() =>
-                    void handleToggleSkillEnabled(
-                      selectedSkill.name,
-                      !selectedSkill.enabled,
-                    )
-                  }
-                />
-              )}
-              {tab !== "playbooks" && renderComputePill()}
+              {renderComputePill()}
             </div>
           </header>
 
@@ -1695,53 +1737,26 @@ export function SkillsView({
 
             {/* Contextual Desktop Header Actions */}
             <div className="flex items-center gap-2 shrink-0">
-              {tab === "playbooks" && selectedSkill && (
-                <>
-                  <SegmentedControl
-                    size="sm"
-                    ariaLabel="Playbook view format"
-                    value={showRawSkill ? "raw" : "formatted"}
-                    onChange={(v) => setShowRawSkill(v === "raw")}
-                    options={[
-                      { value: "formatted", label: "Formatted" },
-                      { value: "raw", label: "Raw" },
-                    ]}
+              {tab === "playbooks" &&
+                selectedSkill &&
+                selectedSkill.scope === "global" &&
+                (confirmDeleteSkill === selectedSkill.name ? (
+                  <InlineConfirm
+                    confirmLabel="Confirm"
+                    busy={busyKey === `del-skill-${selectedSkill.name}`}
+                    onConfirm={() => void handleDeleteSkill(selectedSkill.name)}
+                    onCancel={() => setConfirmDeleteSkill(null)}
                   />
-                  <PlaybookSwitch
-                    checked={selectedSkill.enabled}
-                    disabled={busyKey === `toggle-skill-${selectedSkill.name}`}
-                    label={`${selectedSkill.enabled ? "Disable" : "Enable"} ${selectedSkill.name} playbook`}
-                    onChange={() =>
-                      void handleToggleSkillEnabled(
-                        selectedSkill.name,
-                        !selectedSkill.enabled,
-                      )
-                    }
-                  />
-                  {selectedSkill.scope === "global" &&
-                    (confirmDeleteSkill === selectedSkill.name ? (
-                      <InlineConfirm
-                        confirmLabel="Confirm"
-                        busy={busyKey === `del-skill-${selectedSkill.name}`}
-                        onConfirm={() =>
-                          void handleDeleteSkill(selectedSkill.name)
-                        }
-                        onCancel={() => setConfirmDeleteSkill(null)}
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmDeleteSkill(selectedSkill.name)
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 transition"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Delete
-                      </button>
-                    ))}
-                </>
-              )}
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteSkill(selectedSkill.name)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 transition"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Delete
+                  </button>
+                ))}
 
               {tab === "tools" && selectedTool && (
                 <>
@@ -1809,8 +1824,8 @@ export function SkillsView({
             {tab === "playbooks" &&
               (selectedSkill ? (
                 <div className="max-w-3xl mx-auto space-y-5">
-                  {/* Mobile Format Switcher Row */}
-                  <div className="lg:hidden flex items-center justify-between gap-2">
+                  {/* Inline Playbook Controls Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <MetaTag>{formatDomainLabel(selectedSkill.domain)}</MetaTag>
                       <MetaTag
@@ -1825,16 +1840,36 @@ export function SkillsView({
                           : selectedSkill.scope}
                       </MetaTag>
                     </div>
-                    <SegmentedControl
-                      size="sm"
-                      ariaLabel="Playbook view format"
-                      value={showRawSkill ? "raw" : "formatted"}
-                      onChange={(v) => setShowRawSkill(v === "raw")}
-                      options={[
-                        { value: "formatted", label: "Formatted" },
-                        { value: "raw", label: "Raw" },
-                      ]}
-                    />
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="Playbook view format"
+                        value={showRawSkill ? "raw" : "formatted"}
+                        onChange={(v) => setShowRawSkill(v === "raw")}
+                        options={[
+                          { value: "formatted", label: "Formatted" },
+                          { value: "raw", label: "Raw" },
+                        ]}
+                      />
+                      <div className="inline-flex items-center gap-2 pl-2.5 border-l border-zinc-800">
+                        <span className="text-xs text-zinc-400">
+                          {selectedSkill.enabled ? "Enabled" : "Disabled"}
+                        </span>
+                        <PlaybookSwitch
+                          checked={selectedSkill.enabled}
+                          disabled={
+                            busyKey === `toggle-skill-${selectedSkill.name}`
+                          }
+                          label={`${selectedSkill.enabled ? "Disable" : "Enable"} ${selectedSkill.name} playbook`}
+                          onChange={() =>
+                            void handleToggleSkillEnabled(
+                              selectedSkill.name,
+                              !selectedSkill.enabled,
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   {/* Quiet Metadata Strip */}
@@ -1842,57 +1877,42 @@ export function SkillsView({
                     <p className="text-xs text-zinc-300 leading-relaxed">
                       {selectedSkill.description}
                     </p>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="hidden lg:inline-flex">
-                        <MetaTag>
-                          {formatDomainLabel(selectedSkill.domain)}
-                        </MetaTag>
-                      </span>
-                      <span className="hidden lg:inline-flex">
-                        <MetaTag
-                          tone={
-                            selectedSkill.scope === "global"
-                              ? "violet"
-                              : "neutral"
-                          }
-                        >
-                          {selectedSkill.scope === "global"
-                            ? "custom"
-                            : selectedSkill.scope}
-                        </MetaTag>
-                      </span>
-                      {selectedSkill.roles.map((r) => (
-                        <span
-                          key={r}
-                          className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[0.6875rem]"
-                        >
-                          role:{r}
-                        </span>
-                      ))}
-                      {selectedSkill.recommended_tools.map((t) => {
-                        const isRegistered = tools.some(
-                          (tool) => tool.name === t,
-                        );
-                        return isRegistered ? (
-                          <button
-                            key={t}
-                            type="button"
-                            onClick={() => jumpToTool(t)}
-                            title={`Inspect ${t} tool`}
-                            className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono text-[0.6875rem] transition"
-                          >
-                            {t}
-                          </button>
-                        ) : (
+                    {(selectedSkill.roles.length > 0 ||
+                      selectedSkill.recommended_tools.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {selectedSkill.roles.map((r) => (
                           <span
-                            key={t}
-                            className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[0.6875rem]"
+                            key={r}
+                            className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[0.6875rem]"
                           >
-                            {t}
+                            role:{r}
                           </span>
-                        );
-                      })}
-                    </div>
+                        ))}
+                        {selectedSkill.recommended_tools.map((t) => {
+                          const isRegistered = tools.some(
+                            (tool) => tool.name === t,
+                          );
+                          return isRegistered ? (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => jumpToTool(t)}
+                              title={`Inspect ${t} tool`}
+                              className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono text-[0.6875rem] transition"
+                            >
+                              {t}
+                            </button>
+                          ) : (
+                            <span
+                              key={t}
+                              className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[0.6875rem]"
+                            >
+                              {t}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* Disabled Status Note */}
@@ -1985,6 +2005,46 @@ export function SkillsView({
             {tab === "tools" &&
               (selectedTool ? (
                 <div className="max-w-3xl mx-auto space-y-5">
+                  {!selectedTool.mcp_server && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <MetaTag mono>{selectedTool.category}</MetaTag>
+                        <MetaTag>built-in</MetaTag>
+                      </div>
+                      <div className="inline-flex items-center gap-2 shrink-0">
+                        <span className="text-xs text-zinc-400">
+                          {selectedTool.enabled !== false
+                            ? "Enabled"
+                            : "Disabled"}
+                        </span>
+                        <PlaybookSwitch
+                          checked={selectedTool.enabled !== false}
+                          disabled={busyKey === `toggle-tool-${selectedTool.name}`}
+                          label={`${selectedTool.enabled !== false ? "Disable" : "Enable"} ${selectedTool.name} tool`}
+                          onChange={() =>
+                            void handleToggleToolEnabled(
+                              selectedTool.name,
+                              selectedTool.enabled === false,
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedTool.enabled === false && (
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-3.5 py-2.5 text-xs text-zinc-400 flex items-center gap-2">
+                      <Info
+                        className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Disabled — hidden from agent tool schemas and blocked on
+                        subsequent runs.
+                      </span>
+                    </div>
+                  )}
+
                   <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 sm:p-5 space-y-4">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="space-y-1 min-w-0">

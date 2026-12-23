@@ -4,7 +4,8 @@ use symphony_core::domain::{ToolInvocationRecord, WorkspaceMemory};
 use symphony_daemon::skills_api::McpServerView;
 use symphony_skills::{
     default_global_skills_dir, delete_custom_skill as delete_custom_skill_on_disk,
-    save_custom_skill as save_custom_skill_on_disk, set_skill_enabled as set_skill_enabled_on_disk,
+    load_disabled_tools, save_custom_skill as save_custom_skill_on_disk,
+    set_skill_enabled as set_skill_enabled_on_disk, set_tool_enabled as set_tool_enabled_on_disk,
     McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument, SkillSummary,
     ToolDefinition, ToolRegistry,
 };
@@ -92,9 +93,22 @@ pub async fn set_skill_enabled(
 pub async fn list_agent_tools(
     state: State<'_, AppCoreState>,
 ) -> Result<Vec<ToolDefinition>, String> {
-    let mut reg = ToolRegistry::with_builtins();
+    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+    let disabled = load_disabled_tools(&dir);
+    let mut reg = ToolRegistry::with_builtins_and_disabled(&disabled);
     state.embedded_mcp.sync_into_registry(&mut reg);
     Ok(reg.list_all())
+}
+
+#[tauri::command]
+pub async fn set_tool_enabled(
+    name: String,
+    enabled: bool,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+    set_tool_enabled_on_disk(&dir, &name, enabled)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
 }
 
 #[tauri::command]

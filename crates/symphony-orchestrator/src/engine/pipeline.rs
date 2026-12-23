@@ -9,7 +9,7 @@ use symphony_core::domain::{
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{parse_xml_tool_calls, AgentChatMessage, ToolChatCompletionOutput};
-use symphony_skills::{SkillCatalog, ToolRegistry};
+use symphony_skills::{load_disabled_tools, SkillCatalog, ToolRegistry};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -651,7 +651,12 @@ impl OrchestratorEngine {
             self.global_skills_dir.as_deref(),
             Some(std::path::Path::new(&workspace.root_path)),
         );
-        let mut registry = ToolRegistry::with_builtins();
+        let disabled_tools = self
+            .global_skills_dir
+            .as_deref()
+            .map(load_disabled_tools)
+            .unwrap_or_default();
+        let mut registry = ToolRegistry::with_builtins_and_disabled(&disabled_tools);
         if let Some(ref mcp) = self.mcp_manager {
             mcp.sync_into_registry(&mut registry);
         }

@@ -5,7 +5,7 @@ use chrono::Utc;
 use symphony_core::domain::{AgentRole, Goal, MessageRole, NodeId, RegisteredWorkspace, TaskNode};
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{parse_xml_tool_calls, AgentChatMessage, ToolCallRequest};
-use symphony_skills::ToolRegistry;
+use symphony_skills::{load_disabled_tools, ToolRegistry};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -1073,7 +1073,12 @@ impl OrchestratorEngine {
             .collect();
         let writes_enabled = allow_writes && role == AgentRole::Coder && !owned_set.is_empty();
 
-        let registry = ToolRegistry::with_builtins();
+        let disabled_tools = self
+            .global_skills_dir
+            .as_deref()
+            .map(load_disabled_tools)
+            .unwrap_or_default();
+        let registry = ToolRegistry::with_builtins_and_disabled(&disabled_tools);
         let tool_defs: Vec<_> = registry
             .tools_for_filter(&symphony_skills::ToolFilter {
                 role: Some(if writes_enabled {

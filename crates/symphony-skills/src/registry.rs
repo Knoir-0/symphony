@@ -1,8 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::domain::AgentRole;
+use symphony_core::{Result, SymphonyError};
+
+const DISABLED_TOOLS_FILE: &str = "disabled_tools.json";
+
+fn default_true() -> bool {
+    true
+}
 
 /// Logical category of an agent tool for UI grouping and permission scoping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +51,8 @@ pub struct ToolDefinition {
     pub permissions: Vec<ToolPermission>,
     pub read_only: bool,
     pub requires_code_exec: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_server: Option<String>,
 }
@@ -111,6 +121,23 @@ impl ToolRegistry {
         reg
     }
 
+    /// Creates a registry populated with all built-in tools, marking any tool names
+    /// in `disabled` as `enabled = false`.
+    pub fn with_builtins_and_disabled(disabled: &BTreeSet<String>) -> Self {
+        let mut reg = Self::with_builtins();
+        reg.apply_disabled_tools(disabled);
+        reg
+    }
+
+    /// Updates `enabled` on all built-in tools (`mcp_server.is_none()`) based on `disabled`.
+    pub fn apply_disabled_tools(&mut self, disabled: &BTreeSet<String>) {
+        for tool in self.tools.values_mut() {
+            if tool.mcp_server.is_none() {
+                tool.enabled = !disabled.contains(&tool.name);
+            }
+        }
+    }
+
     pub fn register(&mut self, def: ToolDefinition) {
         self.tools.insert(def.name.clone(), def);
     }
@@ -169,6 +196,9 @@ impl ToolRegistry {
             .tools
             .values()
             .filter(|t| {
+                if !t.enabled {
+                    return false;
+                }
                 if let Some(role) = filter.role {
                     if !t.allowed_roles.contains(&role) {
                         return false;
@@ -285,6 +315,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -302,6 +333,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -342,6 +374,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -364,6 +397,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -387,6 +421,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             ],
             read_only: false,
             requires_code_exec: true,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -424,6 +459,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -442,6 +478,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read, ToolPermission::Network],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -460,6 +497,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read, ToolPermission::Network],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -477,6 +515,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -502,6 +541,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -526,6 +566,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -552,6 +593,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -606,6 +648,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
         ToolDefinition {
@@ -633,7 +676,59 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             permissions: vec![ToolPermission::Write],
             read_only: false,
             requires_code_exec: false,
+            enabled: true,
             mcp_server: None,
         },
     ]
+}
+
+/// Returns `true` if `name` matches one of Symphony's built-in agent tools.
+pub fn is_builtin_tool_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    builtin_tool_definitions()
+        .iter()
+        .any(|def| def.name == trimmed)
+}
+
+/// Reads the set of disabled built-in tool names from `<base_dir>/disabled_tools.json`.
+/// Returns an empty set if the file does not exist or cannot be parsed.
+pub fn load_disabled_tools(base_dir: &Path) -> BTreeSet<String> {
+    let path = base_dir.join(DISABLED_TOOLS_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return BTreeSet::new();
+    };
+    match serde_json::from_str::<Vec<String>>(&raw) {
+        Ok(names) => names
+            .into_iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect(),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "failed parsing disabled tools list");
+            BTreeSet::new()
+        }
+    }
+}
+
+/// Persists the enabled/disabled state of a built-in tool in `<base_dir>/disabled_tools.json`.
+/// Returns the normalized enabled state.
+pub fn set_tool_enabled(base_dir: &Path, name: &str, enabled: bool) -> Result<bool> {
+    let clean = name.trim();
+    if !is_builtin_tool_name(clean) {
+        return Err(SymphonyError::Validation(format!(
+            "unknown or non-built-in tool '{clean}'"
+        )));
+    }
+    let mut disabled = load_disabled_tools(base_dir);
+    if enabled {
+        disabled.remove(clean);
+    } else {
+        disabled.insert(clean.to_string());
+    }
+    std::fs::create_dir_all(base_dir)?;
+    let path = base_dir.join(DISABLED_TOOLS_FILE);
+    let ordered: Vec<&String> = disabled.iter().collect();
+    let json = serde_json::to_string_pretty(&ordered)?;
+    std::fs::write(&path, json)?;
+    Ok(enabled)
 }
