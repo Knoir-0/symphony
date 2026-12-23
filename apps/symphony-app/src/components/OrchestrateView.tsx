@@ -102,7 +102,10 @@ import {
 } from "./HtmlPreviewFrame";
 import { ToolCallsPanel } from "./ToolCallsPanel";
 import { buildOrchestrateTimeline } from "../orchestrateTimeline";
-import { MemoryManagerModal } from "./orchestrate/MemoryManagerModal";
+import {
+  MemoryWorkspace,
+  type MemoryWorkspaceHandle,
+} from "./memory/MemoryWorkspace";
 import {
   SlashCommandMenu,
   filterSlashCommands,
@@ -679,7 +682,50 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [canvasPreviewIndex, setCanvasPreviewIndex] = useState<number | null>(
     null,
   );
-  const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [activeMemoryProjectId, setActiveMemoryProjectId] = useState<
+    string | null
+  >(null);
+  const [memoryCountByProject, setMemoryCountByProject] = useState<
+    Record<string, number>
+  >({});
+  const memoryWorkspaceRef = useRef<MemoryWorkspaceHandle | null>(null);
+  const returnToMobileProjectsRef = useRef(false);
+  const activeMemoryProject = useMemo(
+    () =>
+      activeMemoryProjectId
+        ? projects.find((p) => p.id === activeMemoryProjectId) ?? null
+        : null,
+    [activeMemoryProjectId, projects],
+  );
+  useEffect(() => {
+    if (
+      activeMemoryProjectId &&
+      !projects.some((p) => p.id === activeMemoryProjectId)
+    ) {
+      setActiveMemoryProjectId(null);
+    }
+  }, [activeMemoryProjectId, projects]);
+  useEffect(() => {
+    const projectId = activeProject?.id;
+    if (!projectId) return;
+    let cancelled = false;
+    void listWorkspaceMemories(status.daemon_port, projectId)
+      .then((mems) => {
+        if (!cancelled) {
+          setMemoryCountByProject((prev) =>
+            prev[projectId] === mems.length
+              ? prev
+              : { ...prev, [projectId]: mems.length },
+          );
+        }
+      })
+      .catch(() => {
+        // Non-fatal; MemoryWorkspace handles errors when opened.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProject?.id, status.daemon_port]);
   const toast = useToast();
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
@@ -709,6 +755,65 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     [toast],
   );
 
+  const openMemoryForProject = useCallback(
+    (projectId: string | null, options?: { fromMobileTree?: boolean }) => {
+      if (!projectId) {
+        showSlashNotice(
+          "error",
+          "Select a project workspace to view or edit workspace memory.",
+        );
+        return;
+      }
+      setActiveMemoryProjectId(projectId);
+      onSetActiveProjectId(projectId);
+      if (options?.fromMobileTree) {
+        onSetMobileProjectsOpen(false);
+      }
+    },
+    [onSetActiveProjectId, onSetMobileProjectsOpen, showSlashNotice],
+  );
+
+  const handleCloseMemoryPane = useCallback(
+    (returnToMobileProjects: boolean) => {
+      returnToMobileProjectsRef.current = returnToMobileProjects;
+      if (memoryWorkspaceRef.current) {
+        memoryWorkspaceRef.current.requestClose();
+      } else {
+        setActiveMemoryProjectId(null);
+        if (returnToMobileProjects) {
+          returnToMobileProjectsRef.current = false;
+          onSetMobileProjectsOpen(true);
+        }
+      }
+    },
+    [onSetMobileProjectsOpen],
+  );
+
+  const handleMemoryStatusNotice = useCallback(
+    (msg: string) => showSlashNotice("info", msg),
+    [showSlashNotice],
+  );
+
+  const handleMemoryCountChange = useCallback(
+    (count: number) => {
+      if (!activeMemoryProjectId) return;
+      setMemoryCountByProject((prev) =>
+        prev[activeMemoryProjectId] === count
+          ? prev
+          : { ...prev, [activeMemoryProjectId]: count },
+      );
+    },
+    [activeMemoryProjectId],
+  );
+
+  const handleMemoryRequestClose = useCallback(() => {
+    setActiveMemoryProjectId(null);
+    if (returnToMobileProjectsRef.current) {
+      returnToMobileProjectsRef.current = false;
+      onSetMobileProjectsOpen(true);
+    }
+  }, [onSetMobileProjectsOpen]);
+
   const executeSlashCommand = useCallback(
     async (rawInput: string): Promise<boolean> => {
       const parsed = parseSlashCommand(rawInput);
@@ -720,7 +825,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       }
 
       if (parsed.kind === "open_memory") {
-        setMemoryModalOpen(true);
+        openMemoryForProject(activeProject?.id ?? null);
         onSetPromptInput("");
         return true;
       }
@@ -1247,6 +1352,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       unassignedSessions={unassignedSessions}
       sessions={sessions}
       activeGoalId={activeGoalId}
+      activeMemoryProjectId={activeMemoryProjectId}
+      memoryCountByProject={memoryCountByProject}
       projectAddMode={projectAddMode}
       cloneRepoUrl={cloneRepoUrl}
       cloneDestDir={cloneDestDir}
@@ -1265,7 +1372,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       onCloneProjectRepo={onCloneProjectRepo}
       onRemoveProject={onRemoveProject}
       onToggleProjectExpanded={onToggleProjectExpanded}
+      onOpenProjectMemory={(projectId) =>
+        openMemoryForProject(projectId, {
+          fromMobileTree: variant === "mobile",
+        })
+      }
       onSelectSession={(sess) => {
+        setActiveMemoryProjectId(null);
         onSetActiveGoalId(sess.id);
         if (sess.workspace_id) {
           onSetActiveProjectId(sess.workspace_id);
@@ -1275,6 +1388,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         }
       }}
       onCreateSession={(projectId) => {
+        setActiveMemoryProjectId(null);
         onCreateSession(projectId);
         if (variant === "mobile") {
           onSetMobileProjectsOpen(false);
@@ -1446,6 +1560,138 @@ export function OrchestrateView(props: OrchestrateViewProps) {
             isResizingRail ? "pointer-events-none" : ""
           }`}
         >
+          {activeMemoryProject ? (
+            <>
+              {/* Mobile / Tablet Inline Memory Header */}
+              <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleCloseMemoryPane(true)}
+                  aria-label="Back to projects"
+                  className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+
+                <div className="flex-1 min-w-0 px-0.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Brain
+                      className="h-3.5 w-3.5 text-violet-300 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="text-sm font-semibold text-zinc-100 truncate leading-tight">
+                      Memory
+                    </span>
+                  </div>
+                  <div className="text-[0.6875rem] font-mono text-zinc-400 truncate leading-tight mt-0.5">
+                    {activeMemoryProject.name}
+                    {memoryCountByProject[activeMemoryProject.id] != null
+                      ? ` · ${memoryCountByProject[activeMemoryProject.id]} note${
+                          memoryCountByProject[activeMemoryProject.id] === 1
+                            ? ""
+                            : "s"
+                        }`
+                      : ""}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveMemoryProjectId(null);
+                    onCreateSession(activeMemoryProject.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                  title={`New chat in ${activeMemoryProject.name}`}
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>New</span>
+                </button>
+              </header>
+
+              {/* Desktop Inline Memory Header */}
+              <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={onToggleRail}
+                    className="p-1.5 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 transition shrink-0"
+                    title={
+                      orchestrateRailOpen
+                        ? "Collapse threads rail"
+                        : "Show threads rail"
+                    }
+                    aria-label={
+                      orchestrateRailOpen
+                        ? "Collapse threads rail"
+                        : "Show threads rail"
+                    }
+                  >
+                    {orchestrateRailOpen ? (
+                      <PanelLeftClose
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <PanelLeftOpen
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+
+                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+                    <FolderGit2
+                      className="h-3.5 w-3.5 text-violet-400"
+                      aria-hidden="true"
+                    />
+                    <span>{activeMemoryProject.name}</span>
+                  </span>
+                  <span className="text-zinc-600 text-xs">/</span>
+                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-100 truncate">
+                    <Brain
+                      className="h-3.5 w-3.5 text-violet-300 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>Memory</span>
+                  </span>
+                  {memoryCountByProject[activeMemoryProject.id] != null && (
+                    <span className="font-mono text-[0.6875rem] px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 shrink-0">
+                      {memoryCountByProject[activeMemoryProject.id]} note
+                      {memoryCountByProject[activeMemoryProject.id] === 1
+                        ? ""
+                        : "s"}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleCloseMemoryPane(false)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 hover:bg-zinc-800 text-xs font-medium text-zinc-200 transition"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    Back to thread
+                  </button>
+                </div>
+              </header>
+
+              {/* Inline Full-Pane MemoryWorkspace */}
+              <MemoryWorkspace
+                key={activeMemoryProject.id}
+                ref={memoryWorkspaceRef}
+                daemonPort={status.daemon_port}
+                workspaceId={activeMemoryProject.id}
+                workspaceName={activeMemoryProject.name}
+                variant="inline"
+                onStatusNotice={handleMemoryStatusNotice}
+                onCountChange={handleMemoryCountChange}
+                onRequestClose={handleMemoryRequestClose}
+              />
+            </>
+          ) : (
+            <>
           {/* Mobile / Tablet Page 2: Full-Screen Chat Header */}
           <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
             <button
@@ -2226,7 +2472,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setMemoryModalOpen(true)}
+                      onClick={() => openMemoryForProject(activeProject?.id ?? null)}
                       aria-label="Manage memory"
                       title="Manage workspace memory (/memory)"
                       className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
@@ -2421,7 +2667,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setMemoryModalOpen(true)}
+                        onClick={() => openMemoryForProject(activeProject?.id ?? null)}
                         aria-label="Manage memory"
                         title="Manage workspace memory (/memory)"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
@@ -2460,6 +2706,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -2733,15 +2981,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </div>
         </div>
       )}
-
-      <MemoryManagerModal
-        open={memoryModalOpen}
-        daemonPort={status.daemon_port}
-        workspaceId={activeProject?.id ?? null}
-        workspaceName={activeProject?.name ?? null}
-        onClose={() => setMemoryModalOpen(false)}
-        onStatusNotice={(msg) => showSlashNotice("info", msg)}
-      />
     </section>
   );
 }

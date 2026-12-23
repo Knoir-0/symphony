@@ -44,7 +44,7 @@ export interface MemoryWorkspaceProps {
   daemonPort: number;
   workspaceId: string | null;
   workspaceName: string | null;
-  variant?: "standalone" | "modal";
+  variant?: "standalone" | "modal" | "inline";
   onStatusNotice?: (message: string) => void;
   onCountChange?: (count: number) => void;
   onRequestClose?: () => void;
@@ -108,6 +108,8 @@ export const MemoryWorkspace = forwardRef<
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
 
   const keyInputRef = useRef<HTMLInputElement | null>(null);
+  const onCountChangeRef = useRef(onCountChange);
+  onCountChangeRef.current = onCountChange;
 
   const selectedMemory = useMemo(
     () =>
@@ -149,7 +151,7 @@ export const MemoryWorkspace = forwardRef<
     async (preferSelectId?: string | null) => {
       if (!workspaceId) {
         setMemories([]);
-        onCountChange?.(0);
+        onCountChangeRef.current?.(0);
         applySelectionToDraft(null, []);
         return;
       }
@@ -158,7 +160,7 @@ export const MemoryWorkspace = forwardRef<
       try {
         const ws = await listWorkspaceMemories(daemonPort, workspaceId);
         setMemories(ws);
-        onCountChange?.(ws.length);
+        onCountChangeRef.current?.(ws.length);
 
         const targetId =
           preferSelectId !== undefined
@@ -176,7 +178,7 @@ export const MemoryWorkspace = forwardRef<
         setLoading(false);
       }
     },
-    [daemonPort, workspaceId, onCountChange, applySelectionToDraft, selectedId],
+    [daemonPort, workspaceId, applySelectionToDraft, selectedId],
   );
 
   // Reset & reload whenever workspaceId changes
@@ -189,7 +191,7 @@ export const MemoryWorkspace = forwardRef<
     setMobileDetailOpen(false);
     if (!workspaceId) {
       setMemories([]);
-      onCountChange?.(0);
+      onCountChangeRef.current?.(0);
       applySelectionToDraft(null, []);
       return;
     }
@@ -200,7 +202,7 @@ export const MemoryWorkspace = forwardRef<
       .then((ws) => {
         if (cancelled) return;
         setMemories(ws);
-        onCountChange?.(ws.length);
+        onCountChangeRef.current?.(ws.length);
         applySelectionToDraft(ws[0]?.id ?? null, ws);
       })
       .catch((e) => {
@@ -213,7 +215,7 @@ export const MemoryWorkspace = forwardRef<
     return () => {
       cancelled = true;
     };
-  }, [daemonPort, workspaceId, onCountChange, applySelectionToDraft]);
+  }, [daemonPort, workspaceId, applySelectionToDraft]);
 
   const effectiveTags = useMemo(() => {
     const pending = normalizeTag(tagInput);
@@ -430,7 +432,7 @@ export const MemoryWorkspace = forwardRef<
       return;
     }
     if (isDirty) {
-      if (variant === "modal" && onRequestClose) {
+      if ((variant === "modal" || variant === "inline") && onRequestClose) {
         setPendingAction(() => () => onRequestClose());
       } else {
         setPendingAction(() => () => handleRevert());
@@ -477,7 +479,7 @@ export const MemoryWorkspace = forwardRef<
           confirmClear ||
           pendingAction ||
           isDirty ||
-          (variant === "modal" && onRequestClose)
+          ((variant === "modal" || variant === "inline") && onRequestClose)
         ) {
           e.preventDefault();
           handleRequestClose();
@@ -524,7 +526,7 @@ export const MemoryWorkspace = forwardRef<
   const totalCount = memories.length;
   const approxTokens =
     draftContent.length === 0 ? 0 : Math.max(1, Math.ceil(draftContent.length / 4));
-  const isModal = variant === "modal";
+  const isModal = variant === "modal" || variant === "inline";
 
   // Breakpoint for master-detail split: md in modal (wider container), lg in standalone view
   const showDetailOnMobile = mobileDetailOpen && Boolean(selectedId);

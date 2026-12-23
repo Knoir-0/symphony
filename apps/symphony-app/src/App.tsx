@@ -102,6 +102,7 @@ import { ProvidersView } from "./components/ProvidersView";
 import { AutomateView } from "./components/AutomateView";
 import { NetworkView } from "./components/NetworkView";
 import { SkillsView } from "./components/SkillsView";
+import { PermissionsView } from "./components/PermissionsView";
 import { SettingsView } from "./components/SettingsView";
 import { ErrorLogView } from "./components/ErrorLogView";
 import { SharingView, resolveSharingMode } from "./components/SharingView";
@@ -136,6 +137,7 @@ type NavSection =
   | "skills"
   | "sharing"
   | "network"
+  | "permissions"
   | "settings";
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
@@ -793,6 +795,9 @@ export default function App() {
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
 
   const [skillsCount, setSkillsCount] = useState<number | null>(null);
+  const [permissionRulesCount, setPermissionRulesCount] = useState<
+    number | null
+  >(null);
   const [automationsSummary, setAutomationsSummary] = useState<{
     total: number;
     active: number;
@@ -2488,7 +2493,8 @@ export default function App() {
   }, [projects, activeSession, activeProjectId]);
 
   const isOrchestrate = section === "orchestrate";
-  const isFullBleedStudio = isOrchestrate || section === "automate";
+  const isFullBleedStudio =
+    isOrchestrate || section === "automate" || section === "permissions";
   const hasMobileNavActivity =
     isServingRemoteCompute ||
     hasActiveDownloads ||
@@ -2506,9 +2512,11 @@ export default function App() {
               ? "Sharing"
               : section === "network"
                 ? "Network"
-                : settingsSubView === "error-log"
-                  ? "Error Log"
-                  : "Settings";
+                : section === "permissions"
+                  ? "Permissions"
+                  : settingsSubView === "error-log"
+                    ? "Error Log"
+                    : "Settings";
   const mobileSectionSubtitle = electedConductor
     ? `Conductor: ${electedConductor.display_name}`
     : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
@@ -2653,6 +2661,18 @@ export default function App() {
               badge={
                 fleet.paired_peers.length > 0
                   ? `${status.online_peers_count}/${fleet.paired_peers.length}`
+                  : undefined
+              }
+            />
+            <NavButton
+              active={section === "permissions"}
+              onClick={() => setSection("permissions")}
+              icon={<ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />}
+              label="Permissions"
+              collapsed={sidebarCollapsed}
+              badge={
+                permissionRulesCount != null && permissionRulesCount > 0
+                  ? String(permissionRulesCount)
                   : undefined
               }
             />
@@ -3239,6 +3259,17 @@ export default function App() {
             }
             onSummaryChange={setAutomationsSummary}
           />
+        ) : section === "permissions" ? (
+          <PermissionsView
+            workspaces={projects}
+            activeWorkspaceId={activeProjectId}
+            isDeviceComputing={isDeviceComputing}
+            isServingRemoteCompute={isServingRemoteCompute}
+            hasMobileNavActivity={hasMobileNavActivity}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            onSetSection={(next) => setSection(next)}
+            onRuleCountChange={setPermissionRulesCount}
+          />
         ) : (
           <div
             key={section}
@@ -3248,7 +3279,6 @@ export default function App() {
           <SkillsView
             daemonPort={status.daemon_port}
             activeWorkspaceId={activeProjectId}
-            activeWorkspaceName={activeProject?.name ?? null}
             onSkillsCountChange={setSkillsCount}
           />
         )}
@@ -3492,6 +3522,17 @@ export default function App() {
                   badge={
                     fleet.paired_peers.length > 0
                       ? `${status.online_peers_count}/${fleet.paired_peers.length}`
+                      : undefined
+                  }
+                />
+                <NavButton
+                  active={section === "permissions"}
+                  onClick={() => navigateFromMobileDrawer("permissions")}
+                  icon={<ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                  label="Permissions"
+                  badge={
+                    permissionRulesCount != null && permissionRulesCount > 0
+                      ? String(permissionRulesCount)
                       : undefined
                   }
                 />

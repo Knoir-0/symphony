@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import {
+  Brain,
   ChevronDown,
   ChevronRight,
   FolderGit2,
@@ -42,6 +43,8 @@ export interface ProjectTreePanelProps {
   unassignedSessions: ChatSession[];
   sessions: ChatSession[];
   activeGoalId: string | null;
+  activeMemoryProjectId: string | null;
+  memoryCountByProject?: Record<string, number>;
 
   projectAddMode: ProjectAddMode;
   cloneRepoUrl: string;
@@ -63,6 +66,7 @@ export interface ProjectTreePanelProps {
   onCloneProjectRepo: (e: FormEvent) => void;
   onRemoveProject: (project: RegisteredWorkspace) => void;
   onToggleProjectExpanded: (projectId: string) => void;
+  onOpenProjectMemory: (projectId: string) => void;
   onSelectSession: (session: ChatSession) => void;
   onCreateSession: (projectId?: string | null) => void;
   onDeleteSession: (goalId: string) => void;
@@ -85,6 +89,8 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     unassignedSessions,
     sessions,
     activeGoalId,
+    activeMemoryProjectId,
+    memoryCountByProject,
     projectAddMode,
     cloneRepoUrl,
     cloneDestDir,
@@ -103,6 +109,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     onCloneProjectRepo,
     onRemoveProject,
     onToggleProjectExpanded,
+    onOpenProjectMemory,
     onSelectSession,
     onCreateSession,
     onDeleteSession,
@@ -171,7 +178,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     sess: ChatSession,
     options?: { showProjectName?: boolean },
   ) => {
-    const isActive = activeGoalId === sess.id;
+    const isActive = !activeMemoryProjectId && activeGoalId === sess.id;
     const statusIndicator = sessionStatusIndicator({
       status: sess.status,
       isGenerating: Boolean(generatingGoalIds[sess.id]),
@@ -740,6 +747,51 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                                 : "pl-3.5 pr-0.5 space-y-0.5"
                             }
                           >
+                            {/* Pinned per-project Memory entry */}
+                            <button
+                              type="button"
+                              onClick={() => onOpenProjectMemory(proj.id)}
+                              aria-current={
+                                activeMemoryProjectId === proj.id
+                                  ? "page"
+                                  : undefined
+                              }
+                              className={`w-full flex items-center justify-between gap-2 rounded-xl text-left transition ${
+                                isMobile
+                                  ? "px-3 py-2 text-xs"
+                                  : "px-2 py-1.5 text-xs"
+                              } ${
+                                activeMemoryProjectId === proj.id
+                                  ? "bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium"
+                                  : "text-zinc-300 hover:bg-zinc-800/50 hover:text-zinc-100 border border-transparent"
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                <Brain
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    activeMemoryProjectId === proj.id
+                                      ? "text-violet-300"
+                                      : "text-violet-400"
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">
+                                  {isMobile ? "Workspace Memory" : "Memory"}
+                                </span>
+                              </span>
+                              {memoryCountByProject?.[proj.id] != null && (
+                                <span
+                                  className={`font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md shrink-0 ${
+                                    activeMemoryProjectId === proj.id
+                                      ? "bg-violet-500/25 text-violet-200"
+                                      : "bg-zinc-800/80 text-zinc-400"
+                                  }`}
+                                >
+                                  {memoryCountByProject[proj.id]}
+                                </span>
+                              )}
+                            </button>
+
                             {matchingThreads.length === 0 ? (
                               <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-[0.6875rem] text-zinc-500">
                                 <span>No threads yet</span>

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  Brain,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -11,7 +10,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Shield,
   Sparkles,
   Terminal,
   Trash2,
@@ -26,7 +24,6 @@ import {
   listAgentTools,
   listMcpServers,
   listSkills,
-  listWorkspaceMemories,
   recordErrorLog,
   refreshMcpServer,
   saveCustomSkill,
@@ -45,13 +42,8 @@ import { MarkdownContent } from "./MarkdownContent";
 import { useToast } from "./ui/Toast";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
-import { PermissionsPanel } from "./skills/PermissionsPanel";
-import {
-  MemoryWorkspace,
-  type MemoryWorkspaceHandle,
-} from "./memory/MemoryWorkspace";
 
-type SkillsTab = "playbooks" | "tools" | "permissions" | "mcp" | "memory";
+type SkillsTab = "playbooks" | "tools" | "mcp";
 
 const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
   read: "bg-emerald-500/15 text-emerald-300",
@@ -65,7 +57,6 @@ const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
 interface SkillsViewProps {
   daemonPort: number;
   activeWorkspaceId: string | null;
-  activeWorkspaceName?: string | null;
   onSkillsCountChange?: (count: number) => void;
 }
 
@@ -146,7 +137,6 @@ function PlaybookSwitch({
 export function SkillsView({
   daemonPort,
   activeWorkspaceId,
-  activeWorkspaceName = null,
   onSkillsCountChange,
 }: SkillsViewProps) {
   const [tab, setTab] = useState<SkillsTab>("playbooks");
@@ -159,8 +149,6 @@ export function SkillsView({
   const [showRawSkill, setShowRawSkill] = useState(false);
   const [tools, setTools] = useState<AgentToolDefinition[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerView[]>([]);
-  const [memoryCount, setMemoryCount] = useState<number>(0);
-  const memoryWorkspaceRef = useRef<MemoryWorkspaceHandle | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -241,19 +229,15 @@ export function SkillsView({
     setLoading(true);
     setError(null);
     try {
-      const [sk, tl, mc, mems] = await Promise.all([
+      const [sk, tl, mc] = await Promise.all([
         listSkills(daemonPort, activeWorkspaceId),
         listAgentTools(daemonPort),
         listMcpServers(daemonPort),
-        activeWorkspaceId
-          ? listWorkspaceMemories(daemonPort, activeWorkspaceId).catch(() => [])
-          : Promise.resolve([]),
       ]);
       setSkills(sk);
       onSkillsCountChange?.(sk.length);
       setTools(tl);
       setMcpServers(mc);
-      setMemoryCount(mems.length);
     } catch (e) {
       reportError(e, "Failed to load skills & tools from symphony-daemon");
     } finally {
@@ -537,21 +521,10 @@ export function SkillsView({
                   badge: tools.length,
                 },
                 {
-                  value: "permissions",
-                  label: "Permissions",
-                  icon: <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
-                },
-                {
                   value: "mcp",
                   label: "MCP",
                   icon: <Plug className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
                   badge: mcpServers.length,
-                },
-                {
-                  value: "memory",
-                  label: "Memory",
-                  icon: <Brain className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
-                  badge: activeWorkspaceId ? memoryCount : undefined,
                 },
               ]}
             />
@@ -559,7 +532,7 @@ export function SkillsView({
 
           {/* Search & Actions Row */}
           <div className="flex items-center gap-2">
-            {tab !== "mcp" && tab !== "permissions" && tab !== "memory" && (
+            {tab !== "mcp" && (
               <div className="relative flex-1 lg:w-64 lg:flex-none">
                 <label htmlFor="skills-filter-input" className="sr-only">
                   Filter {tab}
@@ -611,12 +584,7 @@ export function SkillsView({
 
             <button
               type="button"
-              onClick={() => {
-                void loadAll();
-                if (tab === "memory") {
-                  void memoryWorkspaceRef.current?.reload();
-                }
-              }}
+              onClick={() => void loadAll()}
               disabled={loading}
               aria-label="Refresh intelligence data"
               title="Refresh"
@@ -1145,24 +1113,6 @@ export function SkillsView({
             </div>
           )}
         </div>
-      )}
-
-      {/* SCOPED PERMISSIONS TAB */}
-      {tab === "permissions" && (
-        <PermissionsPanel activeWorkspaceId={activeWorkspaceId} />
-      )}
-
-      {/* WORKSPACE MEMORY TAB */}
-      {tab === "memory" && (
-        <MemoryWorkspace
-          ref={memoryWorkspaceRef}
-          daemonPort={daemonPort}
-          workspaceId={activeWorkspaceId}
-          workspaceName={activeWorkspaceName}
-          variant="standalone"
-          onStatusNotice={(msg) => setNotice(msg)}
-          onCountChange={setMemoryCount}
-        />
       )}
 
       {/* MCP SERVERS TAB */}
