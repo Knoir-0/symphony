@@ -51,7 +51,7 @@ export function useWorkspacesControl({
   const [cloneDestDir, setCloneDestDir] = useState("");
   const [manualFolderPath, setManualFolderPath] = useState("");
   const [isProjectBusy, setIsProjectBusy] = useState(false);
-  const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
+  const [mobileProjectsOpen, setMobileProjectsOpen] = useState(true);
 
   const refreshProjects = useCallback(async () => {
     try {
