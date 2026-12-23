@@ -26,7 +26,7 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> boo
     let (canon_name, canon_args) =
         symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     match canon_name.as_str() {
-        "files" | "web_search" | "fetch_url" | "symphony_status" | "delegate_subtasks" => true,
+        "files" | "web" | "symphony_status" | "delegate_subtasks" => true,
         "file" => matches!(
             canon_args.get("action").and_then(Value::as_str),
             Some("read")
@@ -52,7 +52,7 @@ pub(super) fn is_background_eligible(
     let (canon_name, _) = symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     matches!(
         canon_name.as_str(),
-        "run_shell" | "delegate_subtasks" | "web_search" | "fetch_url"
+        "run_shell" | "delegate_subtasks" | "web"
     ) || canon_name.starts_with("mcp__")
 }
 
@@ -558,7 +558,7 @@ impl Drop for BackgroundJobManager {
 }
 
 /// Builds a `'static` future for any background-eligible tool (`run_shell`, `delegate_subtasks`,
-/// `mcp__*`, `web_search`, `fetch_url`).
+/// `mcp__*`, `web`).
 pub(super) fn build_backgroundable_tool_future(
     config: &AgentLoopConfig,
     call: &ToolCallRequest,
@@ -618,7 +618,7 @@ pub(super) fn build_backgroundable_tool_future(
         }));
     }
 
-    // Built-in exec_port backgroundable tools (`run_shell`, `web_search`, `fetch_url`).
+    // Built-in exec_port backgroundable tools (`run_shell`, `web`).
     let exec_clone = Arc::clone(exec_port);
     let workspace = config.workspace.clone();
     let worktree_path = config.worktree_path.clone();

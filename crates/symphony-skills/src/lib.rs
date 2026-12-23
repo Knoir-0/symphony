@@ -115,6 +115,9 @@ mod tests {
         assert!(reg.get("list_dir").is_none());
         assert!(reg.get("find_files").is_none());
         assert!(reg.get("grep_search").is_none());
+        assert!(reg.get("web_search").is_none());
+        assert!(reg.get("fetch_url").is_none());
+        assert!(reg.get("web").is_some());
         assert!(reg.get("files").is_some());
         assert!(reg.get("file").is_some());
         assert!(reg.get("git").is_some());
@@ -130,7 +133,7 @@ mod tests {
         assert!(researcher_tools.iter().any(|t| t.name == "git"));
         assert!(!researcher_tools.iter().any(|t| t.name == "run_shell"));
         // Web tools are hidden by default.
-        assert!(!researcher_tools.iter().any(|t| t.name == "web_search"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "web"));
 
         let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
         assert!(coder_tools.iter().any(|t| t.name == "file"));
@@ -155,7 +158,7 @@ mod tests {
             allowed_permissions: None,
             preferred_tools: None,
         });
-        assert!(opted_in.iter().any(|t| t.name == "web_search"));
+        assert!(opted_in.iter().any(|t| t.name == "web"));
         assert!(opted_in.iter().any(|t| t.name == "git"));
         assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
@@ -225,6 +228,27 @@ mod tests {
         );
         assert_eq!(n, "file");
         assert_eq!(a["action"], "read");
+
+        let (n, a) =
+            normalize_legacy_tool_call("web_search", &serde_json::json!({"query": "rust"}));
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "fetch_url",
+            &serde_json::json!({"url": "https://example.com"}),
+        );
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "fetch");
+
+        let (n, a) =
+            normalize_legacy_tool_call("web", &serde_json::json!({"url": "https://example.com"}));
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "fetch");
+
+        let (n, a) = normalize_legacy_tool_call("web", &serde_json::json!({"query": "rust"}));
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
     }
 
     #[test]
@@ -541,9 +565,9 @@ mod tests {
         assert!(strict_read.iter().any(|t| t.name == "symphony_status"));
         assert!(!strict_read.iter().any(|t| t.name == "run_shell"));
         assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
-        assert!(!strict_read.iter().any(|t| t.name == "web_search"));
+        assert!(!strict_read.iter().any(|t| t.name == "web"));
 
-        // Read + Write + Execute blocks Delete (`run_shell`) and Network (`web_search`).
+        // Read + Write + Execute blocks Delete (`run_shell`) and Network (`web`).
         let no_delete = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Conductor),
             read_only: false,
@@ -560,7 +584,7 @@ mod tests {
         assert!(no_delete.iter().any(|t| t.name == "file"));
         assert!(no_delete.iter().any(|t| t.name == "git"));
         assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
-        assert!(!no_delete.iter().any(|t| t.name == "web_search"));
+        assert!(!no_delete.iter().any(|t| t.name == "web"));
     }
 
     #[test]

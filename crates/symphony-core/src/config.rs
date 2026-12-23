@@ -169,7 +169,7 @@ pub struct NodeConfig {
     #[serde(default)]
     pub preferred_model_id: Option<String>,
     pub static_peers: Vec<String>,
-    /// Opt-in flag to expose outbound internet tools (`web_search`, `fetch_url`).
+    /// Opt-in flag to expose outbound internet tool (`web`).
     /// Disabled by default to preserve strict local-only privacy.
     #[serde(default)]
     pub allow_web_tools: bool,

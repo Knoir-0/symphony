@@ -81,10 +81,10 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `git`, `web_search`,
-/// `fetch_url`, plus legacy aliases `list_dir`, `find_files`, `grep_search`, `grep`, `read_file`,
-/// `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`) strictly confined to
-/// `worktree_root` on an authorized `code_exec` host.
+/// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `git`, `web`, plus
+/// legacy aliases `list_dir`, `find_files`, `grep_search`, `grep`, `read_file`, `write_file`,
+/// `edit_file`, `delete_file`, `move_file`, `git_read`, `web_search`, `fetch_url`) strictly
+/// confined to `worktree_root` on an authorized `code_exec` host.
 pub async fn execute_exec_tool(
     host_manifest: &CapabilityManifest,
     workspace_root: &Path,
@@ -94,51 +94,10 @@ pub async fn execute_exec_tool(
 ) -> Result<ToolExecutionOutput> {
     let started = Instant::now();
 
-    // Web tools do not touch the filesystem and can run without worktree confinement,
-    // though they still require an authorized host when invoked via `symphony-exec`.
-    match tool_name {
-        "web_search" => {
-            let query = req_str(arguments, "query")?;
-            let max_results = opt_usize(arguments, "max_results")
-                .unwrap_or(5)
-                .clamp(1, 10);
-            return match tool_web_search(query, max_results).await {
-                Ok(out) => Ok(ToolExecutionOutput::ok(
-                    tool_name,
-                    out,
-                    started.elapsed().as_millis() as u64,
-                )),
-                Err(e) => Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                )),
-            };
-        }
-        "fetch_url" => {
-            let url = req_str(arguments, "url")?;
-            let max_chars = opt_usize(arguments, "max_chars")
-                .unwrap_or(12_000)
-                .clamp(500, MAX_TOOL_OUTPUT_CHARS);
-            return match tool_fetch_url(url, max_chars).await {
-                Ok(out) => Ok(ToolExecutionOutput::ok(
-                    tool_name,
-                    out,
-                    started.elapsed().as_millis() as u64,
-                )),
-                Err(e) => Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                )),
-            };
-        }
-        _ => {}
-    }
-
     // Normalize legacy split tool names (`list_dir`, `find_files`, `grep_search`, `grep`,
-    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, `git_read`) and
-    // `file`/`files` singular-plural mixups into canonical `files` / `file` / `git` calls.
+    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, `git_read`,
+    // `web_search`, `fetch_url`) and `file`/`files` singular-plural mixups into canonical
+    // `files` / `file` / `git` / `web` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
         "list_dir" => with_default_action("files", "list", arguments),
         "find_files" => with_default_action("files", "find", arguments),
@@ -149,6 +108,19 @@ pub async fn execute_exec_tool(
         "delete_file" => with_default_action("file", "delete", arguments),
         "move_file" => with_default_action("file", "move", arguments),
         "git_read" => ("git".to_string(), arguments.clone()),
+        "web_search" => with_default_action("web", "search", arguments),
+        "fetch_url" => with_default_action("web", "fetch", arguments),
+        "web" => match arguments.get("action").and_then(Value::as_str) {
+            Some(_) => ("web".to_string(), arguments.clone()),
+            None => {
+                let inferred = if opt_str(arguments, "url").is_some() {
+                    "fetch"
+                } else {
+                    "search"
+                };
+                with_default_action("web", inferred, arguments)
+            }
+        },
         "file" => match arguments.get("action").and_then(Value::as_str) {
             Some("list" | "find" | "grep") => ("files".to_string(), arguments.clone()),
             _ => ("file".to_string(), arguments.clone()),
@@ -173,6 +145,55 @@ pub async fn execute_exec_tool(
     };
     let canon_name = canon_name_owned.as_str();
     let canon_args = &canon_args_owned;
+
+    // Web tools do not touch the filesystem and can run without worktree confinement,
+    // though they still require an authorized host when invoked via `symphony-exec`.
+    if canon_name == "web" {
+        let action = req_str(canon_args, "action")?;
+        return match action {
+            "search" => {
+                let query = req_str(canon_args, "query")?;
+                let max_results = opt_usize(canon_args, "max_results")
+                    .unwrap_or(5)
+                    .clamp(1, 10);
+                match tool_web_search(query, max_results).await {
+                    Ok(out) => Ok(ToolExecutionOutput::ok(
+                        tool_name,
+                        out,
+                        started.elapsed().as_millis() as u64,
+                    )),
+                    Err(e) => Ok(ToolExecutionOutput::err(
+                        tool_name,
+                        e.to_string(),
+                        started.elapsed().as_millis() as u64,
+                    )),
+                }
+            }
+            "fetch" => {
+                let url = req_str(canon_args, "url")?;
+                let max_chars = opt_usize(canon_args, "max_chars")
+                    .unwrap_or(12_000)
+                    .clamp(500, MAX_TOOL_OUTPUT_CHARS);
+                match tool_fetch_url(url, max_chars).await {
+                    Ok(out) => Ok(ToolExecutionOutput::ok(
+                        tool_name,
+                        out,
+                        started.elapsed().as_millis() as u64,
+                    )),
+                    Err(e) => Ok(ToolExecutionOutput::err(
+                        tool_name,
+                        e.to_string(),
+                        started.elapsed().as_millis() as u64,
+                    )),
+                }
+            }
+            other => Ok(ToolExecutionOutput::err(
+                tool_name,
+                format!("unsupported web action '{other}'; use search or fetch"),
+                started.elapsed().as_millis() as u64,
+            )),
+        };
+    }
 
     // Android Storage Access Framework (`content://`) workspaces dispatch through the registered
     // OS-scoped SAF provider instead of `std::fs` and do not require desktop `code_exec`.
@@ -1789,6 +1810,17 @@ mod tests {
         .await
         .unwrap();
         assert!(!ssrf.success && ssrf.output.contains("blocked"));
+
+        let ssrf_canon = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "web",
+            &json!({"action": "fetch", "url": "http://127.0.0.1:7331/api/v1/health"}),
+        )
+        .await
+        .unwrap();
+        assert!(!ssrf_canon.success && ssrf_canon.output.contains("blocked"));
     }
 
     #[tokio::test]

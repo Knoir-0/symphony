@@ -162,7 +162,7 @@ pub struct AgentLoopConfig {
     /// When `true`, injects XML `<tool_call>` instructions into the system prompt alongside
     /// OpenAI `tools` JSON so both 14B–70B `--jinja` models and 3B–8B local models can invoke tools.
     pub include_xml_tool_guide: bool,
-    /// Opt-in flag to expose outbound web tools (`web_search`, `fetch_url`).
+    /// Opt-in flag to expose outbound web tool (`web`).
     pub allow_web_tools: bool,
     /// Opt-in flag to expose `git_push` and `create_pull_request`.
     pub allow_git_push: bool,

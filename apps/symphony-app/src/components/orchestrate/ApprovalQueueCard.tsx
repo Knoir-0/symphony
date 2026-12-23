@@ -76,6 +76,15 @@ function formatApprovalDetail(approval: PermissionApproval): string {
     const branch = typeof args.branch === "string" ? ` ${args.branch}` : "";
     return `git ${action}${remote}${branch}`.trim();
   }
+  if (approval.tool_name === "web") {
+    const action = typeof args.action === "string" ? args.action : "";
+    if (action === "fetch" && typeof args.url === "string") {
+      return args.url;
+    }
+    if (action === "search" && typeof args.query === "string") {
+      return args.query;
+    }
+  }
   if (approval.tool_name === "fetch_url" && typeof args.url === "string") {
     return args.url;
   }

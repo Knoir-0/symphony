@@ -437,7 +437,7 @@ name: dependency-upgrader
 description: Safely check and upgrade project dependencies using package registries, changelog research, and test verification.
 domain: git_docs_ops
 roles: [conductor, coder, researcher]
-tools: [file, web_search, fetch_url, run_shell]
+tools: [file, web, run_shell]
 detect_files: [Cargo.toml, package.json, pyproject.toml, requirements.txt, Pipfile, uv.lock, go.mod, pom.xml, build.gradle, build.gradle.kts, Package.swift, "*.csproj", CMakeLists.txt, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
 min_model_tier: small
@@ -445,7 +445,7 @@ min_model_tier: small
 # Dependency Upgrader Playbook
 
 1. **Inspect Manifests**: Read `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`, or `CMakeLists.txt`.
-2. **Check Latest Versions**: If web tools are enabled, use `web_search` and `fetch_url` to check latest versions and breaking changes/migration guides before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`, `dotnet list package --outdated`, `go list -m -u all`) or note the offline limitation.
+2. **Check Latest Versions**: If web tools are enabled, use `web` (`action: "search"` and `"fetch"`) to check latest versions and breaking changes/migration guides before bumping versions. If web tools are disabled, fall back to local registry commands via `run_shell` (e.g. `cargo update --dry-run`, `npm outdated`, `pip list --outdated`, `dotnet list package --outdated`, `go list -m -u all`) or note the offline limitation.
 3. **Apply Minimal Upgrades (or Propose in Plan Mode)**: Update versions with `file` (`action: "edit"`) and regenerate lockfiles via `run_shell`. (In read-only/Plan mode, list the exact version bumps, breaking changes, and upgrade commands instead of editing.)
 4. **Fix Breaking Changes & Verify**: Run tests and linters via `run_shell` until everything builds and passes cleanly.
 "#,

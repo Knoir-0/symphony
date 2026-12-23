@@ -97,7 +97,7 @@ pub struct ToolFilter {
     /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
     /// mutating actions per-action via `PermissionPolicy`).
     pub read_only: bool,
-    /// When `false`, outbound web tools (`web_search`, `fetch_url`) are hidden.
+    /// When `false`, outbound web tool (`web`) is hidden.
     pub allow_web_tools: bool,
     /// Legacy opt-in flag retained for backwards compatibility with config/API callers.
     pub allow_git_push: bool,
@@ -269,10 +269,10 @@ impl ToolRegistry {
 }
 
 /// Normalizes legacy split tool calls (`list_dir`, `find_files`, `grep_search`, `grep`,
-/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`) and common
-/// singular/plural `file`/`files` mixups into canonical `files` / `file` / `git` invocations so
-/// smaller local models don't burn turns on name mismatches while still passing through the exact
-/// same scoped permission checks.
+/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`,
+/// `web_search`, `fetch_url`) and common singular/plural `file`/`files` mixups into canonical
+/// `files` / `file` / `git` / `web` invocations so smaller local models don't burn turns on name
+/// mismatches while still passing through the exact same scoped permission checks.
 pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String, Value) {
     let with_action = |canonical: &str, action: &str| -> (String, Value) {
         let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -291,6 +291,23 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "delete_file" => with_action("file", "delete"),
         "move_file" => with_action("file", "move"),
         "git_read" => ("git".to_string(), arguments.clone()),
+        "web_search" => with_action("web", "search"),
+        "fetch_url" => with_action("web", "fetch"),
+        "web" => match arguments.get("action").and_then(Value::as_str) {
+            Some(_) => ("web".to_string(), arguments.clone()),
+            None => {
+                let inferred = if arguments
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    "fetch"
+                } else {
+                    "search"
+                };
+                with_action("web", inferred)
+            }
+        },
         "file" => match arguments.get("action").and_then(Value::as_str) {
             Some("list" | "find" | "grep") => ("files".to_string(), arguments.clone()),
             _ => ("file".to_string(), arguments.clone()),
@@ -461,34 +478,22 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             mcp_server: None,
         },
         ToolDefinition {
-            name: "web_search".into(),
-            description: "Search the web for documentation, error messages, API references, or solutions.".into(),
+            name: "web".into(),
+            description: "Search the web ('search') for documentation, error messages, or API references, or fetch a public HTTP/HTTPS page ('fetch') and return cleaned readable text.".into(),
             category: ToolCategory::Web,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["query"],
+                "required": ["action"],
                 "properties": {
-                    "query": { "type": "string", "description": "Search query." },
-                    "max_results": { "type": "integer", "description": "Max results (1-10, default 5)." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read, ToolPermission::Network],
-            read_only: true,
-            requires_code_exec: false,
-            enabled: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "fetch_url".into(),
-            description: "Fetch a web page or raw documentation URL and return cleaned readable text.".into(),
-            category: ToolCategory::Web,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["url"],
-                "properties": {
-                    "url": { "type": "string", "description": "HTTP/HTTPS URL to fetch." },
-                    "max_chars": { "type": "integer", "description": "Character cap (default 12000)." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["search", "fetch"],
+                        "description": "Web operation to perform: 'search' the web or 'fetch' a URL."
+                    },
+                    "query": { "type": "string", "description": "For 'search': search query." },
+                    "max_results": { "type": "integer", "description": "For 'search': max results (1-10, default 5)." },
+                    "url": { "type": "string", "description": "For 'fetch': public HTTP/HTTPS URL to fetch." },
+                    "max_chars": { "type": "integer", "description": "For 'fetch': character cap (500-32000, default 12000)." }
                 }
             }),
             allowed_roles: all_roles(),

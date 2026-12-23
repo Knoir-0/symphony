@@ -794,6 +794,21 @@ impl PermissionPolicy {
                         .decision
                         != PermissionDecision::Deny
             }
+            "web" => {
+                self.evaluate(&ToolInvocation::Web {
+                    action: WebAction::Search,
+                    domain: None,
+                })
+                .decision
+                    != PermissionDecision::Deny
+                    || self
+                        .evaluate(&ToolInvocation::Web {
+                            action: WebAction::Fetch,
+                            domain: Some("example.com".into()),
+                        })
+                        .decision
+                        != PermissionDecision::Deny
+            }
             "web_search" => {
                 self.evaluate(&ToolInvocation::Web {
                     action: WebAction::Search,

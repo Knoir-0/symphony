@@ -2244,7 +2244,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
             _openai_tools: Vec<Value>,
         ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
             let step = self.step.fetch_add(1, Ordering::SeqCst);
-            let goal_id = self.coding_goal_id;
+            let _goal_id = self.coding_goal_id;
             let observed = Arc::clone(&self.observed_tool_outputs);
             Box::pin(async move {
                 for msg in messages.iter().filter(|m| m.role == "tool") {
@@ -6322,16 +6322,16 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
                 };
                 if t == 0 {
                     self.turn0_had_git_commit
-                        .store(has_tool("web_search"), Ordering::SeqCst);
+                        .store(has_tool("web"), Ordering::SeqCst);
                 } else if t == 1 {
                     self.turn1_had_git_commit
-                        .store(has_tool("web_search"), Ordering::SeqCst);
+                        .store(has_tool("web"), Ordering::SeqCst);
                     self.turn1_had_git_push
                         .store(has_tool("git_push"), Ordering::SeqCst);
                     let saw_note = messages.iter().any(|m| {
                         m.role == "tool"
                             && m.content.as_deref().is_some_and(|c| {
-                                c.contains("Newly unlocked tools:") && c.contains("`web_search`")
+                                c.contains("Newly unlocked tools:") && c.contains("`web`")
                             })
                     });
                     self.turn1_saw_xml_unlock_note

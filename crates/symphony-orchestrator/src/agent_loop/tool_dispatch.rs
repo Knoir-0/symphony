@@ -17,7 +17,7 @@ use symphony_inference::ToolCallRequest;
 use symphony_skills::{McpClientManager, SkillCatalog};
 use uuid::Uuid;
 
-use crate::engine::{ActiveDelegationView, WorkspaceExecPort};
+use crate::engine::WorkspaceExecPort;
 
 use super::background_jobs::strip_background_arg;
 use super::context::{
@@ -544,16 +544,21 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 .unwrap_or("?");
             format!("git {action}")
         }
-        "web_search" => {
-            let q = canon_args
-                .get("query")
+        "web" => {
+            let action = canon_args
+                .get("action")
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            format!("web_search: {q}")
-        }
-        "fetch_url" => {
-            let url = canon_args.get("url").and_then(Value::as_str).unwrap_or("");
-            format!("fetch_url: {url}")
+                .unwrap_or("search");
+            if action == "fetch" {
+                let url = canon_args.get("url").and_then(Value::as_str).unwrap_or("");
+                format!("web fetch: {url}")
+            } else {
+                let q = canon_args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                format!("web search: {q}")
+            }
         }
         other => other.to_string(),
     }
@@ -693,19 +698,33 @@ pub(super) fn evaluate_tool_call(
                 .map(ToOwned::to_owned);
             policy.evaluate(&ToolInvocation::Git { action, target })
         }
-        "web_search" => policy.evaluate(&ToolInvocation::Web {
-            action: WebAction::Search,
-            domain: None,
-        }),
-        "fetch_url" => {
-            let domain = canon_args
-                .get("url")
+        "web" => {
+            let action_str = canon_args
+                .get("action")
                 .and_then(Value::as_str)
-                .and_then(extract_url_host);
-            policy.evaluate(&ToolInvocation::Web {
-                action: WebAction::Fetch,
-                domain,
-            })
+                .unwrap_or("search");
+            match action_str {
+                "search" => policy.evaluate(&ToolInvocation::Web {
+                    action: WebAction::Search,
+                    domain: None,
+                }),
+                "fetch" => {
+                    let domain = canon_args
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .and_then(extract_url_host);
+                    policy.evaluate(&ToolInvocation::Web {
+                        action: WebAction::Fetch,
+                        domain,
+                    })
+                }
+                other => PolicyEvaluation {
+                    decision: PermissionDecision::Deny,
+                    matched_rule_id: None,
+                    reason: format!("unsupported web action '{other}'; use search or fetch"),
+                    suggested_rule: None,
+                },
+            }
         }
         "memory" => {
             let action = match canon_args

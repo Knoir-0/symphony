@@ -248,7 +248,7 @@ pub trait WorkspaceExecPort: Send + Sync {
     }
 
     /// Executes a named built-in agent tool (`files`, `file`, `run_shell`, `git`, etc.)
-    /// `git`, `web_search`, `fetch_url`, etc.) inside the workspace.
+    /// `git`, `web`, etc.) inside the workspace.
     fn execute_tool(
         &self,
         _workspace: RegisteredWorkspace,
