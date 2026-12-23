@@ -49,6 +49,7 @@ export interface AutomationTreePanelProps {
   automations: Automation[];
   workspaces: RegisteredWorkspace[];
   selectedId: string | null;
+  isCreating?: boolean;
   filter: AutomateFilter;
   searchQuery: string;
   nowMs: number;
@@ -73,6 +74,7 @@ export function AutomationTreePanel({
   automations,
   workspaces,
   selectedId,
+  isCreating = false,
   filter,
   searchQuery,
   nowMs,
@@ -257,46 +259,32 @@ export function AutomationTreePanel({
           isMobile ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
         } space-y-2 shrink-0 border-b border-zinc-800/70`}
       >
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex-1 min-w-0 flex items-center">
-            <label htmlFor={`automations-filter-${variant}`} className="sr-only">
-              Filter automations
-            </label>
-            <Search
-              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              id={`automations-filter-${variant}`}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSetSearchQuery(e.target.value)}
-              placeholder="Filter automations…"
-              className={`w-full min-w-0 rounded-full border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
-                isMobile ? "h-9" : "h-8"
-              } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSetSearchQuery("")}
-                aria-label="Clear filter"
-                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          {!isMobile && (
+        <div className="relative flex items-center">
+          <label htmlFor={`automations-filter-${variant}`} className="sr-only">
+            Filter automations
+          </label>
+          <Search
+            className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            id={`automations-filter-${variant}`}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSetSearchQuery(e.target.value)}
+            placeholder="Filter automations…"
+            className={`w-full min-w-0 rounded-full border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
+              isMobile ? "h-9" : "h-8"
+            } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
+          />
+          {searchQuery && (
             <button
               type="button"
-              onClick={() => onCreateAutomation(null)}
-              className="inline-flex items-center gap-1 h-8 px-3 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
-              title="New automation"
+              onClick={() => onSetSearchQuery("")}
+              aria-label="Clear filter"
+              className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>New</span>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -468,35 +456,60 @@ export function AutomationTreePanel({
         )}
       </div>
 
-      {/* Compact Scheduler Pulse Footer */}
-      <div className="px-3 py-2 border-t border-zinc-800/80 bg-zinc-950/60 flex items-center justify-between gap-2 shrink-0 safe-bottom md:pb-2">
-        <div className="min-w-0 truncate text-[0.6875rem] font-mono tabular-nums text-zinc-400">
-          <span className="text-zinc-200">
-            {activeCount}/{automations.length}
-          </span>{" "}
-          armed
-          {nextUpcoming && (
-            <>
-              {" "}
-              · Next{" "}
-              <span className="text-violet-300">
-                {formatCountdown(nextUpcoming.auto.next_run_at, nowMs)}
-              </span>
-            </>
-          )}
-        </div>
+      {/* Bottom Footer Actions + Scheduler Pulse (matches Orchestrate rail) */}
+      <div
+        className={`${
+          isMobile ? "px-3 pt-2.5 pb-3 safe-bottom" : "px-2.5 pt-2.5 pb-2.5"
+        } border-t border-zinc-800/80 bg-zinc-950/60 space-y-2 shrink-0`}
+      >
         <button
           type="button"
-          onClick={onRefresh}
-          className="inline-flex items-center justify-center h-6 w-6 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition shrink-0"
-          title="Refresh automations"
-          aria-label="Refresh automations"
+          onClick={() => onCreateAutomation(null)}
+          className={`w-full inline-flex items-center justify-center gap-1.5 ${
+            isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+          } border text-xs transition ${
+            isCreating
+              ? "bg-violet-600 border-violet-500 text-white font-medium"
+              : "border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-zinc-300"
+          }`}
+          title="New automation"
         >
-          <RefreshCw
-            className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
+          <Plus
+            className={`h-3.5 w-3.5 ${isCreating ? "text-white" : "text-zinc-400"}`}
             aria-hidden="true"
           />
+          New Automation
         </button>
+
+        <div className="flex items-center justify-between gap-2 px-1 text-[0.6875rem] font-mono tabular-nums text-zinc-500">
+          <div className="min-w-0 truncate">
+            <span className="text-zinc-300">
+              {activeCount}/{automations.length}
+            </span>{" "}
+            armed
+            {nextUpcoming && (
+              <>
+                {" "}
+                · Next{" "}
+                <span className="text-violet-300">
+                  {formatCountdown(nextUpcoming.auto.next_run_at, nowMs)}
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center justify-center h-6 w-6 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition shrink-0"
+            title="Refresh automations"
+            aria-label="Refresh automations"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
       </div>
     </div>
   );

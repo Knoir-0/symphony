@@ -21,11 +21,9 @@ import {
   Pencil,
   Play,
   Plus,
-  Sparkles,
   Square,
   Trash2,
   Wrench,
-  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -59,14 +57,22 @@ import { useToast } from "./ui/Toast";
 import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
-import { Switch } from "./ui/Switch";
 import { MarkdownContent } from "./MarkdownContent";
 import {
   AutomationTreePanel,
   type AutomateFilter,
 } from "./automate/AutomationTreePanel";
+import {
+  buildScheduleFromValues,
+  describeSchedule,
+  isoToLocalDateTimeInput,
+  localDateTimeInputToIso,
+  ScheduleBuilderCard,
+  type ScheduleDraftValues,
+  type ScheduleKind,
+} from "./automate/ScheduleBuilderCard";
 
-type ScheduleKind = AutomationSchedule["kind"];
+type EditorMode = "view" | "edit" | "create";
 
 const AUTOMATE_RAIL_WIDTH_KEY = "symphony.automateRailWidth";
 const AUTOMATE_RAIL_OPEN_KEY = "symphony.automateRailOpen";
@@ -149,7 +155,7 @@ interface AutomationDraft {
   approvalTimeoutSecs: string;
 }
 
-function formatTrustProfileLabel(profile: TrustProfile): string {
+function formatTrustProfileLabel(profile: TrustProfile | "" | null | undefined): string {
   switch (profile) {
     case "strict":
       return "Strict";
@@ -157,19 +163,31 @@ function formatTrustProfileLabel(profile: TrustProfile): string {
       return "Standard Dev";
     case "trusted":
       return "Trusted";
+    default:
+      return "Inherit Workspace";
   }
 }
 
-const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+function formatApprovalTimeoutLabel(secs: number | null | undefined): string {
+  if (secs === null || secs === undefined) return "5 minutes (Default)";
+  if (secs === 0) return "Auto-deny immediately";
+  const mins = Math.round(secs / 60);
+  return `${mins} ${mins === 1 ? "minute" : "minutes"}`;
+}
 
-const INTERVAL_PRESETS = [
-  { label: "15m", minutes: 15 },
-  { label: "30m", minutes: 30 },
-  { label: "1h", minutes: 60 },
-  { label: "6h", minutes: 360 },
-  { label: "12h", minutes: 720 },
-  { label: "24h", minutes: 1440 },
-];
+function formatAgentModeLabel(
+  mode: ChatAgentMode,
+  androidHosted: boolean,
+): string {
+  switch (mode) {
+    case "agent":
+      return androidHosted ? "Agent · Files only" : "Agent · Full tools";
+    case "plan":
+      return "Plan · Read-only";
+    case "chat":
+      return "Chat · No tools";
+  }
+}
 
 const STARTER_TEMPLATES: Array<{
   name: string;
@@ -260,100 +278,6 @@ function draftFromAutomation(auto: Automation, localNodeId: string): AutomationD
     base.cronExpression = auto.schedule.expression;
   }
   return base;
-}
-
-function buildScheduleFromDraft(draft: AutomationDraft): AutomationSchedule {
-  switch (draft.scheduleKind) {
-    case "interval": {
-      const startAt = localDateTimeInputToIso(draft.startAtLocal);
-      return {
-        kind: "interval",
-        every_minutes: Math.max(1, Math.min(43200, Math.round(draft.everyMinutes || 1))),
-        ...(startAt ? { start_at: startAt } : {}),
-      };
-    }
-    case "daily":
-      return {
-        kind: "daily",
-        hour: Math.max(0, Math.min(23, Math.round(draft.hour || 0))),
-        minute: Math.max(0, Math.min(59, Math.round(draft.minute || 0))),
-      };
-    case "weekly":
-      return {
-        kind: "weekly",
-        weekdays: [...draft.weekdays].sort((a, b) => a - b),
-        hour: Math.max(0, Math.min(23, Math.round(draft.hour || 0))),
-        minute: Math.max(0, Math.min(59, Math.round(draft.minute || 0))),
-      };
-    case "cron":
-      return {
-        kind: "cron",
-        expression: draft.cronExpression.trim(),
-      };
-  }
-}
-
-function formatTimeHm(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-
-function isoToLocalDateTimeInput(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function localDateTimeInputToIso(value: string): string | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.trim());
-  if (!match) return null;
-  const [, y, mo, d, h, mi] = match;
-  const date = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), 0, 0);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toISOString();
-}
-
-function formatScheduleStartAt(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  const monthDay = date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  return `${monthDay}, ${formatTimeHm(date.getHours(), date.getMinutes())}`;
-}
-
-function describeSchedule(schedule: AutomationSchedule): string {
-  switch (schedule.kind) {
-    case "interval": {
-      const m = schedule.every_minutes;
-      let base: string;
-      if (m % 1440 === 0) {
-        const d = m / 1440;
-        base = d === 1 ? "Every day" : `Every ${d} days`;
-      } else if (m % 60 === 0) {
-        const h = m / 60;
-        base = h === 1 ? "Every hour" : `Every ${h} hours`;
-      } else {
-        base = `Every ${m} min`;
-      }
-      const startLabel = formatScheduleStartAt(schedule.start_at);
-      return startLabel ? `${base} · from ${startLabel}` : base;
-    }
-    case "daily":
-      return `Daily at ${formatTimeHm(schedule.hour, schedule.minute)}`;
-    case "weekly": {
-      const days = [...schedule.weekdays]
-        .sort((a, b) => a - b)
-        .map((d) => WEEKDAY_LABELS[d] ?? "?")
-        .join(", ");
-      return `${days || "Weekly"} at ${formatTimeHm(schedule.hour, schedule.minute)}`;
-    }
-    case "cron":
-      return `Cron: ${schedule.expression}`;
-  }
 }
 
 function formatCountdown(iso: string | null, nowMs: number): string {
@@ -604,10 +528,11 @@ export function AutomateView({
     [persistRailWidth, railWidth],
   );
 
-  // Create / Edit drawer
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  // Inline editor mode ("view" | "edit" | "create")
+  const [editorMode, setEditorMode] = useState<EditorMode>("view");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<AutomationDraft>(() => createEmptyDraft(workspaces[0]?.id));
+  const isEditing = editorMode === "edit" || editorMode === "create";
 
   // Clock tick for live countdowns & running durations
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -696,15 +621,18 @@ export function AutomateView({
     };
   }, [refreshAutomations, refreshRuns, selectedId]);
 
-  // Escape closes drawer
+  // Escape exits inline edit/create mode
   useEffect(() => {
-    if (!drawerOpen) return;
+    if (!isEditing) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrawerOpen(false);
+      if (e.key === "Escape" && busyKey !== "save") {
+        setEditorMode("view");
+        setEditingId(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawerOpen]);
+  }, [busyKey, isEditing]);
 
   const selectedAutomation = useMemo(
     () => automations.find((a) => a.id === selectedId) ?? null,
@@ -754,11 +682,12 @@ export function AutomateView({
     [localDisplayName, localNodeId, pairedPeers],
   );
 
-  const openCreateDrawer = (
+  const openCreateMode = (
     preset?: (typeof STARTER_TEMPLATES)[number],
     workspaceIdOverride?: string | null,
   ) => {
     setError(null);
+    setConfirmDeleteId(null);
     setEditingId(null);
     const chosenWs =
       workspaceIdOverride === ""
@@ -796,18 +725,59 @@ export function AutomateView({
       }
     }
     setDraft(next);
-    setDrawerOpen(true);
+    setEditorMode("create");
+    setMobileDetailOpen(true);
   };
 
-  const openEditDrawer = (auto: Automation) => {
+  const applyStarterTemplate = (preset: (typeof STARTER_TEMPLATES)[number]) => {
+    const chosenWs = workspaces.find((w) => w.id === draft.workspaceId);
+    setDraft((prev) => {
+      const next: AutomationDraft = {
+        ...prev,
+        name: preset.name,
+        prompt: preset.prompt,
+        agentMode:
+          isAndroidHostedWorkspace(chosenWs) && preset.agentMode === "agent"
+            ? "plan"
+            : preset.agentMode,
+        scheduleKind: preset.schedule.kind,
+      };
+      if (preset.schedule.kind === "interval") {
+        next.everyMinutes = preset.schedule.every_minutes;
+        next.startAtLocal = isoToLocalDateTimeInput(preset.schedule.start_at);
+      } else if (preset.schedule.kind === "daily") {
+        next.hour = preset.schedule.hour;
+        next.minute = preset.schedule.minute;
+      } else if (preset.schedule.kind === "weekly") {
+        next.weekdays = [...preset.schedule.weekdays];
+        next.hour = preset.schedule.hour;
+        next.minute = preset.schedule.minute;
+      } else if (preset.schedule.kind === "cron") {
+        next.cronExpression = preset.schedule.expression;
+      }
+      return next;
+    });
+  };
+
+  const openEditMode = (auto: Automation) => {
     setError(null);
+    setConfirmDeleteId(null);
     setEditingId(auto.id);
     setDraft(draftFromAutomation(auto, localNodeId));
-    setDrawerOpen(true);
+    setEditorMode("edit");
   };
 
-  const handleSaveDraft = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const cancelEditing = () => {
+    setError(null);
+    setEditingId(null);
+    setEditorMode("view");
+    if (automations.length === 0) {
+      setMobileDetailOpen(false);
+    }
+  };
+
+  const handleSaveDraft = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setError(null);
     setNotice(null);
 
@@ -846,7 +816,7 @@ export function AutomateView({
       model_id: draft.modelId || null,
       owner_node_id: ownerNodeId,
       target_node_id: ownerNodeId,
-      schedule: buildScheduleFromDraft(draft),
+      schedule: buildScheduleFromValues(draft),
       enabled: draft.enabled,
       trust_profile:
         draft.agentMode === "agent" && draft.trustProfile
@@ -863,7 +833,8 @@ export function AutomateView({
       const saved = editingId
         ? await updateAutomation(daemonPort, editingId, payload)
         : await createAutomation(daemonPort, payload);
-      setDrawerOpen(false);
+      setEditorMode("view");
+      setEditingId(null);
       setSelectedId(saved.id);
       setMobileDetailOpen(true);
       setNotice(
@@ -957,14 +928,19 @@ export function AutomateView({
     });
   };
 
-  const previewScheduleLabel = useMemo(
-    () => describeSchedule(buildScheduleFromDraft(draft)),
-    [draft],
-  );
+  const updateScheduleDraft = (patch: Partial<ScheduleDraftValues>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
 
   const selectedWorkspace = selectedAutomation?.workspace_id
     ? (workspaceMap.get(selectedAutomation.workspace_id) ?? null)
     : null;
+  const activeWorkspace = isEditing
+    ? draft.workspaceId
+      ? (workspaceMap.get(draft.workspaceId) ?? null)
+      : null
+    : selectedWorkspace;
+  const activeIsAndroidWorkspace = isAndroidHostedWorkspace(activeWorkspace);
   const selectedOwner = selectedAutomation
     ? resolveOwner(
         selectedAutomation.owner_node_id || selectedAutomation.target_node_id,
@@ -1000,7 +976,8 @@ export function AutomateView({
       variant={variant}
       automations={automations}
       workspaces={workspaces}
-      selectedId={selectedId}
+      selectedId={editorMode === "create" ? null : selectedId}
+      isCreating={editorMode === "create"}
       filter={filter}
       searchQuery={searchQuery}
       nowMs={nowMs}
@@ -1016,13 +993,15 @@ export function AutomateView({
       onSetSearchQuery={setSearchQuery}
       onSelectAutomation={(auto) => {
         setSelectedId(auto.id);
+        setEditorMode("view");
+        setEditingId(null);
         setConfirmDeleteId(null);
         if (variant === "mobile") {
           setMobileDetailOpen(true);
         }
       }}
       onToggleAutomation={(auto) => void handleToggle(auto)}
-      onCreateAutomation={(wsId) => openCreateDrawer(undefined, wsId)}
+      onCreateAutomation={(wsId) => openCreateMode(undefined, wsId)}
       onRefresh={handleRefreshAll}
     />
   );
@@ -1048,9 +1027,61 @@ export function AutomateView({
       </button>
     ) : null;
 
+  const renderHeaderStatusPill = () => {
+    if (editorMode === "create") {
+      return <StatusPill tone="neutral">Draft</StatusPill>;
+    }
+    if (editorMode === "edit") {
+      return <StatusPill tone="neutral">Editing</StatusPill>;
+    }
+    if (!selectedAutomation) return null;
+    if (selectedAutomation.is_running) {
+      return (
+        <StatusPill tone="violet" pulse dotColor="bg-violet-400">
+          Running
+        </StatusPill>
+      );
+    }
+    if (selectedAutomation.enabled) {
+      return (
+        <StatusPill tone="emerald" dotColor="bg-emerald-400">
+          Armed
+        </StatusPill>
+      );
+    }
+    return <StatusPill tone="neutral">Paused</StatusPill>;
+  };
+
+  const renderSettingRow = (
+    label: string,
+    detailContent: React.ReactNode,
+    editContent: React.ReactNode,
+    htmlFor?: string,
+  ) => (
+    <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-4 min-h-[46px]">
+      {htmlFor && isEditing ? (
+        <label htmlFor={htmlFor} className="text-xs text-zinc-400 shrink-0">
+          {label}
+        </label>
+      ) : (
+        <span className="text-xs text-zinc-400 shrink-0">{label}</span>
+      )}
+      <div className="w-full sm:w-auto sm:flex sm:justify-end sm:min-w-0 sm:flex-1 sm:max-w-xs">
+        {isEditing ? editContent : detailContent}
+      </div>
+    </div>
+  );
+
+  const activeAgentMode: ChatAgentMode = isEditing
+    ? draft.agentMode
+    : (selectedAutomation?.agent_mode ?? "agent");
+  const showDesktopRail = railOpen && automations.length > 0;
+  const selectInputClass =
+    "w-full h-9 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30";
+
   return (
     <section className="flex-1 flex flex-col min-h-0">
-      {!loading && automations.length === 0 ? (
+      {!loading && automations.length === 0 && editorMode !== "create" ? (
         <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
           {/* Mobile Header (Empty State) */}
           <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
@@ -1079,7 +1110,7 @@ export function AutomateView({
               {renderComputePill()}
               <button
                 type="button"
-                onClick={() => openCreateDrawer()}
+                onClick={() => openCreateMode()}
                 className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1093,7 +1124,7 @@ export function AutomateView({
             <span className="text-sm font-semibold text-zinc-100">Automate</span>
             <button
               type="button"
-              onClick={() => openCreateDrawer()}
+              onClick={() => openCreateMode()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1121,7 +1152,7 @@ export function AutomateView({
                   <button
                     key={tpl.name}
                     type="button"
-                    onClick={() => openCreateDrawer(tpl)}
+                    onClick={() => openCreateMode(tpl)}
                     className="group rounded-xl border border-zinc-800 bg-zinc-900/50 hover:border-violet-500/45 hover:bg-zinc-900/80 p-3.5 text-left transition space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -1153,7 +1184,7 @@ export function AutomateView({
           }`}
         >
           {/* Desktop Resizable Project-Grouped Automation Rail */}
-          {railOpen && (
+          {showDesktopRail && (
             <>
               <aside
                 style={{ width: `${railWidth}px` }}
@@ -1195,7 +1226,7 @@ export function AutomateView({
           )}
 
           {/* Mobile / Tablet Page 1: Full-Screen Automation Tree */}
-          {!mobileDetailOpen && (
+          {!mobileDetailOpen && editorMode !== "create" && (
             <div className="lg:hidden flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
               <header className="safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1222,15 +1253,6 @@ export function AutomateView({
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   {renderComputePill()}
-                  <button
-                    type="button"
-                    onClick={() => openCreateDrawer()}
-                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
-                    title="New automation"
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>New</span>
-                  </button>
                 </div>
               </header>
 
@@ -1238,126 +1260,83 @@ export function AutomateView({
             </div>
           )}
 
-          {/* Main Detail Column (Desktop always; Mobile Page 2 when mobileDetailOpen) */}
+          {/* Main Detail / Inline Editor Column */}
           <div
             className={`${
-              mobileDetailOpen ? "flex" : "hidden lg:flex"
+              mobileDetailOpen || editorMode === "create"
+                ? "flex"
+                : "hidden lg:flex"
             } flex-1 flex-col min-w-0 min-h-0 bg-zinc-950 ${
               isResizingRail ? "pointer-events-none" : ""
             }`}
           >
-            {/* Mobile / Tablet Page 2: Sticky Detail Header */}
-            {selectedAutomation && (
-              <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setMobileDetailOpen(false)}
-                  aria-label="Back to automations"
-                  className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
-                >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                </button>
-
-                <div className="flex-1 min-w-0 px-0.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-sm font-semibold text-zinc-100 truncate leading-tight">
-                      {selectedAutomation.name}
-                    </span>
-                    <StatusDot
-                      tone={
-                        selectedAutomation.is_running
-                          ? "violet"
-                          : selectedAutomation.enabled
-                            ? "emerald"
-                            : "neutral"
+            {/* Mobile / Tablet Navigation-Only Header (No Run / Edit buttons) */}
+            {(selectedAutomation || editorMode === "create") && (
+              <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3.5 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2.5 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isEditing) {
+                        cancelEditing();
+                      } else {
+                        setMobileDetailOpen(false);
                       }
-                      pulse={selectedAutomation.is_running}
-                    />
-                  </div>
-                  <div className="text-[0.6875rem] font-mono text-zinc-400 truncate leading-tight mt-0.5">
-                    {selectedWorkspace ? `${selectedWorkspace.name} · ` : ""}
-                    {describeSchedule(selectedAutomation.schedule)}
-                  </div>
+                    }}
+                    aria-label={
+                      isEditing ? "Cancel editing" : "Back to automations"
+                    }
+                    className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <span className="text-sm font-semibold text-zinc-100 truncate">
+                    {editorMode === "create"
+                      ? "New Automation"
+                      : (selectedAutomation?.name ?? "Automate")}
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {selectedAutomation.is_running ? (
-                    <button
-                      type="button"
-                      disabled={
-                        !selectedOwner?.isOnline ||
-                        busyKey === `cancel:${selectedAutomation.id}`
-                      }
-                      onClick={() => void handleCancelRun(selectedAutomation)}
-                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium shrink-0 transition"
-                    >
-                      {busyKey === `cancel:${selectedAutomation.id}` ? (
-                        <Loader2
-                          className="h-3.5 w-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Square
-                          className="h-3 w-3 fill-current"
-                          aria-hidden="true"
-                        />
-                      )}
-                      Stop
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={
-                        !selectedOwner?.isOnline ||
-                        busyKey === `run:${selectedAutomation.id}`
-                      }
-                      onClick={() => void handleRunNow(selectedAutomation)}
-                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium shrink-0 transition"
-                    >
-                      {busyKey === `run:${selectedAutomation.id}` ? (
-                        <Loader2
-                          className="h-3.5 w-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Play
-                          className="h-3 w-3 fill-current"
-                          aria-hidden="true"
-                        />
-                      )}
-                      Run
-                    </button>
-                  )}
+                  {renderHeaderStatusPill()}
                 </div>
               </header>
             )}
 
-            {/* Desktop Quiet Single-Line Header */}
+            {/* Desktop Navigation-Only Single-Line Header (No Run / Edit buttons) */}
             <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={toggleRailOpen}
-                  className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
-                  title={
-                    railOpen
-                      ? "Collapse automations rail"
-                      : "Show automations rail"
-                  }
-                  aria-label={
-                    railOpen
-                      ? "Collapse automations rail"
-                      : "Show automations rail"
-                  }
-                >
-                  {railOpen ? (
-                    <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
+                {automations.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleRailOpen}
+                    className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+                    title={
+                      railOpen
+                        ? "Collapse automations rail"
+                        : "Show automations rail"
+                    }
+                    aria-label={
+                      railOpen
+                        ? "Collapse automations rail"
+                        : "Show automations rail"
+                    }
+                  >
+                    {railOpen ? (
+                      <PanelLeftClose
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <PanelLeftOpen
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                )}
 
-                {selectedWorkspace && (
+                {editorMode !== "create" && selectedWorkspace && (
                   <>
                     <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
                       <FolderGit2
@@ -1371,455 +1350,791 @@ export function AutomateView({
                 )}
 
                 <span className="text-sm font-semibold text-zinc-100 truncate">
-                  {selectedAutomation ? selectedAutomation.name : "Automate"}
+                  {editorMode === "create"
+                    ? "New Automation"
+                    : selectedAutomation
+                      ? selectedAutomation.name
+                      : "Automate"}
                 </span>
-
-                {selectedAutomation &&
-                  (selectedAutomation.is_running ? (
-                    <StatusPill tone="violet" pulse dotColor="bg-violet-400">
-                      Running
-                    </StatusPill>
-                  ) : selectedAutomation.enabled ? (
-                    <StatusPill tone="emerald" dotColor="bg-emerald-400">
-                      Armed
-                    </StatusPill>
-                  ) : (
-                    <StatusPill tone="neutral">Paused</StatusPill>
-                  ))}
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {!railOpen && (
+              <div className="flex items-center gap-2 shrink-0">
+                {!railOpen && automations.length > 0 && !isEditing && (
                   <button
                     type="button"
-                    onClick={() => openCreateDrawer()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                    onClick={() => openCreateMode()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     New
                   </button>
                 )}
-
-                {selectedAutomation && selectedOwner && (
-                  <>
-                    {selectedAutomation.is_running ? (
-                      <button
-                        type="button"
-                        disabled={
-                          !selectedOwner.isOnline ||
-                          busyKey === `cancel:${selectedAutomation.id}`
-                        }
-                        title={
-                          !selectedOwner.isOnline
-                            ? `${selectedOwner.displayName} is offline`
-                            : undefined
-                        }
-                        onClick={() => void handleCancelRun(selectedAutomation)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                      >
-                        {busyKey === `cancel:${selectedAutomation.id}` ? (
-                          <Loader2
-                            className="h-3.5 w-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Square
-                            className="h-3 w-3 fill-current"
-                            aria-hidden="true"
-                          />
-                        )}
-                        Stop
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={
-                          !selectedOwner.isOnline ||
-                          busyKey === `run:${selectedAutomation.id}`
-                        }
-                        title={
-                          !selectedOwner.isOnline
-                            ? `${selectedOwner.displayName} is offline`
-                            : undefined
-                        }
-                        onClick={() => void handleRunNow(selectedAutomation)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
-                      >
-                        {busyKey === `run:${selectedAutomation.id}` ? (
-                          <Loader2
-                            className="h-3.5 w-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Play
-                            className="h-3 w-3 fill-current"
-                            aria-hidden="true"
-                          />
-                        )}
-                        Run Now
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => openEditDrawer(selectedAutomation)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
-                    >
-                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                      Edit
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmDeleteId(
-                          confirmDeleteId === selectedAutomation.id
-                            ? null
-                            : selectedAutomation.id,
-                        )
-                      }
-                      className="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition"
-                      title="Delete automation"
-                      aria-label="Delete automation"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </>
-                )}
+                {renderHeaderStatusPill()}
               </div>
             </header>
 
-            {/* Centered Editorial Detail Canvas */}
+            {/* Shared-Skeleton Detail & Inline Editor Canvas */}
             <div className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-5 safe-bottom">
-              {selectedAutomation && selectedOwner ? (
-                <div className="max-w-3xl mx-auto space-y-5">
-                  {confirmDeleteId === selectedAutomation.id && (
-                    <div className="rounded-xl border border-rose-500/35 overflow-hidden">
-                      <InlineConfirm
-                        variant="bar"
-                        prompt={`Delete "${selectedAutomation.name}"? Past Orchestrate threads will be preserved.`}
-                        confirmLabel="Confirm Delete"
-                        busy={busyKey === `delete:${selectedAutomation.id}`}
-                        onConfirm={() => void handleDelete(selectedAutomation)}
-                        onCancel={() => setConfirmDeleteId(null)}
-                      />
+              {editorMode === "create" ||
+              (selectedAutomation && selectedOwner) ? (
+                <form
+                  id="automation-editor-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (isEditing) {
+                      void handleSaveDraft();
+                    }
+                  }}
+                  className="max-w-3xl mx-auto space-y-5 pb-4"
+                >
+                  {/* Starter Templates (Create mode only) */}
+                  {editorMode === "create" && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-zinc-400 px-0.5">
+                        Start from a template
+                      </div>
+                      <div className="flex sm:grid sm:grid-cols-3 gap-2.5 overflow-x-auto no-scrollbar pb-1 sm:pb-0">
+                        {STARTER_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.name}
+                            type="button"
+                            onClick={() => applyStarterTemplate(tpl)}
+                            className="group w-56 sm:w-auto shrink-0 rounded-xl border border-zinc-800 bg-zinc-900/50 hover:border-violet-500/45 hover:bg-zinc-900/80 p-3.5 text-left transition space-y-1"
+                          >
+                            <div className="text-xs font-semibold text-zinc-100 group-hover:text-violet-200 transition truncate">
+                              {tpl.name}
+                            </div>
+                            <div className="text-[0.6875rem] font-mono text-zinc-500">
+                              {tpl.summary}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
-                  {/* Mobile-only Status + Edit/Delete Strip */}
-                  <div className="flex lg:hidden flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {selectedAutomation.is_running ? (
-                        <StatusPill tone="violet" pulse dotColor="bg-violet-400">
-                          Running
-                        </StatusPill>
-                      ) : selectedAutomation.enabled ? (
-                        <StatusPill tone="emerald" dotColor="bg-emerald-400">
-                          Armed
-                        </StatusPill>
-                      ) : (
-                        <StatusPill tone="neutral">Paused</StatusPill>
-                      )}
-                      {selectedAutomation.enabled &&
-                        selectedAutomation.next_run_at && (
-                          <span className="text-xs font-mono tabular-nums text-violet-300">
-                            Next{" "}
-                            {formatCountdown(
-                              selectedAutomation.next_run_at,
-                              nowMs,
-                            )}
-                          </span>
-                        )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditDrawer(selectedAutomation)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                  {/* 1. Unboxed Hero / Identity + Inline Actions (Shared Geometry) */}
+                  <div className="space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        {/* Workspace Eyebrow Slot */}
+                        <div className="h-7 flex items-center">
+                          {isEditing ? (
+                            <>
+                              <label
+                                htmlFor="automation-workspace"
+                                className="sr-only"
+                              >
+                                Workspace
+                              </label>
+                              <select
+                                id="automation-workspace"
+                                value={draft.workspaceId}
+                                onChange={(e) => {
+                                  const nextWsId = e.target.value;
+                                  const nextWs = workspaces.find(
+                                    (w) => w.id === nextWsId,
+                                  );
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    workspaceId: nextWsId,
+                                    ownerNodeId:
+                                      nextWs?.owner_node_id ||
+                                      prev.ownerNodeId ||
+                                      localNodeId,
+                                  }));
+                                }}
+                                className="h-7 rounded-lg border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                              >
+                                <option value="">None (General Chat)</option>
+                                {workspaces.map((ws) => (
+                                  <option key={ws.id} value={ws.id}>
+                                    {ws.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          ) : (
+                            <span className="text-xs font-mono text-zinc-400 truncate">
+                              {selectedWorkspace
+                                ? selectedWorkspace.name
+                                : "General"}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Title Slot */}
+                        <div className="min-h-[36px] flex items-center">
+                          {isEditing ? (
+                            <>
+                              <label
+                                htmlFor="automation-draft-name"
+                                className="sr-only"
+                              >
+                                Automation Name
+                              </label>
+                              <input
+                                id="automation-draft-name"
+                                type="text"
+                                value={draft.name}
+                                onChange={(e) =>
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    name: e.target.value,
+                                  }))
+                                }
+                                placeholder="e.g. Daily Repo Health Check"
+                                className="w-full h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-3 text-base font-semibold tracking-tight text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                                required
+                              />
+                            </>
+                          ) : (
+                            <h2 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100 leading-snug">
+                              {selectedAutomation?.name}
+                            </h2>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Inline Action Row (Detail always; Edit on sm+ since mobile uses sticky bottom bar) */}
+                      <div
+                        className={`${
+                          isEditing ? "hidden sm:flex" : "flex"
+                        } items-center gap-2 shrink-0 sm:pt-7`}
                       >
-                        <Pencil className="h-3 w-3" aria-hidden="true" />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmDeleteId(
-                            confirmDeleteId === selectedAutomation.id
-                              ? null
-                              : selectedAutomation.id,
+                        {isEditing ? (
+                          <>
+                            <button
+                              key="action-cancel"
+                              type="button"
+                              onClick={cancelEditing}
+                              className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              key="action-save"
+                              type="button"
+                              disabled={busyKey === "save"}
+                              onClick={() => void handleSaveDraft()}
+                              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                            >
+                              {busyKey === "save" && (
+                                <Loader2
+                                  className="h-3.5 w-3.5 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {editorMode === "create"
+                                ? "Create Automation"
+                                : "Save Changes"}
+                            </button>
+                          </>
+                        ) : (
+                          selectedAutomation &&
+                          selectedOwner && (
+                            <>
+                              {selectedAutomation.is_running ? (
+                                <button
+                                  key="action-stop"
+                                  type="button"
+                                  disabled={
+                                    !selectedOwner.isOnline ||
+                                    busyKey ===
+                                      `cancel:${selectedAutomation.id}`
+                                  }
+                                  title={
+                                    !selectedOwner.isOnline
+                                      ? `${selectedOwner.displayName} is offline`
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    void handleCancelRun(selectedAutomation)
+                                  }
+                                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                                >
+                                  {busyKey ===
+                                  `cancel:${selectedAutomation.id}` ? (
+                                    <Loader2
+                                      className="h-3.5 w-3.5 animate-spin"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Square
+                                      className="h-3 w-3 fill-current"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  Stop
+                                </button>
+                              ) : (
+                                <button
+                                  key="action-run"
+                                  type="button"
+                                  disabled={
+                                    !selectedOwner.isOnline ||
+                                    busyKey === `run:${selectedAutomation.id}`
+                                  }
+                                  title={
+                                    !selectedOwner.isOnline
+                                      ? `${selectedOwner.displayName} is offline`
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    void handleRunNow(selectedAutomation)
+                                  }
+                                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                                >
+                                  {busyKey ===
+                                  `run:${selectedAutomation.id}` ? (
+                                    <Loader2
+                                      className="h-3.5 w-3.5 animate-spin"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Play
+                                      className="h-3 w-3 fill-current"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  Run Now
+                                </button>
+                              )}
+
+                              <button
+                                key="action-edit"
+                                type="button"
+                                onClick={() => openEditMode(selectedAutomation)}
+                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                              >
+                                <Pencil
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                Edit
+                              </button>
+
+                              <button
+                                key="action-delete"
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDeleteId(
+                                    confirmDeleteId === selectedAutomation.id
+                                      ? null
+                                      : selectedAutomation.id,
+                                  )
+                                }
+                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                                title="Delete automation"
+                                aria-label="Delete automation"
+                              >
+                                <Trash2
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </>
                           )
-                        }
-                        className="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition"
-                        title="Delete automation"
-                        aria-label="Delete automation"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                        )}
+                      </div>
                     </div>
+
+                    {!isEditing &&
+                      selectedAutomation &&
+                      confirmDeleteId === selectedAutomation.id && (
+                        <div className="rounded-xl border border-rose-500/35 overflow-hidden">
+                          <InlineConfirm
+                            variant="bar"
+                            prompt={`Delete "${selectedAutomation.name}"? Past Orchestrate threads will be preserved.`}
+                            confirmLabel="Confirm Delete"
+                            busy={busyKey === `delete:${selectedAutomation.id}`}
+                            onConfirm={() =>
+                              void handleDelete(selectedAutomation)
+                            }
+                            onCancel={() => setConfirmDeleteId(null)}
+                          />
+                        </div>
+                      )}
                   </div>
 
-                  {/* Compact 4-Tile Spec Strip */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2">
-                      <div className="text-[0.6875rem] text-zinc-500">
-                        Schedule
-                      </div>
-                      <div className="text-zinc-100 font-mono truncate mt-0.5">
-                        {describeSchedule(selectedAutomation.schedule)}
-                      </div>
-                      <div
-                        className={`text-[0.6875rem] font-mono tabular-nums mt-0.5 ${
-                          selectedAutomation.enabled
-                            ? "text-violet-300"
-                            : "text-zinc-500"
-                        }`}
-                      >
-                        {selectedAutomation.enabled
-                          ? `Next ${formatCountdown(selectedAutomation.next_run_at, nowMs)}`
-                          : "Paused"}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2">
-                      <div className="text-[0.6875rem] text-zinc-500">
-                        Mode &amp; Trust
-                      </div>
-                      <div className="text-zinc-100 font-mono uppercase mt-0.5">
-                        {selectedAutomation.agent_mode}
-                      </div>
-                      <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
-                        {selectedAutomation.agent_mode === "agent" &&
-                        selectedAutomation.trust_profile
-                          ? formatTrustProfileLabel(
-                              selectedAutomation.trust_profile,
-                            )
-                          : selectedAutomation.agent_mode === "agent"
-                            ? "Workspace default"
-                            : "No tool writes"}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2">
-                      <div className="text-[0.6875rem] text-zinc-500">
-                        Runs On
-                      </div>
-                      <div className="flex items-center gap-1.5 text-zinc-100 truncate mt-0.5">
-                        <StatusDot
-                          tone={selectedOwner.isOnline ? "emerald" : "neutral"}
-                          className={
-                            !selectedOwner.isOnline ? "text-zinc-500" : ""
-                          }
-                        />
-                        <span className="truncate">
-                          {selectedOwner.displayName}
+                  {/* 2. Prompt Card (Calm border, identical typography in Detail & Edit) */}
+                  <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+                      {isEditing ? (
+                        <label
+                          htmlFor="automation-draft-prompt"
+                          className="text-xs font-semibold text-zinc-400"
+                        >
+                          Prompt
+                        </label>
+                      ) : (
+                        <span className="text-xs font-semibold text-zinc-400">
+                          Prompt
                         </span>
-                      </div>
-                      <div className="text-[0.6875rem] font-mono text-zinc-500 mt-0.5">
-                        {selectedOwner.isOnline ? "Online" : "Offline"}
-                      </div>
+                      )}
+                    </div>
+                    <div className="p-4">
+                      {isEditing ? (
+                        <textarea
+                          id="automation-draft-prompt"
+                          rows={4}
+                          value={draft.prompt}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              prompt: e.target.value,
+                            }))
+                          }
+                          placeholder="Describe what the agent should inspect, verify, or produce on each run..."
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 resize-y"
+                          required
+                        />
+                      ) : (
+                        <p className="text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                          {selectedAutomation?.prompt}
+                        </p>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* 3. Schedule Card (Same summary + Armed switch; smooth in-place expand) */}
+                  <ScheduleBuilderCard
+                    isEditing={isEditing}
+                    schedule={
+                      selectedAutomation?.schedule ??
+                      buildScheduleFromValues(draft)
+                    }
+                    enabled={
+                      selectedAutomation
+                        ? selectedAutomation.enabled
+                        : draft.enabled
+                    }
+                    nextRunAt={selectedAutomation?.next_run_at ?? null}
+                    nextRunCountdown={
+                      selectedAutomation?.enabled
+                        ? formatCountdown(
+                            selectedAutomation.next_run_at,
+                            nowMs,
+                          )
+                        : null
+                    }
+                    nowMs={nowMs}
+                    toggleDisabled={
+                      selectedAutomation
+                        ? busyKey === `toggle:${selectedAutomation.id}`
+                        : false
+                    }
+                    draft={draft}
+                    onToggleLiveEnabled={() => {
+                      if (selectedAutomation) {
+                        void handleToggle(selectedAutomation);
+                      }
+                    }}
+                    onChangeDraft={updateScheduleDraft}
+                    onToggleWeekday={toggleWeekday}
+                  />
+
+                  {/* 4. Runtime & Permissions Card (Identical row-by-row skeleton in Detail & Edit) */}
+                  <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+                    <div className="px-4 py-3">
+                      <span className="text-xs font-semibold text-zinc-400">
+                        Runtime &amp; Permissions
+                      </span>
                     </div>
 
-                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2">
-                      <div className="text-[0.6875rem] text-zinc-500">
-                        Model &amp; Thinking
-                      </div>
-                      <div
-                        className="text-zinc-100 truncate mt-0.5"
+                    {renderSettingRow(
+                      "Execution Mode",
+                      <span className="text-xs font-medium text-zinc-100">
+                        {formatAgentModeLabel(
+                          activeAgentMode,
+                          activeIsAndroidWorkspace,
+                        )}
+                      </span>,
+                      <div className="w-full space-y-1">
+                        <SegmentedControl<ChatAgentMode>
+                          ariaLabel="Execution Mode"
+                          size="sm"
+                          fullWidth
+                          value={draft.agentMode}
+                          onChange={(mode) =>
+                            setDraft((prev) => ({ ...prev, agentMode: mode }))
+                          }
+                          options={[
+                            { value: "agent", label: "Agent" },
+                            { value: "plan", label: "Plan" },
+                            { value: "chat", label: "Chat" },
+                          ]}
+                        />
+                        {draft.agentMode === "agent" &&
+                          activeIsAndroidWorkspace && (
+                            <p className="text-[0.6875rem] text-zinc-500">
+                              Files only on Android workspaces (no shell, git,
+                              or MCP).
+                            </p>
+                          )}
+                      </div>,
+                    )}
+
+                    {renderSettingRow(
+                      "Runs On",
+                      selectedOwner ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-100 truncate">
+                          <StatusDot
+                            tone={
+                              selectedOwner.isOnline ? "emerald" : "neutral"
+                            }
+                            className={
+                              !selectedOwner.isOnline ? "text-zinc-500" : ""
+                            }
+                          />
+                          <span className="truncate">
+                            {selectedOwner.displayName}
+                          </span>
+                          <span className="text-[0.6875rem] font-mono text-zinc-500 shrink-0">
+                            ({selectedOwner.isOnline ? "Online" : "Offline"})
+                          </span>
+                        </span>
+                      ) : null,
+                      <select
+                        id="automation-owner-node"
+                        value={draft.ownerNodeId || localNodeId}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            ownerNodeId: e.target.value,
+                          }))
+                        }
+                        className={selectInputClass}
+                      >
+                        <option value={localNodeId}>
+                          {localDisplayName} (This Device)
+                        </option>
+                        {pairedPeers.map((peer) => (
+                          <option key={peer.node_id} value={peer.node_id}>
+                            {peer.display_name} (
+                            {peer.online ? "Online" : "Offline"})
+                          </option>
+                        ))}
+                        {draft.ownerNodeId &&
+                          draft.ownerNodeId !== localNodeId &&
+                          !pairedPeers.some(
+                            (p) => p.node_id === draft.ownerNodeId,
+                          ) && (
+                            <option value={draft.ownerNodeId}>
+                              {draft.ownerNodeId} (Offline)
+                            </option>
+                          )}
+                      </select>,
+                      "automation-owner-node",
+                    )}
+
+                    {renderSettingRow(
+                      "Model",
+                      <span
+                        className="text-xs font-medium text-zinc-100 truncate"
                         title={selectedModelLabel}
                       >
                         {selectedModelLabel}
-                      </div>
-                      <div className="text-[0.6875rem] font-mono uppercase text-zinc-400 mt-0.5">
-                        Think: {selectedAutomation.thinking_level}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Prompt Well */}
-                  <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/35 p-4 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[0.6875rem] uppercase tracking-wider font-semibold text-zinc-500">
-                        Prompt
-                      </span>
-                      <span className="text-[0.6875rem] font-mono text-zinc-500 truncate">
-                        {selectedWorkspace ? selectedWorkspace.name : "General"}
-                      </span>
-                    </div>
-                    <p className="text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
-                      {selectedAutomation.prompt}
-                    </p>
-                  </div>
-
-                  {/* Run History */}
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 px-0.5">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                          Run History
-                        </h4>
-                        <span className="text-[0.6875rem] font-mono text-zinc-500">
-                          {runs.length}
+                      </span>,
+                      installedModels.length > 0 ? (
+                        <select
+                          id="automation-model-override"
+                          value={draft.modelId}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              modelId: e.target.value,
+                            }))
+                          }
+                          className={selectInputClass}
+                        >
+                          <option value="">Use currently loaded model</option>
+                          {installedModels.map((m) => (
+                            <option key={m.model_id} value={m.model_id}>
+                              {m.display_name} ({m.quantization})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-xs text-zinc-400">
+                          Use currently loaded model
                         </span>
-                      </div>
-                      {loadingRuns && (
-                        <Loader2
-                          className="h-3.5 w-3.5 text-zinc-400 animate-spin"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </div>
+                      ),
+                      installedModels.length > 0
+                        ? "automation-model-override"
+                        : undefined,
+                    )}
 
-                    <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/40 divide-y divide-zinc-800/80 overflow-hidden">
-                      {runs.length === 0 ? (
-                        <div className="p-6 text-center text-xs text-zinc-500 space-y-2.5">
-                          <p>No runs recorded yet.</p>
-                          <button
-                            type="button"
-                            disabled={!selectedOwner.isOnline}
-                            onClick={() =>
-                              void handleRunNow(selectedAutomation)
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
-                          >
-                            <Play
-                              className="h-3 w-3 fill-current"
+                    {renderSettingRow(
+                      "Thinking Level",
+                      <span className="text-xs font-mono uppercase text-zinc-100">
+                        {selectedAutomation?.thinking_level ??
+                          draft.thinkingLevel}
+                      </span>,
+                      <select
+                        id="automation-thinking-level"
+                        value={draft.thinkingLevel}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            thinkingLevel: e.target.value as ThinkingLevel,
+                          }))
+                        }
+                        className={selectInputClass}
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="off">Off</option>
+                        <option value="on">On (Binary)</option>
+                        <option value="minimal">Minimal</option>
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="xhigh">XHigh</option>
+                        <option value="max">Max</option>
+                      </select>,
+                      "automation-thinking-level",
+                    )}
+
+                    {activeAgentMode === "agent" &&
+                      renderSettingRow(
+                        "Permissions",
+                        <span className="text-xs font-medium text-zinc-100">
+                          {formatTrustProfileLabel(
+                            selectedAutomation?.trust_profile,
+                          )}
+                        </span>,
+                        <select
+                          id="automation-trust-profile"
+                          value={draft.trustProfile}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              trustProfile: e.target.value as
+                                | TrustProfile
+                                | "",
+                            }))
+                          }
+                          className={selectInputClass}
+                        >
+                          <option value="">Inherit Workspace</option>
+                          <option value="strict">
+                            Strict (Approve writes &amp; shell)
+                          </option>
+                          <option value="standard_dev">
+                            Standard Dev (Safe local dev)
+                          </option>
+                          <option value="trusted">Trusted (Autonomous)</option>
+                        </select>,
+                        "automation-trust-profile",
+                      )}
+
+                    {activeAgentMode === "agent" &&
+                      renderSettingRow(
+                        "Approval Timeout",
+                        <span className="text-xs font-medium text-zinc-100">
+                          {formatApprovalTimeoutLabel(
+                            selectedAutomation?.approval_timeout_secs,
+                          )}
+                        </span>,
+                        <select
+                          id="automation-approval-timeout"
+                          value={draft.approvalTimeoutSecs}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              approvalTimeoutSecs: e.target.value,
+                            }))
+                          }
+                          className={selectInputClass}
+                        >
+                          <option value="">5 minutes (Default)</option>
+                          <option value="60">1 minute</option>
+                          <option value="120">2 minutes</option>
+                          <option value="600">10 minutes</option>
+                          <option value="900">15 minutes</option>
+                          <option value="0">Auto-deny immediately</option>
+                        </select>,
+                        "automation-approval-timeout",
+                      )}
+                  </section>
+
+                  {/* 5. Run History (ONLY rendered in Detail view — hidden while editing/creating) */}
+                  {editorMode === "view" &&
+                    selectedAutomation &&
+                    selectedOwner && (
+                      <section className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 px-0.5">
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-xs font-semibold text-zinc-400">
+                              Run History
+                            </h4>
+                            <span className="text-[0.6875rem] font-mono text-zinc-500">
+                              {runs.length}
+                            </span>
+                          </div>
+                          {loadingRuns && (
+                            <Loader2
+                              className="h-3.5 w-3.5 text-zinc-400 animate-spin"
                               aria-hidden="true"
                             />
-                            Run First Execution
-                          </button>
+                          )}
                         </div>
-                      ) : (
-                        runs.map((run) => {
-                          const meta = runStatusMeta(run.status);
-                          const expanded = !!expandedRunIds[run.id];
-                          const hasPreview = Boolean(
-                            run.output_preview || run.error_text,
-                          );
 
-                          return (
-                            <div key={run.id} className="p-3.5 space-y-2.5">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                  <StatusPill
-                                    tone={meta.tone}
-                                    pulse={run.status === "running"}
-                                    dotColor={meta.dot}
-                                  >
-                                    {run.status === "running" ? (
-                                      <Loader2
-                                        className="h-3 w-3 animate-spin"
-                                        aria-hidden="true"
-                                      />
-                                    ) : run.status === "succeeded" ? (
-                                      <CheckCircle2
-                                        className="h-3 w-3"
-                                        aria-hidden="true"
-                                      />
-                                    ) : run.status === "failed" ? (
-                                      <XCircle
-                                        className="h-3 w-3"
-                                        aria-hidden="true"
-                                      />
-                                    ) : (
-                                      <AlertCircle
-                                        className="h-3 w-3"
-                                        aria-hidden="true"
-                                      />
-                                    )}
-                                    {meta.label}
-                                  </StatusPill>
-
-                                  <MetaTag tone="neutral" mono>
-                                    {run.trigger === "schedule"
-                                      ? "Scheduled"
-                                      : "Manual"}
-                                  </MetaTag>
-
-                                  {run.tool_calls_count > 0 && (
-                                    <MetaTag tone="violet" mono>
-                                      <Wrench
-                                        className="h-2.5 w-2.5"
-                                        aria-hidden="true"
-                                      />
-                                      {run.tool_calls_count} tool
-                                      {run.tool_calls_count > 1 ? "s" : ""}
-                                    </MetaTag>
-                                  )}
-
-                                  <span className="text-[0.6875rem] font-mono tabular-nums text-zinc-500">
-                                    {formatRelativeTime(run.started_at, nowMs)}{" "}
-                                    ·{" "}
-                                    {formatDuration(
-                                      run.started_at,
-                                      run.ended_at,
-                                      nowMs,
-                                    )}
-                                  </span>
-                                </div>
-
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {hasPreview && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedRunIds((prev) => ({
-                                          ...prev,
-                                          [run.id]: !prev[run.id],
-                                        }))
-                                      }
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
-                                    >
-                                      <ChevronDown
-                                        className={`h-3.5 w-3.5 transition-transform ${
-                                          expanded ? "rotate-180" : ""
-                                        }`}
-                                      />
-                                      {expanded ? "Hide" : "Output"}
-                                    </button>
-                                  )}
-
-                                  {run.goal_id && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onOpenRunInOrchestrate(
-                                          run.goal_id!,
-                                          selectedAutomation.workspace_id,
-                                        )
-                                      }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[0.6875rem] font-medium transition"
-                                    >
-                                      Open in Orchestrate
-                                      <ArrowUpRight
-                                        className="h-3 w-3"
-                                        aria-hidden="true"
-                                      />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              {expanded && hasPreview && (
-                                run.error_text ? (
-                                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs whitespace-pre-wrap leading-relaxed text-rose-200 font-mono">
-                                    {run.error_text}
-                                  </div>
-                                ) : (
-                                  <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/80 p-3.5">
-                                    <MarkdownContent
-                                      content={run.output_preview ?? ""}
-                                      compact
-                                    />
-                                  </div>
-                                )
-                              )}
+                        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+                          {runs.length === 0 ? (
+                            <div className="p-6 text-center text-xs text-zinc-500 space-y-2.5">
+                              <p>No runs recorded yet.</p>
+                              <button
+                                type="button"
+                                disabled={!selectedOwner.isOnline}
+                                onClick={() =>
+                                  void handleRunNow(selectedAutomation)
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
+                              >
+                                <Play
+                                  className="h-3 w-3 fill-current"
+                                  aria-hidden="true"
+                                />
+                                Run First Execution
+                              </button>
                             </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                </div>
+                          ) : (
+                            runs.map((run) => {
+                              const meta = runStatusMeta(run.status);
+                              const expanded = !!expandedRunIds[run.id];
+                              const hasPreview = Boolean(
+                                run.output_preview || run.error_text,
+                              );
+
+                              return (
+                                <div key={run.id} className="p-4 space-y-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                      <StatusPill
+                                        tone={meta.tone}
+                                        pulse={run.status === "running"}
+                                        dotColor={meta.dot}
+                                      >
+                                        {run.status === "running" ? (
+                                          <Loader2
+                                            className="h-3 w-3 animate-spin"
+                                            aria-hidden="true"
+                                          />
+                                        ) : run.status === "succeeded" ? (
+                                          <CheckCircle2
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                        ) : run.status === "failed" ? (
+                                          <XCircle
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                        ) : (
+                                          <AlertCircle
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                        {meta.label}
+                                      </StatusPill>
+
+                                      <MetaTag tone="neutral" mono>
+                                        {run.trigger === "schedule"
+                                          ? "Scheduled"
+                                          : "Manual"}
+                                      </MetaTag>
+
+                                      {run.tool_calls_count > 0 && (
+                                        <MetaTag tone="violet" mono>
+                                          <Wrench
+                                            className="h-2.5 w-2.5"
+                                            aria-hidden="true"
+                                          />
+                                          {run.tool_calls_count} tool
+                                          {run.tool_calls_count > 1 ? "s" : ""}
+                                        </MetaTag>
+                                      )}
+
+                                      <span className="text-[0.6875rem] font-mono tabular-nums text-zinc-500">
+                                        {formatRelativeTime(
+                                          run.started_at,
+                                          nowMs,
+                                        )}{" "}
+                                        ·{" "}
+                                        {formatDuration(
+                                          run.started_at,
+                                          run.ended_at,
+                                          nowMs,
+                                        )}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {hasPreview && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedRunIds((prev) => ({
+                                              ...prev,
+                                              [run.id]: !prev[run.id],
+                                            }))
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                                        >
+                                          <ChevronDown
+                                            className={`h-3.5 w-3.5 transition-transform ${
+                                              expanded ? "rotate-180" : ""
+                                            }`}
+                                          />
+                                          {expanded ? "Hide" : "Output"}
+                                        </button>
+                                      )}
+
+                                      {run.goal_id && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onOpenRunInOrchestrate(
+                                              run.goal_id!,
+                                              selectedAutomation.workspace_id,
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[0.6875rem] font-medium transition"
+                                        >
+                                          Open in Orchestrate
+                                          <ArrowUpRight
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {expanded &&
+                                    hasPreview &&
+                                    (run.error_text ? (
+                                      <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs whitespace-pre-wrap leading-relaxed text-rose-200 font-mono">
+                                        {run.error_text}
+                                      </div>
+                                    ) : (
+                                      <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/80 p-3.5">
+                                        <MarkdownContent
+                                          content={run.output_preview ?? ""}
+                                          compact
+                                        />
+                                      </div>
+                                    ))}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </section>
+                    )}
+                </form>
               ) : (
                 <div className="h-full flex items-center justify-center text-xs text-zinc-500">
                   {loading
@@ -1828,560 +2143,35 @@ export function AutomateView({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
 
-      {/* Responsive Create / Edit Drawer (Desktop right-dock, Mobile bottom sheet) */}
-      {drawerOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={editingId ? "Edit Automation" : "New Automation"}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end md:items-stretch md:justify-end"
-          onClick={() => setDrawerOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full md:max-w-lg bg-zinc-900 border-t md:border-t-0 md:border-l border-zinc-800 rounded-t-3xl md:rounded-none max-h-[88dvh] md:max-h-none md:h-full flex flex-col shadow-2xl overflow-hidden"
-          >
-            {/* Mobile grab handle */}
-            <div className="md:hidden pt-2.5 pb-1 flex justify-center">
-              <span className="w-10 h-1 rounded-full bg-zinc-700" />
-            </div>
-
-            <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-violet-400" aria-hidden="true" />
-                <h3 className="text-sm font-semibold text-zinc-100">
-                  {editingId ? "Edit Automation" : "New Automation"}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition"
-                aria-label="Close drawer"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleSaveDraft(e)}
-              className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4"
-            >
-              {/* Name */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="automation-draft-name"
-                  className="block text-[0.6875rem] font-medium text-zinc-300"
-                >
-                  Name
-                </label>
-                <input
-                  id="automation-draft-name"
-                  type="text"
-                  value={draft.name}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, name: e.target.value }))
-                  }
-                  placeholder="e.g. Daily Repo Health Check"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
-                  required
-                />
-              </div>
-
-              {/* Prompt */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="automation-draft-prompt"
-                  className="block text-[0.6875rem] font-medium text-zinc-300"
-                >
-                  Prompt
-                </label>
-                <textarea
-                  id="automation-draft-prompt"
-                  rows={4}
-                  value={draft.prompt}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, prompt: e.target.value }))
-                  }
-                  placeholder="Describe what the agent should inspect, verify, or produce on each run..."
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 resize-y"
-                  required
-                />
-              </div>
-
-              {/* Schedule Builder */}
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[0.6875rem] font-semibold text-zinc-200">
-                    Schedule
-                  </span>
-                  <span className="text-[0.6875rem] font-mono text-violet-300">
-                    {previewScheduleLabel}
-                  </span>
-                </div>
-
-                <SegmentedControl<ScheduleKind>
-                  ariaLabel="Schedule type"
-                  size="sm"
-                  fullWidthMobile
-                  value={draft.scheduleKind}
-                  onChange={(kind) =>
-                    setDraft((prev) => ({ ...prev, scheduleKind: kind }))
-                  }
-                  options={[
-                    { value: "interval", label: "Interval" },
-                    { value: "daily", label: "Daily" },
-                    { value: "weekly", label: "Weekly" },
-                    { value: "cron", label: "Cron" },
-                  ]}
-                />
-
-                {draft.scheduleKind === "interval" && (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      {INTERVAL_PRESETS.map((p) => (
-                        <button
-                          key={p.minutes}
-                          type="button"
-                          onClick={() =>
-                            setDraft((prev) => ({
-                              ...prev,
-                              everyMinutes: p.minutes,
-                            }))
-                          }
-                          className={`px-2 py-1 rounded-lg text-[0.6875rem] font-mono border transition ${
-                            draft.everyMinutes === p.minutes
-                              ? "bg-violet-500/20 border-violet-400/40 text-violet-200"
-                              : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                          }`}
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <label
-                        htmlFor="automation-every-minutes"
-                        className="text-[0.6875rem] text-zinc-400"
-                      >
-                        Every
-                      </label>
-                      <input
-                        id="automation-every-minutes"
-                        type="number"
-                        min={1}
-                        max={43200}
-                        aria-describedby="automation-every-minutes-unit"
-                        value={draft.everyMinutes}
-                        onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            everyMinutes: Math.max(1, Number(e.target.value) || 1),
-                          }))
-                        }
-                        className="w-24 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
-                      />
-                      <span
-                        id="automation-every-minutes-unit"
-                        className="text-[0.6875rem] text-zinc-400"
-                      >
-                        minutes
-                      </span>
-                    </div>
-                    <div className="space-y-1.5 pt-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label
-                          htmlFor="automation-interval-start-at"
-                          className="text-[0.6875rem] text-zinc-400"
-                        >
-                          Start at
-                        </label>
-                        <input
-                          id="automation-interval-start-at"
-                          type="datetime-local"
-                          aria-describedby="automation-interval-start-at-help"
-                          value={draft.startAtLocal}
-                          onChange={(e) =>
-                            setDraft((prev) => ({
-                              ...prev,
-                              startAtLocal: e.target.value,
-                            }))
-                          }
-                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
-                        />
-                        {draft.startAtLocal && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                startAtLocal: "",
-                              }))
-                            }
-                            className="px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <p
-                        id="automation-interval-start-at-help"
-                        className="text-[0.6875rem] text-zinc-500"
-                      >
-                        Leave blank to start immediately; past times align to the next interval slot.
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {(draft.scheduleKind === "daily" ||
-                  draft.scheduleKind === "weekly") && (
-                  <div className="space-y-3">
-                    {draft.scheduleKind === "weekly" && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {WEEKDAY_LABELS.map((label, idx) => {
-                          const active = draft.weekdays.includes(idx);
-                          return (
-                            <button
-                              key={label}
-                              type="button"
-                              onClick={() => toggleWeekday(idx)}
-                              className={`px-2.5 py-1 rounded-lg text-[0.6875rem] font-medium border transition ${
-                                active
-                                  ? "bg-violet-500/20 border-violet-400/40 text-violet-200"
-                                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-2">
-                      <label
-                        htmlFor="automation-local-time"
-                        className="text-[0.6875rem] text-zinc-400"
-                      >
-                        Local time
-                      </label>
-                      <input
-                        id="automation-local-time"
-                        type="time"
-                        value={formatTimeHm(draft.hour, draft.minute)}
-                        onChange={(e) => {
-                          const [h, m] = e.target.value.split(":").map(Number);
-                          if (!Number.isNaN(h) && !Number.isNaN(m)) {
-                            setDraft((prev) => ({
-                              ...prev,
-                              hour: h,
-                              minute: m,
-                            }));
-                          }
-                        }}
-                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {draft.scheduleKind === "cron" && (
-                  <div className="space-y-1.5">
-                    <label htmlFor="automation-cron-expression" className="sr-only">
-                      Cron expression
-                    </label>
-                    <input
-                      id="automation-cron-expression"
-                      type="text"
-                      aria-describedby="automation-cron-help"
-                      value={draft.cronExpression}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          cronExpression: e.target.value,
-                        }))
-                      }
-                      placeholder="0 9 * * 1-5"
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
-                    />
-                    <p
-                      id="automation-cron-help"
-                      className="text-[0.6875rem] text-zinc-500"
-                    >
-                      5 fields in local time:{" "}
-                      <code className="font-mono text-zinc-400">
-                        minute hour day-of-month month day-of-week
-                      </code>
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Execution Settings */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="automation-workspace"
-                    className="block text-[0.6875rem] font-medium text-zinc-300"
-                  >
-                    Workspace
-                  </label>
-                  <select
-                    id="automation-workspace"
-                    value={draft.workspaceId}
-                    onChange={(e) => {
-                      const nextWsId = e.target.value;
-                      const nextWs = workspaces.find((w) => w.id === nextWsId);
-                      setDraft((prev) => ({
-                        ...prev,
-                        workspaceId: nextWsId,
-                        ownerNodeId: nextWs?.owner_node_id || prev.ownerNodeId || localNodeId,
-                      }));
-                    }}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                  >
-                    <option value="">None (General Chat)</option>
-                    {workspaces.map((ws) => (
-                      <option key={ws.id} value={ws.id}>
-                        {ws.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="automation-execution-mode"
-                    className="block text-[0.6875rem] font-medium text-zinc-300"
-                  >
-                    Execution Mode
-                  </label>
-                  <select
-                    id="automation-execution-mode"
-                    value={draft.agentMode}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        agentMode: e.target.value as ChatAgentMode,
-                      }))
-                    }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                  >
-                    <option value="agent">
-                      {isAndroidHostedWorkspace(
-                        workspaces.find((w) => w.id === draft.workspaceId) ?? null,
-                      )
-                        ? "Agent (Files Only — no shell, git, or MCP)"
-                        : "Agent (Full Tools)"}
-                    </option>
-                    <option value="plan">Plan (Read-Only)</option>
-                    <option value="chat">Chat (No Tools)</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="automation-thinking-level"
-                    className="block text-[0.6875rem] font-medium text-zinc-300"
-                  >
-                    Thinking Level
-                  </label>
-                  <select
-                    id="automation-thinking-level"
-                    value={draft.thinkingLevel}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        thinkingLevel: e.target.value as ThinkingLevel,
-                      }))
-                    }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                  >
-                    <option value="auto">Auto</option>
-                    <option value="off">Off</option>
-                    <option value="on">On (Binary)</option>
-                    <option value="minimal">Minimal</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">XHigh</option>
-                    <option value="max">Max</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="automation-owner-node"
-                    className="block text-[0.6875rem] font-medium text-zinc-300"
-                  >
-                    Runs On (Owner Device)
-                  </label>
-                  <select
-                    id="automation-owner-node"
-                    value={draft.ownerNodeId || localNodeId}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        ownerNodeId: e.target.value,
-                      }))
-                    }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                  >
-                    <option value={localNodeId}>
-                      {localDisplayName} (This Device)
-                    </option>
-                    {pairedPeers.map((peer) => (
-                      <option key={peer.node_id} value={peer.node_id}>
-                        {peer.display_name} ({peer.online ? "Online" : "Offline"})
-                      </option>
-                    ))}
-                    {draft.ownerNodeId &&
-                      draft.ownerNodeId !== localNodeId &&
-                      !pairedPeers.some((p) => p.node_id === draft.ownerNodeId) && (
-                        <option value={draft.ownerNodeId}>
-                          {draft.ownerNodeId} (Offline)
-                        </option>
-                      )}
-                  </select>
-                  <p className="text-[0.6875rem] text-zinc-500">
-                    Owns the schedule and runs inference. Any peer can edit or trigger manual runs while this device is online.
-                  </p>
-                </div>
-
-                {draft.agentMode === "agent" && (
-                  <>
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="automation-trust-profile"
-                        className="block text-[0.6875rem] font-medium text-zinc-300"
-                      >
-                        Permissions (Trust Profile)
-                      </label>
-                      <select
-                        id="automation-trust-profile"
-                        value={draft.trustProfile}
-                        onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            trustProfile: e.target.value as TrustProfile | "",
-                          }))
-                        }
-                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                      >
-                        <option value="">Inherit Workspace</option>
-                        <option value="strict">Strict (Approve writes &amp; shell)</option>
-                        <option value="standard_dev">Standard Dev (Safe local dev)</option>
-                        <option value="trusted">Trusted (Autonomous)</option>
-                      </select>
-                      <p className="text-[0.6875rem] text-zinc-500">
-                        Pinning decouples this schedule from workspace permission changes.
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="automation-approval-timeout"
-                        className="block text-[0.6875rem] font-medium text-zinc-300"
-                      >
-                        Approval Timeout
-                      </label>
-                      <select
-                        id="automation-approval-timeout"
-                        value={draft.approvalTimeoutSecs}
-                        onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            approvalTimeoutSecs: e.target.value,
-                          }))
-                        }
-                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                      >
-                        <option value="">5 minutes (Default)</option>
-                        <option value="60">1 minute</option>
-                        <option value="120">2 minutes</option>
-                        <option value="600">10 minutes</option>
-                        <option value="900">15 minutes</option>
-                        <option value="0">Auto-deny immediately</option>
-                      </select>
-                      <p className="text-[0.6875rem] text-zinc-500">
-                        Auto-denies unapproved actions after timeout so runs recover instead of hanging.
-                      </p>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {installedModels.length > 0 && (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="automation-model-override"
-                    className="block text-[0.6875rem] font-medium text-zinc-300"
-                  >
-                    Model Override (Optional)
-                  </label>
-                  <select
-                    id="automation-model-override"
-                    value={draft.modelId}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, modelId: e.target.value }))
-                    }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                  >
-                    <option value="">Use currently loaded model</option>
-                    {installedModels.map((m) => (
-                      <option key={m.model_id} value={m.model_id}>
-                        {m.display_name} ({m.quantization})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Enabled Switch */}
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
-                <div>
-                  <div className="text-xs font-medium text-zinc-200">
-                    Arm schedule immediately
-                  </div>
-                  <div className="text-[0.6875rem] text-zinc-500">
-                    Paused automations can still be triggered manually.
-                  </div>
-                </div>
-                <Switch
-                  checked={draft.enabled}
-                  label="Arm schedule immediately"
-                  onChange={(next) =>
-                    setDraft((prev) => ({ ...prev, enabled: next }))
-                  }
-                />
-              </div>
-
-              {/* Footer Actions */}
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-zinc-800">
+            {/* Mobile Sticky Save / Cancel Footer (only visible on < sm when editing/creating) */}
+            {isEditing && (
+              <div className="sm:hidden border-t border-zinc-800/80 bg-zinc-950/95 backdrop-blur px-4 pt-3 safe-bottom flex items-center gap-2.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className="px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
+                  onClick={cancelEditing}
+                  className="flex-1 h-10 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  form="automation-editor-form"
                   disabled={busyKey === "save"}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                  className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
                 >
                   {busyKey === "save" && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
                   )}
-                  {editingId ? "Save Changes" : "Create Automation"}
+                  {editorMode === "create"
+                    ? "Create Automation"
+                    : "Save Changes"}
                 </button>
               </div>
-            </form>
+            )}
           </div>
         </div>
       )}
