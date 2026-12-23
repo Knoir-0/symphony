@@ -403,29 +403,50 @@ export function PermissionsView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showAddDrawer]);
 
+  const workspaceIdsKey = useMemo(
+    () =>
+      workspaces
+        .map((ws) => ws.id)
+        .sort()
+        .join("\0"),
+    [workspaces],
+  );
+  const workspaceIds = useMemo(
+    () => (workspaceIdsKey ? workspaceIdsKey.split("\0") : []),
+    [workspaceIdsKey],
+  );
+  const hasLoadedRef = useRef(false);
+  const refreshSeqRef = useRef(0);
+
   // Fetch global + all workspace rules & trust profiles
   const refreshAll = useCallback(async () => {
-    setLoading(true);
+    const seq = ++refreshSeqRef.current;
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     try {
       const [gRules, gTrust, wsResults] = await Promise.all([
         listPermissionRules(null),
         getTrustProfile(null),
         Promise.all(
-          workspaces.map(async (ws) => {
+          workspaceIds.map(async (workspaceId) => {
             const [rules, tp] = await Promise.all([
-              listPermissionRules(ws.id),
-              getTrustProfile(ws.id),
+              listPermissionRules(workspaceId),
+              getTrustProfile(workspaceId),
             ]);
             return {
-              workspaceId: ws.id,
+              workspaceId,
               localRules: rules.filter(
-                (r) => r.scope === "workspace" && r.workspace_id === ws.id,
+                (r) =>
+                  r.scope === "workspace" && r.workspace_id === workspaceId,
               ),
               trust: tp,
             };
           }),
         ),
       ]);
+
+      if (seq !== refreshSeqRef.current) return;
 
       const nextProfiles: Record<string, TrustProfile | null> = {};
       const nextRulesMap: Record<string, PermissionRule[]> = {};
@@ -442,12 +463,16 @@ export function PermissionsView({
       setWorkspaceProfiles(nextProfiles);
       setWorkspaceRulesMap(nextRulesMap);
       onRuleCountChange?.(totalCount);
+      hasLoadedRef.current = true;
     } catch (e) {
+      if (seq !== refreshSeqRef.current) return;
       toast.error(`Failed to load permissions: ${String(e)}`);
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [workspaces, onRuleCountChange, toast]);
+  }, [workspaceIds, onRuleCountChange, toast]);
 
   useEffect(() => {
     void refreshAll();

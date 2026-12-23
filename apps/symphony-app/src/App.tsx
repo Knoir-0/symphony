@@ -2516,7 +2516,10 @@ export default function App() {
 
   const isOrchestrate = section === "orchestrate";
   const isFullBleedStudio =
-    isOrchestrate || section === "automate" || section === "permissions";
+    isOrchestrate ||
+    section === "automate" ||
+    section === "permissions" ||
+    section === "skills";
   const hasMobileNavActivity =
     isServingRemoteCompute ||
     hasActiveDownloads ||
@@ -3049,7 +3052,6 @@ export default function App() {
               <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
                 {section === "models" && "Models"}
                 {section === "providers" && "Providers"}
-                {section === "skills" && "Intelligence"}
                 {section === "sharing" && "Sharing"}
                 {section === "network" && "Network"}
                 {section === "settings" &&
@@ -3292,20 +3294,23 @@ export default function App() {
             onSetSection={(next) => setSection(next)}
             onRuleCountChange={setPermissionRulesCount}
           />
+        ) : section === "skills" ? (
+          <SkillsView
+            daemonPort={status.daemon_port}
+            activeWorkspaceId={activeProjectId}
+            isDeviceComputing={isDeviceComputing}
+            isServingRemoteCompute={isServingRemoteCompute}
+            hasMobileNavActivity={hasMobileNavActivity}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            onSetSection={(next) => setSection(next)}
+            onSkillsCountChange={setSkillsCount}
+          />
         ) : (
           <div
             key={section}
             className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
           >
-            {section === "skills" && (
-          <SkillsView
-            daemonPort={status.daemon_port}
-            activeWorkspaceId={activeProjectId}
-            onSkillsCountChange={setSkillsCount}
-          />
-        )}
-
-        {/* 2. MODELS VIEW (Quiet Card Stack) */}
+            {/* 2. MODELS VIEW (Quiet Card Stack) */}
         {section === "models" && (
           <ModelsView
             inventory={inventory}
