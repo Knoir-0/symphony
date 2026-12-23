@@ -107,20 +107,24 @@ import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
 import {
+  applyAccentToDocument,
   applyPaletteToDocument,
   applyReducedMotionToDocument,
   applyTextScaleToDocument,
   applyThemeToDocument,
+  loadAccentPreference,
   loadPalettePreference,
   loadReducedMotionPreference,
   loadTextScalePreference,
   loadThemePreference,
   resetWorkspaceLayoutStorage,
   resolveTheme,
+  saveAccentPreference,
   savePalettePreference,
   saveReducedMotionPreference,
   saveTextScalePreference,
   saveThemePreference,
+  type AccentColorPreference,
   type ColorPalettePreference,
   type ResolvedTheme,
   type TextScalePreference,
@@ -377,6 +381,8 @@ export default function App() {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(loadThemePreference()),
   );
+  const [accentPreference, setAccentPreference] =
+    useState<AccentColorPreference>(() => loadAccentPreference());
   const [palettePreference, setPalettePreference] =
     useState<ColorPalettePreference>(() => loadPalettePreference());
   const [textScalePreference, setTextScalePreference] =
@@ -384,6 +390,11 @@ export default function App() {
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     loadReducedMotionPreference(),
   );
+
+  useEffect(() => {
+    saveAccentPreference(accentPreference);
+    applyAccentToDocument(accentPreference);
+  }, [accentPreference]);
 
   useEffect(() => {
     savePalettePreference(palettePreference);
@@ -3308,6 +3319,8 @@ export default function App() {
             themePreference={themePreference}
             resolvedTheme={resolvedTheme}
             onChangeTheme={setThemePreference}
+            accentPreference={accentPreference}
+            onChangeAccent={setAccentPreference}
             palettePreference={palettePreference}
             onChangePalette={setPalettePreference}
             textScalePreference={textScalePreference}

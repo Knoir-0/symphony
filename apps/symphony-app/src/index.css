@@ -94,6 +94,196 @@
   }
 
   /* =====================================================================
+     Accent Color Presets (orthogonal to Dark / Light theme)
+     Defined before Accessibility Color Palettes so data-palette="mono"
+     (Achromatopsia) always overrides chromatic accents when active.
+     ===================================================================== */
+
+  /* Reset default Nightshade swatch preview when another accent/palette is active on <html> */
+  .accent-preview[data-accent="nightshade"] {
+    --color-violet-600: oklch(39% 0.192 301);
+    --color-violet-500: oklch(47% 0.208 301);
+    --color-violet-400: oklch(62.5% 0.172 301);
+  }
+
+  html:not(.dark) .accent-preview[data-accent="nightshade"] {
+    --color-violet-600: oklch(39% 0.192 301);
+    --color-violet-500: oklch(47% 0.208 301);
+    --color-violet-400: #6726aa;
+  }
+
+  /* Monochrome (Neutral Zinc chrome — preserves semantic status colors) */
+  html[data-accent="mono"],
+  .accent-preview[data-accent="mono"] {
+    --color-violet-950: #18181b;
+    --color-violet-900: #27272a;
+    --color-violet-800: #3f3f46;
+    --color-violet-700: #52525b;
+    --color-violet-600: #52525b;
+    --color-violet-500: #71717a;
+    --color-violet-400: #a1a1aa;
+    --color-violet-300: #e4e4e7;
+    --color-violet-200: #f4f4f5;
+    --color-violet-100: #fafafa;
+    --color-violet-50: #ffffff;
+  }
+
+  html:not(.dark)[data-accent="mono"],
+  html:not(.dark) .accent-preview[data-accent="mono"] {
+    --color-violet-950: #d3d3d9;
+    --color-violet-900: #c4c4cc;
+    --color-violet-800: #aeaeb8;
+    --color-violet-700: #82828e;
+    --color-violet-600: #27272a;
+    --color-violet-500: #3f3f46;
+    --color-violet-400: #3f3f46;
+    --color-violet-300: #27272a;
+    --color-violet-200: #18181b;
+    --color-violet-100: #09090b;
+    --color-violet-50: #09090b;
+  }
+
+  /* Steel (Desaturated steel-blue, hue 240°) */
+  html[data-accent="steel"],
+  .accent-preview[data-accent="steel"] {
+    --color-violet-950: oklch(20% 0.036 240);
+    --color-violet-900: oklch(25.5% 0.048 240);
+    --color-violet-800: oklch(31% 0.058 240);
+    --color-violet-700: oklch(37% 0.068 240);
+    --color-violet-600: oklch(45% 0.075 240);
+    --color-violet-500: oklch(54% 0.082 240);
+    --color-violet-400: oklch(67% 0.072 240);
+    --color-violet-300: oklch(79% 0.052 240);
+    --color-violet-200: oklch(89% 0.028 240);
+    --color-violet-100: oklch(94.5% 0.014 240);
+    --color-violet-50: oklch(97.5% 0.008 240);
+  }
+
+  html:not(.dark)[data-accent="steel"],
+  html:not(.dark) .accent-preview[data-accent="steel"] {
+    --color-violet-950: oklch(86.5% 0.02 240);
+    --color-violet-900: oklch(81.5% 0.028 240);
+    --color-violet-600: oklch(40% 0.075 240);
+    --color-violet-500: oklch(47% 0.08 240);
+    --color-violet-400: oklch(40% 0.07 240);
+    --color-violet-300: oklch(34% 0.06 240);
+    --color-violet-200: oklch(28% 0.05 240);
+    --color-violet-100: oklch(22% 0.04 240);
+  }
+
+  /* Slate (Cool architectural slate, hue 262°) */
+  html[data-accent="slate"],
+  .accent-preview[data-accent="slate"] {
+    --color-violet-950: oklch(19.5% 0.02 262);
+    --color-violet-900: oklch(25% 0.026 262);
+    --color-violet-800: oklch(30.5% 0.032 262);
+    --color-violet-700: oklch(36.5% 0.036 262);
+    --color-violet-600: oklch(43% 0.038 262);
+    --color-violet-500: oklch(52% 0.044 262);
+    --color-violet-400: oklch(66% 0.042 262);
+    --color-violet-300: oklch(79% 0.03 262);
+    --color-violet-200: oklch(89% 0.018 262);
+    --color-violet-100: oklch(94.5% 0.01 262);
+    --color-violet-50: oklch(97.5% 0.006 262);
+  }
+
+  html:not(.dark)[data-accent="slate"],
+  html:not(.dark) .accent-preview[data-accent="slate"] {
+    --color-violet-950: oklch(86.5% 0.012 262);
+    --color-violet-900: oklch(81.5% 0.018 262);
+    --color-violet-600: oklch(36% 0.04 262);
+    --color-violet-500: oklch(44% 0.045 262);
+    --color-violet-400: oklch(38% 0.04 262);
+    --color-violet-300: oklch(31% 0.035 262);
+    --color-violet-200: oklch(24% 0.028 262);
+    --color-violet-100: oklch(18.5% 0.022 262);
+  }
+
+  /* Sand (Muted warm stone-sand, hue 76°) */
+  html[data-accent="sand"],
+  .accent-preview[data-accent="sand"] {
+    --color-violet-950: oklch(20.5% 0.032 76);
+    --color-violet-900: oklch(26% 0.042 76);
+    --color-violet-800: oklch(32% 0.052 76);
+    --color-violet-700: oklch(38.5% 0.062 76);
+    --color-violet-600: oklch(47% 0.068 76);
+    --color-violet-500: oklch(56% 0.075 76);
+    --color-violet-400: oklch(69% 0.068 76);
+    --color-violet-300: oklch(80% 0.05 76);
+    --color-violet-200: oklch(90% 0.028 76);
+    --color-violet-100: oklch(95% 0.014 76);
+    --color-violet-50: oklch(97.8% 0.008 76);
+  }
+
+  html:not(.dark)[data-accent="sand"],
+  html:not(.dark) .accent-preview[data-accent="sand"] {
+    --color-violet-950: oklch(87% 0.02 76);
+    --color-violet-900: oklch(82% 0.028 76);
+    --color-violet-600: oklch(42% 0.068 76);
+    --color-violet-500: oklch(49% 0.072 76);
+    --color-violet-400: oklch(42% 0.065 76);
+    --color-violet-300: oklch(35% 0.055 76);
+    --color-violet-200: oklch(28% 0.044 76);
+    --color-violet-100: oklch(22% 0.034 76);
+  }
+
+  /* Plum (Cooler mauve-plum with richer depth, hue 330°) */
+  html[data-accent="plum"],
+  .accent-preview[data-accent="plum"] {
+    --color-violet-950: oklch(19% 0.052 330);
+    --color-violet-900: oklch(24.5% 0.068 330);
+    --color-violet-800: oklch(30% 0.082 330);
+    --color-violet-700: oklch(35% 0.095 330);
+    --color-violet-600: oklch(40.5% 0.105 330);
+    --color-violet-500: oklch(49.5% 0.112 330);
+    --color-violet-400: oklch(64% 0.102 330);
+    --color-violet-300: oklch(77% 0.074 330);
+    --color-violet-200: oklch(88% 0.042 330);
+    --color-violet-100: oklch(94% 0.022 330);
+    --color-violet-50: oklch(97% 0.012 330);
+  }
+
+  html:not(.dark)[data-accent="plum"],
+  html:not(.dark) .accent-preview[data-accent="plum"] {
+    --color-violet-950: oklch(86.5% 0.028 330);
+    --color-violet-900: oklch(81.5% 0.04 330);
+    --color-violet-600: oklch(38% 0.102 330);
+    --color-violet-500: oklch(45% 0.11 330);
+    --color-violet-400: oklch(39% 0.098 330);
+    --color-violet-300: oklch(33% 0.082 330);
+    --color-violet-200: oklch(27% 0.066 330);
+    --color-violet-100: oklch(21% 0.05 330);
+  }
+
+  /* Moss (Deep forest moss-olive, hue 130°) */
+  html[data-accent="moss"],
+  .accent-preview[data-accent="moss"] {
+    --color-violet-950: oklch(19.5% 0.034 130);
+    --color-violet-900: oklch(25% 0.045 130);
+    --color-violet-800: oklch(30.5% 0.055 130);
+    --color-violet-700: oklch(36% 0.064 130);
+    --color-violet-600: oklch(42.5% 0.07 130);
+    --color-violet-500: oklch(51.5% 0.075 130);
+    --color-violet-400: oklch(65.5% 0.068 130);
+    --color-violet-300: oklch(78.5% 0.05 130);
+    --color-violet-200: oklch(89% 0.028 130);
+    --color-violet-100: oklch(94.5% 0.014 130);
+    --color-violet-50: oklch(97.5% 0.008 130);
+  }
+
+  html:not(.dark)[data-accent="moss"],
+  html:not(.dark) .accent-preview[data-accent="moss"] {
+    --color-violet-950: oklch(86.5% 0.02 130);
+    --color-violet-900: oklch(81.5% 0.028 130);
+    --color-violet-600: oklch(38% 0.068 130);
+    --color-violet-500: oklch(45% 0.072 130);
+    --color-violet-400: oklch(39% 0.065 130);
+    --color-violet-300: oklch(33% 0.054 130);
+    --color-violet-200: oklch(27% 0.044 130);
+    --color-violet-100: oklch(21% 0.034 130);
+  }
+
+  /* =====================================================================
      Accessibility Color Palettes (orthogonal to Dark / Light theme)
      Scoped to both html[data-palette] and .palette-preview[data-palette]
      so Settings swatch previews always render each preset accurately.

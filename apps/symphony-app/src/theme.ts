@@ -1,10 +1,21 @@
 export type ThemePreference = "auto" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type AccentColorPreference =
+  | "nightshade"
+  | "mono"
+  | "steel"
+  | "slate"
+  | "sand"
+  | "plum"
+  | "moss";
 export type ColorPalettePreference = "default" | "rg-safe" | "by-safe" | "mono";
 export type TextScalePreference = "small" | "default" | "large" | "xlarge";
 
 export const THEME_STORAGE_KEY = "symphony.theme";
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = "dark";
+
+export const ACCENT_STORAGE_KEY = "symphony.accent";
+export const DEFAULT_ACCENT_PREFERENCE: AccentColorPreference = "nightshade";
 
 export const PALETTE_STORAGE_KEY = "symphony.palette";
 export const DEFAULT_PALETTE_PREFERENCE: ColorPalettePreference = "default";
@@ -36,6 +47,20 @@ export const WORKSPACE_LAYOUT_STORAGE_KEYS = [
 
 export function isThemePreference(value: unknown): value is ThemePreference {
   return value === "auto" || value === "light" || value === "dark";
+}
+
+export function isAccentColorPreference(
+  value: unknown,
+): value is AccentColorPreference {
+  return (
+    value === "nightshade" ||
+    value === "mono" ||
+    value === "steel" ||
+    value === "slate" ||
+    value === "sand" ||
+    value === "plum" ||
+    value === "moss"
+  );
 }
 
 export function isColorPalettePreference(
@@ -77,6 +102,35 @@ export function saveThemePreference(preference: ThemePreference): void {
     window.localStorage.setItem(THEME_STORAGE_KEY, preference);
   } catch {
     // Ignore storage write errors in restricted webviews.
+  }
+}
+
+export function loadAccentPreference(): AccentColorPreference {
+  try {
+    const raw = window.localStorage.getItem(ACCENT_STORAGE_KEY);
+    if (isAccentColorPreference(raw)) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage read errors in restricted webviews.
+  }
+  return DEFAULT_ACCENT_PREFERENCE;
+}
+
+export function saveAccentPreference(preference: AccentColorPreference): void {
+  try {
+    window.localStorage.setItem(ACCENT_STORAGE_KEY, preference);
+  } catch {
+    // Ignore storage write errors in restricted webviews.
+  }
+}
+
+export function applyAccentToDocument(preference: AccentColorPreference): void {
+  const root = document.documentElement;
+  if (preference === "nightshade") {
+    delete root.dataset.accent;
+  } else {
+    root.dataset.accent = preference;
   }
 }
 

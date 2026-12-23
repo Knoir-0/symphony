@@ -33,6 +33,7 @@ import {
 import type { FoundationStatus, StorageBreakdown } from "../types";
 import {
   WORKSPACE_LAYOUT_RESET_EVENT,
+  type AccentColorPreference,
   type ColorPalettePreference,
   type ResolvedTheme,
   type TextScalePreference,
@@ -60,6 +61,8 @@ interface SettingsViewProps {
   themePreference: ThemePreference;
   resolvedTheme: ResolvedTheme;
   onChangeTheme: (preference: ThemePreference) => void;
+  accentPreference: AccentColorPreference;
+  onChangeAccent: (preference: AccentColorPreference) => void;
   palettePreference: ColorPalettePreference;
   onChangePalette: (preference: ColorPalettePreference) => void;
   textScalePreference: TextScalePreference;
@@ -147,15 +150,29 @@ const THEME_OPTIONS: Array<{
   {
     value: "light",
     label: "Light",
-    description: "Bright neutral Zinc surfaces with crisp Violet accents.",
+    description: "Bright neutral Zinc surfaces for high-glare environments.",
     icon: Sun,
   },
   {
     value: "dark",
     label: "Dark",
-    description: "Default neutral dark Zinc surfaces with Violet accents.",
+    description: "Default neutral dark Zinc surfaces for low-glare focus.",
     icon: Moon,
   },
+];
+
+const ACCENT_OPTIONS: Array<{
+  value: AccentColorPreference;
+  label: string;
+  group: string;
+}> = [
+  { value: "nightshade", label: "Nightshade", group: "Default" },
+  { value: "mono", label: "Mono", group: "Neutral" },
+  { value: "slate", label: "Slate", group: "Neutral" },
+  { value: "steel", label: "Steel", group: "Cool" },
+  { value: "moss", label: "Moss", group: "Cool" },
+  { value: "sand", label: "Sand", group: "Warm" },
+  { value: "plum", label: "Plum", group: "Warm" },
 ];
 
 const PALETTE_OPTIONS: Array<{
@@ -277,6 +294,8 @@ export function SettingsView({
   themePreference,
   resolvedTheme,
   onChangeTheme,
+  accentPreference,
+  onChangeAccent,
   palettePreference,
   onChangePalette,
   textScalePreference,
@@ -699,6 +718,81 @@ export function SettingsView({
               </button>
             );
           })}
+        </div>
+
+        {/* Accent Color Selector */}
+        <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-zinc-200">
+                Accent Color
+              </h4>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                {palettePreference === "mono"
+                  ? "Overridden while the Monochrome accessibility palette is active."
+                  : "Customize interactive highlights while keeping semantic status colors intact."}
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[0.6875rem] font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300">
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-violet-500"
+                aria-hidden="true"
+              />
+              {ACCENT_OPTIONS.find((a) => a.value === accentPreference)
+                ?.label ?? "Nightshade"}
+            </span>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Accent color"
+            className="grid grid-cols-2 sm:grid-cols-7 gap-2"
+          >
+            {ACCENT_OPTIONS.map((option) => {
+              const active = accentPreference === option.value;
+              const overridden = palettePreference === "mono";
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onChangeAccent(option.value)}
+                  className={`group rounded-xl border p-2 text-left transition flex flex-col gap-1.5 min-w-0 ${
+                    overridden ? "opacity-60" : ""
+                  } ${
+                    active
+                      ? "border-violet-500/60 bg-violet-500/15 ring-1 ring-violet-500/30"
+                      : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700 hover:bg-zinc-900/80"
+                  }`}
+                >
+                  <div
+                    data-accent={option.value}
+                    className="accent-preview h-7 w-full rounded-lg flex overflow-hidden border border-zinc-800/80"
+                    aria-hidden="true"
+                  >
+                    <span className="flex-1 bg-violet-600" />
+                    <span className="flex-1 bg-violet-500" />
+                    <span className="w-3 bg-violet-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div
+                      className={`text-xs font-medium truncate ${
+                        active
+                          ? "text-violet-100"
+                          : "text-zinc-200 group-hover:text-zinc-100"
+                      }`}
+                    >
+                      {option.label}
+                    </div>
+                    <div className="text-[0.6875rem] text-zinc-400 truncate">
+                      {option.group}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Color Palette Accessibility Selector */}

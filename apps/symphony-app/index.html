@@ -25,6 +25,19 @@
           root.classList.toggle("light", resolved === "light");
           root.dataset.theme = resolved;
           root.dataset.themePreference = pref;
+          var accent = localStorage.getItem("symphony.accent");
+          if (
+            accent === "mono" ||
+            accent === "steel" ||
+            accent === "slate" ||
+            accent === "sand" ||
+            accent === "plum" ||
+            accent === "moss"
+          ) {
+            root.dataset.accent = accent;
+          } else {
+            delete root.dataset.accent;
+          }
           var palette = localStorage.getItem("symphony.palette");
           if (
             palette === "rg-safe" ||
