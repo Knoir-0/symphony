@@ -25,6 +25,8 @@ import { StatusDot } from "../ui/Badge";
 import { AddProjectForms } from "./AddProjectForms";
 import { formatRelativeTime, sessionStatusIndicator } from "./formatters";
 
+const DEFAULT_VISIBLE_THREADS_PER_GROUP = 5;
+
 export interface ProjectTreePanelProps {
   variant: "desktop" | "mobile";
   status: FoundationStatus;
@@ -116,6 +118,9 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
   const [confirmRemoveProjectId, setConfirmRemoveProjectId] = useState<
     string | null
   >(null);
+  const [expandedThreadListIds, setExpandedThreadListIds] = useState<
+    Record<string, boolean>
+  >({});
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -280,6 +285,42 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
           </div>
         )}
       </div>
+    );
+  };
+
+  const renderTruncatedSessionList = (groupKey: string, list: ChatSession[]) => {
+    const isShowingAll =
+      Boolean(normalizedQuery) ||
+      Boolean(expandedThreadListIds[groupKey]) ||
+      list.length <= DEFAULT_VISIBLE_THREADS_PER_GROUP;
+    const displayed = isShowingAll
+      ? list
+      : list.slice(0, DEFAULT_VISIBLE_THREADS_PER_GROUP);
+    const remaining = list.length - displayed.length;
+
+    return (
+      <>
+        {displayed.map((sess) => renderSessionRow(sess))}
+        {!normalizedQuery &&
+          list.length > DEFAULT_VISIBLE_THREADS_PER_GROUP && (
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedThreadListIds((prev) => ({
+                  ...prev,
+                  [groupKey]: !prev[groupKey],
+                }))
+              }
+              className={`w-full text-left flex items-center justify-between gap-2 rounded-lg text-[0.6875rem] font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 transition ${
+                isMobile ? "px-3 py-2" : "px-2 py-1.5"
+              }`}
+            >
+              <span>
+                {remaining > 0 ? `Show ${remaining} more` : "Show less"}
+              </span>
+            </button>
+          )}
+      </>
     );
   };
 
@@ -711,8 +752,9 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                                 </button>
                               </div>
                             ) : (
-                              matchingThreads.map((sess) =>
-                                renderSessionRow(sess),
+                              renderTruncatedSessionList(
+                                proj.id,
+                                matchingThreads,
                               )
                             )}
                           </div>
@@ -740,7 +782,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                       : "space-y-0.5"
                   }
                 >
-                  {filteredUnassigned.map((sess) => renderSessionRow(sess))}
+                  {renderTruncatedSessionList("__general__", filteredUnassigned)}
                 </div>
               </div>
             )}
