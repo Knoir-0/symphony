@@ -19,6 +19,7 @@ export interface ProviderDetailPaneProps {
   isBusy: boolean;
   onEdit: (provider: ExternalProviderConfig) => void;
   onTest: (providerId: string) => Promise<void>;
+  onToggle: (providerId: string, enabled: boolean) => Promise<void>;
   onDelete: (providerId: string) => Promise<void>;
   onToggleSingleModel: (
     provider: ExternalProviderConfig,
@@ -34,6 +35,7 @@ export function ProviderDetailPane({
   isBusy,
   onEdit,
   onTest,
+  onToggle,
   onDelete,
   onToggleSingleModel,
   onRemoveUnavailableModels,
@@ -98,7 +100,7 @@ export function ProviderDetailPane({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             {isBusy ? (
               <StatusPill tone="amber" dotColor="bg-amber-400" pulse mono>
                 Working…
@@ -121,6 +123,12 @@ export function ProviderDetailPane({
                 Untested
               </StatusPill>
             )}
+            <Switch
+              checked={provider.enabled}
+              disabled={isBusy}
+              label={`Toggle ${provider.name}`}
+              onChange={(next) => void onToggle(provider.id, next)}
+            />
           </div>
         </div>
 

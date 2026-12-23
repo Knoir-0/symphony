@@ -17,10 +17,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Pencil,
   Plus,
-  Power,
-  RefreshCw,
   Search,
   ShieldCheck,
   X,
@@ -758,19 +755,21 @@ export function ModelsView({
                   : "neutral";
 
             return (
-              <button
+              <div
                 key={provider.id}
-                type="button"
-                onClick={() =>
-                  selectItem({ kind: "provider", providerId: provider.id })
-                }
-                className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+                className={`w-full rounded-xl border transition flex items-center justify-between gap-2 ${
                   isSelected
                     ? "bg-violet-500/15 border-violet-400/35"
                     : "border-transparent hover:bg-zinc-900/80"
                 }`}
               >
-                <div className="flex items-start gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    selectItem({ kind: "provider", providerId: provider.id })
+                  }
+                  className="flex-1 min-w-0 text-left pl-2.5 py-2 flex items-start gap-2"
+                >
                   <Cloud
                     className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
                       isSelected
@@ -799,21 +798,23 @@ export function ModelsView({
                         : `${protocolLabel(provider.protocol)} · Off`}
                     </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0 pr-2.5">
                   <StatusDot
                     tone={dotTone}
                     pulse={
                       provider.enabled && provider.status === "connected"
                     }
                   />
-                  {provider.enabled &&
-                    provider.status === "connected" &&
-                    provider.latency_ms != null && (
-                      <span className="font-mono text-[0.625rem] text-emerald-300">
-                        {provider.latency_ms}ms
-                      </span>
-                    )}
+                  <Switch
+                    size="sm"
+                    checked={provider.enabled}
+                    disabled={busyProviderId === provider.id}
+                    label={`Toggle ${provider.name}`}
+                    onChange={(next) =>
+                      void onToggleProvider(provider.id, next)
+                    }
+                  />
                   {mode === "mobile" && (
                     <ChevronRight
                       className="h-3.5 w-3.5 text-zinc-500"
@@ -821,7 +822,7 @@ export function ModelsView({
                     />
                   )}
                 </div>
-              </button>
+              </div>
             );
           })}
 
@@ -1006,16 +1007,6 @@ export function ModelsView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {selection.kind === "provider" && selectedProvider && (
-              <Switch
-                checked={selectedProvider.enabled}
-                disabled={busyProviderId === selectedProvider.id}
-                label={`Toggle ${selectedProvider.name}`}
-                onChange={(next) =>
-                  void onToggleProvider(selectedProvider.id, next)
-                }
-              />
-            )}
             {selection.kind === "edit_provider" && selectedProvider && (
               <button
                 type="button"
@@ -1041,7 +1032,7 @@ export function ModelsView({
               onClick={() => setRailOpen((v) => !v)}
               aria-label={railOpen ? "Hide models rail" : "Show models rail"}
               title={railOpen ? "Hide models rail" : "Show models rail"}
-              className="h-7 w-7 rounded-lg border border-zinc-800/80 bg-zinc-900/60 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center justify-center shrink-0 transition"
+              className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
             >
               {railOpen ? (
                 <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1059,64 +1050,11 @@ export function ModelsView({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {selection.kind === "local" && sup.state === "ready" && (
-              <button
-                type="button"
-                disabled={isModelBusy === "__unload__"}
-                onClick={onUnloadModel}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
-              >
-                <Power
-                  className="h-3.5 w-3.5 text-rose-400"
-                  aria-hidden="true"
-                />
-                Unload
-              </button>
-            )}
-
             {selection.kind === "custom_catalog" && (
               <StatusPill tone="emerald" bordered>
                 <StatusDot tone="emerald" />
                 Mesh Synced
               </StatusPill>
-            )}
-
-            {selection.kind === "provider" && selectedProvider && (
-              <>
-                <button
-                  type="button"
-                  disabled={busyProviderId === selectedProvider.id}
-                  onClick={() => void onTestProvider(selectedProvider.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${
-                      busyProviderId === selectedProvider.id
-                        ? "animate-spin"
-                        : ""
-                    }`}
-                    aria-hidden="true"
-                  />
-                  Test
-                </button>
-                <button
-                  type="button"
-                  disabled={busyProviderId === selectedProvider.id}
-                  onClick={() => openEditProvider(selectedProvider)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
-                >
-                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                  Edit
-                </button>
-                <Switch
-                  checked={selectedProvider.enabled}
-                  disabled={busyProviderId === selectedProvider.id}
-                  label={`Toggle ${selectedProvider.name}`}
-                  onChange={(next) =>
-                    void onToggleProvider(selectedProvider.id, next)
-                  }
-                />
-              </>
             )}
 
             {(selection.kind === "policy" ||
@@ -1204,6 +1142,7 @@ export function ModelsView({
                 isBusy={busyProviderId === selectedProvider.id}
                 onEdit={openEditProvider}
                 onTest={onTestProvider}
+                onToggle={onToggleProvider}
                 onDelete={onDeleteProvider}
                 onToggleSingleModel={handleToggleSingleModel}
                 onRemoveUnavailableModels={handleRemoveUnavailableModels}
