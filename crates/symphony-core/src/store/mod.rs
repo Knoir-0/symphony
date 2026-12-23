@@ -326,7 +326,11 @@ mod workspace_sync_tests {
             model_id: None,
             owner_node_id: "node-a".into(),
             target_node_id: Some("node-a".into()),
-            schedule: AutomationSchedule::Daily { hour: 2, minute: 0 },
+            schedule: AutomationSchedule::Daily {
+                hour: 2,
+                minute: 0,
+                start_at: None,
+            },
             enabled: true,
             trust_profile: None,
             approval_timeout_secs: None,

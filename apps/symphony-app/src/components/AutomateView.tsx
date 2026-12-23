@@ -149,6 +149,7 @@ interface AutomationDraft {
   hour: number;
   minute: number;
   weekdays: number[];
+  dayOfMonth: number;
   cronExpression: string;
   enabled: boolean;
   trustProfile: TrustProfile | "";
@@ -240,6 +241,7 @@ function createEmptyDraft(
     hour: 9,
     minute: 0,
     weekdays: [1, 2, 3, 4, 5],
+    dayOfMonth: 1,
     cronExpression: "0 9 * * 1-5",
     enabled: true,
     trustProfile: "",
@@ -263,15 +265,19 @@ function draftFromAutomation(auto: Automation, localNodeId: string): AutomationD
       ? ""
       : String(auto.approval_timeout_secs);
   base.scheduleKind = auto.schedule.kind;
+  base.startAtLocal = isoToLocalDateTimeInput(auto.schedule.start_at);
 
   if (auto.schedule.kind === "interval") {
     base.everyMinutes = auto.schedule.every_minutes;
-    base.startAtLocal = isoToLocalDateTimeInput(auto.schedule.start_at);
   } else if (auto.schedule.kind === "daily") {
     base.hour = auto.schedule.hour;
     base.minute = auto.schedule.minute;
   } else if (auto.schedule.kind === "weekly") {
     base.weekdays = [...auto.schedule.weekdays];
+    base.hour = auto.schedule.hour;
+    base.minute = auto.schedule.minute;
+  } else if (auto.schedule.kind === "monthly") {
+    base.dayOfMonth = auto.schedule.day_of_month;
     base.hour = auto.schedule.hour;
     base.minute = auto.schedule.minute;
   } else if (auto.schedule.kind === "cron") {
@@ -710,14 +716,18 @@ export function AutomateView({
           ? "plan"
           : preset.agentMode;
       next.scheduleKind = preset.schedule.kind;
+      next.startAtLocal = isoToLocalDateTimeInput(preset.schedule.start_at);
       if (preset.schedule.kind === "interval") {
         next.everyMinutes = preset.schedule.every_minutes;
-        next.startAtLocal = isoToLocalDateTimeInput(preset.schedule.start_at);
       } else if (preset.schedule.kind === "daily") {
         next.hour = preset.schedule.hour;
         next.minute = preset.schedule.minute;
       } else if (preset.schedule.kind === "weekly") {
         next.weekdays = [...preset.schedule.weekdays];
+        next.hour = preset.schedule.hour;
+        next.minute = preset.schedule.minute;
+      } else if (preset.schedule.kind === "monthly") {
+        next.dayOfMonth = preset.schedule.day_of_month;
         next.hour = preset.schedule.hour;
         next.minute = preset.schedule.minute;
       } else if (preset.schedule.kind === "cron") {
@@ -741,15 +751,19 @@ export function AutomateView({
             ? "plan"
             : preset.agentMode,
         scheduleKind: preset.schedule.kind,
+        startAtLocal: isoToLocalDateTimeInput(preset.schedule.start_at),
       };
       if (preset.schedule.kind === "interval") {
         next.everyMinutes = preset.schedule.every_minutes;
-        next.startAtLocal = isoToLocalDateTimeInput(preset.schedule.start_at);
       } else if (preset.schedule.kind === "daily") {
         next.hour = preset.schedule.hour;
         next.minute = preset.schedule.minute;
       } else if (preset.schedule.kind === "weekly") {
         next.weekdays = [...preset.schedule.weekdays];
+        next.hour = preset.schedule.hour;
+        next.minute = preset.schedule.minute;
+      } else if (preset.schedule.kind === "monthly") {
+        next.dayOfMonth = preset.schedule.day_of_month;
         next.hour = preset.schedule.hour;
         next.minute = preset.schedule.minute;
       } else if (preset.schedule.kind === "cron") {
@@ -790,7 +804,6 @@ export function AutomateView({
       return;
     }
     if (
-      draft.scheduleKind === "interval" &&
       draft.startAtLocal.trim() &&
       !localDateTimeInputToIso(draft.startAtLocal)
     ) {

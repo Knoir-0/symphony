@@ -2,9 +2,10 @@
 //!
 //! Supports:
 //! - Fixed minute intervals (`Interval { every_minutes, start_at }`)
-//! - Local daily wall-clock times (`Daily { hour, minute }`)
-//! - Local weekly schedules (`Weekly { weekdays, hour, minute }`, `0 = Sun ..= 6 = Sat`)
-//! - Standard 5-field cron expressions (`Cron { expression }`: `min hour dom month dow`)
+//! - Local daily wall-clock times (`Daily { hour, minute, start_at }`)
+//! - Local weekly schedules (`Weekly { weekdays, hour, minute, start_at }`, `0 = Sun ..= 6 = Sat`)
+//! - Local monthly schedules (`Monthly { day_of_month, hour, minute, start_at }`, `1..=31` or `0` for last day)
+//! - Standard 5-field cron expressions (`Cron { expression, start_at }`: `min hour dom month dow`)
 
 use chrono::{
     DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime,
@@ -27,22 +28,48 @@ pub enum AutomationSchedule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start_at: Option<DateTime<Utc>>,
     },
-    /// Fires once per day at local `hour:minute` (`0..=23`, `0..=59`).
-    Daily { hour: u8, minute: u8 },
-    /// Fires on selected local weekdays (`0 = Sun ..= 6 = Sat`) at `hour:minute`.
+    /// Fires once per day at local `hour:minute` (`0..=23`, `0..=59`), optionally not before `start_at`.
+    Daily {
+        hour: u8,
+        minute: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at: Option<DateTime<Utc>>,
+    },
+    /// Fires on selected local weekdays (`0 = Sun ..= 6 = Sat`) at `hour:minute`,
+    /// optionally not before `start_at`.
     Weekly {
         weekdays: Vec<u8>,
         hour: u8,
         minute: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at: Option<DateTime<Utc>>,
+    },
+    /// Fires once per month on local `day_of_month` (`1..=31`, or `0` for the last day of each month;
+    /// values larger than a month's length clamp to its last day) at `hour:minute`,
+    /// optionally not before `start_at`.
+    Monthly {
+        day_of_month: u8,
+        hour: u8,
+        minute: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at: Option<DateTime<Utc>>,
     },
     /// Standard 5-field cron expression (`minute hour day-of-month month day-of-week`)
-    /// evaluated in the host's local timezone.
-    Cron { expression: String },
+    /// evaluated in the host's local timezone, optionally not before `start_at`.
+    Cron {
+        expression: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at: Option<DateTime<Utc>>,
+    },
 }
 
 impl Default for AutomationSchedule {
     fn default() -> Self {
-        Self::Daily { hour: 9, minute: 0 }
+        Self::Daily {
+            hour: 9,
+            minute: 0,
+            start_at: None,
+        }
     }
 }
 
@@ -288,11 +315,16 @@ pub fn validate_schedule(schedule: &AutomationSchedule) -> Result<()> {
             }
             Ok(())
         }
-        AutomationSchedule::Daily { hour, minute } => validate_hm(*hour, *minute),
+        AutomationSchedule::Daily {
+            hour,
+            minute,
+            start_at: _,
+        } => validate_hm(*hour, *minute),
         AutomationSchedule::Weekly {
             weekdays,
             hour,
             minute,
+            start_at: _,
         } => {
             validate_hm(*hour, *minute)?;
             if weekdays.is_empty() {
@@ -307,7 +339,24 @@ pub fn validate_schedule(schedule: &AutomationSchedule) -> Result<()> {
             }
             Ok(())
         }
-        AutomationSchedule::Cron { expression } => {
+        AutomationSchedule::Monthly {
+            day_of_month,
+            hour,
+            minute,
+            start_at: _,
+        } => {
+            validate_hm(*hour, *minute)?;
+            if *day_of_month > 31 {
+                return Err(SymphonyError::Validation(format!(
+                    "monthly day_of_month must be 0 (last day) or 1..=31, got {day_of_month}"
+                )));
+            }
+            Ok(())
+        }
+        AutomationSchedule::Cron {
+            expression,
+            start_at: _,
+        } => {
             let parsed = ParsedCron::parse(expression)?;
             // Ensure it actually produces at least one match in the next 4 years.
             let now_naive = Local::now().naive_local();
@@ -384,15 +433,30 @@ pub fn compute_next_run_at(
                 }
             }
         }
-        AutomationSchedule::Daily { hour, minute } => {
-            let local_now = after_utc.with_timezone(&Local).naive_local();
+        AutomationSchedule::Daily {
+            hour,
+            minute,
+            start_at,
+        } => {
+            let anchor_active = matches!(start_at, Some(a) if *a > after_utc);
+            let floor_utc = if anchor_active {
+                start_at.unwrap()
+            } else {
+                after_utc
+            };
+            let local_floor = floor_utc.with_timezone(&Local).naive_local();
             let target_time = NaiveTime::from_hms_opt(*hour as u32, *minute as u32, 0)
                 .ok_or_else(|| SymphonyError::Validation("invalid daily time".into()))?;
-            let today_candidate = local_now.date().and_time(target_time);
-            let chosen = if today_candidate > local_now {
+            let today_candidate = local_floor.date().and_time(target_time);
+            let fits_today = if anchor_active {
+                today_candidate >= local_floor
+            } else {
+                today_candidate > local_floor
+            };
+            let chosen = if fits_today {
                 today_candidate
             } else {
-                let tomorrow = local_now
+                let tomorrow = local_floor
                     .date()
                     .succ_opt()
                     .ok_or_else(|| SymphonyError::Validation("date overflow".into()))?;
@@ -404,19 +468,31 @@ pub fn compute_next_run_at(
             weekdays,
             hour,
             minute,
+            start_at,
         } => {
-            let local_now = after_utc.with_timezone(&Local).naive_local();
+            let anchor_active = matches!(start_at, Some(a) if *a > after_utc);
+            let floor_utc = if anchor_active {
+                start_at.unwrap()
+            } else {
+                after_utc
+            };
+            let local_floor = floor_utc.with_timezone(&Local).naive_local();
             let target_time = NaiveTime::from_hms_opt(*hour as u32, *minute as u32, 0)
                 .ok_or_else(|| SymphonyError::Validation("invalid weekly time".into()))?;
 
             for offset in 0..=7_i64 {
-                let date = local_now.date() + Duration::days(offset);
+                let date = local_floor.date() + Duration::days(offset);
                 let dow = date.weekday().num_days_from_sunday() as u8;
                 if !weekdays.contains(&dow) {
                     continue;
                 }
                 let candidate = date.and_time(target_time);
-                if candidate > local_now {
+                let valid = if anchor_active {
+                    candidate >= local_floor
+                } else {
+                    candidate > local_floor
+                };
+                if valid {
                     return Ok(local_naive_to_utc(candidate));
                 }
             }
@@ -425,12 +501,109 @@ pub fn compute_next_run_at(
                 "could not resolve next weekly schedule instant".into(),
             ))
         }
-        AutomationSchedule::Cron { expression } => {
+        AutomationSchedule::Monthly {
+            day_of_month,
+            hour,
+            minute,
+            start_at,
+        } => {
+            let anchor_active = matches!(start_at, Some(a) if *a > after_utc);
+            let floor_utc = if anchor_active {
+                start_at.unwrap()
+            } else {
+                after_utc
+            };
+            let local_floor = floor_utc.with_timezone(&Local).naive_local();
+            let target_time = NaiveTime::from_hms_opt(*hour as u32, *minute as u32, 0)
+                .ok_or_else(|| SymphonyError::Validation("invalid monthly time".into()))?;
+
+            let mut year = local_floor.year();
+            let mut month = local_floor.month();
+            for _ in 0..24 {
+                let last_day = days_in_month(year, month);
+                let day = if *day_of_month == 0 {
+                    last_day
+                } else {
+                    u32::from(*day_of_month).min(last_day)
+                };
+                let date = NaiveDate::from_ymd_opt(year, month, day)
+                    .ok_or_else(|| SymphonyError::Validation("invalid monthly date".into()))?;
+                let candidate = date.and_time(target_time);
+                let valid = if anchor_active {
+                    candidate >= local_floor
+                } else {
+                    candidate > local_floor
+                };
+                if valid {
+                    return Ok(local_naive_to_utc(candidate));
+                }
+                if month == 12 {
+                    year += 1;
+                    month = 1;
+                } else {
+                    month += 1;
+                }
+            }
+
+            Err(SymphonyError::Validation(
+                "could not resolve next monthly schedule instant".into(),
+            ))
+        }
+        AutomationSchedule::Cron {
+            expression,
+            start_at,
+        } => {
             let parsed = ParsedCron::parse(expression)?;
-            let local_now = after_utc.with_timezone(&Local).naive_local();
-            let next_naive = parsed.next_naive_after(local_now)?;
+            let anchor_active = matches!(start_at, Some(a) if *a > after_utc);
+            let local_search = if anchor_active {
+                let anchor_naive = start_at.unwrap().with_timezone(&Local).naive_local();
+                // Allow exact minute match when `anchor_naive` lands on a whole minute.
+                if anchor_naive.second() == 0 && anchor_naive.nanosecond() == 0 {
+                    anchor_naive - Duration::minutes(1)
+                } else {
+                    anchor_naive
+                }
+            } else {
+                after_utc.with_timezone(&Local).naive_local()
+            };
+            let next_naive = parsed.next_naive_after(local_search)?;
             Ok(local_naive_to_utc(next_naive))
         }
+    }
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(28)
+}
+
+fn format_ordinal(day: u8) -> String {
+    let suffix = match day % 100 {
+        11..=13 => "th",
+        _ => match day % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        },
+    };
+    format!("{day}{suffix}")
+}
+
+fn append_start_at(base: String, start_at: &Option<DateTime<Utc>>) -> String {
+    match start_at {
+        Some(anchor) => {
+            let local_stamp = anchor.with_timezone(&Local).format("%b %d, %H:%M");
+            format!("{base} · from {local_stamp}")
+        }
+        None => base,
     }
 }
 
@@ -458,21 +631,18 @@ pub fn describe_schedule(schedule: &AutomationSchedule) -> String {
             } else {
                 format!("Every {every_minutes} min")
             };
-            match start_at {
-                Some(anchor) => {
-                    let local_stamp = anchor.with_timezone(&Local).format("%b %d, %H:%M");
-                    format!("{base} · from {local_stamp}")
-                }
-                None => base,
-            }
+            append_start_at(base, start_at)
         }
-        AutomationSchedule::Daily { hour, minute } => {
-            format!("Daily at {:02}:{:02}", hour, minute)
-        }
+        AutomationSchedule::Daily {
+            hour,
+            minute,
+            start_at,
+        } => append_start_at(format!("Daily at {:02}:{:02}", hour, minute), start_at),
         AutomationSchedule::Weekly {
             weekdays,
             hour,
             minute,
+            start_at,
         } => {
             const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
             let mut sorted = weekdays.clone();
@@ -482,9 +652,33 @@ pub fn describe_schedule(schedule: &AutomationSchedule) -> String {
                 .iter()
                 .filter_map(|&d| NAMES.get(d as usize).copied())
                 .collect();
-            format!("{} at {:02}:{:02}", days_str.join(", "), hour, minute)
+            append_start_at(
+                format!("{} at {:02}:{:02}", days_str.join(", "), hour, minute),
+                start_at,
+            )
         }
-        AutomationSchedule::Cron { expression } => format!("Cron: {}", expression.trim()),
+        AutomationSchedule::Monthly {
+            day_of_month,
+            hour,
+            minute,
+            start_at,
+        } => {
+            let base = if *day_of_month == 0 {
+                format!("Last day of month at {:02}:{:02}", hour, minute)
+            } else {
+                format!(
+                    "Monthly on the {} at {:02}:{:02}",
+                    format_ordinal(*day_of_month),
+                    hour,
+                    minute
+                )
+            };
+            append_start_at(base, start_at)
+        }
+        AutomationSchedule::Cron {
+            expression,
+            start_at,
+        } => append_start_at(format!("Cron: {}", expression.trim()), start_at),
     }
 }
 
@@ -566,6 +760,7 @@ mod tests {
         let daily = AutomationSchedule::Daily {
             hour: 9,
             minute: 15,
+            start_at: None,
         };
         let next_daily = compute_next_run_at(&daily, now).unwrap();
         assert!(next_daily > now);
@@ -575,6 +770,7 @@ mod tests {
             weekdays: vec![1, 3, 5],
             hour: 8,
             minute: 30,
+            start_at: None,
         };
         let next_weekly = compute_next_run_at(&weekly, now).unwrap();
         assert!(next_weekly > now);
@@ -585,6 +781,93 @@ mod tests {
             weekdays: vec![],
             hour: 9,
             minute: 0,
+            start_at: None,
+        })
+        .is_err());
+
+        // Backwards-compatible deserialization when start_at is omitted.
+        let legacy_daily: AutomationSchedule =
+            serde_json::from_str(r#"{"kind":"daily","hour":9,"minute":0}"#).unwrap();
+        assert_eq!(
+            legacy_daily,
+            AutomationSchedule::Daily {
+                hour: 9,
+                minute: 0,
+                start_at: None,
+            }
+        );
+    }
+
+    #[test]
+    fn monthly_schedule_clamps_short_months_and_respects_start_at() {
+        let feb_1 = local_naive_to_utc(
+            NaiveDate::from_ymd_opt(2026, 2, 1)
+                .unwrap()
+                .and_hms_opt(8, 0, 0)
+                .unwrap(),
+        );
+        // Day 31 in Feb 2026 (non-leap) clamps to Feb 28.
+        let sched_31 = AutomationSchedule::Monthly {
+            day_of_month: 31,
+            hour: 9,
+            minute: 0,
+            start_at: None,
+        };
+        let next = compute_next_run_at(&sched_31, feb_1).unwrap();
+        let expected_feb_28 = local_naive_to_utc(
+            NaiveDate::from_ymd_opt(2026, 2, 28)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap(),
+        );
+        assert_eq!(next, expected_feb_28);
+        assert_eq!(describe_schedule(&sched_31), "Monthly on the 31st at 09:00");
+
+        // Last day (0) in leap year Feb 2028 resolves to Feb 29.
+        let feb_2028 = local_naive_to_utc(
+            NaiveDate::from_ymd_opt(2028, 2, 10)
+                .unwrap()
+                .and_hms_opt(8, 0, 0)
+                .unwrap(),
+        );
+        let sched_last = AutomationSchedule::Monthly {
+            day_of_month: 0,
+            hour: 18,
+            minute: 30,
+            start_at: None,
+        };
+        let next_leap = compute_next_run_at(&sched_last, feb_2028).unwrap();
+        let expected_feb_29 = local_naive_to_utc(
+            NaiveDate::from_ymd_opt(2028, 2, 29)
+                .unwrap()
+                .and_hms_opt(18, 30, 0)
+                .unwrap(),
+        );
+        assert_eq!(next_leap, expected_feb_29);
+        assert_eq!(describe_schedule(&sched_last), "Last day of month at 18:30");
+
+        // Future start_at delays the first daily/monthly run until at or after start_at.
+        let future_anchor = local_naive_to_utc(
+            NaiveDate::from_ymd_opt(2026, 4, 15)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap(),
+        );
+        let delayed_daily = AutomationSchedule::Daily {
+            hour: 9,
+            minute: 0,
+            start_at: Some(future_anchor),
+        };
+        assert_eq!(
+            compute_next_run_at(&delayed_daily, feb_1).unwrap(),
+            future_anchor
+        );
+
+        assert!(validate_schedule(&AutomationSchedule::Monthly {
+            day_of_month: 32,
+            hour: 9,
+            minute: 0,
+            start_at: None,
         })
         .is_err());
     }
@@ -640,6 +923,7 @@ mod tests {
         assert!(ParsedCron::parse("*/0 * * * *").is_err());
         assert!(validate_schedule(&AutomationSchedule::Cron {
             expression: "0 0 30 2 *".into(), // Feb 30 never occurs
+            start_at: None,
         })
         .is_err());
     }

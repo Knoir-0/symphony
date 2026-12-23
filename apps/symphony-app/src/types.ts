@@ -977,9 +977,22 @@ export interface WorkspaceMemory {
 
 export type AutomationSchedule =
   | { kind: "interval"; every_minutes: number; start_at?: string | null }
-  | { kind: "daily"; hour: number; minute: number }
-  | { kind: "weekly"; weekdays: number[]; hour: number; minute: number }
-  | { kind: "cron"; expression: string };
+  | { kind: "daily"; hour: number; minute: number; start_at?: string | null }
+  | {
+      kind: "weekly";
+      weekdays: number[];
+      hour: number;
+      minute: number;
+      start_at?: string | null;
+    }
+  | {
+      kind: "monthly";
+      day_of_month: number;
+      hour: number;
+      minute: number;
+      start_at?: string | null;
+    }
+  | { kind: "cron"; expression: string; start_at?: string | null };
 
 export type AutomationRunStatus =
   | "running"
