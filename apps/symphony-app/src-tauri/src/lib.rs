@@ -440,6 +440,8 @@ pub fn run() {
             commands::models::get_models_inventory,
             commands::models::start_catalog_model_download,
             commands::models::start_custom_model_download,
+            commands::models::start_custom_catalog_download,
+            commands::models::delete_custom_catalog_entry,
             commands::models::cancel_model_download,
             commands::models::import_local_gguf,
             commands::models::pick_local_model_file,

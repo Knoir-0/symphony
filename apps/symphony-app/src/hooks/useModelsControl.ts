@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from "react";
 import {
+  deleteCustomCatalogEntry,
   deleteInstalledModel,
   importLocalGguf,
   loadLocalModel,
   pickLocalModelFile,
   startCatalogDownload,
+  startCustomCatalogDownload,
   startCustomDownload,
   unloadLocalModel,
 } from "../api";
@@ -62,6 +64,29 @@ export function useModelsControl({
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
+    }
+  }
+
+  async function handleCustomCatalogDownload(entryId: string) {
+    setBannerError(null);
+    try {
+      await startCustomCatalogDownload(entryId);
+      await refreshAll();
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  }
+
+  async function handleDeleteCustomCatalogEntry(entryId: string) {
+    setBannerError(null);
+    setIsModelBusy(`__delete_custom__:${entryId}`);
+    try {
+      await deleteCustomCatalogEntry(entryId);
+      await refreshAll();
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setIsModelBusy(null);
     }
   }
 
@@ -157,6 +182,8 @@ export function useModelsControl({
     handleLoadModel,
     handleUnloadModel,
     handleCatalogDownload,
+    handleCustomCatalogDownload,
+    handleDeleteCustomCatalogEntry,
     handleCustomDownload,
     handleImportLocal,
     handlePickAndImportLocal,

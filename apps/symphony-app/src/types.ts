@@ -336,6 +336,32 @@ export interface CatalogModelView {
   lan_peers: string[];
 }
 
+export type CustomModelFormat = "gguf" | "lite_rt";
+
+export interface CustomCatalogEntry {
+  id: string;
+  display_name: string;
+  format: CustomModelFormat;
+  source_url?: string | null;
+  sha256: string;
+  size_bytes: number;
+  quantization: string;
+  param_billions: number;
+  recommended_context: number;
+  added_by_node_id: string;
+  added_by_node_name: string;
+  updated_at: string;
+  deleted_at?: string | null;
+}
+
+export interface CustomCatalogModelView {
+  entry: CustomCatalogEntry;
+  fit_badge: HardwareFitBadge;
+  is_installed: boolean;
+  is_compatible: boolean;
+  lan_peers: string[];
+}
+
 export interface InstalledModel {
   model_id: string;
   display_name: string;
@@ -378,6 +404,7 @@ export interface DownloadProgress {
 export interface ModelsInventorySnapshot {
   hardware: HardwareProfile;
   catalog: CatalogModelView[];
+  custom_catalog: CustomCatalogModelView[];
   installed: InstalledModel[];
   downloads: DownloadProgress[];
   supervisor: SupervisorStatus;

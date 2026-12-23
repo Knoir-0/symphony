@@ -1034,6 +1034,8 @@ export default function App() {
     handleLoadModel,
     handleUnloadModel,
     handleCatalogDownload,
+    handleCustomCatalogDownload,
+    handleDeleteCustomCatalogEntry,
     handleCustomDownload,
     handleImportLocal,
     handlePickAndImportLocal,
@@ -3320,6 +3322,12 @@ export default function App() {
             onUnloadModel={() => void handleUnloadModel()}
             onDeleteModel={(mid) => void handleDeleteModel(mid)}
             onCatalogDownload={(mid) => void handleCatalogDownload(mid)}
+            onCustomCatalogDownload={(eid) =>
+              void handleCustomCatalogDownload(eid)
+            }
+            onDeleteCustomCatalogEntry={(eid) =>
+              void handleDeleteCustomCatalogEntry(eid)
+            }
             onCancelDownload={(mid) => void cancelModelDownload(mid)}
             onCustomDownload={handleCustomDownload}
             onImportLocal={handleImportLocal}

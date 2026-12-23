@@ -35,7 +35,7 @@ export interface LocalRuntimePaneProps {
   onCancelDownload: (modelId: string) => void;
   onOpenChat: () => void;
   onOpenCatalog: () => void;
-  onOpenImportDrawer: (tab: "url" | "file") => void;
+  onOpenCustomCatalog: () => void;
 }
 
 export function LocalRuntimePane({
@@ -52,7 +52,7 @@ export function LocalRuntimePane({
   onCancelDownload,
   onOpenChat,
   onOpenCatalog,
-  onOpenImportDrawer,
+  onOpenCustomCatalog,
 }: LocalRuntimePaneProps) {
   const [modelsRuntimeOpen, setModelsRuntimeOpen] = useState(false);
   const [expandedModelIds, setExpandedModelIds] = useState<
@@ -434,10 +434,10 @@ export function LocalRuntimePane({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenImportDrawer("file")}
+                  onClick={onOpenCustomCatalog}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
                 >
-                  Import Local File
+                  Custom Catalog
                 </button>
               </div>
             )}

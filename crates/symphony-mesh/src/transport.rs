@@ -28,8 +28,8 @@ use symphony_core::crypto::{
 };
 use symphony_core::domain::{
     ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle, AutomationSyncDigest,
-    AutomationTriggerSource, ChatAttachmentInput, Goal, GoalDetailBundle, NodeCapability, NodeId,
-    NodeLifecycleState, PlatformTarget, RegisteredWorkspace, ThinkingLevel,
+    AutomationTriggerSource, ChatAttachmentInput, CustomCatalogEntry, Goal, GoalDetailBundle,
+    NodeCapability, NodeId, NodeLifecycleState, PlatformTarget, RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
@@ -109,6 +109,8 @@ pub struct NodeAnnouncementBundle {
     pub deleted_automation_ids: Vec<Uuid>,
     #[serde(default)]
     pub active_automation_runs: Vec<ActiveAutomationRunSnapshot>,
+    #[serde(default)]
+    pub custom_catalog_entries: Vec<CustomCatalogEntry>,
 }
 
 /// Payload used to push a peer's live active automation runs immediately to connected peers.
@@ -717,6 +719,13 @@ async fn handle_post_announce(
     let incoming_auto_digests = incoming.automation_digests;
     let incoming_deleted_autos = incoming.deleted_automation_ids;
     let incoming_active_autos = incoming.active_automation_runs;
+    let incoming_custom_catalog = incoming.custom_catalog_entries;
+    if !incoming_custom_catalog.is_empty() {
+        let _ = inner
+            .runtime
+            .store()
+            .merge_remote_custom_catalog_entries(&incoming_custom_catalog);
+    }
     inner
         .record_authenticated_peer(
             &peer.node_id,

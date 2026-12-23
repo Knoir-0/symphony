@@ -138,6 +138,24 @@ CREATE TABLE IF NOT EXISTS installed_models (
 );
 CREATE INDEX IF NOT EXISTS idx_installed_models_sha256 ON installed_models(sha256);
 
+CREATE TABLE IF NOT EXISTS custom_catalog_entries (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    format TEXT NOT NULL,
+    source_url TEXT,
+    sha256 TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    quantization TEXT NOT NULL DEFAULT 'CUSTOM',
+    param_billions INTEGER NOT NULL DEFAULT 0,
+    recommended_context INTEGER NOT NULL DEFAULT 16384,
+    added_by_node_id TEXT NOT NULL DEFAULT '',
+    added_by_node_name TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_custom_catalog_sha256 ON custom_catalog_entries(sha256);
+CREATE INDEX IF NOT EXISTS idx_custom_catalog_updated ON custom_catalog_entries(updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS revoked_peer_certs (
     cert_sha256 TEXT PRIMARY KEY,
     node_id TEXT NOT NULL,

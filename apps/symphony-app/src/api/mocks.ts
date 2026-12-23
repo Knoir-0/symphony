@@ -149,6 +149,7 @@ export const FALLBACK_FLEET: FleetOverviewSnapshot = {
 
 export const FALLBACK_INVENTORY: ModelsInventorySnapshot = {
   hardware: FALLBACK_STATUS.hardware,
+  custom_catalog: [],
   catalog: [
     {
       entry: {

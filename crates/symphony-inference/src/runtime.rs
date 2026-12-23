@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
-    AgentMessage, ChatAttachmentInput, Goal, GoalStatus, IdlePolicyConfig, InstalledModel,
-    MessageRole, PlatformTarget, ThinkingLevel,
+    AgentMessage, ChatAttachmentInput, CustomCatalogEntry, CustomModelFormat, Goal, GoalStatus,
+    IdlePolicyConfig, InstalledModel, MessageRole, PlatformTarget, ThinkingLevel,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
@@ -19,7 +20,9 @@ use symphony_idle::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
+use crate::catalog::{
+    curated_gguf_catalog, find_catalog_entry, CatalogModelView, CustomCatalogModelView,
+};
 use crate::downloader::{CustomModelDownloadRequest, DownloadProgress, GgufDownloadManager};
 use crate::profiler::{profile_local_hardware, HardwareProfile};
 use crate::supervisor::{
@@ -319,11 +322,13 @@ pub fn effective_launch_tuning(
     }
 }
 
-/// Combined snapshot of hardware sizing, curated GGUF catalog, installed models, and active downloads.
+/// Combined snapshot of hardware sizing, curated GGUF catalog, custom catalog, installed models, and active downloads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelsInventorySnapshot {
     pub hardware: HardwareProfile,
     pub catalog: Vec<CatalogModelView>,
+    #[serde(default)]
+    pub custom_catalog: Vec<CustomCatalogModelView>,
     pub installed: Vec<InstalledModel>,
     pub downloads: Vec<DownloadProgress>,
     pub supervisor: SupervisorStatus,
@@ -738,6 +743,11 @@ impl LocalInferenceRuntime {
         }
 
         let installed_ids: HashSet<&str> = installed.iter().map(|m| m.model_id.as_str()).collect();
+        let installed_shas: HashSet<String> = installed
+            .iter()
+            .map(|m| m.sha256.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         let catalog = curated_gguf_catalog()
             .into_iter()
@@ -754,6 +764,32 @@ impl LocalInferenceRuntime {
             })
             .collect();
 
+        let custom_catalog = self
+            .store
+            .list_custom_catalog_entries(false)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| {
+                let fit_badge = entry.evaluate_fit(self.hardware.usable_mem_mb);
+                let sha_lower = entry.sha256.trim().to_ascii_lowercase();
+                let is_installed = installed_ids.contains(entry.id.as_str())
+                    || (!sha_lower.is_empty() && installed_shas.contains(&sha_lower));
+                let is_compatible = entry.format.is_compatible_with(self.hardware.platform);
+                let lan_peers = if sha_lower.is_empty() {
+                    Vec::new()
+                } else {
+                    self.downloader.peers_having_sha256(&sha_lower)
+                };
+                CustomCatalogModelView {
+                    entry,
+                    fit_badge,
+                    is_installed,
+                    is_compatible,
+                    lan_peers,
+                }
+            })
+            .collect();
+
         let downloads = self.downloader.list_downloads();
         let supervisor = self.supervisor.status().await;
         let llama_server = self.resolve_llama_binary();
@@ -761,6 +797,7 @@ impl LocalInferenceRuntime {
         Ok(ModelsInventorySnapshot {
             hardware: self.hardware.clone(),
             catalog,
+            custom_catalog,
             installed,
             downloads,
             supervisor,
@@ -779,7 +816,51 @@ impl LocalInferenceRuntime {
         &self,
         req: CustomModelDownloadRequest,
     ) -> Result<DownloadProgress> {
-        self.downloader.start_custom_download(req).await
+        let entry = self.downloader.resolve_custom_download_entry(req).await?;
+        let (node_id, node_name) = self
+            .node_config()
+            .map(|c| (c.node_id.as_str().to_string(), c.display_name))
+            .unwrap_or_default();
+        let custom_entry = CustomCatalogEntry {
+            id: entry.model_id.clone(),
+            display_name: entry.display_name.clone(),
+            format: CustomModelFormat::infer_from_hint(&entry.download_url),
+            source_url: Some(entry.download_url.clone()),
+            sha256: entry.sha256.clone(),
+            size_bytes: entry.size_bytes,
+            quantization: entry.quantization.clone(),
+            param_billions: entry.param_billions,
+            recommended_context: entry.recommended_context,
+            added_by_node_id: node_id,
+            added_by_node_name: node_name,
+            updated_at: Utc::now(),
+            deleted_at: None,
+        };
+        let _ = self.store.upsert_custom_catalog_entry(&custom_entry);
+        self.downloader.spawn_catalog_download(entry)
+    }
+
+    pub fn start_custom_catalog_download(&self, entry_id: &str) -> Result<DownloadProgress> {
+        let entry = self
+            .store
+            .get_custom_catalog_entry(entry_id)?
+            .filter(|e| e.deleted_at.is_none())
+            .ok_or_else(|| {
+                SymphonyError::NotFound(format!("custom catalog model '{entry_id}' not found"))
+            })?;
+        if !entry.format.is_compatible_with(self.hardware.platform) {
+            return Err(SymphonyError::Validation(format!(
+                "Model '{}' uses {} format which is not compatible with this device.",
+                entry.display_name,
+                entry.format.as_str()
+            )));
+        }
+        self.downloader
+            .spawn_catalog_download(entry.to_model_catalog_entry())
+    }
+
+    pub fn delete_custom_catalog_entry(&self, entry_id: &str) -> Result<bool> {
+        self.store.delete_custom_catalog_entry(entry_id)
     }
 
     pub fn cancel_download(&self, model_id: &str) -> bool {
@@ -791,7 +872,31 @@ impl LocalInferenceRuntime {
         path: PathBuf,
         display_name: Option<String>,
     ) -> Result<InstalledModel> {
-        self.downloader.import_local_gguf(path, display_name).await
+        let installed = self
+            .downloader
+            .import_local_gguf(path, display_name)
+            .await?;
+        let (node_id, node_name) = self
+            .node_config()
+            .map(|c| (c.node_id.as_str().to_string(), c.display_name))
+            .unwrap_or_default();
+        let custom_entry = CustomCatalogEntry {
+            id: installed.model_id.clone(),
+            display_name: installed.display_name.clone(),
+            format: CustomModelFormat::infer_from_hint(&installed.file_path),
+            source_url: installed.source_url.clone(),
+            sha256: installed.sha256.clone(),
+            size_bytes: installed.size_bytes,
+            quantization: installed.quantization.clone(),
+            param_billions: installed.param_billions,
+            recommended_context: installed.recommended_context,
+            added_by_node_id: node_id,
+            added_by_node_name: node_name,
+            updated_at: Utc::now(),
+            deleted_at: None,
+        };
+        let _ = self.store.upsert_custom_catalog_entry(&custom_entry);
+        Ok(installed)
     }
 
     pub async fn delete_installed_model(&self, model_id: &str) -> Result<bool> {

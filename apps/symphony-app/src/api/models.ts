@@ -28,6 +28,20 @@ export async function startCustomDownload(
   return invoke<DownloadProgress>("start_custom_model_download", { req });
 }
 
+export async function startCustomCatalogDownload(
+  entryId: string,
+): Promise<DownloadProgress> {
+  return invoke<DownloadProgress>("start_custom_catalog_download", {
+    entryId,
+  });
+}
+
+export async function deleteCustomCatalogEntry(
+  entryId: string,
+): Promise<boolean> {
+  return invoke<boolean>("delete_custom_catalog_entry", { entryId });
+}
+
 export async function cancelModelDownload(modelId: string): Promise<boolean> {
   return invoke<boolean>("cancel_model_download", { modelId });
 }

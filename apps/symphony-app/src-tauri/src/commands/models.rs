@@ -38,12 +38,50 @@ pub async fn start_custom_model_download(
     req: CustomModelDownloadRequest,
     state: State<'_, AppCoreState>,
 ) -> Result<DownloadProgress, String> {
-    let _ = state.ensure_embedded_mesh().await;
-    state
+    let mesh = state.ensure_embedded_mesh().await.ok();
+    let progress = state
         .embedded_runtime
         .start_custom_download(req)
         .await
+        .map_err(|e| log_cmd_err("symphony_app::models", e))?;
+    if let Some(mesh) = mesh {
+        tokio::spawn(async move {
+            let _ = mesh.sync_peers_now().await;
+        });
+    }
+    Ok(progress)
+}
+
+#[tauri::command]
+pub async fn start_custom_catalog_download(
+    entry_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<DownloadProgress, String> {
+    let _ = state.ensure_embedded_mesh().await;
+    state
+        .embedded_runtime
+        .start_custom_catalog_download(&entry_id)
         .map_err(|e| log_cmd_err("symphony_app::models", e))
+}
+
+#[tauri::command]
+pub async fn delete_custom_catalog_entry(
+    entry_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let mesh = state.ensure_embedded_mesh().await.ok();
+    let deleted = state
+        .embedded_runtime
+        .delete_custom_catalog_entry(&entry_id)
+        .map_err(|e| log_cmd_err("symphony_app::models", e))?;
+    if deleted {
+        if let Some(mesh) = mesh {
+            tokio::spawn(async move {
+                let _ = mesh.sync_peers_now().await;
+            });
+        }
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -60,11 +98,18 @@ pub async fn import_local_gguf(
     display_name: Option<String>,
     state: State<'_, AppCoreState>,
 ) -> Result<InstalledModel, String> {
-    state
+    let mesh = state.ensure_embedded_mesh().await.ok();
+    let installed = state
         .embedded_runtime
         .import_local_gguf(PathBuf::from(path), display_name)
         .await
-        .map_err(|e| log_cmd_err("symphony_app::models", e))
+        .map_err(|e| log_cmd_err("symphony_app::models", e))?;
+    if let Some(mesh) = mesh {
+        tokio::spawn(async move {
+            let _ = mesh.sync_peers_now().await;
+        });
+    }
+    Ok(installed)
 }
 
 #[tauri::command]

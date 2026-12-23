@@ -960,6 +960,11 @@ impl MeshInner {
             .store()
             .list_deleted_automation_ids()
             .unwrap_or_default();
+        let custom_catalog_entries = self
+            .runtime
+            .store()
+            .list_custom_catalog_entries(true)
+            .unwrap_or_default();
         Ok(NodeAnnouncementBundle {
             signed_manifest,
             platform: cfg.platform,
@@ -973,6 +978,7 @@ impl MeshInner {
             automation_digests: self.build_local_automation_digests(),
             deleted_automation_ids,
             active_automation_runs: self.list_local_active_automation_runs(),
+            custom_catalog_entries,
         })
     }
 
@@ -1684,6 +1690,14 @@ impl MeshManager {
         let remote_auto_digests = remote_bundle.automation_digests;
         let remote_deleted_autos = remote_bundle.deleted_automation_ids;
         let remote_active_autos = remote_bundle.active_automation_runs;
+        let remote_custom_catalog = remote_bundle.custom_catalog_entries;
+        if !remote_custom_catalog.is_empty() {
+            let _ = self
+                .inner
+                .runtime
+                .store()
+                .merge_remote_custom_catalog_entries(&remote_custom_catalog);
+        }
 
         self.inner.record_authenticated_peer(
             &remote_id,

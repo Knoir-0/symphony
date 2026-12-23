@@ -1347,6 +1347,127 @@ impl ModelCatalogEntry {
     }
 }
 
+/// Artifact format for a mesh-synced custom model catalog entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomModelFormat {
+    Gguf,
+    LiteRt,
+}
+
+impl CustomModelFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gguf => "gguf",
+            Self::LiteRt => "lite_rt",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "lite_rt" | "litert" | "litertlm" | "task" => Self::LiteRt,
+            _ => Self::Gguf,
+        }
+    }
+
+    pub fn infer_from_hint(hint: &str) -> Self {
+        let lower = hint.trim().to_ascii_lowercase();
+        if lower.ends_with(".litertlm") || lower.ends_with(".task") {
+            Self::LiteRt
+        } else {
+            Self::Gguf
+        }
+    }
+
+    pub fn is_compatible_with(&self, platform: PlatformTarget) -> bool {
+        match platform {
+            PlatformTarget::Android => matches!(self, Self::LiteRt),
+            PlatformTarget::Macos | PlatformTarget::LinuxX86_64 | PlatformTarget::LinuxArm64 => {
+                matches!(self, Self::Gguf)
+            }
+        }
+    }
+}
+
+/// Mesh-synced custom model entry (custom URL or LAN-shared local GGUF/LiteRT file).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomCatalogEntry {
+    pub id: String,
+    pub display_name: String,
+    pub format: CustomModelFormat,
+    /// Optional download URL. `None` for local-file-only imports shared via LAN cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Lowercase hex SHA-256 of the model artifact.
+    #[serde(default)]
+    pub sha256: String,
+    /// File size in bytes (`0` if unknown before first download).
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub quantization: String,
+    #[serde(default)]
+    pub param_billions: u16,
+    #[serde(default)]
+    pub recommended_context: u32,
+    #[serde(default)]
+    pub added_by_node_id: String,
+    #[serde(default)]
+    pub added_by_node_name: String,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+impl CustomCatalogEntry {
+    pub fn evaluate_fit(&self, usable_mem_mb: u64) -> HardwareFitBadge {
+        if self.size_bytes == 0 {
+            return HardwareFitBadge::Balanced;
+        }
+        let model_mb = self.size_bytes / (1024 * 1024);
+        let kv_headroom_mb = if model_mb <= 3_072 { 512 } else { 1_024 };
+        if model_mb + kv_headroom_mb > usable_mem_mb {
+            HardwareFitBadge::TooLarge
+        } else if model_mb * 2 <= usable_mem_mb {
+            HardwareFitBadge::Fast
+        } else {
+            HardwareFitBadge::Balanced
+        }
+    }
+
+    pub fn to_model_catalog_entry(&self) -> ModelCatalogEntry {
+        let ext = match self.format {
+            CustomModelFormat::LiteRt => "litertlm",
+            CustomModelFormat::Gguf => "gguf",
+        };
+        ModelCatalogEntry {
+            model_id: self.id.clone(),
+            display_name: self.display_name.clone(),
+            quantization: if self.quantization.trim().is_empty() {
+                "CUSTOM".to_string()
+            } else {
+                self.quantization.clone()
+            },
+            param_billions: self.param_billions,
+            size_bytes: self.size_bytes,
+            sha256: self.sha256.clone(),
+            recommended_context: if self.recommended_context == 0 {
+                16_384
+            } else {
+                self.recommended_context
+            },
+            download_url: self.source_url.clone().unwrap_or_default(),
+            resident_size_bytes: None,
+            primary_filename: Some(format!("{}.{ext}", self.id)),
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: None,
+        }
+    }
+}
+
 /// Locally installed and SHA-256 verified GGUF model tracked in `SymphonyStore`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstalledModel {

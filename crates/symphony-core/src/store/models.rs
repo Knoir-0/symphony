@@ -1,6 +1,7 @@
+use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 
-use crate::domain::{InstalledModel, ThinkingLevel};
+use crate::domain::{CustomCatalogEntry, CustomModelFormat, InstalledModel, ThinkingLevel};
 use crate::error::Result;
 
 use super::{append_event_tx, parse_dt, SymphonyStore};
@@ -154,6 +155,185 @@ impl SymphonyStore {
         tx.commit()?;
         Ok(existing)
     }
+
+    pub fn upsert_custom_catalog_entry(&self, entry: &CustomCatalogEntry) -> Result<()> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        upsert_custom_catalog_entry_tx(&tx, entry)?;
+        append_event_tx(
+            &tx,
+            "model.custom_catalog.upserted",
+            &entry.id,
+            &serde_json::to_value(entry)?,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_custom_catalog_entry(&self, id: &str) -> Result<Option<CustomCatalogEntry>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT id, display_name, format, source_url, sha256, size_bytes,
+                        quantization, param_billions, recommended_context,
+                        added_by_node_id, added_by_node_name, updated_at, deleted_at
+                 FROM custom_catalog_entries WHERE id = ?1",
+                params![id],
+                map_custom_catalog_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_custom_catalog_entries(
+        &self,
+        include_deleted: bool,
+    ) -> Result<Vec<CustomCatalogEntry>> {
+        let guard = self.lock()?;
+        let sql = if include_deleted {
+            "SELECT id, display_name, format, source_url, sha256, size_bytes,
+                    quantization, param_billions, recommended_context,
+                    added_by_node_id, added_by_node_name, updated_at, deleted_at
+             FROM custom_catalog_entries
+             ORDER BY updated_at DESC"
+        } else {
+            "SELECT id, display_name, format, source_url, sha256, size_bytes,
+                    quantization, param_billions, recommended_context,
+                    added_by_node_id, added_by_node_name, updated_at, deleted_at
+             FROM custom_catalog_entries
+             WHERE deleted_at IS NULL
+             ORDER BY updated_at DESC"
+        };
+        let mut stmt = guard.prepare(sql)?;
+        let rows = stmt.query_map([], map_custom_catalog_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn delete_custom_catalog_entry(&self, id: &str) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let changed = tx.execute(
+            "UPDATE custom_catalog_entries
+             SET deleted_at = ?1, updated_at = ?1
+             WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        if changed > 0 {
+            append_event_tx(
+                &tx,
+                "model.custom_catalog.deleted",
+                id,
+                &serde_json::json!({ "id": id, "deleted_at": now }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
+    /// Merges remote custom catalog entries using Last-Write-Wins on `updated_at`
+    /// (propagating tombstones so deletions stay deleted across the mesh).
+    /// Returns the number of local rows inserted or updated.
+    pub fn merge_remote_custom_catalog_entries(
+        &self,
+        remote_entries: &[CustomCatalogEntry],
+    ) -> Result<usize> {
+        if remote_entries.is_empty() {
+            return Ok(0);
+        }
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let mut merged = 0usize;
+        for entry in remote_entries {
+            if entry.id.trim().is_empty() {
+                continue;
+            }
+            let existing_updated: Option<String> = tx
+                .query_row(
+                    "SELECT updated_at FROM custom_catalog_entries WHERE id = ?1",
+                    params![&entry.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let should_apply = match existing_updated {
+                None => true,
+                Some(raw) => entry.updated_at > parse_dt(&raw),
+            };
+            if should_apply {
+                upsert_custom_catalog_entry_tx(&tx, entry)?;
+                merged += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(merged)
+    }
+}
+
+fn upsert_custom_catalog_entry_tx(
+    tx: &rusqlite::Transaction<'_>,
+    entry: &CustomCatalogEntry,
+) -> Result<()> {
+    let sha_norm = entry.sha256.trim().to_ascii_lowercase();
+    let deleted_str = entry.deleted_at.map(|dt| dt.to_rfc3339());
+    tx.execute(
+        "INSERT INTO custom_catalog_entries (
+            id, display_name, format, source_url, sha256, size_bytes,
+            quantization, param_billions, recommended_context,
+            added_by_node_id, added_by_node_name, updated_at, deleted_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(id) DO UPDATE SET
+            display_name = excluded.display_name,
+            format = excluded.format,
+            source_url = COALESCE(excluded.source_url, custom_catalog_entries.source_url),
+            sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE custom_catalog_entries.sha256 END,
+            size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE custom_catalog_entries.size_bytes END,
+            quantization = excluded.quantization,
+            param_billions = excluded.param_billions,
+            recommended_context = excluded.recommended_context,
+            added_by_node_id = CASE WHEN excluded.added_by_node_id != '' THEN excluded.added_by_node_id ELSE custom_catalog_entries.added_by_node_id END,
+            added_by_node_name = CASE WHEN excluded.added_by_node_name != '' THEN excluded.added_by_node_name ELSE custom_catalog_entries.added_by_node_name END,
+            updated_at = excluded.updated_at,
+            deleted_at = excluded.deleted_at",
+        params![
+            &entry.id,
+            &entry.display_name,
+            entry.format.as_str(),
+            &entry.source_url,
+            &sha_norm,
+            entry.size_bytes as i64,
+            &entry.quantization,
+            entry.param_billions,
+            entry.recommended_context,
+            &entry.added_by_node_id,
+            &entry.added_by_node_name,
+            entry.updated_at.to_rfc3339(),
+            &deleted_str,
+        ],
+    )?;
+    Ok(())
+}
+
+fn map_custom_catalog_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomCatalogEntry> {
+    let format_raw: String = row.get(2)?;
+    let size_i64: i64 = row.get(5)?;
+    let updated_raw: String = row.get(11)?;
+    let deleted_raw: Option<String> = row.get(12)?;
+    Ok(CustomCatalogEntry {
+        id: row.get(0)?,
+        display_name: row.get(1)?,
+        format: CustomModelFormat::from_db(&format_raw),
+        source_url: row.get(3)?,
+        sha256: row.get(4)?,
+        size_bytes: size_i64.max(0) as u64,
+        quantization: row.get(6)?,
+        param_billions: row.get(7)?,
+        recommended_context: row.get(8)?,
+        added_by_node_id: row.get(9)?,
+        added_by_node_name: row.get(10)?,
+        updated_at: parse_dt(&updated_raw),
+        deleted_at: deleted_raw.as_deref().map(parse_dt),
+    })
 }
 
 pub(super) fn map_installed_model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InstalledModel> {

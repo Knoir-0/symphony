@@ -24,7 +24,9 @@ pub use attachments::{
     required_modalities_for_attachments, required_modalities_for_inputs,
     MAX_TEXT_ATTACHMENT_PROMPT_CHARS, MAX_TOTAL_TEXT_ATTACHMENT_PROMPT_CHARS,
 };
-pub use catalog::{curated_gguf_catalog, find_catalog_entry, CatalogModelView};
+pub use catalog::{
+    curated_gguf_catalog, find_catalog_entry, CatalogModelView, CustomCatalogModelView,
+};
 pub use downloader::{
     compute_file_sha256_streaming, infer_model_details_from_url, is_valid_sha256_hex,
     normalize_gguf_url, resolve_remote_gguf_metadata, validate_model_file_extension,

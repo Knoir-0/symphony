@@ -569,17 +569,17 @@ impl GgufDownloadManager {
         Ok(initial)
     }
 
-    /// Resolves metadata (auto-fetching SHA-256 from Hugging Face LFS when omitted) and spawns download.
-    pub async fn start_custom_download(
+    /// Resolves metadata (auto-fetching SHA-256 from Hugging Face LFS when omitted) into a `ModelCatalogEntry`.
+    pub async fn resolve_custom_download_entry(
         &self,
         req: CustomModelDownloadRequest,
-    ) -> Result<DownloadProgress> {
+    ) -> Result<ModelCatalogEntry> {
         validate_model_file_extension(&req.url)?;
         let meta = resolve_remote_gguf_metadata(&req.url, req.expected_sha256.as_deref()).await?;
         let (inferred_id, inferred_name, inferred_quant, inferred_params) =
             infer_model_details_from_url(&meta.normalized_url);
 
-        let entry = ModelCatalogEntry {
+        let mut entry = ModelCatalogEntry {
             model_id: inferred_id,
             display_name: req
                 .display_name
@@ -605,7 +605,6 @@ impl GgufDownloadManager {
             thinking_levels: None,
         };
 
-        let mut entry = entry;
         if let Some(raw_mmproj) = req
             .mmproj_url
             .as_deref()
@@ -622,6 +621,15 @@ impl GgufDownloadManager {
             entry.supports_vision = true;
         }
 
+        Ok(entry)
+    }
+
+    /// Resolves metadata (auto-fetching SHA-256 from Hugging Face LFS when omitted) and spawns download.
+    pub async fn start_custom_download(
+        &self,
+        req: CustomModelDownloadRequest,
+    ) -> Result<DownloadProgress> {
+        let entry = self.resolve_custom_download_entry(req).await?;
         self.spawn_catalog_download(entry)
     }
 
@@ -898,6 +906,12 @@ impl GgufDownloadManager {
                 }
 
                 if !shard_from_lan {
+                    if download_url.trim().is_empty() {
+                        return Err(SymphonyError::NotFound(
+                            "Model is shared via LAN only and no hosting peer is currently online."
+                                .into(),
+                        ));
+                    }
                     self.stream_source_into_part(
                         &self.http_client,
                         &download_url,

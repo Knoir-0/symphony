@@ -13,9 +13,7 @@ import {
   ChevronRight,
   Cloud,
   Cpu,
-  FolderOpen,
   HardDriveDownload,
-  Link2,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -43,11 +41,11 @@ import {
   LocalCatalogPane,
   type CatalogFilter,
 } from "./models/LocalCatalogPane";
-import { LocalImportDrawer } from "./models/LocalImportDrawer";
+import { CustomCatalogPane } from "./models/CustomCatalogPane";
 import { LocalRuntimePane } from "./models/LocalRuntimePane";
 import { ProviderDetailPane } from "./models/ProviderDetailPane";
 import { ExternalPolicyPane } from "./models/ExternalPolicyPane";
-import { ProviderFormDrawer } from "./models/ProviderFormDrawer";
+import { ProviderFormPane } from "./models/ProviderFormPane";
 import { protocolLabel } from "./models/providerPresets";
 
 const MODELS_RAIL_WIDTH_KEY = "symphony.modelsRailWidth";
@@ -61,8 +59,11 @@ const RAIL_KEYBOARD_STEP = 16;
 type StudioSelection =
   | { kind: "local" }
   | { kind: "catalog" }
+  | { kind: "custom_catalog" }
   | { kind: "policy" }
-  | { kind: "provider"; providerId: string };
+  | { kind: "provider"; providerId: string }
+  | { kind: "add_provider"; presetId: string }
+  | { kind: "edit_provider"; providerId: string };
 
 function readStoredRailWidth(): number {
   try {
@@ -108,6 +109,8 @@ export interface ModelsViewProps {
   onUnloadModel: () => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
+  onCustomCatalogDownload: (entryId: string) => void;
+  onDeleteCustomCatalogEntry: (entryId: string) => void;
   onCancelDownload: (modelId: string) => void;
   onCustomDownload: (e: FormEvent) => Promise<boolean>;
   onImportLocal: (e: FormEvent) => Promise<boolean>;
@@ -161,6 +164,8 @@ export function ModelsView({
   onUnloadModel,
   onDeleteModel,
   onCatalogDownload,
+  onCustomCatalogDownload,
+  onDeleteCustomCatalogEntry,
   onCancelDownload,
   onCustomDownload,
   onImportLocal,
@@ -209,17 +214,6 @@ export function ModelsView({
     return { kind: "local" };
   });
 
-  // Slide-over drawers
-  const [providerDrawerOpen, setProviderDrawerOpen] = useState(false);
-  const [editingProvider, setEditingProvider] =
-    useState<ExternalProviderConfig | null>(null);
-  const [initialPresetId, setInitialPresetId] = useState<string>("anthropic");
-
-  const [importDrawerOpen, setImportDrawerOpen] = useState(false);
-  const [importDrawerTab, setImportDrawerTab] = useState<"url" | "file">(
-    "file",
-  );
-
   // React to deep-link focus changes (e.g. from Orchestrate "Manage Providers")
   useEffect(() => {
     if (initialFocus === "external") {
@@ -235,7 +229,7 @@ export function ModelsView({
   // Keep selected provider valid if deleted
   useEffect(() => {
     if (
-      selection.kind === "provider" &&
+      (selection.kind === "provider" || selection.kind === "edit_provider") &&
       !providers.some((p) => p.id === selection.providerId)
     ) {
       setSelection(
@@ -359,6 +353,13 @@ export function ModelsView({
   const lanAvailableCount = inventory.catalog.filter(
     (c) => c.lan_peers && c.lan_peers.length > 0 && !c.is_installed,
   ).length;
+  const customCatalogEntries = inventory.custom_catalog ?? [];
+  const compatibleCustomCount = customCatalogEntries.filter(
+    (c) => c.is_compatible,
+  ).length;
+  const customLanAvailableCount = customCatalogEntries.filter(
+    (c) => c.is_compatible && c.lan_peers.length > 0 && !c.is_installed,
+  ).length;
   const loadedModelName =
     sup.state === "ready" && sup.loaded_model_id
       ? (inventory.installed.find((m) => m.model_id === sup.loaded_model_id)
@@ -381,24 +382,16 @@ export function ModelsView({
   }, [providers, q]);
 
   const selectedProvider =
-    selection.kind === "provider"
+    selection.kind === "provider" || selection.kind === "edit_provider"
       ? (providers.find((p) => p.id === selection.providerId) ?? null)
       : null;
 
-  const openAddProviderDrawer = (presetId = "anthropic") => {
-    setEditingProvider(null);
-    setInitialPresetId(presetId);
-    setProviderDrawerOpen(true);
+  const openAddProvider = (presetId = "anthropic") => {
+    selectItem({ kind: "add_provider", presetId });
   };
 
-  const openEditProviderDrawer = (provider: ExternalProviderConfig) => {
-    setEditingProvider(provider);
-    setProviderDrawerOpen(true);
-  };
-
-  const openLocalImport = (tab: "url" | "file") => {
-    setImportDrawerTab(tab);
-    setImportDrawerOpen(true);
+  const openEditProvider = (provider: ExternalProviderConfig) => {
+    selectItem({ kind: "edit_provider", providerId: provider.id });
   };
 
   const selectItem = (next: StudioSelection) => {
@@ -445,7 +438,9 @@ export function ModelsView({
 
   // Breadcrumb & mobile detail titles
   const detailGroup =
-    selection.kind === "local" || selection.kind === "catalog"
+    selection.kind === "local" ||
+    selection.kind === "catalog" ||
+    selection.kind === "custom_catalog"
       ? "Local"
       : "External";
   const detailTitle =
@@ -453,55 +448,47 @@ export function ModelsView({
       ? "Installed & Runtime"
       : selection.kind === "catalog"
         ? "Model Catalog"
-        : selection.kind === "policy"
-          ? "Routing & Privacy"
-          : (selectedProvider?.name ?? "Provider");
+        : selection.kind === "custom_catalog"
+          ? "Custom Catalog"
+          : selection.kind === "policy"
+            ? "Routing & Privacy"
+            : selection.kind === "add_provider"
+              ? "Add Provider"
+              : selection.kind === "edit_provider"
+                ? `Edit ${selectedProvider?.name ?? "Provider"}`
+                : (selectedProvider?.name ?? "Provider");
 
   const renderRailContent = (mode: "desktop" | "mobile") => (
     <div className="flex-1 flex flex-col min-h-0">
-      {/* Search + Contextual Add Provider */}
+      {/* Search */}
       <div
         className={`${
           mode === "mobile" ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
         } border-b border-zinc-800/70 shrink-0`}
       >
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex-1 min-w-0 flex items-center">
-            <Search
-              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={railSearch}
-              onChange={(e) => setRailSearch(e.target.value)}
-              placeholder="Filter models or providers…"
-              aria-label="Filter models or providers"
-              className={`w-full min-w-0 rounded-full bg-zinc-950/80 border border-zinc-800 pl-8 pr-7 ${
-                mode === "mobile" ? "h-9" : "h-8"
-              } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
-            />
-            {railSearch && (
-              <button
-                type="button"
-                onClick={() => setRailSearch("")}
-                aria-label="Clear filter"
-                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          {mode === "desktop" && (
+        <div className="relative flex items-center">
+          <Search
+            className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={railSearch}
+            onChange={(e) => setRailSearch(e.target.value)}
+            placeholder="Filter models or providers…"
+            aria-label="Filter models or providers"
+            className={`w-full min-w-0 rounded-full bg-zinc-950/80 border border-zinc-800 pl-8 pr-7 ${
+              mode === "mobile" ? "h-9" : "h-8"
+            } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
+          />
+          {railSearch && (
             <button
               type="button"
-              onClick={() => openAddProviderDrawer("anthropic")}
-              title="Add external provider"
-              aria-label="Add external provider"
-              className="h-8 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
+              onClick={() => setRailSearch("")}
+              aria-label="Clear filter"
+              className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Provider</span>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -632,6 +619,64 @@ export function ModelsView({
               )}
             </div>
           </button>
+
+          {/* Custom Catalog list item (at the bottom of Local, synced across mesh) */}
+          <button
+            type="button"
+            onClick={() => selectItem({ kind: "custom_catalog" })}
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+              selection.kind === "custom_catalog" && mode === "desktop"
+                ? "bg-violet-500/15 border-violet-400/35"
+                : "border-transparent hover:bg-zinc-900/80"
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <span
+                className={`mt-0.5 h-5 w-5 rounded-md border border-dashed flex items-center justify-center shrink-0 ${
+                  selection.kind === "custom_catalog" && mode === "desktop"
+                    ? "border-violet-400/50 bg-violet-500/20 text-violet-200"
+                    : "border-zinc-700 bg-zinc-950/70 text-violet-300"
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <div
+                  className={`text-xs truncate ${
+                    selection.kind === "custom_catalog" && mode === "desktop"
+                      ? "font-semibold text-violet-100"
+                      : "font-medium text-zinc-200"
+                  }`}
+                >
+                  Custom Catalog
+                </div>
+                <div className="text-[0.6875rem] text-zinc-500 truncate mt-0.5">
+                  {compatibleCustomCount > 0
+                    ? `${compatibleCustomCount} custom${
+                        customLanAvailableCount > 0
+                          ? ` · ${customLanAvailableCount} on LAN`
+                          : " · mesh-synced"
+                      }`
+                    : isAndroid
+                      ? "LiteRT URLs & files"
+                      : "GGUF URLs & files"}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0 mt-0.5">
+              {compatibleCustomCount > 0 && (
+                <span className="font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+                  {compatibleCustomCount}
+                </span>
+              )}
+              {mode === "mobile" && (
+                <ChevronRight
+                  className="h-3.5 w-3.5 text-zinc-500"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+          </button>
         </div>
 
         <div className="border-t border-zinc-800/80" />
@@ -690,101 +735,133 @@ export function ModelsView({
             )}
           </button>
 
-          {filteredProviders.length === 0 ? (
-            <div className="px-2.5 py-2.5 rounded-xl border border-dashed border-zinc-800/90 bg-zinc-950/40 text-[0.6875rem] text-zinc-500 space-y-2">
-              <p>
-                {providers.length === 0
-                  ? "Running 100% locally. Add an external API provider anytime."
-                  : `No providers match "${railSearch}".`}
-              </p>
-              {providers.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => openAddProviderDrawer("anthropic")}
-                  className="inline-flex items-center gap-1 text-violet-300 hover:text-violet-200 font-medium"
-                >
-                  <Plus className="h-3 w-3" aria-hidden="true" />
-                  Add Provider
-                </button>
-              )}
+          {filteredProviders.length === 0 && railSearch.trim() !== "" && (
+            <div className="px-2.5 py-2 text-[0.6875rem] text-zinc-500">
+              No providers match "{railSearch}".
             </div>
-          ) : (
-            filteredProviders.map((provider) => {
-              const isSelected =
-                selection.kind === "provider" &&
-                selection.providerId === provider.id &&
-                mode === "desktop";
-              const exposedCount = provider.models.filter(
-                (m) => m.enabled && m.available !== false,
-              ).length;
-              const dotTone = !provider.enabled
-                ? "neutral"
-                : provider.status === "error"
-                  ? "rose"
-                  : provider.status === "connected"
-                    ? "emerald"
-                    : "neutral";
+          )}
 
-              return (
-                <button
-                  key={provider.id}
-                  type="button"
-                  onClick={() =>
-                    selectItem({ kind: "provider", providerId: provider.id })
-                  }
-                  className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
-                    isSelected
-                      ? "bg-violet-500/15 border-violet-400/35"
-                      : "border-transparent hover:bg-zinc-900/80"
-                  }`}
-                >
-                  <div className="flex items-start gap-2 min-w-0">
-                    <span className="mt-1.5 shrink-0">
-                      <StatusDot
-                        tone={dotTone}
-                        pulse={
-                          provider.enabled && provider.status === "connected"
-                        }
-                      />
-                    </span>
-                    <div className="min-w-0">
-                      <div
-                        className={`text-xs truncate ${
-                          isSelected
-                            ? "font-semibold text-violet-100"
-                            : provider.enabled
-                              ? "font-medium text-zinc-200"
-                              : "font-medium text-zinc-400"
-                        }`}
-                      >
-                        {provider.name}
-                      </div>
-                      <div className="text-[0.6875rem] text-zinc-500 truncate mt-0.5">
-                        {provider.enabled
-                          ? `${protocolLabel(provider.protocol)} · ${exposedCount} exposed`
-                          : `${protocolLabel(provider.protocol)} · Off`}
-                      </div>
+          {filteredProviders.map((provider) => {
+            const isSelected =
+              (selection.kind === "provider" ||
+                selection.kind === "edit_provider") &&
+              selection.providerId === provider.id &&
+              mode === "desktop";
+            const exposedCount = provider.models.filter(
+              (m) => m.enabled && m.available !== false,
+            ).length;
+            const dotTone = !provider.enabled
+              ? "neutral"
+              : provider.status === "error"
+                ? "rose"
+                : provider.status === "connected"
+                  ? "emerald"
+                  : "neutral";
+
+            return (
+              <button
+                key={provider.id}
+                type="button"
+                onClick={() =>
+                  selectItem({ kind: "provider", providerId: provider.id })
+                }
+                className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+                  isSelected
+                    ? "bg-violet-500/15 border-violet-400/35"
+                    : "border-transparent hover:bg-zinc-900/80"
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <span className="mt-1.5 shrink-0">
+                    <StatusDot
+                      tone={dotTone}
+                      pulse={
+                        provider.enabled && provider.status === "connected"
+                      }
+                    />
+                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className={`text-xs truncate ${
+                        isSelected
+                          ? "font-semibold text-violet-100"
+                          : provider.enabled
+                            ? "font-medium text-zinc-200"
+                            : "font-medium text-zinc-400"
+                      }`}
+                    >
+                      {provider.name}
+                    </div>
+                    <div className="text-[0.6875rem] text-zinc-500 truncate mt-0.5">
+                      {provider.enabled
+                        ? `${protocolLabel(provider.protocol)} · ${exposedCount} exposed`
+                        : `${protocolLabel(provider.protocol)} · Off`}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0 mt-0.5">
-                    {provider.enabled &&
-                      provider.status === "connected" &&
-                      provider.latency_ms != null && (
-                        <span className="font-mono text-[0.625rem] text-emerald-300">
-                          {provider.latency_ms}ms
-                        </span>
-                      )}
-                    {mode === "mobile" && (
-                      <ChevronRight
-                        className="h-3.5 w-3.5 text-zinc-500"
-                        aria-hidden="true"
-                      />
+                </div>
+                <div className="flex items-center gap-1 shrink-0 mt-0.5">
+                  {provider.enabled &&
+                    provider.status === "connected" &&
+                    provider.latency_ms != null && (
+                      <span className="font-mono text-[0.625rem] text-emerald-300">
+                        {provider.latency_ms}ms
+                      </span>
                     )}
-                  </div>
-                </button>
-              );
-            })
-          )}
+                  {mode === "mobile" && (
+                    <ChevronRight
+                      className="h-3.5 w-3.5 text-zinc-500"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+              </button>
+            );
+          })}
+
+          {/* Add Provider list item (always at the end of External Providers) */}
+          <button
+            type="button"
+            onClick={() => openAddProvider("anthropic")}
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+              selection.kind === "add_provider" && mode === "desktop"
+                ? "bg-violet-500/15 border-violet-400/35"
+                : "border-transparent hover:bg-zinc-900/80"
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`h-5 w-5 rounded-md border border-dashed flex items-center justify-center shrink-0 ${
+                  selection.kind === "add_provider" && mode === "desktop"
+                    ? "border-violet-400/50 bg-violet-500/20 text-violet-200"
+                    : "border-zinc-700 bg-zinc-950/70 text-violet-300"
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <div
+                  className={`text-xs truncate ${
+                    selection.kind === "add_provider" && mode === "desktop"
+                      ? "font-semibold text-violet-100"
+                      : "font-medium text-zinc-200"
+                  }`}
+                >
+                  Add Provider
+                </div>
+                <div className="text-[0.6875rem] text-zinc-500 truncate mt-0.5">
+                  {providers.length === 0
+                    ? "Running 100% locally"
+                    : "Connect API or endpoint"}
+                </div>
+              </div>
+            </div>
+            {mode === "mobile" && (
+              <ChevronRight
+                className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+          </button>
         </div>
       </div>
     </div>
@@ -889,14 +966,6 @@ export function ModelsView({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {renderComputePill()}
-            <button
-              type="button"
-              onClick={() => openAddProviderDrawer("anthropic")}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Provider
-            </button>
           </div>
         </header>
 
@@ -931,15 +1000,6 @@ export function ModelsView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {selection.kind === "local" && (
-              <button
-                type="button"
-                onClick={() => openLocalImport("file")}
-                className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-200 text-xs font-medium"
-              >
-                Import
-              </button>
-            )}
             {selection.kind === "provider" && selectedProvider && (
               <Switch
                 checked={selectedProvider.enabled}
@@ -950,14 +1010,18 @@ export function ModelsView({
                 }
               />
             )}
-            {selection.kind === "policy" && (
+            {selection.kind === "edit_provider" && selectedProvider && (
               <button
                 type="button"
-                onClick={() => openAddProviderDrawer("anthropic")}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 text-white text-xs font-medium"
+                onClick={() =>
+                  selectItem({
+                    kind: "provider",
+                    providerId: selectedProvider.id,
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-200 text-xs font-medium"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add
+                Cancel
               </button>
             )}
           </div>
@@ -989,50 +1053,26 @@ export function ModelsView({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {selection.kind === "local" && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openLocalImport("file")}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  Import {isAndroid ? "File" : "GGUF"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openLocalImport("url")}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
-                >
-                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Custom URL
-                </button>
-                {sup.state === "ready" && (
-                  <button
-                    type="button"
-                    disabled={isModelBusy === "__unload__"}
-                    onClick={onUnloadModel}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
-                  >
-                    <Power
-                      className="h-3.5 w-3.5 text-rose-400"
-                      aria-hidden="true"
-                    />
-                    Unload
-                  </button>
-                )}
-              </>
-            )}
-
-            {selection.kind === "catalog" && (
+            {selection.kind === "local" && sup.state === "ready" && (
               <button
                 type="button"
-                onClick={() => openLocalImport("url")}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
+                disabled={isModelBusy === "__unload__"}
+                onClick={onUnloadModel}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
               >
-                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Custom URL
+                <Power
+                  className="h-3.5 w-3.5 text-rose-400"
+                  aria-hidden="true"
+                />
+                Unload
               </button>
+            )}
+
+            {selection.kind === "custom_catalog" && (
+              <StatusPill tone="emerald" bordered>
+                <StatusDot tone="emerald" />
+                Mesh Synced
+              </StatusPill>
             )}
 
             {selection.kind === "provider" && selectedProvider && (
@@ -1056,7 +1096,7 @@ export function ModelsView({
                 <button
                   type="button"
                   disabled={busyProviderId === selectedProvider.id}
-                  onClick={() => openEditProviderDrawer(selectedProvider)}
+                  onClick={() => openEditProvider(selectedProvider)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
                 >
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1073,21 +1113,27 @@ export function ModelsView({
               </>
             )}
 
-            {selection.kind === "policy" && (
-              <>
-                <StatusPill tone="violet" bordered>
-                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                  Local-first
-                </StatusPill>
-                <button
-                  type="button"
-                  onClick={() => openAddProviderDrawer("anthropic")}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Add Provider
-                </button>
-              </>
+            {(selection.kind === "policy" ||
+              selection.kind === "add_provider") && (
+              <StatusPill tone="violet" bordered>
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                Local-first
+              </StatusPill>
+            )}
+
+            {selection.kind === "edit_provider" && selectedProvider && (
+              <button
+                type="button"
+                onClick={() =>
+                  selectItem({
+                    kind: "provider",
+                    providerId: selectedProvider.id,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
+              >
+                Back to Provider
+              </button>
             )}
           </div>
         </header>
@@ -1109,7 +1155,7 @@ export function ModelsView({
               onCancelDownload={onCancelDownload}
               onOpenChat={onOpenChat}
               onOpenCatalog={() => selectItem({ kind: "catalog" })}
-              onOpenImportDrawer={openLocalImport}
+              onOpenCustomCatalog={() => selectItem({ kind: "custom_catalog" })}
             />
           )}
 
@@ -1123,12 +1169,34 @@ export function ModelsView({
             />
           )}
 
+          {selection.kind === "custom_catalog" && (
+            <CustomCatalogPane
+              inventory={inventory}
+              isAndroid={isAndroid}
+              isModelBusy={isModelBusy}
+              searchQuery={railSearch}
+              customUrl={customUrl}
+              customName={customName}
+              customSha256={customSha256}
+              localGgufPath={localGgufPath}
+              onSetCustomUrl={onSetCustomUrl}
+              onSetCustomName={onSetCustomName}
+              onSetCustomSha256={onSetCustomSha256}
+              onSetLocalGgufPath={onSetLocalGgufPath}
+              onCustomDownload={onCustomDownload}
+              onImportLocal={onImportLocal}
+              onPickAndImportLocal={onPickAndImportLocal}
+              onCustomCatalogDownload={onCustomCatalogDownload}
+              onDeleteCustomCatalogEntry={onDeleteCustomCatalogEntry}
+            />
+          )}
+
           {selection.kind === "provider" &&
             (selectedProvider ? (
               <ProviderDetailPane
                 provider={selectedProvider}
                 isBusy={busyProviderId === selectedProvider.id}
-                onEdit={openEditProviderDrawer}
+                onEdit={openEditProvider}
                 onTest={onTestProvider}
                 onDelete={onDeleteProvider}
                 onToggleSingleModel={handleToggleSingleModel}
@@ -1146,6 +1214,36 @@ export function ModelsView({
               </div>
             ))}
 
+          {selection.kind === "add_provider" && (
+            <ProviderFormPane
+              editingProvider={null}
+              initialPresetId={selection.presetId}
+              onUpsertProvider={onUpsertProvider}
+              onTestDraft={onTestDraft}
+              onSaved={(saved) => {
+                selectItem({ kind: "provider", providerId: saved.id });
+              }}
+            />
+          )}
+
+          {selection.kind === "edit_provider" && selectedProvider && (
+            <ProviderFormPane
+              editingProvider={selectedProvider}
+              initialPresetId={selectedProvider.preset}
+              onCancel={() =>
+                selectItem({
+                  kind: "provider",
+                  providerId: selectedProvider.id,
+                })
+              }
+              onUpsertProvider={onUpsertProvider}
+              onTestDraft={onTestDraft}
+              onSaved={(saved) => {
+                selectItem({ kind: "provider", providerId: saved.id });
+              }}
+            />
+          )}
+
           {selection.kind === "policy" && (
             <ExternalPolicyPane
               providers={providers}
@@ -1153,45 +1251,11 @@ export function ModelsView({
               isTestingAll={isTestingAll}
               onUpdatePolicy={onUpdatePolicy}
               onTestAllProviders={onTestAllProviders}
-              onAddProvider={openAddProviderDrawer}
+              onAddProvider={openAddProvider}
             />
           )}
         </div>
       </div>
-
-      {/* Right-Docked Desktop Drawer / Mobile Bottom Sheet: Add/Edit Provider */}
-      <ProviderFormDrawer
-        open={providerDrawerOpen}
-        editingProvider={editingProvider}
-        initialPresetId={initialPresetId}
-        onClose={() => setProviderDrawerOpen(false)}
-        onUpsertProvider={onUpsertProvider}
-        onTestDraft={onTestDraft}
-        onSaved={(saved) => {
-          selectItem({ kind: "provider", providerId: saved.id });
-        }}
-      />
-
-      {/* Right-Docked Desktop Drawer / Mobile Bottom Sheet: Local File / Custom URL */}
-      <LocalImportDrawer
-        open={importDrawerOpen}
-        tab={importDrawerTab}
-        isAndroid={isAndroid}
-        isModelBusy={isModelBusy}
-        customUrl={customUrl}
-        customName={customName}
-        customSha256={customSha256}
-        localGgufPath={localGgufPath}
-        onSetTab={setImportDrawerTab}
-        onSetCustomUrl={onSetCustomUrl}
-        onSetCustomName={onSetCustomName}
-        onSetCustomSha256={onSetCustomSha256}
-        onSetLocalGgufPath={onSetLocalGgufPath}
-        onCustomDownload={onCustomDownload}
-        onImportLocal={onImportLocal}
-        onPickAndImportLocal={onPickAndImportLocal}
-        onClose={() => setImportDrawerOpen(false)}
-      />
     </div>
   );
 }

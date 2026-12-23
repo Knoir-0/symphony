@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "android"))]
 use symphony_core::domain::ModelShardSpec;
-use symphony_core::domain::{HardwareFitBadge, ModelCatalogEntry, ThinkingLevel};
+use symphony_core::domain::{
+    CustomCatalogEntry, HardwareFitBadge, ModelCatalogEntry, ThinkingLevel,
+};
 
 fn binary_thinking_levels() -> Option<Vec<ThinkingLevel>> {
     Some(vec![ThinkingLevel::Off, ThinkingLevel::On])
@@ -44,6 +46,17 @@ pub struct CatalogModelView {
     pub entry: ModelCatalogEntry,
     pub fit_badge: HardwareFitBadge,
     pub is_installed: bool,
+    #[serde(default)]
+    pub lan_peers: Vec<String>,
+}
+
+/// Enriched mesh-synced custom catalog entry with host-specific compatibility and LAN state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomCatalogModelView {
+    pub entry: CustomCatalogEntry,
+    pub fit_badge: HardwareFitBadge,
+    pub is_installed: bool,
+    pub is_compatible: bool,
     #[serde(default)]
     pub lan_peers: Vec<String>,
 }
