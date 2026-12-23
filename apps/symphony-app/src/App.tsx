@@ -2445,6 +2445,18 @@ export default function App() {
               }
             />
             <NavButton
+              active={section === "skills"}
+              onClick={() => setSection("skills")}
+              icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
+              label="Intelligence"
+              collapsed={effectiveSidebarCollapsed}
+              badge={
+                skillsCount != null && skillsCount > 0
+                  ? String(skillsCount)
+                  : undefined
+              }
+            />
+            <NavButton
               active={section === "models"}
               onClick={() => setSection("models")}
               icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
@@ -2468,18 +2480,6 @@ export default function App() {
               badge={
                 externalProviders.filter((p) => p.enabled).length > 0
                   ? String(externalProviders.filter((p) => p.enabled).length)
-                  : undefined
-              }
-            />
-            <NavButton
-              active={section === "skills"}
-              onClick={() => setSection("skills")}
-              icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              label="Intelligence"
-              collapsed={effectiveSidebarCollapsed}
-              badge={
-                skillsCount != null && skillsCount > 0
-                  ? String(skillsCount)
                   : undefined
               }
             />
@@ -2966,6 +2966,7 @@ export default function App() {
           <SkillsView
             daemonPort={status.daemon_port}
             activeWorkspaceId={activeProjectId}
+            activeWorkspaceName={activeProject?.name ?? null}
             onSkillsCountChange={setSkillsCount}
           />
         )}
@@ -3158,6 +3159,17 @@ export default function App() {
                   }
                 />
                 <NavButton
+                  active={section === "skills"}
+                  onClick={() => navigateFromMobileDrawer("skills")}
+                  icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                  label="Intelligence"
+                  badge={
+                    skillsCount != null && skillsCount > 0
+                      ? String(skillsCount)
+                      : undefined
+                  }
+                />
+                <NavButton
                   active={section === "models"}
                   onClick={() => navigateFromMobileDrawer("models")}
                   icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
@@ -3179,17 +3191,6 @@ export default function App() {
                   badge={
                     externalProviders.filter((p) => p.enabled).length > 0
                       ? String(externalProviders.filter((p) => p.enabled).length)
-                      : undefined
-                  }
-                />
-                <NavButton
-                  active={section === "skills"}
-                  onClick={() => navigateFromMobileDrawer("skills")}
-                  icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Intelligence"
-                  badge={
-                    skillsCount != null && skillsCount > 0
-                      ? String(skillsCount)
                       : undefined
                   }
                 />

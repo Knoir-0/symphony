@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  Brain,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -25,6 +26,7 @@ import {
   listAgentTools,
   listMcpServers,
   listSkills,
+  listWorkspaceMemories,
   recordErrorLog,
   refreshMcpServer,
   saveCustomSkill,
@@ -44,8 +46,12 @@ import { useToast } from "./ui/Toast";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { PermissionsPanel } from "./skills/PermissionsPanel";
+import {
+  MemoryWorkspace,
+  type MemoryWorkspaceHandle,
+} from "./memory/MemoryWorkspace";
 
-type SkillsTab = "playbooks" | "tools" | "permissions" | "mcp";
+type SkillsTab = "playbooks" | "tools" | "permissions" | "mcp" | "memory";
 
 const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
   read: "bg-emerald-500/15 text-emerald-300",
@@ -59,6 +65,7 @@ const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
 interface SkillsViewProps {
   daemonPort: number;
   activeWorkspaceId: string | null;
+  activeWorkspaceName?: string | null;
   onSkillsCountChange?: (count: number) => void;
 }
 
@@ -139,6 +146,7 @@ function PlaybookSwitch({
 export function SkillsView({
   daemonPort,
   activeWorkspaceId,
+  activeWorkspaceName = null,
   onSkillsCountChange,
 }: SkillsViewProps) {
   const [tab, setTab] = useState<SkillsTab>("playbooks");
@@ -151,6 +159,8 @@ export function SkillsView({
   const [showRawSkill, setShowRawSkill] = useState(false);
   const [tools, setTools] = useState<AgentToolDefinition[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerView[]>([]);
+  const [memoryCount, setMemoryCount] = useState<number>(0);
+  const memoryWorkspaceRef = useRef<MemoryWorkspaceHandle | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -231,15 +241,19 @@ export function SkillsView({
     setLoading(true);
     setError(null);
     try {
-      const [sk, tl, mc] = await Promise.all([
+      const [sk, tl, mc, mems] = await Promise.all([
         listSkills(daemonPort, activeWorkspaceId),
         listAgentTools(daemonPort),
         listMcpServers(daemonPort),
+        activeWorkspaceId
+          ? listWorkspaceMemories(daemonPort, activeWorkspaceId).catch(() => [])
+          : Promise.resolve([]),
       ]);
       setSkills(sk);
       onSkillsCountChange?.(sk.length);
       setTools(tl);
       setMcpServers(mc);
+      setMemoryCount(mems.length);
     } catch (e) {
       reportError(e, "Failed to load skills & tools from symphony-daemon");
     } finally {
@@ -503,42 +517,49 @@ export function SkillsView({
         className={`space-y-3 ${isMobilePlaybookDetail ? "hidden lg:block" : ""}`}
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          {/* Segmented Tabs: full-width 3-col on mobile, inline on desktop */}
-          <SegmentedControl
-            fullWidthMobile
-            ariaLabel="Intelligence sections"
-            value={tab}
-            onChange={handleTabChange}
-            options={[
-              {
-                value: "playbooks",
-                label: "Playbooks",
-                icon: <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
-                badge: skills.length,
-              },
-              {
-                value: "tools",
-                label: "Tools",
-                icon: <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
-                badge: tools.length,
-              },
-              {
-                value: "permissions",
-                label: "Permissions",
-                icon: <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
-              },
-              {
-                value: "mcp",
-                label: "MCP",
-                icon: <Plug className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
-                badge: mcpServers.length,
-              },
-            ]}
-          />
+          {/* Segmented Tabs: horizontally scrollable on narrow screens, inline on desktop */}
+          <div className="overflow-x-auto no-scrollbar max-w-full">
+            <SegmentedControl
+              ariaLabel="Intelligence sections"
+              value={tab}
+              onChange={handleTabChange}
+              options={[
+                {
+                  value: "playbooks",
+                  label: "Playbooks",
+                  icon: <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                  badge: skills.length,
+                },
+                {
+                  value: "tools",
+                  label: "Tools",
+                  icon: <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                  badge: tools.length,
+                },
+                {
+                  value: "permissions",
+                  label: "Permissions",
+                  icon: <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                },
+                {
+                  value: "mcp",
+                  label: "MCP",
+                  icon: <Plug className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                  badge: mcpServers.length,
+                },
+                {
+                  value: "memory",
+                  label: "Memory",
+                  icon: <Brain className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                  badge: activeWorkspaceId ? memoryCount : undefined,
+                },
+              ]}
+            />
+          </div>
 
           {/* Search & Actions Row */}
           <div className="flex items-center gap-2">
-            {tab !== "mcp" && tab !== "permissions" && (
+            {tab !== "mcp" && tab !== "permissions" && tab !== "memory" && (
               <div className="relative flex-1 lg:w-64 lg:flex-none">
                 <label htmlFor="skills-filter-input" className="sr-only">
                   Filter {tab}
@@ -590,7 +611,12 @@ export function SkillsView({
 
             <button
               type="button"
-              onClick={() => void loadAll()}
+              onClick={() => {
+                void loadAll();
+                if (tab === "memory") {
+                  void memoryWorkspaceRef.current?.reload();
+                }
+              }}
               disabled={loading}
               aria-label="Refresh intelligence data"
               title="Refresh"
@@ -1124,6 +1150,19 @@ export function SkillsView({
       {/* SCOPED PERMISSIONS TAB */}
       {tab === "permissions" && (
         <PermissionsPanel activeWorkspaceId={activeWorkspaceId} />
+      )}
+
+      {/* WORKSPACE MEMORY TAB */}
+      {tab === "memory" && (
+        <MemoryWorkspace
+          ref={memoryWorkspaceRef}
+          daemonPort={daemonPort}
+          workspaceId={activeWorkspaceId}
+          workspaceName={activeWorkspaceName}
+          variant="standalone"
+          onStatusNotice={(msg) => setNotice(msg)}
+          onCountChange={setMemoryCount}
+        />
       )}
 
       {/* MCP SERVERS TAB */}
