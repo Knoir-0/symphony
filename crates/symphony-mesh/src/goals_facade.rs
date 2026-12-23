@@ -165,89 +165,6 @@ impl MeshManager {
         Ok(ws)
     }
 
-    /// Clones a Git repository onto this orchestrating device and registers it as a project.
-    /// Rejected on mobile devices.
-    pub async fn clone_repository_workspace(
-        &self,
-        repo_url: &str,
-        destination_parent: Option<String>,
-        name_override: Option<String>,
-    ) -> Result<RegisteredWorkspace> {
-        let cfg = self.inner.runtime.node_config()?;
-        if !cfg.platform.can_create_projects() {
-            return Err(SymphonyError::Validation(
-                "Only orchestrating devices (desktops and laptops) can clone repositories to create projects.".into(),
-            ));
-        }
-
-        let url = repo_url.trim();
-        if url.is_empty() {
-            return Err(SymphonyError::Validation(
-                "repository URL cannot be empty".into(),
-            ));
-        }
-        if url.starts_with('-') {
-            return Err(SymphonyError::Validation("invalid repository URL".into()));
-        }
-
-        let derived_folder = name_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| derive_repo_folder_name(url));
-
-        let safe_folder: String = derived_folder
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            .collect();
-        let folder_name = if safe_folder.is_empty() || safe_folder == "." || safe_folder == ".." {
-            "cloned-project".to_string()
-        } else {
-            safe_folder
-        };
-
-        let parent_dir = match destination_parent
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(p) => std::path::PathBuf::from(p),
-            None => directories::UserDirs::new()
-                .map(|u| u.home_dir().join("SymphonyProjects"))
-                .unwrap_or_else(|| self.inner.runtime.paths().data_dir.join("projects")),
-        };
-
-        tokio::fs::create_dir_all(&parent_dir).await?;
-        let target_dir = parent_dir.join(&folder_name);
-        if target_dir.exists() {
-            return Err(SymphonyError::Validation(format!(
-                "destination '{}' already exists; choose a different folder or select the existing folder directly",
-                target_dir.display()
-            )));
-        }
-
-        let output = tokio::process::Command::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .arg("clone")
-            .arg("--")
-            .arg(url)
-            .arg(&target_dir)
-            .output()
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("failed running git clone: {e}")))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let detail = if !stderr.is_empty() { stderr } else { stdout };
-            return Err(SymphonyError::Exec(format!("git clone failed: {detail}")));
-        }
-
-        self.register_workspace(&target_dir.display().to_string(), name_override, None)
-            .await
-    }
-
     pub async fn remove_workspace(&self, workspace_id: Uuid) -> Result<bool> {
         let removed = self.inner.runtime.store().remove_workspace(workspace_id)?;
         let _ = self.sync_peers_now().await;
@@ -436,39 +353,6 @@ impl MeshManager {
             .ok_or_else(|| SymphonyError::NotFound(format!("coding goal {goal_id}")))
     }
 
-    pub async fn approve_and_merge_goal(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
-        if let Some((conductor_id, addr)) = self.resolve_goal_conductor_peer(goal_id).await? {
-            let ident = self.inner.current_identity()?;
-            let (client, base_url) = build_mtls_http_client(&ident, Some(&conductor_id), addr)?;
-            let resp = client
-                .post(format!("{base_url}/mesh/v1/goals/{goal_id}/merge"))
-                .json(&serde_json::json!({}))
-                .send()
-                .await
-                .map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "remote merge RPC to {addr} failed: {}",
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-            if !resp.status().is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                return Err(SymphonyError::Exec(raw));
-            }
-            let bundle: GoalDetailBundle = resp
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let _ = self.inner.runtime.store().sync_goal_bundle(&bundle);
-            return Ok(bundle);
-        }
-
-        self.inner
-            .ensure_orchestrator()
-            .approve_and_merge(goal_id)
-            .await
-    }
-
     pub async fn request_goal_revision(
         &self,
         req: RequestGoalRevision,
@@ -500,39 +384,6 @@ impl MeshManager {
         }
 
         self.inner.ensure_orchestrator().request_revision(req).await
-    }
-
-    pub async fn discard_coding_goal(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
-        if let Some((conductor_id, addr)) = self.resolve_goal_conductor_peer(goal_id).await? {
-            let ident = self.inner.current_identity()?;
-            let (client, base_url) = build_mtls_http_client(&ident, Some(&conductor_id), addr)?;
-            let resp = client
-                .post(format!("{base_url}/mesh/v1/goals/{goal_id}/discard"))
-                .json(&serde_json::json!({}))
-                .send()
-                .await
-                .map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "remote discard RPC to {addr} failed: {}",
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-            if !resp.status().is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                return Err(SymphonyError::Exec(raw));
-            }
-            let bundle: GoalDetailBundle = resp
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let _ = self.inner.runtime.store().sync_goal_bundle(&bundle);
-            return Ok(bundle);
-        }
-
-        self.inner
-            .ensure_orchestrator()
-            .discard_goal_worktree(goal_id)
-            .await
     }
 
     pub async fn start_queued_coding_goals(&self) -> Result<usize> {
@@ -702,19 +553,5 @@ impl MeshManager {
             false,
         );
         Ok(resolved)
-    }
-}
-
-fn derive_repo_folder_name(url: &str) -> String {
-    let trimmed = url.trim().trim_end_matches('/');
-    let last_seg = trimmed
-        .rsplit(['/', ':'])
-        .next()
-        .unwrap_or("cloned-project");
-    let stripped = last_seg.strip_suffix(".git").unwrap_or(last_seg);
-    if stripped.is_empty() {
-        "cloned-project".to_string()
-    } else {
-        stripped.to_string()
     }
 }

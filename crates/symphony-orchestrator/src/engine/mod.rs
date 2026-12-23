@@ -20,9 +20,8 @@ use symphony_core::domain::{
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::{
-    ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult, ToolExecutionOutput,
-    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
-    WorktreeProvisionResult,
+    ApplyChangesResult, ToolExecutionOutput, VerificationReport, WorkspaceFileContent,
+    WorkspaceSnapshot,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::warn;
@@ -194,21 +193,9 @@ pub(super) fn flatten_agent_messages(messages: &[AgentChatMessage]) -> (String, 
     (sys, transcript)
 }
 
-/// Port implemented by `symphony-mesh` / `symphony-exec` for executing isolated git worktree & verification
-/// operations either on the local `code_exec` dev host or over mTLS 1.3 on the workspace's `owner_node_id`.
+/// Port implemented by `symphony-mesh` / `symphony-exec` for executing scoped workspace
+/// inspection & tool operations either on the local `code_exec` dev host or over mTLS 1.3 on the workspace's `owner_node_id`.
 pub trait WorkspaceExecPort: Send + Sync {
-    fn provision_worktree(
-        &self,
-        _workspace: RegisteredWorkspace,
-        _goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-        Box::pin(async {
-            Err(SymphonyError::Exec(
-                "provision_worktree is not implemented on this WorkspaceExecPort".into(),
-            ))
-        })
-    }
-
     fn snapshot_files(
         &self,
         _workspace: RegisteredWorkspace,
@@ -260,46 +247,8 @@ pub trait WorkspaceExecPort: Send + Sync {
         })
     }
 
-    fn capture_diff_and_checkpoint(
-        &self,
-        _workspace: RegisteredWorkspace,
-        _worktree_path: String,
-        _commit_message: String,
-    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-        Box::pin(async {
-            Err(SymphonyError::Exec(
-                "capture_diff_and_checkpoint is not implemented on this WorkspaceExecPort".into(),
-            ))
-        })
-    }
-
-    fn merge_worktree(
-        &self,
-        _workspace: RegisteredWorkspace,
-        _goal_id: Uuid,
-        _commit_title: String,
-    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-        Box::pin(async {
-            Err(SymphonyError::Exec(
-                "merge_worktree is not implemented on this WorkspaceExecPort".into(),
-            ))
-        })
-    }
-
-    fn discard_worktree(
-        &self,
-        _workspace: RegisteredWorkspace,
-        _goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
-        Box::pin(async {
-            Err(SymphonyError::Exec(
-                "discard_worktree is not implemented on this WorkspaceExecPort".into(),
-            ))
-        })
-    }
-
     /// Executes a named built-in agent tool (`grep_search`, `read_file`, `edit_file`, `run_shell`,
-    /// `git_*`, `web_search`, `fetch_url`, etc.) inside the goal's confined worktree.
+    /// `git`, `web_search`, `fetch_url`, etc.) inside the workspace.
     fn execute_tool(
         &self,
         _workspace: RegisteredWorkspace,
@@ -334,24 +283,12 @@ impl WorktreeWriteLockExecPort {
                 canon_args.get("action").and_then(serde_json::Value::as_str),
                 Some("read")
             ),
-            "git" => matches!(
-                canon_args.get("action").and_then(serde_json::Value::as_str),
-                Some("commit" | "push" | "create_pr")
-            ),
             _ => false,
         }
     }
 }
 
 impl WorkspaceExecPort for WorktreeWriteLockExecPort {
-    fn provision_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-        self.inner.provision_worktree(workspace, goal_id)
-    }
-
     fn snapshot_files(
         &self,
         workspace: RegisteredWorkspace,
@@ -387,33 +324,6 @@ impl WorkspaceExecPort for WorktreeWriteLockExecPort {
     ) -> BoxFuture<'_, Result<VerificationReport>> {
         self.inner
             .run_verification(workspace, worktree_path, command_override)
-    }
-
-    fn capture_diff_and_checkpoint(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        commit_message: String,
-    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-        self.inner
-            .capture_diff_and_checkpoint(workspace, worktree_path, commit_message)
-    }
-
-    fn merge_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-        commit_title: String,
-    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-        self.inner.merge_worktree(workspace, goal_id, commit_title)
-    }
-
-    fn discard_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
-        self.inner.discard_worktree(workspace, goal_id)
     }
 
     fn execute_tool(
@@ -707,81 +617,6 @@ impl OrchestratorEngine {
         self.store
             .get_goal_bundle(goal.id)?
             .ok_or_else(|| SymphonyError::NotFound(format!("goal {}", goal.id)))
-    }
-
-    /// Approves a `ReadyForReview` goal, merges its isolated git worktree branch into `default_branch`,
-    /// removes the worktree, and marks the goal `GoalStatus::Merged` (`PLAN.md` §6.4 & §8.4).
-    pub async fn approve_and_merge(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
-        let goal = self
-            .store
-            .get_goal(goal_id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
-        let ws_id = goal.workspace_id.ok_or_else(|| {
-            SymphonyError::Validation("goal has no associated git workspace".into())
-        })?;
-        let ws = self
-            .store
-            .get_workspace(ws_id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("workspace {ws_id}")))?;
-
-        let merge_res = self
-            .exec_port
-            .merge_worktree(ws, goal.id, goal.title.clone())
-            .await?;
-
-        self.store.update_goal_status(goal.id, GoalStatus::Merged)?;
-        self.store
-            .set_goal_worktree(goal.id, None, Some(&merge_res.merged_branch))?;
-        self.store.append_message(
-            goal.id,
-            None,
-            MessageRole::System,
-            None,
-            format!(
-                "Approved & merged branch `{}` into `{}` (commit `{}`). Isolated worktree cleaned up.",
-                merge_res.merged_branch,
-                merge_res.target_branch,
-                &merge_res.merge_commit[..merge_res.merge_commit.len().min(12)]
-            ),
-        )?;
-
-        let bundle = self
-            .store
-            .get_goal_bundle(goal.id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
-        self.mesh_port.on_goal_bundle_updated(bundle.clone()).await;
-        Ok(bundle)
-    }
-
-    /// Discards a goal's isolated git worktree and deletes its temporary branch without touching `main` (`PLAN.md` §8.4).
-    pub async fn discard_goal_worktree(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
-        let goal = self
-            .store
-            .get_goal(goal_id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
-        if let Some(ws_id) = goal.workspace_id {
-            if let Some(ws) = self.store.get_workspace(ws_id)? {
-                let _ = self.exec_port.discard_worktree(ws, goal.id).await?;
-            }
-        }
-
-        self.store
-            .update_goal_status(goal.id, GoalStatus::Discarded)?;
-        self.store.set_goal_worktree(goal.id, None, None)?;
-        self.store.append_message(
-            goal.id,
-            None,
-            MessageRole::System,
-            None,
-            "Discarded isolated git worktree and deleted temporary goal branch.",
-        )?;
-
-        let bundle = self
-            .store
-            .get_goal_bundle(goal.id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("goal {goal_id}")))?;
-        self.mesh_port.on_goal_bundle_updated(bundle.clone()).await;
-        Ok(bundle)
     }
 
     pub(super) async fn publish_bundle(&self, goal_id: Uuid) {

@@ -619,40 +619,14 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
     let bundle = final_bundle.expect("goal did not reach terminal review status in time");
     assert_eq!(bundle.goal.status, GoalStatus::ReadyForReview);
     assert!(bundle
-        .runs
-        .iter()
-        .any(|r| r.worker_node_id == rt_deck.node_config().unwrap().node_id));
-    assert!(bundle
         .artifacts
         .iter()
-        .any(|a| a.kind == ArtifactKind::UnifiedDiff
-            && a.content_preview.contains("+def refresh_token")));
-    assert!(bundle
-        .artifacts
-        .iter()
-        .any(|a| a.kind == ArtifactKind::TestReport && a.title.starts_with("PASSED")));
+        .any(|a| a.kind == ArtifactKind::SummaryBrief
+            && a.content_preview.contains("Read-Only Goal Plan")));
 
-    // Verify main branch on Pop!_OS Exec Host is STILL untouched before user clicks Merge!
-    let before_merge = std::fs::read_to_string(repo_dir.join("auth.py")).unwrap();
-    assert!(!before_merge.contains("refresh_token"));
-
-    // Click Approve & Merge on Daemon C!
-    let merged: GoalDetailBundle = client
-        .post(format!(
-            "http://{addr_exec}/v1/goals/{}/merge",
-            submitted.goal.id
-        ))
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(merged.goal.status, GoalStatus::Merged);
-
-    let after_merge = std::fs::read_to_string(repo_dir.join("auth.py")).unwrap();
-    assert!(after_merge.contains("def refresh_token"));
+    // Read-only pipeline leaves repository files on the Exec Host untouched.
+    let after_plan = std::fs::read_to_string(repo_dir.join("auth.py")).unwrap();
+    assert!(!after_plan.contains("refresh_token"));
 
     let _ = rt_cond.unload_model().await;
     let _ = rt_deck.unload_model().await;
@@ -1088,20 +1062,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 
     // Verify Android Phone actually contributed Small-tier Researcher idle compute via NDK/JNI!
     let android_node_id = rt_android.node_config().unwrap().node_id;
-    let deck_node_id = rt_deck.node_config().unwrap().node_id;
     assert!(
         g1_bundle
             .runs
             .iter()
             .any(|r| r.worker_node_id == android_node_id),
         "Android Phone must execute Small-tier Researcher subtask overnight via NDK/JNI"
-    );
-    assert!(
-        g1_bundle
-            .runs
-            .iter()
-            .any(|r| r.worker_node_id == deck_node_id),
-        "Steam Deck must execute Medium-tier Coder subtask overnight"
     );
 
     // 6. THERMAL SPIKE SAFETY TEST ON ANDROID (>40.0°C -> immediate cooldown + RAM eviction -> recovery)
@@ -1176,25 +1142,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
     assert!(g1_bundle
         .artifacts
         .iter()
-        .any(|a| a.kind == ArtifactKind::UnifiedDiff
-            && a.content_preview.contains("+def refresh_token")));
-
-    let merged_from_phone: GoalDetailBundle = client
-        .post(format!(
-            "http://{addr_android}/v1/goals/{}/merge",
-            goal_1.goal.id
-        ))
-        .json(&serde_json::json!({}))
-        .send()
-        .await
+        .any(|a| a.kind == ArtifactKind::SummaryBrief
+            && a.content_preview.contains("Read-Only Goal Plan")));
+    assert!(!std::fs::read_to_string(repo_dir.join("auth.py"))
         .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(merged_from_phone.goal.status, GoalStatus::Merged);
-    assert!(std::fs::read_to_string(repo_dir.join("auth.py"))
-        .unwrap()
-        .contains("def refresh_token"));
+        .contains("refresh_token"));
 
     // Run a second sequential goal after merge to confirm multi-goal repository & SQLite WAL soak stability!
     let _ = mesh_mac.sync_peers_now().await;
@@ -1242,22 +1194,14 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         g2_bundle.artifacts,
         g2_bundle.runs
     );
-    let merged_2: GoalDetailBundle = client
-        .post(format!(
-            "http://{addr_android}/v1/goals/{}/merge",
-            goal_2.goal.id
-        ))
-        .json(&serde_json::json!({}))
-        .send()
-        .await
+    assert!(g2_bundle
+        .artifacts
+        .iter()
+        .any(|a| a.kind == ArtifactKind::SummaryBrief
+            && a.content_preview.contains("Read-Only Goal Plan")));
+    assert!(!std::fs::read_to_string(repo_dir.join("auth.py"))
         .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(merged_2.goal.status, GoalStatus::Merged);
-    assert!(std::fs::read_to_string(repo_dir.join("auth.py"))
-        .unwrap()
-        .contains("def revoke_token"));
+        .contains("revoke_token"));
 
     let _ = rt_mac.unload_model().await;
     let _ = rt_deck.unload_model().await;

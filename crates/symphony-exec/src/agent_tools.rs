@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::authorize_workspace_access;
+use crate::git::run_git_sync;
 use crate::ingest::{
     cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
 };
@@ -20,7 +20,6 @@ use crate::saf::{
 use crate::tools::{
     apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
 };
-use crate::worktree::run_git_sync;
 
 pub const MAX_TOOL_OUTPUT_CHARS: usize = 32_000;
 const MAX_WEB_FETCH_BYTES: usize = 256 * 1024;
@@ -139,15 +138,14 @@ pub async fn execute_exec_tool(
     }
 
     // Normalize legacy split tool names (`read_file`, `edit_file`, `write_file`, `delete_file`,
-    // `move_file`, `git_read`, `git_commit`, `git_remote`) into canonical `file` / `git` calls.
+    // `move_file`, `git_read`) into canonical `file` / `git` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
         "read_file" => with_default_action("file", "read", arguments),
         "write_file" => with_default_action("file", "write", arguments),
         "edit_file" => with_default_action("file", "edit", arguments),
         "delete_file" => with_default_action("file", "delete", arguments),
         "move_file" => with_default_action("file", "move", arguments),
-        "git_read" | "git_remote" => ("git".to_string(), arguments.clone()),
-        "git_commit" => with_default_action("git", "commit", arguments),
+        "git_read" => ("git".to_string(), arguments.clone()),
         other => (other.to_string(), arguments.clone()),
     };
     let canon_name = canon_name_owned.as_str();
@@ -398,48 +396,8 @@ pub async fn execute_exec_tool(
                         run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
                     Ok((out, vec![]))
                 }
-                "commit" => {
-                    let message = req_str(canon_args, "message")?;
-                    let _ = run_git_sync(&canon_wt, &["add", "-A"])?;
-                    let status = run_git_sync(&canon_wt, &["status", "--porcelain"])?;
-                    if status.trim().is_empty() {
-                        Ok(("Nothing to commit; working tree clean.".to_string(), vec![]))
-                    } else {
-                        let out = run_git_sync(&canon_wt, &["commit", "-m", message])?;
-                        Ok((out, vec![]))
-                    }
-                }
-                "push" => {
-                    let remote = opt_str(canon_args, "remote").unwrap_or("origin");
-                    let branch = opt_str(canon_args, "branch");
-                    let set_upstream = canon_args
-                        .get("set_upstream")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true);
-                    let mut args = vec!["push"];
-                    if set_upstream {
-                        args.push("-u");
-                    }
-                    args.push(remote);
-                    if let Some(b) = branch {
-                        args.push(b);
-                    }
-                    let out = run_git_async(&canon_wt, &args, Duration::from_secs(60)).await?;
-                    Ok((out, vec![]))
-                }
-                "create_pr" => {
-                    let title = req_str(canon_args, "title")?;
-                    let body = opt_str(canon_args, "body").unwrap_or("");
-                    let base = opt_str(canon_args, "base");
-                    let draft = canon_args
-                        .get("draft")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let out = tool_create_pr(&canon_wt, title, body, base, draft).await?;
-                    Ok((out, vec![]))
-                }
                 other => Err(SymphonyError::Validation(format!(
-                    "unsupported git action '{other}'; use status, diff, show, log, blame, commit, push, or create_pr"
+                    "unsupported git action '{other}'; use status, diff, show, log, or blame"
                 ))),
             }
         }
@@ -1273,87 +1231,6 @@ fn tool_edit_file(
         ),
         applied.modified_files,
     ))
-}
-
-async fn run_git_async(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
-    let mut child = Command::new("git")
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| SymphonyError::Exec(format!("failed spawning git: {e}")))?;
-
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.take(64 * 1024).read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).to_string()
-    });
-    let err_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stderr_pipe {
-            let _ = p.take(64 * 1024).read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).to_string()
-    });
-
-    let status = tokio::time::timeout(timeout, child.wait())
-        .await
-        .map_err(|_| SymphonyError::Exec("git command timed out".into()))?
-        .map_err(|e| SymphonyError::Exec(format!("git wait failed: {e}")))?;
-
-    let stdout = out_task.await.unwrap_or_default();
-    let stderr = err_task.await.unwrap_or_default();
-    if !status.success() {
-        return Err(SymphonyError::Exec(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            stderr.trim()
-        )));
-    }
-    Ok(format!("{}{}", stdout, stderr).trim().to_string())
-}
-
-async fn tool_create_pr(
-    cwd: &Path,
-    title: &str,
-    body: &str,
-    base: Option<&str>,
-    draft: bool,
-) -> Result<String> {
-    let mut cmd = Command::new("gh");
-    cmd.current_dir(cwd)
-        .args(["pr", "create", "--title", title, "--body", body]);
-    if let Some(b) = base {
-        cmd.args(["--base", b]);
-    }
-    if draft {
-        cmd.arg("--draft");
-    }
-    let output = cmd
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| {
-            SymphonyError::Exec(format!(
-                "failed invoking `gh` CLI (ensure GitHub CLI is installed & authenticated): {e}"
-            ))
-        })?;
-    if !output.status.success() {
-        return Err(SymphonyError::Exec(format!(
-            "gh pr create failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {

@@ -283,8 +283,6 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "delete_file" => with_action("file", "delete"),
         "move_file" => with_action("file", "move"),
         "git_read" => ("git".to_string(), arguments.clone()),
-        "git_commit" => with_action("git", "commit"),
-        "git_remote" => ("git".to_string(), arguments.clone()),
         other => (other.to_string(), arguments.clone()),
     }
 }
@@ -426,7 +424,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "git".into(),
-            description: "Git operations for the workspace: inspect ('status', 'diff', 'show', 'log', 'blame'), commit local changes ('commit'), or interact with remotes ('push', 'create_pr').".into(),
+            description: "Read-only Git inspection for the workspace: 'status', 'diff', 'show', 'log', or 'blame'.".into(),
             category: ToolCategory::Git,
             parameters_schema: json!({
                 "type": "object",
@@ -434,8 +432,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "diff", "show", "log", "blame", "commit", "push", "create_pr"],
-                        "description": "Git operation to perform."
+                        "enum": ["status", "diff", "show", "log", "blame"],
+                        "description": "Read-only Git inspection operation to perform."
                     },
                     "path": { "type": "string", "description": "Relative file path (required for 'blame'; optional filter for 'diff'/'log')." },
                     "staged": { "type": "boolean", "description": "For 'diff': show staged changes (default false)." },
@@ -444,15 +442,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "stat_only": { "type": "boolean", "description": "For 'show': return only commit message and --stat summary (default false)." },
                     "limit": { "type": "integer", "description": "For 'log': number of commits (1-50, default 15)." },
                     "start_line": { "type": "integer", "description": "For 'blame': 1-based start line (default 1)." },
-                    "end_line": { "type": "integer", "description": "For 'blame': 1-based end line (default start_line + 60)." },
-                    "message": { "type": "string", "description": "For 'commit': commit message." },
-                    "remote": { "type": "string", "description": "For 'push': remote name (default 'origin')." },
-                    "branch": { "type": "string", "description": "For 'push': optional branch name." },
-                    "set_upstream": { "type": "boolean", "description": "For 'push': set upstream tracking (default true)." },
-                    "title": { "type": "string", "description": "For 'create_pr': PR title." },
-                    "body": { "type": "string", "description": "For 'create_pr': Markdown PR description." },
-                    "base": { "type": "string", "description": "For 'create_pr': target base branch." },
-                    "draft": { "type": "boolean", "description": "For 'create_pr': create as draft PR (default false)." }
+                    "end_line": { "type": "integer", "description": "For 'blame': 1-based end line (default start_line + 60)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -647,34 +637,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
-            requires_code_exec: false,
-            enabled: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "manage_goal".into(),
-            description: "Manage Autonomous Coding Goals: escalate a multi-file task into an isolated worktree goal ('escalate'), request follow-up revisions on an existing goal ('revise'), or start queued goals ('run_queued').".into(),
-            category: ToolCategory::Orchestration,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["escalate", "revise", "run_queued"],
-                        "description": "Goal lifecycle action to perform."
-                    },
-                    "title": { "type": "string", "description": "For 'escalate': short goal title." },
-                    "prompt": { "type": "string", "description": "For 'escalate': detailed implementation instructions and acceptance criteria." },
-                    "goal_id": { "type": "string", "description": "For 'revise': UUID of the existing coding goal to revise." },
-                    "revision_prompt": { "type": "string", "description": "For 'revise': specific follow-up changes, fixes, or review feedback to apply." },
-                    "test_command_override": { "type": "string", "description": "Optional verification test command override for 'escalate' or 'revise'." },
-                    "queue_only": { "type": "boolean", "description": "For 'escalate': queue without starting immediately (default false)." }
-                }
-            }),
-            allowed_roles: vec![AgentRole::Conductor],
-            permissions: vec![ToolPermission::Write],
-            read_only: false,
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,

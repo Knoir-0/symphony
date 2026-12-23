@@ -1,6 +1,5 @@
 import { useCallback, useState, type FormEvent } from "react";
 import {
-  cloneProjectRepository,
   isTauriRuntime,
   listWorkspaces,
   pickProjectFolder,
@@ -47,8 +46,6 @@ export function useWorkspacesControl({
   >({});
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [projectAddMode, setProjectAddMode] = useState<ProjectAddMode>("none");
-  const [cloneRepoUrl, setCloneRepoUrl] = useState("");
-  const [cloneDestDir, setCloneDestDir] = useState("");
   const [manualFolderPath, setManualFolderPath] = useState("");
   const [isProjectBusy, setIsProjectBusy] = useState(false);
   const [mobileProjectsOpen, setMobileProjectsOpen] = useState(true);
@@ -159,44 +156,6 @@ export function useWorkspacesControl({
     }
   }
 
-  async function handleBrowseCloneDest() {
-    if (!isTauriRuntime()) return;
-    try {
-      const picked = await pickProjectFolder();
-      if (picked) {
-        setCloneDestDir(picked);
-      }
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  }
-
-  async function handleCloneProjectRepo(e: FormEvent) {
-    e.preventDefault();
-    if (!canCreateProjects || !cloneRepoUrl.trim()) return;
-    setBannerError(null);
-    setBannerSuccess(null);
-    setIsProjectBusy(true);
-    try {
-      const ws = await cloneProjectRepository(
-        cloneRepoUrl.trim(),
-        cloneDestDir.trim() || undefined,
-      );
-      activateRegisteredWorkspace(ws);
-      setCloneRepoUrl("");
-      setCloneDestDir("");
-      setProjectAddMode("none");
-      setBannerSuccess(
-        `Cloned "${ws.name}" to ${ws.root_path} and synced it across your connected network.`,
-      );
-      await refreshAll();
-    } catch (err) {
-      setBannerError(String(err));
-    } finally {
-      setIsProjectBusy(false);
-    }
-  }
-
   async function handleRemoveProject(project: RegisteredWorkspace) {
     const isLocalOwner =
       !project.owner_node_id || project.owner_node_id === status.node_id;
@@ -244,10 +203,6 @@ export function useWorkspacesControl({
     setActiveProjectId,
     projectAddMode,
     setProjectAddMode,
-    cloneRepoUrl,
-    setCloneRepoUrl,
-    cloneDestDir,
-    setCloneDestDir,
     manualFolderPath,
     setManualFolderPath,
     isProjectBusy,
@@ -257,8 +212,6 @@ export function useWorkspacesControl({
     toggleProjectExpanded,
     handleSelectProjectFolder,
     handleAddManualFolder,
-    handleBrowseCloneDest,
-    handleCloneProjectRepo,
     handleRemoveProject,
   };
 }

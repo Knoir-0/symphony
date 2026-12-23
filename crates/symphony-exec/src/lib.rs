@@ -1,23 +1,23 @@
-//! `symphony-exec` — Git worktree isolation and scoped file/shell/test tools
+//! `symphony-exec` — Scoped file/shell/test/read-only git tools
 //! for explicitly authorized `code_exec` hosts (`PLAN.md` §4.3, §6.4, §9 Phase 4).
 
 pub mod agent_tools;
+pub mod git;
 pub mod ingest;
 pub mod runner;
 pub mod saf;
 pub mod shell_policy;
 pub mod tools;
-pub mod worktree;
 
 use std::path::{Path, PathBuf};
 
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
-use uuid::Uuid;
 
 pub use agent_tools::{
     detect_default_linter_command, execute_exec_tool, ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
 };
+pub use git::{inspect_git_repository, GitRepoMetadata};
 pub use ingest::truncate_head_tail;
 pub use runner::{
     detect_default_test_command, run_sandboxed_verification, validate_verification_command,
@@ -37,21 +37,6 @@ pub use tools::{
     resolve_confined_relative_path, snapshot_workspace_files, ApplyChangesResult, FileChangeSpec,
     WorkspaceFileContent, WorkspaceFileSummary, WorkspaceSnapshot,
 };
-pub use worktree::{
-    capture_worktree_diff, commit_worktree_checkpoint, discard_goal_worktree,
-    ensure_symphony_git_exclude, goal_branch_name, inspect_git_repository, merge_goal_worktree,
-    provision_goal_worktree, DiscardWorktreeResult, GitRepoMetadata, MergeWorktreeResult,
-    WorktreeDiffSummary, WorktreeProvisionResult,
-};
-
-/// Computes the isolated git worktree directory path for an autonomous goal (`PLAN.md` §6.4).
-pub fn goal_worktree_path(workspace_root: impl AsRef<Path>, goal_id: Uuid) -> PathBuf {
-    workspace_root
-        .as_ref()
-        .join(".symphony")
-        .join("worktrees")
-        .join(format!("goal-{goal_id}"))
-}
 
 /// Ensures the target host explicitly advertises the opt-in `code_exec` capability
 /// and that `requested_path` stays strictly inside `workspace_root`.
@@ -86,6 +71,7 @@ mod tests {
         ComputeTelemetry, CpuArch, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry,
         RegisteredWorkspace, ThermalStatus,
     };
+    use uuid::Uuid;
 
     use super::*;
 
@@ -185,14 +171,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_isolated_worktree_edit_test_diff_and_merge_lifecycle() {
+    async fn workspace_snapshot_edit_and_verification_lifecycle() {
         let tmp = tempfile::tempdir().unwrap();
         let repo_dir = tmp.path().join("sample-service");
         let ws = init_temp_git_repo(&repo_dir);
         let manifest = test_manifest(true);
+        let ws_root = PathBuf::from(&ws.root_path);
 
         // 1. Snapshot workspace files & interface hints
-        let snap = snapshot_workspace_files(&manifest, Path::new(&ws.root_path), 50, 2048).unwrap();
+        let snap = snapshot_workspace_files(&manifest, &ws_root, 50, 2048).unwrap();
         assert_eq!(snap.total_tracked_files, 2);
         assert!(snap
             .files
@@ -200,20 +187,7 @@ mod tests {
             .any(|f| f.path == "src/math.py"
                 && f.interface_hints.iter().any(|h| h.contains("def add"))));
 
-        // 2. Provision isolated git worktree for goal A
-        let goal_id = Uuid::now_v7();
-        let provisioned = provision_goal_worktree(&manifest, &ws, goal_id).unwrap();
-        let wt_path = PathBuf::from(&provisioned.worktree_path);
-        assert!(wt_path.is_dir());
-
-        // Verify `.symphony/` does NOT dirty `git status` in the main workspace!
-        let main_porcelain = worktree::run_git_sync(&repo_dir, &["status", "--porcelain"]).unwrap();
-        assert!(
-            main_porcelain.trim().is_empty(),
-            "main repo git status must stay clean: {main_porcelain}"
-        );
-
-        // 3. Apply multi-file Coder LLM output (`<file path="...">`) inside worktree
+        // 2. Apply multi-file Coder LLM output (`<file path="...">`) inside workspace
         let coder_output = r#"
 Here are the updated multi-file changes:
 
@@ -240,18 +214,14 @@ if __name__ == '__main__':
     unittest.main()
 </file>
 "#;
-        let applied = apply_coder_llm_output(&manifest, &wt_path, coder_output).unwrap();
+        let applied = apply_coder_llm_output(&manifest, &ws_root, coder_output).unwrap();
         assert_eq!(applied.modified_files.len(), 2);
 
-        // Main branch in `repo_dir` must STILL not contain `multiply` before approval!
-        let main_math = std::fs::read_to_string(repo_dir.join("src/math.py")).unwrap();
-        assert!(!main_math.contains("multiply"));
-
-        // 4. Run sandboxed verification tests inside isolated worktree
+        // 3. Run sandboxed verification tests inside workspace
         let report = run_sandboxed_verification(
             &manifest,
-            Path::new(&ws.root_path),
-            &wt_path,
+            &ws_root,
+            &ws_root,
             ws.test_command.as_deref(),
             Duration::from_secs(15),
         )
@@ -262,42 +232,6 @@ if __name__ == '__main__':
             "tests failed: {} {}",
             report.stdout, report.stderr
         );
-
-        // 5. Capture unified diff & commit worktree checkpoint
-        let diff = capture_worktree_diff(&wt_path, &ws.default_branch).unwrap();
-        assert_eq!(diff.changed_files.len(), 2);
-        assert!(diff.unified_diff.contains("+def multiply"));
-        assert!(diff.insertions >= 5);
-
-        let checkpoint =
-            commit_worktree_checkpoint(&wt_path, "Implement multiply and tests").unwrap();
-        assert!(checkpoint.is_some());
-
-        // 6. Approve & Merge worktree into `main`
-        let merged = merge_goal_worktree(&manifest, &ws, goal_id, "Add multiply helper").unwrap();
-        assert!(merged.worktree_removed);
-        assert!(!wt_path.exists());
-
-        // Now `main` in `repo_dir` has the merged code!
-        let main_math_after = std::fs::read_to_string(repo_dir.join("src/math.py")).unwrap();
-        assert!(main_math_after.contains("def multiply"));
-
-        // 7. Also verify Discard Worktree on a second goal leaves `main` untouched
-        let goal_discard = Uuid::now_v7();
-        let prov2 = provision_goal_worktree(&manifest, &ws, goal_discard).unwrap();
-        let wt2 = PathBuf::from(&prov2.worktree_path);
-        apply_file_changes(
-            &manifest,
-            &wt2,
-            &[FileChangeSpec::Write {
-                path: "src/bad.py".into(),
-                content: "raise RuntimeError('discard me')\n".into(),
-            }],
-        )
-        .unwrap();
-        let discarded = discard_goal_worktree(&manifest, &ws, goal_discard).unwrap();
-        assert!(discarded.worktree_removed);
-        assert!(!repo_dir.join("src/bad.py").exists());
     }
 
     #[test]

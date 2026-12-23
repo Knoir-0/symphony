@@ -251,17 +251,14 @@ mod tests {
     use symphony_core::domain::{
         ArtifactKind, CapabilityManifest, ComputeTelemetry, CpuArch, GoalDetailBundle, GoalStatus,
         NodeCapability, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry, RegisteredWorkspace,
-        RunStatus, TaskStatus, ThermalStatus, YieldReason,
+        TaskStatus, ThermalStatus, YieldReason,
     };
     use symphony_core::protocol::YieldEvent;
     use symphony_core::{Result, SymphonyStore};
     use symphony_exec::{
-        apply_coder_llm_output, capture_worktree_diff, commit_worktree_checkpoint,
-        discard_goal_worktree, inspect_git_repository, merge_goal_worktree,
-        provision_goal_worktree, read_confined_files, run_sandboxed_verification,
-        snapshot_workspace_files, ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult,
-        VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
-        WorktreeProvisionResult,
+        apply_coder_llm_output, inspect_git_repository, read_confined_files,
+        run_sandboxed_verification, snapshot_workspace_files, ApplyChangesResult,
+        VerificationReport, WorkspaceFileContent, WorkspaceSnapshot,
     };
     use uuid::Uuid;
 
@@ -311,16 +308,6 @@ mod tests {
     }
 
     impl WorkspaceExecPort for LocalTestExecAdapter {
-        fn provision_worktree(
-            &self,
-            workspace: RegisteredWorkspace,
-            goal_id: Uuid,
-        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            Box::pin(
-                async move { provision_goal_worktree(&self.host_manifest, &workspace, goal_id) },
-            )
-        }
-
         fn snapshot_files(
             &self,
             _workspace: RegisteredWorkspace,
@@ -376,39 +363,6 @@ mod tests {
                 )
                 .await
             })
-        }
-
-        fn capture_diff_and_checkpoint(
-            &self,
-            workspace: RegisteredWorkspace,
-            worktree_path: String,
-            commit_message: String,
-        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-            Box::pin(async move {
-                let diff =
-                    capture_worktree_diff(Path::new(&worktree_path), &workspace.default_branch)?;
-                let _ = commit_worktree_checkpoint(Path::new(&worktree_path), &commit_message)?;
-                Ok(diff)
-            })
-        }
-
-        fn merge_worktree(
-            &self,
-            workspace: RegisteredWorkspace,
-            goal_id: Uuid,
-            commit_title: String,
-        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-            Box::pin(async move {
-                merge_goal_worktree(&self.host_manifest, &workspace, goal_id, &commit_title)
-            })
-        }
-
-        fn discard_worktree(
-            &self,
-            workspace: RegisteredWorkspace,
-            goal_id: Uuid,
-        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
-            Box::pin(async move { discard_goal_worktree(&self.host_manifest, &workspace, goal_id) })
         }
 
         fn execute_tool(
@@ -669,32 +623,16 @@ if __name__ == "__main__":
             .iter()
             .all(|t| t.status == TaskStatus::Completed));
 
-        // Verify that the Steam Deck yield was durably recorded as `AbortedOnYield` and seamlessly handed off!
-        assert!(finished
-            .runs
-            .iter()
-            .any(|r| r.status == RunStatus::AbortedOnYield));
+        // Verify the read-only pipeline produced a plan brief and left workspace files untouched.
         assert!(finished
             .artifacts
             .iter()
-            .any(|a| a.kind == ArtifactKind::UnifiedDiff
-                && a.content_preview.contains("+def refresh_token")));
-        assert!(finished
-            .artifacts
-            .iter()
-            .any(|a| a.kind == ArtifactKind::TestReport && a.title.starts_with("PASSED")));
+            .any(|a| a.kind == ArtifactKind::SummaryBrief
+                && a.content_preview.contains("Read-Only Goal Plan")));
 
-        // Main workspace branch is untouched before Approve & Merge!
-        let main_before =
-            std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
-        assert!(!main_before.contains("refresh_token"));
-
-        // Approve & Merge!
-        let merged = engine.approve_and_merge(initial.goal.id).await.unwrap();
-        assert_eq!(merged.goal.status, GoalStatus::Merged);
         let main_after =
             std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
-        assert!(main_after.contains("def refresh_token"));
+        assert!(!main_after.contains("refresh_token"));
     }
 
     #[test]

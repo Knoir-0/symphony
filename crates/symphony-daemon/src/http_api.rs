@@ -192,15 +192,6 @@ pub struct RegisterWorkspaceRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct CloneWorkspaceRequest {
-    pub repo_url: String,
-    #[serde(default)]
-    pub destination_parent: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct ReviseGoalHttpRequest {
     pub revision_prompt: String,
     #[serde(default)]
@@ -380,7 +371,6 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/workspaces",
             get(handle_list_workspaces).post(handle_register_workspace),
         )
-        .route("/v1/workspaces/clone", post(handle_clone_workspace))
         .route(
             "/v1/workspaces/:workspace_id",
             delete(handle_remove_workspace),
@@ -434,12 +424,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/approvals/:approval_id/resolve",
             post(handle_resolve_permission_approval),
         )
-        .route("/v1/goals/:goal_id/merge", post(handle_merge_coding_goal))
         .route("/v1/goals/:goal_id/revise", post(handle_revise_coding_goal))
-        .route(
-            "/v1/goals/:goal_id/discard",
-            post(handle_discard_coding_goal),
-        )
         .route("/v1/orchestrator/delegations", get(handle_list_delegations))
         .route("/v1/mesh/fleet", get(handle_mesh_fleet))
         .route("/v1/mesh/sync", post(handle_mesh_sync))
@@ -752,18 +737,6 @@ async fn handle_register_workspace(
     Ok(Json(ws))
 }
 
-async fn handle_clone_workspace(
-    State(st): State<Arc<DaemonHttpState>>,
-    Json(req): Json<CloneWorkspaceRequest>,
-) -> ApiResult<RegisteredWorkspace> {
-    let ws = st
-        .mesh
-        .clone_repository_workspace(&req.repo_url, req.destination_parent, req.name)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(ws))
-}
-
 async fn handle_remove_workspace(
     State(st): State<Arc<DaemonHttpState>>,
     Path(workspace_id): Path<Uuid>,
@@ -820,18 +793,6 @@ async fn handle_get_coding_goal(
     Ok(Json(bundle))
 }
 
-async fn handle_merge_coding_goal(
-    State(st): State<Arc<DaemonHttpState>>,
-    Path(goal_id): Path<Uuid>,
-) -> ApiResult<GoalDetailBundle> {
-    let bundle = st
-        .mesh
-        .approve_and_merge_goal(goal_id)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
 async fn handle_revise_coding_goal(
     State(st): State<Arc<DaemonHttpState>>,
     Path(goal_id): Path<Uuid>,
@@ -849,23 +810,10 @@ async fn handle_revise_coding_goal(
     Ok(Json(bundle))
 }
 
-async fn handle_discard_coding_goal(
-    State(st): State<Arc<DaemonHttpState>>,
-    Path(goal_id): Path<Uuid>,
-) -> ApiResult<GoalDetailBundle> {
-    let bundle = st
-        .mesh
-        .discard_coding_goal(goal_id)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
 async fn handle_delete_coding_goal(
     State(st): State<Arc<DaemonHttpState>>,
     Path(goal_id): Path<Uuid>,
 ) -> ApiResult<DeleteResponse> {
-    let _ = st.mesh.discard_coding_goal(goal_id).await;
     let deleted = st
         .mesh
         .delete_chat_session(goal_id)

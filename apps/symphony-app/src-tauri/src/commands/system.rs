@@ -385,7 +385,6 @@ pub async fn get_storage_breakdown(
         let (bin_bytes, bin_files) = dir_usage_stats(&paths.bin_dir);
         let (attach_bytes, attach_files) = dir_usage_stats(&paths.attachments_dir);
         let (db_bytes, db_files) = sqlite_db_usage_stats(&paths.db_path);
-        let (worktrees_bytes, worktrees_files) = dir_usage_stats(&paths.worktrees_dir);
         let (logs_bytes, logs_files) = dir_usage_stats(&paths.logs_dir);
 
         let categories = vec![
@@ -416,13 +415,6 @@ pub async fn get_storage_breakdown(
                 path: paths.db_path.display().to_string(),
                 bytes: db_bytes,
                 file_count: db_files,
-            },
-            StorageCategoryDto {
-                id: "worktrees".to_string(),
-                label: "Worktrees".to_string(),
-                path: paths.worktrees_dir.display().to_string(),
-                bytes: worktrees_bytes,
-                file_count: worktrees_files,
             },
             StorageCategoryDto {
                 id: "logs".to_string(),

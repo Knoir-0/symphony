@@ -146,13 +146,6 @@ export async function fetchStorageBreakdown(): Promise<StorageBreakdown> {
           file_count: 0,
         },
         {
-          id: "worktrees",
-          label: "Worktrees",
-          path: ".symphony/worktrees",
-          bytes: 0,
-          file_count: 0,
-        },
-        {
           id: "logs",
           label: "Logs",
           path: ".symphony/logs",

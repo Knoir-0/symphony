@@ -48,11 +48,11 @@ min_model_tier: small
             "mesh-delegation",
             r#"---
 name: mesh-delegation
-description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`) and Autonomous Coding Goals (`manage_goal`).
+description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`).
 domain: core_engineering
 roles: [conductor, researcher, coder]
-tools: [symphony_status, delegate_subtasks, manage_goal, find_files, grep_search, file]
-auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet, coding goal, queued goal]
+tools: [symphony_status, delegate_subtasks, find_files, grep_search, file]
+auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet]
 min_model_tier: small
 ---
 # Mesh Orchestration Playbook
@@ -60,15 +60,13 @@ min_model_tier: small
 1. **Execution Mode**:
    - **Local**: Single-file questions, quick edits, or no remote peers online.
    - **Fan Out (`delegate_subtasks`)**: Audits, reviews, or research across 2+ files/crates when idle peers exist (up to 24/call, auto-paced).
-   - **Escalate (`manage_goal` `action: "escalate"`)**: Multi-file features/refactors needing a worktree, Task DAG, tests, and Review Queue. In Plan mode, use `delegate_subtasks` + `symphony_status` and recommend escalation.
-   - **Iterate (`manage_goal` `action: "revise"`)**: Follow-up fixes on an existing goal; never duplicate.
 2. **Subtask Sizing & Execution**:
    - Call `symphony_status` (`scope: "mesh"`) for capacity, models, context, and thermals; attach exact `target_files` and output format.
    - **Uncalibrated peers** (0 turns): send 1 canary (`<=200` lines) first.
    - **Edge peers** (`<=12K` ctx / `<15 tok/s`): chunk >200-line files with ~15-line overlap (`file.js:1-200`, `file.js:186-399`), cap output, and ask for 1-line invariant checks (avoid "find bugs or say NO BUGS").
    - **Writes & Async**: For `role: "coder"` (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` to work locally in parallel (results arrive automatically when finished).
-3. **Goals & Synthesis**:
-   - Scout paths/symbols first, pass `test_command_override` if faster, manage via `symphony_status` (`scope: "goals"`) / `manage_goal` (`action: "run_queued"`), and merge into one deduplicated answer with `file:line` refs.
+3. **Synthesis**:
+   - Scout paths/symbols first and merge subagent outputs into one deduplicated answer with `file:line` refs.
 "#,
         ),
         (
@@ -430,26 +428,6 @@ min_model_tier: small
 1. **Defensive Shell Scripts**: Start bash scripts with `set -euo pipefail`, quote all variable expansions (`"$var"`), and check required tools upfront.
 2. **Idempotency**: Ensure install/build scripts can be safely re-run without corrupting state.
 3. **Lint & Dry-Run**: Validate scripts with `bash -n <script>` (or `shellcheck` if installed) via `run_shell`.
-"#,
-        ),
-        (
-            "git-pr-author",
-            r#"---
-name: git-pr-author
-description: Prepare clean, review-ready diffs, commit messages, and structured Pull Request descriptions.
-domain: git_docs_ops
-roles: [conductor, coder]
-tools: [git, run_shell]
-detect_files: [.git]
-auto_match: [pull request, open pr, create pr, prepare pr, commit changes, write commit, commit message, ship pr]
-min_model_tier: small
----
-# Git & PR Author Playbook
-
-1. **Verify Readiness**: Run `git` (`status` / `diff`) and tests via `run_shell` to confirm all changes are intentional, clean, and passing.
-2. **Match Repo Commit Style**: Check `git` (`action: "log"`, limit 5) to match existing commit message conventions.
-3. **Commit Cleanly**: Use `git` (`action: "commit"`) with a clear, concise summary when working inside an isolated worktree (never push or open a remote PR unless explicitly permitted).
-4. **Draft PR Description**: Provide a structured summary containing Goal, Key Changes, and Verification Results for the Review Queue or PR body.
 "#,
         ),
         (

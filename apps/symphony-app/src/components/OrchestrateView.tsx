@@ -24,7 +24,6 @@ import {
   FileText,
   FolderGit2,
   FolderOpen,
-  GitBranch,
   Loader2,
   Menu,
   MessageSquarePlus,
@@ -116,7 +115,7 @@ import { QuestionQueueCard } from "./orchestrate/QuestionQueueCard";
 import { ApprovalQueueCard } from "./orchestrate/ApprovalQueueCard";
 import { InlineConfirm } from "./ui/InlineConfirm";
 
-export type ProjectAddMode = "none" | "clone" | "manual_folder";
+export type ProjectAddMode = "none" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
 
 const RAIL_WIDTH_STORAGE_KEY = "symphony.orchestrateRailWidth";
@@ -181,8 +180,6 @@ export interface OrchestrateViewProps {
   nodeDisplayLookup: Map<string, string>;
 
   projectAddMode: ProjectAddMode;
-  cloneRepoUrl: string;
-  cloneDestDir: string;
   manualFolderPath: string;
   isProjectBusy: boolean;
   isMeshBusy: boolean;
@@ -222,8 +219,6 @@ export interface OrchestrateViewProps {
       | "settings",
   ) => void;
   onSetProjectAddMode: (mode: ProjectAddMode) => void;
-  onSetCloneRepoUrl: (v: string) => void;
-  onSetCloneDestDir: (v: string) => void;
   onSetManualFolderPath: (v: string) => void;
   onSetMobileProjectsOpen: (v: boolean) => void;
   onOpenMobileNav?: () => void;
@@ -243,8 +238,6 @@ export interface OrchestrateViewProps {
   onToggleProjectExpanded: (projectId: string) => void;
   onSelectProjectFolder: () => void;
   onAddManualFolder: (e: FormEvent) => void;
-  onBrowseCloneDest: () => void;
-  onCloneProjectRepo: (e: FormEvent) => void;
   onRemoveProject: (project: RegisteredWorkspace) => void;
   onCreateSession: (projectId?: string | null) => void;
   onDeleteSession: (goalId: string) => void;
@@ -305,8 +298,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     liveStreamBlocks,
     nodeDisplayLookup,
     projectAddMode,
-    cloneRepoUrl,
-    cloneDestDir,
     manualFolderPath,
     isProjectBusy,
     isMeshBusy,
@@ -334,8 +325,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     promptTextareaRef,
     onSetSection,
     onSetProjectAddMode,
-    onSetCloneRepoUrl,
-    onSetCloneDestDir,
     onSetManualFolderPath,
     onSetMobileProjectsOpen,
     onOpenMobileNav,
@@ -354,8 +343,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onToggleProjectExpanded,
     onSelectProjectFolder,
     onAddManualFolder,
-    onBrowseCloneDest,
-    onCloneProjectRepo,
     onRemoveProject,
     onCreateSession,
     onDeleteSession,
@@ -1354,21 +1341,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       activeMemoryProjectId={activeMemoryProjectId}
       memoryCountByProject={memoryCountByProject}
       projectAddMode={projectAddMode}
-      cloneRepoUrl={cloneRepoUrl}
-      cloneDestDir={cloneDestDir}
       manualFolderPath={manualFolderPath}
       generatingGoalIds={generatingGoalIds}
       pendingQuestionGoalIds={pendingQuestionGoalIds}
       unreadGoalIds={unreadGoalIds}
       chatErrorByGoal={chatErrorByGoal}
       onSetProjectAddMode={onSetProjectAddMode}
-      onSetCloneRepoUrl={onSetCloneRepoUrl}
-      onSetCloneDestDir={onSetCloneDestDir}
       onSetManualFolderPath={onSetManualFolderPath}
       onSelectProjectFolder={onSelectProjectFolder}
       onAddManualFolder={onAddManualFolder}
-      onBrowseCloneDest={onBrowseCloneDest}
-      onCloneProjectRepo={onCloneProjectRepo}
       onRemoveProject={onRemoveProject}
       onToggleProjectExpanded={onToggleProjectExpanded}
       onOpenProjectMemory={(projectId) =>
@@ -1908,17 +1889,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <FolderOpen className="h-4 w-4" aria-hidden="true" />
                         Select Folder
                       </button>
-                      {canCreateProjects && (
-                        <button
-                          type="button"
-                          disabled={isProjectBusy}
-                          onClick={() => onSetProjectAddMode("clone")}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
-                        >
-                          <GitBranch className="h-4 w-4 text-violet-300" aria-hidden="true" />
-                          Clone Repository
-                        </button>
-                      )}
                     </div>
                   )}
 

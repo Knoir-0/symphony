@@ -46,19 +46,6 @@ pub async fn register_workspace(
 }
 
 #[tauri::command]
-pub async fn clone_project_repository(
-    repo_url: String,
-    destination_parent: Option<String>,
-    name: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<RegisteredWorkspace, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.clone_repository_workspace(&repo_url, destination_parent, name)
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
 pub async fn pick_project_folder() -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     {
@@ -184,18 +171,6 @@ pub async fn get_coding_goal_detail(
 }
 
 #[tauri::command]
-pub async fn approve_and_merge_goal(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.approve_and_merge_goal(parsed)
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
 pub async fn request_goal_revision(
     goal_id: String,
     revision_prompt: String,
@@ -214,30 +189,16 @@ pub async fn request_goal_revision(
 }
 
 #[tauri::command]
-pub async fn discard_coding_goal(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.discard_coding_goal(parsed)
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
 pub async fn delete_coding_goal(
     goal_id: String,
     state: State<'_, AppCoreState>,
 ) -> Result<bool, String> {
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
     match state.ensure_embedded_mesh().await {
-        Ok(mesh) => {
-            let _ = mesh.discard_coding_goal(parsed).await;
-            mesh.delete_chat_session(parsed)
-                .await
-                .map_err(|e| log_cmd_err("symphony_app::goals", e))
-        }
+        Ok(mesh) => mesh
+            .delete_chat_session(parsed)
+            .await
+            .map_err(|e| log_cmd_err("symphony_app::goals", e)),
         Err(_) => state
             .embedded_runtime
             .delete_chat_session(parsed)

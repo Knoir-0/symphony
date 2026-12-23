@@ -484,16 +484,8 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             get(handle_mesh_get_goal_bundle).delete(handle_mesh_delete_goal),
         )
         .route(
-            "/mesh/v1/goals/:goal_id/merge",
-            post(handle_mesh_merge_goal),
-        )
-        .route(
             "/mesh/v1/goals/:goal_id/revise",
             post(handle_mesh_revise_goal),
-        )
-        .route(
-            "/mesh/v1/goals/:goal_id/discard",
-            post(handle_mesh_discard_goal),
         )
         .route(
             "/mesh/v1/orchestrator/delegations",
@@ -1591,18 +1583,6 @@ async fn handle_mesh_delete_goal(
     Ok(Json(BundleSyncAck { synced: true }))
 }
 
-async fn handle_mesh_merge_goal(
-    State(inner): State<Arc<MeshInner>>,
-    Path(goal_id): Path<Uuid>,
-) -> MeshApiResult<GoalDetailBundle> {
-    let orch = inner.ensure_orchestrator();
-    let bundle = orch
-        .approve_and_merge(goal_id)
-        .await
-        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
 async fn handle_mesh_revise_goal(
     State(inner): State<Arc<MeshInner>>,
     Path(goal_id): Path<Uuid>,
@@ -1612,18 +1592,6 @@ async fn handle_mesh_revise_goal(
     let orch = inner.ensure_orchestrator();
     let bundle = orch
         .request_revision(req)
-        .await
-        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
-async fn handle_mesh_discard_goal(
-    State(inner): State<Arc<MeshInner>>,
-    Path(goal_id): Path<Uuid>,
-) -> MeshApiResult<GoalDetailBundle> {
-    let orch = inner.ensure_orchestrator();
-    let bundle = orch
-        .discard_goal_worktree(goal_id)
         .await
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(bundle))

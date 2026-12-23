@@ -2314,13 +2314,7 @@ pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
     let name = tool_name.trim();
     if matches!(
         name,
-        "file"
-            | "write_file"
-            | "edit_file"
-            | "delegate_subtasks"
-            | "compact_context"
-            | "memory"
-            | "manage_goal"
+        "file" | "write_file" | "edit_file" | "delegate_subtasks" | "compact_context" | "memory"
     ) || name.starts_with("mcp__")
     {
         131_072

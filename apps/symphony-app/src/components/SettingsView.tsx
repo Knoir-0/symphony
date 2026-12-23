@@ -286,7 +286,6 @@ const STORAGE_BAR_CLASSES: Record<string, { bar: string; dot: string }> = {
   bin: { bar: "bg-emerald-500", dot: "bg-emerald-500" },
   attachments: { bar: "bg-amber-400", dot: "bg-amber-400" },
   database: { bar: "bg-zinc-400", dot: "bg-zinc-400" },
-  worktrees: { bar: "bg-zinc-500", dot: "bg-zinc-500" },
   logs: { bar: "bg-zinc-600", dot: "bg-zinc-600" },
 };
 

@@ -18,13 +18,11 @@ use symphony_daemon::scheduler::AutomationScheduler;
 use symphony_daemon::service::{
     install_user_service, query_service_status, uninstall_user_service,
 };
-use symphony_exec::goal_worktree_path;
 use symphony_idle::{create_platform_idle_monitor, evaluate_idle_guardrails, PlatformIdleMonitor};
 use symphony_inference::{profile_local_hardware, LocalInferenceRuntime};
 use symphony_mesh::{MeshEndpointConfig, MeshManager};
 use symphony_orchestrator::elect_conductor;
 use tracing::info;
-use uuid::Uuid;
 
 #[derive(Default)]
 struct CliOverrides {
@@ -245,7 +243,6 @@ async fn main() -> anyhow::Result<()> {
         let idle_eligible_now =
             evaluate_idle_guardrails(&node_cfg.idle_policy, &sample_snapshot).unwrap_or(false);
         let elected = elect_conductor(&[], &ConductorWeights::default());
-        let sample_worktree = goal_worktree_path(&paths.data_dir, Uuid::nil());
 
         let status = serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -267,7 +264,6 @@ async fn main() -> anyhow::Result<()> {
             "paired_peers_count": store.list_peers()?.len(),
             "idle_eligible_now": idle_eligible_now,
             "elected_conductor": elected,
-            "worktree_example": sample_worktree,
             "llama_server": runtime.resolve_llama_binary(),
             "installed_models_count": store.list_installed_models()?.len(),
             "service": query_service_status(),

@@ -945,10 +945,6 @@ export default function App() {
     setActiveProjectId,
     projectAddMode,
     setProjectAddMode,
-    cloneRepoUrl,
-    setCloneRepoUrl,
-    cloneDestDir,
-    setCloneDestDir,
     manualFolderPath,
     setManualFolderPath,
     isProjectBusy,
@@ -958,8 +954,6 @@ export default function App() {
     toggleProjectExpanded,
     handleSelectProjectFolder,
     handleAddManualFolder,
-    handleBrowseCloneDest,
-    handleCloneProjectRepo,
     handleRemoveProject,
   } = useWorkspacesControl({
     canCreateProjects,
@@ -3029,8 +3023,6 @@ export default function App() {
             liveStreamBlocks={liveStreamBlocks}
             nodeDisplayLookup={nodeDisplayLookup}
             projectAddMode={projectAddMode}
-            cloneRepoUrl={cloneRepoUrl}
-            cloneDestDir={cloneDestDir}
             manualFolderPath={manualFolderPath}
             isProjectBusy={isProjectBusy}
             isMeshBusy={isMeshBusy}
@@ -3087,8 +3079,6 @@ export default function App() {
               }
             }}
             onSetProjectAddMode={setProjectAddMode}
-            onSetCloneRepoUrl={setCloneRepoUrl}
-            onSetCloneDestDir={setCloneDestDir}
             onSetManualFolderPath={setManualFolderPath}
             onSetMobileProjectsOpen={setMobileProjectsOpen}
             onOpenMobileNav={() => setMobileNavOpen(true)}
@@ -3127,8 +3117,6 @@ export default function App() {
             onToggleProjectExpanded={toggleProjectExpanded}
             onSelectProjectFolder={() => void handleSelectProjectFolder()}
             onAddManualFolder={handleAddManualFolder}
-            onBrowseCloneDest={() => void handleBrowseCloneDest()}
-            onCloneProjectRepo={handleCloneProjectRepo}
             onRemoveProject={(proj) => void handleRemoveProject(proj)}
             onCreateSession={(pid) => void handleCreateSession(pid)}
             onDeleteSession={(gid) => void handleDeleteSession(gid)}

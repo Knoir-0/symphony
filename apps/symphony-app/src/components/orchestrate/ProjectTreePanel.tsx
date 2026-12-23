@@ -5,7 +5,6 @@ import {
   ChevronRight,
   FolderGit2,
   FolderOpen,
-  GitBranch,
   Loader2,
   MessageSquare,
   Plus,
@@ -47,8 +46,6 @@ export interface ProjectTreePanelProps {
   memoryCountByProject?: Record<string, number>;
 
   projectAddMode: ProjectAddMode;
-  cloneRepoUrl: string;
-  cloneDestDir: string;
   manualFolderPath: string;
 
   generatingGoalIds: Record<string, boolean>;
@@ -57,13 +54,9 @@ export interface ProjectTreePanelProps {
   chatErrorByGoal: Record<string, string>;
 
   onSetProjectAddMode: (mode: ProjectAddMode) => void;
-  onSetCloneRepoUrl: (v: string) => void;
-  onSetCloneDestDir: (v: string) => void;
   onSetManualFolderPath: (v: string) => void;
   onSelectProjectFolder: () => void;
   onAddManualFolder: (e: FormEvent) => void;
-  onBrowseCloneDest: () => void;
-  onCloneProjectRepo: (e: FormEvent) => void;
   onRemoveProject: (project: RegisteredWorkspace) => void;
   onToggleProjectExpanded: (projectId: string) => void;
   onOpenProjectMemory: (projectId: string) => void;
@@ -80,7 +73,6 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     status,
     fleet,
     canCreateProjects,
-    isTauri,
     isProjectBusy,
     isMeshBusy,
     projects,
@@ -92,21 +84,15 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     activeMemoryProjectId,
     memoryCountByProject,
     projectAddMode,
-    cloneRepoUrl,
-    cloneDestDir,
     manualFolderPath,
     generatingGoalIds,
     pendingQuestionGoalIds,
     unreadGoalIds,
     chatErrorByGoal,
     onSetProjectAddMode,
-    onSetCloneRepoUrl,
-    onSetCloneDestDir,
     onSetManualFolderPath,
     onSelectProjectFolder,
     onAddManualFolder,
-    onBrowseCloneDest,
-    onCloneProjectRepo,
     onRemoveProject,
     onToggleProjectExpanded,
     onOpenProjectMemory,
@@ -379,16 +365,9 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
         <AddProjectForms
           canCreateProjects={canCreateProjects}
           projectAddMode={projectAddMode}
-          cloneRepoUrl={cloneRepoUrl}
-          cloneDestDir={cloneDestDir}
           manualFolderPath={manualFolderPath}
           isProjectBusy={isProjectBusy}
-          isTauri={isTauri}
           onSetProjectAddMode={onSetProjectAddMode}
-          onSetCloneRepoUrl={onSetCloneRepoUrl}
-          onSetCloneDestDir={onSetCloneDestDir}
-          onBrowseCloneDest={onBrowseCloneDest}
-          onCloneProjectRepo={onCloneProjectRepo}
           onSetManualFolderPath={onSetManualFolderPath}
           onAddManualFolder={onAddManualFolder}
         />
@@ -435,18 +414,6 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                       />
                     )}
                     Select Folder
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isProjectBusy}
-                    onClick={() => onSetProjectAddMode("clone")}
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
-                  >
-                    <GitBranch
-                      className="h-3.5 w-3.5 text-violet-300"
-                      aria-hidden="true"
-                    />
-                    Clone Repository
                   </button>
                 </div>
               </>
@@ -857,43 +824,21 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
         } border-t border-zinc-800/80 bg-zinc-950/60 space-y-2 shrink-0`}
       >
         {canCreateProjects ? (
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              disabled={isProjectBusy}
-              onClick={onSelectProjectFolder}
-              className={`inline-flex items-center justify-center gap-1.5 ${
-                isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
-              } border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50`}
-              title="Select folder from this device"
-            >
-              <FolderOpen
-                className="h-3.5 w-3.5 text-zinc-400"
-                aria-hidden="true"
-              />
-              Folder
-            </button>
-            <button
-              type="button"
-              disabled={isProjectBusy}
-              onClick={() =>
-                onSetProjectAddMode(
-                  projectAddMode === "clone" ? "none" : "clone",
-                )
-              }
-              className={`inline-flex items-center justify-center gap-1.5 ${
-                isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
-              } border text-xs transition disabled:opacity-50 ${
-                projectAddMode === "clone"
-                  ? "bg-violet-600 border-violet-500 text-white"
-                  : "border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-zinc-300"
-              }`}
-              title="Clone a Git repository"
-            >
-              <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
-              Clone
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={isProjectBusy}
+            onClick={onSelectProjectFolder}
+            className={`w-full inline-flex items-center justify-center gap-1.5 ${
+              isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+            } border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50`}
+            title="Select folder from this device"
+          >
+            <FolderOpen
+              className="h-3.5 w-3.5 text-zinc-400"
+              aria-hidden="true"
+            />
+            Select Folder
+          </button>
         ) : (
           <button
             type="button"

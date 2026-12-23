@@ -8,22 +8,14 @@ use symphony_core::domain::{
     PowerTelemetry, ThermalStatus,
 };
 use symphony_exec::{
-    execute_exec_tool, ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult,
-    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
-    WorktreeProvisionResult,
+    execute_exec_tool, ApplyChangesResult, VerificationReport, WorkspaceFileContent,
+    WorkspaceSnapshot,
 };
 use symphony_inference::ToolCallRequest;
 
 struct LocalTestExecPort;
 
 impl WorkspaceExecPort for LocalTestExecPort {
-    fn provision_worktree(
-        &self,
-        _ws: RegisteredWorkspace,
-        _g: Uuid,
-    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-        unimplemented!()
-    }
     fn snapshot_files(
         &self,
         _ws: RegisteredWorkspace,
@@ -53,29 +45,6 @@ impl WorkspaceExecPort for LocalTestExecPort {
         _wt: String,
         _c: Option<String>,
     ) -> BoxFuture<'_, Result<VerificationReport>> {
-        unimplemented!()
-    }
-    fn capture_diff_and_checkpoint(
-        &self,
-        _ws: RegisteredWorkspace,
-        _wt: String,
-        _m: String,
-    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-        unimplemented!()
-    }
-    fn merge_worktree(
-        &self,
-        _ws: RegisteredWorkspace,
-        _g: Uuid,
-        _t: String,
-    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-        unimplemented!()
-    }
-    fn discard_worktree(
-        &self,
-        _ws: RegisteredWorkspace,
-        _g: Uuid,
-    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
         unimplemented!()
     }
     fn execute_tool(
@@ -667,13 +636,6 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
     struct DelayedReadExecPort;
 
     impl WorkspaceExecPort for DelayedReadExecPort {
-        fn provision_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            unimplemented!()
-        }
         fn snapshot_files(
             &self,
             _ws: RegisteredWorkspace,
@@ -703,29 +665,6 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
             _wt: String,
             _c: Option<String>,
         ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
-        fn capture_diff_and_checkpoint(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _m: String,
-        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-            unimplemented!()
-        }
-        fn merge_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-            _t: String,
-        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-            unimplemented!()
-        }
-        fn discard_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
             unimplemented!()
         }
         fn execute_tool(
@@ -896,13 +835,6 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
     struct SlowTestExecPort;
 
     impl WorkspaceExecPort for SlowTestExecPort {
-        fn provision_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            unimplemented!()
-        }
         fn snapshot_files(
             &self,
             _ws: RegisteredWorkspace,
@@ -932,29 +864,6 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
             _wt: String,
             _c: Option<String>,
         ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
-        fn capture_diff_and_checkpoint(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _m: String,
-        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-            unimplemented!()
-        }
-        fn merge_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-            _t: String,
-        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-            unimplemented!()
-        }
-        fn discard_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
             unimplemented!()
         }
         fn execute_tool(
@@ -1166,13 +1075,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
     struct VariableShellExecPort;
 
     impl WorkspaceExecPort for VariableShellExecPort {
-        fn provision_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            unimplemented!()
-        }
         fn snapshot_files(
             &self,
             _ws: RegisteredWorkspace,
@@ -1202,29 +1104,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
             _wt: String,
             _c: Option<String>,
         ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
-        fn capture_diff_and_checkpoint(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _m: String,
-        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-            unimplemented!()
-        }
-        fn merge_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-            _t: String,
-        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-            unimplemented!()
-        }
-        fn discard_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
             unimplemented!()
         }
         fn execute_tool(
@@ -1743,13 +1622,6 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
 
     struct TwoJobExecPort;
     impl WorkspaceExecPort for TwoJobExecPort {
-        fn provision_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            unimplemented!()
-        }
         fn snapshot_files(
             &self,
             _ws: RegisteredWorkspace,
@@ -1779,29 +1651,6 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
             _wt: String,
             _c: Option<String>,
         ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
-        fn capture_diff_and_checkpoint(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _m: String,
-        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-            unimplemented!()
-        }
-        fn merge_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-            _t: String,
-        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-            unimplemented!()
-        }
-        fn discard_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
             unimplemented!()
         }
         fn execute_tool(
@@ -2432,32 +2281,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                         model_id: "test-model".into(),
                         ..Default::default()
                     }),
-                    1 => Ok(ToolChatCompletionOutput {
-                        content: String::new(),
-                        // Invoke both Tier-2 lifecycle actions.
-                        tool_calls: vec![
-                            ToolCallRequest {
-                                id: "c4".into(),
-                                name: "manage_goal".into(),
-                                arguments: json!({
-                                    "action": "revise",
-                                    "goal_id": goal_id.to_string(),
-                                    "revision_prompt": "Add token expiry check"
-                                }),
-                                thought_signature: None,
-                            },
-                            ToolCallRequest {
-                                id: "c5".into(),
-                                name: "manage_goal".into(),
-                                arguments: json!({ "action": "run_queued" }),
-                                thought_signature: None,
-                            },
-                        ],
-                        tokens_generated: 15,
-                        tok_per_sec: 40.0,
-                        model_id: "test-model".into(),
-                        ..Default::default()
-                    }),
                     _ => Ok(ToolChatCompletionOutput {
                         content: "All orchestration checks complete.".into(),
                         tool_calls: vec![],
@@ -2527,7 +2350,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     .await
     .unwrap();
 
-    assert_eq!(res.tool_calls_executed, 5);
+    assert_eq!(res.tool_calls_executed, 3);
     assert!(res
         .final_content
         .contains("All orchestration checks complete"));
@@ -2540,12 +2363,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     assert!(all_outputs.contains("Add Auth Middleware"));
     assert!(all_outputs.contains("Implement auth layer"));
     assert!(all_outputs.contains(&other_ws.name));
-    assert!(all_outputs.contains("Started revision cycle"));
-    assert!(all_outputs.contains("Started 2 queued coding goal(s)"));
-
-    assert_eq!(revised_calls.lock().unwrap().len(), 1);
-    assert_eq!(revised_calls.lock().unwrap()[0].goal_id, coding_goal.id);
-    assert_eq!(run_queued_count.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -2723,7 +2540,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
     assert!(user_agent.contains("Uncalibrated Peer Probing:"));
     assert!(!user_agent.contains("Edge/Mobile Peer Sizing"));
     assert!(sys_agent.contains("proactively fan out self-contained subagents in parallel"));
-    assert!(sys_agent.contains("manage_goal"));
+    assert!(!sys_agent.contains("manage_goal"));
 
     // 2. Plan mode (read_only=true) -> keeps proactive delegate_subtasks, omits escalate_to_coding_goal.
     let captured_plan = Arc::new(std::sync::Mutex::new(String::new()));
@@ -3304,13 +3121,6 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
 async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
     struct SlowToolExecPort;
     impl WorkspaceExecPort for SlowToolExecPort {
-        fn provision_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-            unimplemented!()
-        }
         fn snapshot_files(
             &self,
             _ws: RegisteredWorkspace,
@@ -3340,29 +3150,6 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
             _wt: String,
             _c: Option<String>,
         ) -> BoxFuture<'_, Result<VerificationReport>> {
-            unimplemented!()
-        }
-        fn capture_diff_and_checkpoint(
-            &self,
-            _ws: RegisteredWorkspace,
-            _wt: String,
-            _m: String,
-        ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-            unimplemented!()
-        }
-        fn merge_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-            _t: String,
-        ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-            unimplemented!()
-        }
-        fn discard_worktree(
-            &self,
-            _ws: RegisteredWorkspace,
-            _g: Uuid,
-        ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
             unimplemented!()
         }
         fn execute_tool(
@@ -7120,7 +6907,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
                         tool_calls: vec![ToolCallRequest {
                             id: "sk-1".into(),
                             name: "load_skill".into(),
-                            arguments: json!({ "name": "git-pr-author" }),
+                            arguments: json!({ "name": "code-review-auditor" }),
                             thought_signature: None,
                         }],
                         tokens_generated: 8,

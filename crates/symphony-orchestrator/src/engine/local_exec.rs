@@ -4,14 +4,10 @@ use std::time::Duration;
 use symphony_core::domain::{CapabilityManifest, RegisteredWorkspace};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
-    apply_coder_llm_output, authorize_workspace_access, capture_worktree_diff,
-    commit_worktree_checkpoint, discard_goal_worktree, execute_exec_tool, merge_goal_worktree,
-    provision_goal_worktree, read_confined_files, run_sandboxed_verification,
-    snapshot_workspace_files, ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult,
-    ToolExecutionOutput, VerificationReport, WorkspaceFileContent, WorkspaceSnapshot,
-    WorktreeDiffSummary, WorktreeProvisionResult,
+    apply_coder_llm_output, authorize_workspace_access, execute_exec_tool, read_confined_files,
+    run_sandboxed_verification, snapshot_workspace_files, ApplyChangesResult, ToolExecutionOutput,
+    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot,
 };
-use uuid::Uuid;
 
 use super::{BoxFuture, WorkspaceExecPort};
 
@@ -31,21 +27,6 @@ impl LocalWorkspaceExecPort {
 }
 
 impl WorkspaceExecPort for LocalWorkspaceExecPort {
-    fn provision_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-        let manifest = self.manifest.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                provision_goal_worktree(&manifest, &workspace, goal_id)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("worktree task join error: {e}")))?
-        })
-    }
-
     fn snapshot_files(
         &self,
         workspace: RegisteredWorkspace,
@@ -125,60 +106,6 @@ impl WorkspaceExecPort for LocalWorkspaceExecPort {
                 Duration::from_secs(90),
             )
             .await
-        })
-    }
-
-    fn capture_diff_and_checkpoint(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        commit_message: String,
-    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-        let manifest = self.manifest.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let confined = authorize_workspace_access(
-                    &manifest,
-                    Path::new(&workspace.root_path),
-                    Path::new(&worktree_path),
-                )?;
-                let diff = capture_worktree_diff(&confined, &workspace.default_branch)?;
-                let _ = commit_worktree_checkpoint(&confined, &commit_message)?;
-                Ok::<WorktreeDiffSummary, SymphonyError>(diff)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("capture_diff join error: {e}")))?
-        })
-    }
-
-    fn merge_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-        commit_title: String,
-    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-        let manifest = self.manifest.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                merge_goal_worktree(&manifest, &workspace, goal_id, &commit_title)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("merge_worktree join error: {e}")))?
-        })
-    }
-
-    fn discard_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
-        let manifest = self.manifest.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                discard_goal_worktree(&manifest, &workspace, goal_id)
-            })
-            .await
-            .map_err(|e| SymphonyError::Exec(format!("discard_worktree join error: {e}")))?
         })
     }
 

@@ -43,7 +43,7 @@ mod tests {
         .unwrap();
 
         let catalog = SkillCatalog::discover(Some(&global_dir), Some(&ws_root));
-        assert_eq!(catalog.list().len(), 24);
+        assert_eq!(catalog.list().len(), 23);
         assert!(catalog.get("tdd-and-testing").is_some());
         assert!(catalog.get("tdd-feature-builder").is_none());
         assert!(catalog.get("test-coverage-expander").is_none());
@@ -116,7 +116,7 @@ mod tests {
         assert!(reg.get("git").is_some());
         assert!(reg.get("memory").is_some());
         assert!(reg.get("symphony_status").is_some());
-        assert!(reg.get("manage_goal").is_some());
+        assert!(reg.get("manage_goal").is_none());
 
         let researcher_tools = reg.tools_for_role(AgentRole::Researcher, true);
         assert!(researcher_tools.iter().all(|t| t.read_only));
@@ -140,7 +140,7 @@ mod tests {
         assert!(conductor_tools
             .iter()
             .any(|t| t.name == "delegate_subtasks"));
-        assert!(conductor_tools.iter().any(|t| t.name == "manage_goal"));
+        assert!(!conductor_tools.iter().any(|t| t.name == "manage_goal"));
 
         let opted_in = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Coder),
@@ -412,10 +412,6 @@ mod tests {
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("shell-devops-engineer"));
 
-        // git-pr-author is hidden outside a git repo and activates when .git exists (including in an ancestor dir).
-        assert!(!ops_catalog
-            .format_skill_index_for_role(AgentRole::Coder)
-            .contains("git-pr-author"));
         // dependency-upgrader is active here (Cargo.toml / go.mod exist), but hidden in a manifest-free workspace.
         assert!(ops_catalog
             .format_skill_index_for_role(AgentRole::Coder)
@@ -425,12 +421,6 @@ mod tests {
         assert!(!empty_catalog
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("dependency-upgrader"));
-        std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
-        let sub_ws = tmp.path().join("apps/desktop");
-        let git_sub_catalog = SkillCatalog::discover(None, Some(&sub_ws));
-        assert!(git_sub_catalog
-            .format_skill_index_for_role(AgentRole::Coder)
-            .contains("git-pr-author"));
 
         // Memory tool survives preferred_tools trimming for both writers and read-only / Plan mode;
         // Orchestration tools are no longer unconditionally kept when not in preferred_tools.
@@ -499,8 +489,7 @@ mod tests {
         assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
         assert!(!strict_read.iter().any(|t| t.name == "web_search"));
 
-        // Read + Write + Execute allows manage_goal, but blocks Delete (`run_shell`)
-        // and Network (`web_search`).
+        // Read + Write + Execute blocks Delete (`run_shell`) and Network (`web_search`).
         let no_delete = reg.tools_for_filter(&ToolFilter {
             role: Some(AgentRole::Conductor),
             read_only: false,
@@ -516,7 +505,6 @@ mod tests {
         });
         assert!(no_delete.iter().any(|t| t.name == "file"));
         assert!(no_delete.iter().any(|t| t.name == "git"));
-        assert!(no_delete.iter().any(|t| t.name == "manage_goal"));
         assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
         assert!(!no_delete.iter().any(|t| t.name == "web_search"));
     }

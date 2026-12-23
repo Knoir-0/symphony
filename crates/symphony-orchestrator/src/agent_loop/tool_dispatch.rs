@@ -17,9 +17,7 @@ use symphony_inference::ToolCallRequest;
 use symphony_skills::{McpClientManager, SkillCatalog};
 use uuid::Uuid;
 
-use crate::engine::{
-    ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest, WorkspaceExecPort,
-};
+use crate::engine::{ActiveDelegationView, WorkspaceExecPort};
 
 use super::background_jobs::strip_background_arg;
 use super::context::{
@@ -338,169 +336,11 @@ where
             )
             .await
         }
-        "manage_goal" => {
-            let Some(port) = delegation_port else {
-                return ToolExecutionOutput::err(
-                    "manage_goal",
-                    "autonomous goal management is not enabled in this session",
-                    started.elapsed().as_millis() as u64,
-                );
-            };
-            let action = call
-                .arguments
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            match action {
-                "escalate" => {
-                    let title = call
-                        .arguments
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let prompt = call
-                        .arguments
-                        .get("prompt")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if title.is_empty() || prompt.is_empty() {
-                        return ToolExecutionOutput::err(
-                            "manage_goal",
-                            "manage_goal escalate requires non-empty 'title' and 'prompt'",
-                            started.elapsed().as_millis() as u64,
-                        );
-                    }
-                    let test_command_override = call
-                        .arguments
-                        .get("test_command_override")
-                        .and_then(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-                    let queue_only = call
-                        .arguments
-                        .get("queue_only")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-
-                    match port
-                        .escalate_to_coding_goal(SubmitCodingGoalRequest {
-                            workspace_id: config.workspace.id,
-                            title: title.clone(),
-                            prompt,
-                            test_command_override,
-                            queue_only,
-                        })
-                        .await
-                    {
-                        Ok(bundle) => ToolExecutionOutput::ok(
-                            "manage_goal",
-                            format!(
-                                "Created Autonomous Coding Goal `{}` (id: `{}`, status: `{:?}`) on workspace `{}`. The Conductor will plan the Task DAG, distribute subtasks across connected devices, verify tests in an isolated git worktree, and surface the diff in Review Queue.",
-                                bundle.goal.title,
-                                bundle.goal.id,
-                                bundle.goal.status,
-                                config.workspace.name
-                            ),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                        Err(e) => ToolExecutionOutput::err(
-                            "manage_goal",
-                            e.to_string(),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                    }
-                }
-                "revise" => {
-                    let raw_id = call
-                        .arguments
-                        .get("goal_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    let Ok(goal_id) = Uuid::parse_str(raw_id) else {
-                        return ToolExecutionOutput::err(
-                            "manage_goal",
-                            format!("invalid or missing 'goal_id' UUID: '{raw_id}'"),
-                            started.elapsed().as_millis() as u64,
-                        );
-                    };
-                    let revision_prompt = call
-                        .arguments
-                        .get("revision_prompt")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if revision_prompt.is_empty() {
-                        return ToolExecutionOutput::err(
-                            "manage_goal",
-                            "manage_goal revise requires a non-empty 'revision_prompt'",
-                            started.elapsed().as_millis() as u64,
-                        );
-                    }
-                    let test_command_override = call
-                        .arguments
-                        .get("test_command_override")
-                        .and_then(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-
-                    match port
-                        .revise_coding_goal(RequestGoalRevision {
-                            goal_id,
-                            revision_prompt,
-                            test_command_override,
-                        })
-                        .await
-                    {
-                        Ok(bundle) => ToolExecutionOutput::ok(
-                            "manage_goal",
-                            format!(
-                                "Started revision cycle on coding goal `{}` (id: `{}`, status: `{:?}`). The Conductor will re-run planning, edits, and verification inside the goal's existing git worktree.",
-                                bundle.goal.title, bundle.goal.id, bundle.goal.status
-                            ),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                        Err(e) => ToolExecutionOutput::err(
-                            "manage_goal",
-                            e.to_string(),
-                            started.elapsed().as_millis() as u64,
-                        ),
-                    }
-                }
-                "run_queued" => match port.run_queued_goals().await {
-                    Ok(0) => ToolExecutionOutput::ok(
-                        "manage_goal",
-                        "No coding goals are currently in Queued status.",
-                        started.elapsed().as_millis() as u64,
-                    ),
-                    Ok(n) => ToolExecutionOutput::ok(
-                        "manage_goal",
-                        format!(
-                            "Started {n} queued coding goal(s). Use `symphony_status` (`scope: \"goals\"`) to monitor progress."
-                        ),
-                        started.elapsed().as_millis() as u64,
-                    ),
-                    Err(e) => ToolExecutionOutput::err(
-                        "manage_goal",
-                        e.to_string(),
-                        started.elapsed().as_millis() as u64,
-                    ),
-                },
-                other => ToolExecutionOutput::err(
-                    "manage_goal",
-                    format!(
-                        "unsupported manage_goal action '{other}'; use escalate, revise, or run_queued"
-                    ),
-                    started.elapsed().as_millis() as u64,
-                ),
-            }
-        }
+        "manage_goal" => ToolExecutionOutput::err(
+            "manage_goal",
+            "manage_goal has been removed; use delegate_subtasks for parallel work",
+            started.elapsed().as_millis() as u64,
+        ),
         mcp_name if mcp_name.starts_with("mcp__") => {
             let rest = &mcp_name[5..];
             let Some((server, tool)) = rest.split_once("__") else {
@@ -825,14 +665,11 @@ pub(super) fn evaluate_tool_call(
                 "show" => GitAction::Show,
                 "log" => GitAction::Log,
                 "blame" => GitAction::Blame,
-                "commit" => GitAction::Commit,
-                "push" => GitAction::Push,
-                "create_pr" => GitAction::CreatePr,
                 other => {
                     return PolicyEvaluation {
                         decision: PermissionDecision::Deny,
                         matched_rule_id: None,
-                        reason: format!("unsupported git action '{other}'"),
+                        reason: format!("unsupported git action '{other}' (only read-only git actions are enabled)"),
                         suggested_rule: None,
                     };
                 }
@@ -993,8 +830,7 @@ pub(super) fn build_static_orchestration_guidance(
     read_only: bool,
 ) -> Option<String> {
     let can_delegate = allowed_tool_names.contains("delegate_subtasks");
-    let can_escalate = !read_only && allowed_tool_names.contains("manage_goal");
-    if !can_delegate && !can_escalate {
+    if !can_delegate {
         return None;
     }
 
@@ -1005,22 +841,14 @@ pub(super) fn build_static_orchestration_guidance(
                 .to_string(),
         );
     }
-    if can_delegate {
-        let write_hint = if read_only {
-            ""
-        } else {
-            " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
-        };
-        lines.push(format!(
-            "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local `role: \"researcher\"` subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
-        ));
-    }
-    if can_escalate {
-        lines.push(
-            "- Autonomous Coding Goals (`manage_goal`): For substantial multi-file implementations, cross-module refactors, or feature builds that benefit from an isolated git worktree, parallel Task DAG execution, automated verification tests, and Review Queue diff approval, proactively escalate with `manage_goal` (`action: \"escalate\"`) rather than performing a long risky edit chain directly in chat. For follow-up fixes to an existing goal, inspect it with `symphony_status` (`scope: \"goals\"`) and iterate via `manage_goal` (`action: \"revise\"`)."
-                .to_string(),
-        );
-    }
+    let write_hint = if read_only {
+        ""
+    } else {
+        " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
+    };
+    lines.push(format!(
+        "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local `role: \"researcher\"` subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
+    ));
 
     Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
 }
@@ -1030,12 +858,10 @@ pub(super) fn build_static_orchestration_guidance(
 pub(super) fn build_live_mesh_snapshot(
     mesh_report: Option<&MeshStatusReport>,
     allowed_tool_names: &HashSet<String>,
-    read_only: bool,
+    _read_only: bool,
     skip_mesh_playbook_hint: bool,
 ) -> Option<String> {
-    let can_delegate = allowed_tool_names.contains("delegate_subtasks");
-    let can_escalate = !read_only && allowed_tool_names.contains("manage_goal");
-    if !can_delegate && !can_escalate {
+    if !allowed_tool_names.contains("delegate_subtasks") {
         return None;
     }
 
@@ -1146,12 +972,10 @@ pub(super) fn build_live_mesh_snapshot(
         }
     }
 
-    if can_delegate
-        && matches!(
-            (ready_remote_count, online_remote_count),
-            (Some(0), Some(0))
-        )
-    {
+    if matches!(
+        (ready_remote_count, online_remote_count),
+        (Some(0), Some(0))
+    ) {
         lines.push(
             "- Current Mode: Local node only — handle small reads locally and reserve `delegate_subtasks` for isolated `role: \"researcher\"` exploration.".to_string(),
         );

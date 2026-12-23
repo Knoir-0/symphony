@@ -53,33 +53,6 @@ export async function pickProjectFolder(): Promise<string | null> {
   return invoke<string | null>("pick_project_folder");
 }
 
-export async function cloneProjectRepository(
-  repoUrl: string,
-  destinationParent?: string,
-  name?: string,
-): Promise<RegisteredWorkspace> {
-  if (!isTauriRuntime()) {
-    const cleanUrl = repoUrl.trim().replace(/\/+$/, "");
-    const lastSeg = cleanUrl.split(/[/:]/).pop() || "cloned-project";
-    const repoName = name?.trim() || lastSeg.replace(/\.git$/, "") || "cloned-project";
-    return {
-      id: crypto.randomUUID(),
-      name: repoName,
-      root_path: `${destinationParent?.trim() || "~/SymphonyProjects"}/${repoName}`,
-      default_branch: "main",
-      test_command: null,
-      owner_node_id: FALLBACK_STATUS.node_id,
-      owner_display_name: FALLBACK_STATUS.display_name,
-      created_at: new Date().toISOString(),
-    };
-  }
-  return invoke<RegisteredWorkspace>("clone_project_repository", {
-    repoUrl: repoUrl.trim(),
-    destinationParent: destinationParent?.trim() ? destinationParent.trim() : null,
-    name: name?.trim() ? name.trim() : null,
-  });
-}
-
 export async function removeWorkspace(workspaceId: string): Promise<boolean> {
   if (!isTauriRuntime()) return true;
   return invoke<boolean>("remove_workspace", { workspaceId });
@@ -107,12 +80,6 @@ export async function getCodingGoalDetail(
   return invoke<GoalDetailBundle>("get_coding_goal_detail", { goalId });
 }
 
-export async function approveAndMergeGoal(
-  goalId: string,
-): Promise<GoalDetailBundle> {
-  return invoke<GoalDetailBundle>("approve_and_merge_goal", { goalId });
-}
-
 export async function requestGoalRevision(
   goalId: string,
   revisionPrompt: string,
@@ -125,12 +92,6 @@ export async function requestGoalRevision(
       ? testCommandOverride.trim()
       : null,
   });
-}
-
-export async function discardCodingGoal(
-  goalId: string,
-): Promise<GoalDetailBundle> {
-  return invoke<GoalDetailBundle>("discard_coding_goal", { goalId });
 }
 
 export async function deleteCodingGoal(goalId: string): Promise<boolean> {

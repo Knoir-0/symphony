@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 
-use crate::worktree::run_git_sync;
+use crate::git::run_git_sync;
 
 /// Compact summary of a tracked source file inside a registered workspace, used by the
 /// Researcher agent and `TaskPacket` Context Packer (`PLAN.md` §6.4).

@@ -10,9 +10,8 @@ use symphony_core::domain::{
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
-    ApplyChangesResult, DiscardWorktreeResult, MergeWorktreeResult, ToolExecutionOutput,
-    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot, WorktreeDiffSummary,
-    WorktreeProvisionResult,
+    ApplyChangesResult, ToolExecutionOutput, VerificationReport, WorkspaceFileContent,
+    WorkspaceSnapshot,
 };
 use symphony_inference::{AgentChatMessage, ChatCompletionOptions, ChatMessageInput};
 use symphony_orchestrator::{
@@ -285,10 +284,6 @@ async fn consume_remote_subtask_sse_stream(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RemoteExecRpcRequest {
-    ProvisionWorktree {
-        workspace_id: Uuid,
-        goal_id: Uuid,
-    },
     SnapshotFiles {
         workspace_id: Uuid,
         worktree_path: String,
@@ -308,20 +303,6 @@ pub enum RemoteExecRpcRequest {
         worktree_path: String,
         command_override: Option<String>,
     },
-    CaptureDiffAndCheckpoint {
-        workspace_id: Uuid,
-        worktree_path: String,
-        commit_message: String,
-    },
-    MergeWorktree {
-        workspace_id: Uuid,
-        goal_id: Uuid,
-        commit_title: String,
-    },
-    DiscardWorktree {
-        workspace_id: Uuid,
-        goal_id: Uuid,
-    },
     ExecuteTool {
         workspace_id: Uuid,
         worktree_path: String,
@@ -334,14 +315,10 @@ pub enum RemoteExecRpcRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "result", content = "data", rename_all = "snake_case")]
 pub enum RemoteExecRpcResponse {
-    Provisioned(WorktreeProvisionResult),
     Snapshot(WorkspaceSnapshot),
     Files(Vec<WorkspaceFileContent>),
     Applied(ApplyChangesResult),
     Verified(VerificationReport),
-    Diff(WorktreeDiffSummary),
-    Merged(MergeWorktreeResult),
-    Discarded(DiscardWorktreeResult),
     ToolResult(ToolExecutionOutput),
 }
 
@@ -368,15 +345,6 @@ pub async fn execute_local_exec_rpc(
     let local_exec = LocalWorkspaceExecPort::new(manifest);
 
     match req {
-        RemoteExecRpcRequest::ProvisionWorktree {
-            workspace_id,
-            goal_id,
-        } => {
-            let ws = load_ws(workspace_id)?;
-            Ok(RemoteExecRpcResponse::Provisioned(
-                local_exec.provision_worktree(ws, goal_id).await?,
-            ))
-        }
         RemoteExecRpcRequest::SnapshotFiles {
             workspace_id,
             worktree_path,
@@ -418,37 +386,6 @@ pub async fn execute_local_exec_rpc(
                 local_exec
                     .run_verification(ws, worktree_path, command_override)
                     .await?,
-            ))
-        }
-        RemoteExecRpcRequest::CaptureDiffAndCheckpoint {
-            workspace_id,
-            worktree_path,
-            commit_message,
-        } => {
-            let ws = load_ws(workspace_id)?;
-            Ok(RemoteExecRpcResponse::Diff(
-                local_exec
-                    .capture_diff_and_checkpoint(ws, worktree_path, commit_message)
-                    .await?,
-            ))
-        }
-        RemoteExecRpcRequest::MergeWorktree {
-            workspace_id,
-            goal_id,
-            commit_title,
-        } => {
-            let ws = load_ws(workspace_id)?;
-            Ok(RemoteExecRpcResponse::Merged(
-                local_exec.merge_worktree(ws, goal_id, commit_title).await?,
-            ))
-        }
-        RemoteExecRpcRequest::DiscardWorktree {
-            workspace_id,
-            goal_id,
-        } => {
-            let ws = load_ws(workspace_id)?;
-            Ok(RemoteExecRpcResponse::Discarded(
-                local_exec.discard_worktree(ws, goal_id).await?,
             ))
         }
         RemoteExecRpcRequest::ExecuteTool {
@@ -1002,30 +939,6 @@ impl MeshWorkspaceExecAdapter {
 }
 
 impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
-    fn provision_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<WorktreeProvisionResult>> {
-        Box::pin(async move {
-            match self
-                .dispatch_exec_rpc(
-                    &workspace,
-                    RemoteExecRpcRequest::ProvisionWorktree {
-                        workspace_id: workspace.id,
-                        goal_id,
-                    },
-                )
-                .await?
-            {
-                RemoteExecRpcResponse::Provisioned(r) => Ok(r),
-                _ => Err(SymphonyError::Exec(
-                    "unexpected ProvisionWorktree RPC variant".into(),
-                )),
-            }
-        })
-    }
-
     fn snapshot_files(
         &self,
         workspace: RegisteredWorkspace,
@@ -1123,82 +1036,6 @@ impl WorkspaceExecPort for MeshWorkspaceExecAdapter {
                 RemoteExecRpcResponse::Verified(v) => Ok(v),
                 _ => Err(SymphonyError::Exec(
                     "unexpected RunVerification RPC variant".into(),
-                )),
-            }
-        })
-    }
-
-    fn capture_diff_and_checkpoint(
-        &self,
-        workspace: RegisteredWorkspace,
-        worktree_path: String,
-        commit_message: String,
-    ) -> BoxFuture<'_, Result<WorktreeDiffSummary>> {
-        Box::pin(async move {
-            match self
-                .dispatch_exec_rpc(
-                    &workspace,
-                    RemoteExecRpcRequest::CaptureDiffAndCheckpoint {
-                        workspace_id: workspace.id,
-                        worktree_path,
-                        commit_message,
-                    },
-                )
-                .await?
-            {
-                RemoteExecRpcResponse::Diff(d) => Ok(d),
-                _ => Err(SymphonyError::Exec(
-                    "unexpected CaptureDiff RPC variant".into(),
-                )),
-            }
-        })
-    }
-
-    fn merge_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-        commit_title: String,
-    ) -> BoxFuture<'_, Result<MergeWorktreeResult>> {
-        Box::pin(async move {
-            match self
-                .dispatch_exec_rpc(
-                    &workspace,
-                    RemoteExecRpcRequest::MergeWorktree {
-                        workspace_id: workspace.id,
-                        goal_id,
-                        commit_title,
-                    },
-                )
-                .await?
-            {
-                RemoteExecRpcResponse::Merged(m) => Ok(m),
-                _ => Err(SymphonyError::Exec(
-                    "unexpected MergeWorktree RPC variant".into(),
-                )),
-            }
-        })
-    }
-
-    fn discard_worktree(
-        &self,
-        workspace: RegisteredWorkspace,
-        goal_id: Uuid,
-    ) -> BoxFuture<'_, Result<DiscardWorktreeResult>> {
-        Box::pin(async move {
-            match self
-                .dispatch_exec_rpc(
-                    &workspace,
-                    RemoteExecRpcRequest::DiscardWorktree {
-                        workspace_id: workspace.id,
-                        goal_id,
-                    },
-                )
-                .await?
-            {
-                RemoteExecRpcResponse::Discarded(d) => Ok(d),
-                _ => Err(SymphonyError::Exec(
-                    "unexpected DiscardWorktree RPC variant".into(),
                 )),
             }
         })
