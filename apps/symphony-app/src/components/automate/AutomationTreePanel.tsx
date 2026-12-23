@@ -18,6 +18,31 @@ import { StatusDot, type SemanticTone } from "../ui/Badge";
 
 export type AutomateFilter = "all" | "active" | "paused" | "running";
 
+function automationNextRunMs(auto: Automation): number {
+  if (!auto.enabled || !auto.next_run_at) return Number.POSITIVE_INFINITY;
+  const ts = Date.parse(auto.next_run_at);
+  return Number.isNaN(ts) ? Number.POSITIVE_INFINITY : ts;
+}
+
+function automationStatusRank(auto: Automation): number {
+  if (auto.is_running) return 0;
+  if (auto.enabled) return 1;
+  return 2;
+}
+
+function compareAutomations(a: Automation, b: Automation): number {
+  const nextA = automationNextRunMs(a);
+  const nextB = automationNextRunMs(b);
+  if (nextA !== nextB) {
+    return nextA < nextB ? -1 : 1;
+  }
+
+  const statusDiff = automationStatusRank(a) - automationStatusRank(b);
+  if (statusDiff !== 0) return statusDiff;
+
+  return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+}
+
 export interface AutomationTreePanelProps {
   variant: "desktop" | "mobile";
   automations: Automation[];
@@ -78,8 +103,12 @@ export function AutomationTreePanel({
     return map;
   }, [workspaces]);
 
+  const sortedAutomations = useMemo(() => {
+    return [...automations].sort(compareAutomations);
+  }, [automations]);
+
   const filteredAutomations = useMemo(() => {
-    return automations.filter((a) => {
+    return sortedAutomations.filter((a) => {
       if (filter === "active" && !a.enabled) return false;
       if (filter === "paused" && a.enabled) return false;
       if (filter === "running" && !a.is_running) return false;
@@ -93,12 +122,12 @@ export function AutomationTreePanel({
         wsName.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [automations, filter, normalizedQuery, workspaceMap]);
+  }, [sortedAutomations, filter, normalizedQuery, workspaceMap]);
 
   const runningPinned = useMemo(() => {
     if (normalizedQuery || filter !== "all") return [];
-    return automations.filter((a) => a.is_running);
-  }, [automations, filter, normalizedQuery]);
+    return sortedAutomations.filter((a) => a.is_running);
+  }, [sortedAutomations, filter, normalizedQuery]);
 
   const { workspaceGroups, generalItems } = useMemo(() => {
     const byWs = new Map<string, Automation[]>();
