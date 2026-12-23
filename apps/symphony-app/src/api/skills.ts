@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentToolDefinition,
+  CustomToolDocument,
+  JsToolExecutionResult,
   McpServerStatus,
   McpServerView,
   McpTransport,
@@ -120,6 +122,85 @@ export async function setToolEnabled(
     {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export async function listCustomTools(
+  daemonPort: number,
+): Promise<CustomToolDocument[]> {
+  if (isTauriRuntime()) {
+    return invoke<CustomToolDocument[]>("list_custom_tools");
+  }
+  return daemonFetch<CustomToolDocument[]>(daemonPort, `/v1/custom-tools`);
+}
+
+export async function getCustomTool(
+  daemonPort: number,
+  name: string,
+): Promise<CustomToolDocument> {
+  if (isTauriRuntime()) {
+    return invoke<CustomToolDocument>("get_custom_tool", { name });
+  }
+  return daemonFetch<CustomToolDocument>(
+    daemonPort,
+    `/v1/custom-tools/${encodeURIComponent(name)}`,
+  );
+}
+
+export async function saveCustomTool(
+  daemonPort: number,
+  source: string,
+): Promise<CustomToolDocument> {
+  if (isTauriRuntime()) {
+    return invoke<CustomToolDocument>("save_custom_tool", { source });
+  }
+  return daemonFetch<CustomToolDocument>(daemonPort, `/v1/custom-tools`, {
+    method: "POST",
+    body: JSON.stringify({ source }),
+  });
+}
+
+export async function deleteCustomTool(
+  daemonPort: number,
+  name: string,
+): Promise<{ deleted: boolean }> {
+  if (isTauriRuntime()) {
+    const deleted = await invoke<boolean>("delete_custom_tool", { name });
+    return { deleted };
+  }
+  return daemonFetch<{ deleted: boolean }>(
+    daemonPort,
+    `/v1/custom-tools/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function testCustomTool(
+  daemonPort: number,
+  name: string,
+  argumentsObj: Record<string, unknown>,
+  workspaceId?: string | null,
+  source?: string | null,
+): Promise<JsToolExecutionResult> {
+  if (isTauriRuntime()) {
+    return invoke<JsToolExecutionResult>("test_custom_tool", {
+      name,
+      arguments: argumentsObj,
+      workspaceId: workspaceId ?? null,
+      source: source ?? null,
+    });
+  }
+  return daemonFetch<JsToolExecutionResult>(
+    daemonPort,
+    `/v1/custom-tools/${encodeURIComponent(name)}/test`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        arguments: argumentsObj,
+        workspace_id: workspaceId ?? null,
+        source: source ?? null,
+      }),
     },
   );
 }

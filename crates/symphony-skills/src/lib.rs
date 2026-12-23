@@ -2,11 +2,16 @@
 //! 24 built-in engineering playbooks, and persistent MCP client integration.
 
 pub mod builtin_skills;
+pub mod custom_tools;
 pub mod loader;
 pub mod mcp;
 pub mod registry;
 
 pub use builtin_skills::embedded_builtin_skills;
+pub use custom_tools::{
+    default_global_tools_dir, delete_custom_tool, parse_custom_tool_source, save_custom_tool,
+    strip_top_level_exports, validate_custom_tool_name, CustomToolCatalog, CustomToolDocument,
+};
 pub use loader::{
     default_global_skills_dir, delete_custom_skill, load_disabled_skills, parse_skill_markdown,
     save_custom_skill, set_skill_enabled, SkillCatalog, SkillDocument, SkillScope, SkillSummary,

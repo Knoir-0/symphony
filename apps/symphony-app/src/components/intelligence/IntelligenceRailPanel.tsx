@@ -110,6 +110,7 @@ export interface IntelligenceRailPanelProps {
   onSelectMcp: (name: string) => void;
   onToggleMcpEnabled: (server: McpServerView, nextEnabled: boolean) => void;
   onCreatePlaybook: (domain?: string) => void;
+  onCreateCustomTool: () => void;
   onCreateMcp: () => void;
   onRefresh: () => void;
 }
@@ -146,6 +147,7 @@ export function IntelligenceRailPanel({
   onSelectMcp,
   onToggleMcpEnabled,
   onCreatePlaybook,
+  onCreateCustomTool,
   onCreateMcp,
   onRefresh,
 }: IntelligenceRailPanelProps) {
@@ -636,7 +638,9 @@ export function IntelligenceRailPanel({
                           <span className="font-mono text-xs font-medium text-zinc-100 truncate">
                             {tool.name}
                           </span>
-                          {isScoped ? (
+                          {tool.category === "custom" ? (
+                            <MetaTag tone="violet">custom</MetaTag>
+                          ) : isScoped ? (
                             <span className="px-1.5 py-0.5 rounded-md text-[0.625rem] bg-violet-500/15 text-violet-300 shrink-0">
                               scoped
                             </span>
@@ -814,6 +818,27 @@ export function IntelligenceRailPanel({
               aria-hidden="true"
             />
             New Playbook
+          </button>
+        )}
+
+        {tab === "tools" && (
+          <button
+            type="button"
+            onClick={onCreateCustomTool}
+            className={`w-full inline-flex items-center justify-center gap-1.5 ${
+              isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+            } border text-xs transition ${
+              isCreating
+                ? "bg-violet-600 border-violet-500 text-white font-medium"
+                : "border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-zinc-300"
+            }`}
+            title="New custom tool"
+          >
+            <Plus
+              className={`h-3.5 w-3.5 ${isCreating ? "text-white" : "text-zinc-400"}`}
+              aria-hidden="true"
+            />
+            New Custom Tool
           </button>
         )}
 

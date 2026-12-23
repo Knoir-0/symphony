@@ -26,6 +26,7 @@ pub enum ToolCategory {
     Memory,
     Orchestration,
     Mcp,
+    Custom,
 }
 
 /// Granular capability required by an agent tool.
@@ -58,6 +59,8 @@ pub struct ToolDefinition {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_tool_path: Option<String>,
 }
 
 impl ToolDefinition {
@@ -232,6 +235,7 @@ impl ToolRegistry {
                     ALWAYS_KEEP.contains(&t.name.as_str())
                         || preferred.iter().any(|p| p == &t.name)
                         || t.category == ToolCategory::Mcp
+                        || t.category == ToolCategory::Custom
                 });
             }
         }
@@ -381,6 +385,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "file".into(),
@@ -422,6 +427,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "run_shell".into(),
@@ -446,6 +452,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "git".into(),
@@ -476,6 +483,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "web".into(),
@@ -502,6 +510,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "load_skill".into(),
@@ -520,6 +529,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "memory".into(),
@@ -546,6 +556,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "compact_context".into(),
@@ -571,6 +582,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "symphony_status".into(),
@@ -595,6 +607,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
@@ -650,6 +663,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             requires_code_exec: false,
             enabled: true,
             mcp_server: None,
+            custom_tool_path: None,
         },
     ]
 }
@@ -686,10 +700,11 @@ pub fn load_disabled_tools(base_dir: &Path) -> BTreeSet<String> {
 /// Returns the normalized enabled state.
 pub fn set_tool_enabled(base_dir: &Path, name: &str, enabled: bool) -> Result<bool> {
     let clean = name.trim();
-    if !is_builtin_tool_name(clean) {
-        return Err(SymphonyError::Validation(format!(
-            "unknown or non-built-in tool '{clean}'"
-        )));
+    let is_custom = base_dir
+        .parent()
+        .is_some_and(|p| p.join("tools").join(format!("{clean}.js")).is_file());
+    if !is_builtin_tool_name(clean) && !is_custom {
+        return Err(SymphonyError::Validation(format!("unknown tool '{clean}'")));
     }
     let mut disabled = load_disabled_tools(base_dir);
     if enabled {

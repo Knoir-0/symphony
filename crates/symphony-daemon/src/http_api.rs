@@ -50,12 +50,13 @@ use crate::automations_api::{
 use crate::scheduler::AutomationScheduler;
 use crate::service::{query_service_status, DaemonServiceStatus};
 use crate::skills_api::{
-    handle_clear_workspace_memories, handle_delete_mcp_server, handle_delete_skill,
-    handle_delete_workspace_memory, handle_get_skill, handle_list_goal_tool_invocations,
-    handle_list_mcp_servers, handle_list_skills, handle_list_tools, handle_list_workspace_memories,
-    handle_refresh_mcp_server, handle_save_skill, handle_set_skill_enabled,
-    handle_set_tool_enabled, handle_upsert_mcp_server, handle_upsert_workspace_memory,
-    SkillsRouterState,
+    handle_clear_workspace_memories, handle_delete_custom_tool, handle_delete_mcp_server,
+    handle_delete_skill, handle_delete_workspace_memory, handle_get_custom_tool, handle_get_skill,
+    handle_list_custom_tools, handle_list_goal_tool_invocations, handle_list_mcp_servers,
+    handle_list_skills, handle_list_tools, handle_list_workspace_memories,
+    handle_refresh_mcp_server, handle_save_custom_tool, handle_save_skill,
+    handle_set_skill_enabled, handle_set_tool_enabled, handle_test_custom_tool,
+    handle_upsert_mcp_server, handle_upsert_workspace_memory, SkillsRouterState,
 };
 
 /// Monotonic HTTP API revision bumped whenever required daemon endpoints change.
@@ -520,6 +521,15 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
                 )
                 .route("/v1/tools", get(handle_list_tools))
                 .route("/v1/tools/:name", patch(handle_set_tool_enabled))
+                .route(
+                    "/v1/custom-tools",
+                    get(handle_list_custom_tools).post(handle_save_custom_tool),
+                )
+                .route(
+                    "/v1/custom-tools/:name",
+                    get(handle_get_custom_tool).delete(handle_delete_custom_tool),
+                )
+                .route("/v1/custom-tools/:name/test", post(handle_test_custom_tool))
                 .route(
                     "/v1/mcp/servers",
                     get(handle_list_mcp_servers).post(handle_upsert_mcp_server),

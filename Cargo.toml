@@ -80,6 +80,9 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["c
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 
+# Sandboxed pure-Rust JS runtime for custom user tools (macOS/Linux/Android/headless)
+boa_engine = { version = "0.19", default-features = false }
+
 # Tauri v2
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }

@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod git;
 pub mod ingest;
+pub mod js_runtime;
 pub mod runner;
 pub mod saf;
 pub mod shell_policy;
@@ -19,6 +20,9 @@ pub use agent_tools::{
 };
 pub use git::{inspect_git_repository, GitRepoMetadata};
 pub use ingest::truncate_head_tail;
+pub use js_runtime::{
+    execute_custom_js_tool, JsToolCapabilities, JsToolExecutionResult, JsToolRunRequest,
+};
 pub use runner::{
     detect_default_test_command, run_sandboxed_verification, validate_verification_command,
     VerificationReport,

@@ -7,10 +7,15 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use symphony_core::domain::{ToolInvocationRecord, WorkspaceMemory};
+use symphony_exec::{
+    execute_custom_js_tool, JsToolCapabilities, JsToolExecutionResult, JsToolRunRequest,
+};
 use symphony_skills::{
-    default_global_skills_dir, delete_custom_skill, load_disabled_tools, save_custom_skill,
-    set_skill_enabled, set_tool_enabled, McpClientManager, McpServerConfig, McpServerStatus,
-    McpTransport, SkillCatalog, SkillDocument, SkillSummary, ToolDefinition, ToolRegistry,
+    default_global_skills_dir, default_global_tools_dir, delete_custom_skill, delete_custom_tool,
+    load_disabled_tools, parse_custom_tool_source, save_custom_skill, save_custom_tool,
+    set_skill_enabled, set_tool_enabled, CustomToolCatalog, CustomToolDocument, McpClientManager,
+    McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument, SkillSummary,
+    ToolDefinition, ToolPermission, ToolRegistry,
 };
 use uuid::Uuid;
 
@@ -33,6 +38,10 @@ impl SkillsRouterState {
         default_global_skills_dir(&self.daemon.runtime.paths().data_dir)
     }
 
+    pub fn global_tools_dir(&self) -> PathBuf {
+        default_global_tools_dir(&self.daemon.runtime.paths().data_dir)
+    }
+
     pub fn discover_catalog(&self, workspace_id: Option<Uuid>) -> SkillCatalog {
         let gdir = self.global_skills_dir();
         let ws_root = workspace_id
@@ -44,6 +53,8 @@ impl SkillsRouterState {
     pub fn build_tool_registry(&self) -> ToolRegistry {
         let disabled = load_disabled_tools(&self.global_skills_dir());
         let mut reg = ToolRegistry::with_builtins_and_disabled(&disabled);
+        let custom = CustomToolCatalog::discover(&self.global_tools_dir(), &disabled);
+        custom.sync_into_registry(&mut reg);
         self.mcp.sync_into_registry(&mut reg);
         reg
     }
@@ -92,6 +103,21 @@ pub struct SetToolEnabledRequest {
 pub struct SetToolEnabledResponse {
     pub name: String,
     pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaveCustomToolRequest {
+    pub source: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TestCustomToolRequest {
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -180,6 +206,89 @@ pub async fn handle_set_tool_enabled(
     let enabled = set_tool_enabled(&dir, &name, req.enabled)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(SetToolEnabledResponse { name, enabled }))
+}
+
+pub async fn handle_list_custom_tools(
+    State(st): State<Arc<SkillsRouterState>>,
+) -> ApiResult<Vec<CustomToolDocument>> {
+    let disabled = load_disabled_tools(&st.global_skills_dir());
+    let catalog = CustomToolCatalog::discover(&st.global_tools_dir(), &disabled);
+    Ok(Json(catalog.list()))
+}
+
+pub async fn handle_get_custom_tool(
+    State(st): State<Arc<SkillsRouterState>>,
+    Path(name): Path<String>,
+) -> ApiResult<CustomToolDocument> {
+    let disabled = load_disabled_tools(&st.global_skills_dir());
+    let catalog = CustomToolCatalog::discover(&st.global_tools_dir(), &disabled);
+    let doc = catalog.get(&name).cloned().ok_or_else(|| {
+        api_err(
+            StatusCode::NOT_FOUND,
+            format!("custom tool '{name}' not found"),
+        )
+    })?;
+    Ok(Json(doc))
+}
+
+pub async fn handle_save_custom_tool(
+    State(st): State<Arc<SkillsRouterState>>,
+    Json(req): Json<SaveCustomToolRequest>,
+) -> ApiResult<CustomToolDocument> {
+    let doc = save_custom_tool(&st.global_tools_dir(), &req.source)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(doc))
+}
+
+pub async fn handle_delete_custom_tool(
+    State(st): State<Arc<SkillsRouterState>>,
+    Path(name): Path<String>,
+) -> ApiResult<DeleteResponse> {
+    let deleted = delete_custom_tool(&st.global_tools_dir(), &name)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(DeleteResponse { deleted }))
+}
+
+pub async fn handle_test_custom_tool(
+    State(st): State<Arc<SkillsRouterState>>,
+    Path(name): Path<String>,
+    Json(req): Json<TestCustomToolRequest>,
+) -> ApiResult<JsToolExecutionResult> {
+    let doc = if let Some(ref src) = req.source {
+        parse_custom_tool_source(src, None, true)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?
+    } else {
+        let disabled = load_disabled_tools(&st.global_skills_dir());
+        let catalog = CustomToolCatalog::discover(&st.global_tools_dir(), &disabled);
+        catalog.get(&name).cloned().ok_or_else(|| {
+            api_err(
+                StatusCode::NOT_FOUND,
+                format!("custom tool '{name}' not found"),
+            )
+        })?
+    };
+
+    let ws_root = req
+        .workspace_id
+        .and_then(|id| st.daemon.runtime.store().get_workspace(id).ok().flatten())
+        .map(|w| PathBuf::from(w.root_path));
+    let caps = JsToolCapabilities {
+        allow_read: doc.permissions.contains(&ToolPermission::Read),
+        allow_write: doc.permissions.contains(&ToolPermission::Write),
+        allow_network: doc.permissions.contains(&ToolPermission::Network),
+        allow_execute: doc.permissions.contains(&ToolPermission::Execute),
+        code_exec_authorized: st.daemon.runtime.code_exec_enabled(),
+    };
+    let args = if req.arguments.is_null() {
+        serde_json::json!({})
+    } else {
+        req.arguments
+    };
+    let res = execute_custom_js_tool(JsToolRunRequest::new(
+        doc.name, doc.source, args, ws_root, caps,
+    ))
+    .await;
+    Ok(Json(res))
 }
 
 pub async fn handle_list_mcp_servers(

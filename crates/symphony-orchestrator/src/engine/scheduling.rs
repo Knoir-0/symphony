@@ -1078,7 +1078,17 @@ impl OrchestratorEngine {
             .as_deref()
             .map(load_disabled_tools)
             .unwrap_or_default();
-        let registry = ToolRegistry::with_builtins_and_disabled(&disabled_tools);
+        let mut registry = ToolRegistry::with_builtins_and_disabled(&disabled_tools);
+        if let Some(tools_dir) = self
+            .global_skills_dir
+            .as_deref()
+            .and_then(|d| d.parent())
+            .map(|p| p.join("tools"))
+        {
+            let custom_catalog =
+                symphony_skills::CustomToolCatalog::discover(&tools_dir, &disabled_tools);
+            custom_catalog.sync_into_registry(&mut registry);
+        }
         let tool_defs: Vec<_> = registry
             .tools_for_filter(&symphony_skills::ToolFilter {
                 role: Some(if writes_enabled {

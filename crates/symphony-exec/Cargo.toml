@@ -17,6 +17,7 @@ sha2.workspace = true
 hex.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+boa_engine.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

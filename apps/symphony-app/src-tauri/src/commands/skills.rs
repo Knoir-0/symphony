@@ -2,12 +2,18 @@ use std::path::PathBuf;
 
 use symphony_core::domain::{ToolInvocationRecord, WorkspaceMemory};
 use symphony_daemon::skills_api::McpServerView;
+use symphony_exec::{
+    execute_custom_js_tool, JsToolCapabilities, JsToolExecutionResult, JsToolRunRequest,
+};
 use symphony_skills::{
-    default_global_skills_dir, delete_custom_skill as delete_custom_skill_on_disk,
-    load_disabled_tools, save_custom_skill as save_custom_skill_on_disk,
-    set_skill_enabled as set_skill_enabled_on_disk, set_tool_enabled as set_tool_enabled_on_disk,
+    default_global_skills_dir, default_global_tools_dir,
+    delete_custom_skill as delete_custom_skill_on_disk,
+    delete_custom_tool as delete_custom_tool_on_disk, load_disabled_tools,
+    parse_custom_tool_source, save_custom_skill as save_custom_skill_on_disk,
+    save_custom_tool as save_custom_tool_on_disk, set_skill_enabled as set_skill_enabled_on_disk,
+    set_tool_enabled as set_tool_enabled_on_disk, CustomToolCatalog, CustomToolDocument,
     McpServerConfig, McpServerStatus, McpTransport, SkillCatalog, SkillDocument, SkillSummary,
-    ToolDefinition, ToolRegistry,
+    ToolDefinition, ToolPermission, ToolRegistry,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -94,8 +100,11 @@ pub async fn list_agent_tools(
     state: State<'_, AppCoreState>,
 ) -> Result<Vec<ToolDefinition>, String> {
     let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+    let tools_dir = default_global_tools_dir(&state.embedded_runtime.paths().data_dir);
     let disabled = load_disabled_tools(&dir);
     let mut reg = ToolRegistry::with_builtins_and_disabled(&disabled);
+    let custom = CustomToolCatalog::discover(&tools_dir, &disabled);
+    custom.sync_into_registry(&mut reg);
     state.embedded_mcp.sync_into_registry(&mut reg);
     Ok(reg.list_all())
 }
@@ -109,6 +118,106 @@ pub async fn set_tool_enabled(
     let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
     set_tool_enabled_on_disk(&dir, &name, enabled)
         .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn list_custom_tools(
+    state: State<'_, AppCoreState>,
+) -> Result<Vec<CustomToolDocument>, String> {
+    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+    let tools_dir = default_global_tools_dir(&state.embedded_runtime.paths().data_dir);
+    let disabled = load_disabled_tools(&dir);
+    let catalog = CustomToolCatalog::discover(&tools_dir, &disabled);
+    Ok(catalog.list())
+}
+
+#[tauri::command]
+pub async fn get_custom_tool(
+    name: String,
+    state: State<'_, AppCoreState>,
+) -> Result<CustomToolDocument, String> {
+    let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+    let tools_dir = default_global_tools_dir(&state.embedded_runtime.paths().data_dir);
+    let disabled = load_disabled_tools(&dir);
+    let catalog = CustomToolCatalog::discover(&tools_dir, &disabled);
+    catalog
+        .get(&name)
+        .cloned()
+        .ok_or_else(|| format!("custom tool '{name}' not found"))
+}
+
+#[tauri::command]
+pub async fn save_custom_tool(
+    source: String,
+    state: State<'_, AppCoreState>,
+) -> Result<CustomToolDocument, String> {
+    let tools_dir = default_global_tools_dir(&state.embedded_runtime.paths().data_dir);
+    save_custom_tool_on_disk(&tools_dir, &source)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn delete_custom_tool(
+    name: String,
+    state: State<'_, AppCoreState>,
+) -> Result<bool, String> {
+    let tools_dir = default_global_tools_dir(&state.embedded_runtime.paths().data_dir);
+    delete_custom_tool_on_disk(&tools_dir, &name)
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+}
+
+#[tauri::command]
+pub async fn test_custom_tool(
+    name: String,
+    arguments: serde_json::Value,
+    workspace_id: Option<String>,
+    source: Option<String>,
+    state: State<'_, AppCoreState>,
+) -> Result<JsToolExecutionResult, String> {
+    let doc = if let Some(ref src) = source {
+        parse_custom_tool_source(src, None, true)
+            .map_err(|e| log_cmd_err("symphony_app::skills", e))?
+    } else {
+        let dir = default_global_skills_dir(&state.embedded_runtime.paths().data_dir);
+        let tools_dir = default_global_tools_dir(&state.embedded_runtime.paths().data_dir);
+        let disabled = load_disabled_tools(&dir);
+        let catalog = CustomToolCatalog::discover(&tools_dir, &disabled);
+        catalog
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("custom tool '{name}' not found"))?
+    };
+
+    let ws_root = match workspace_id {
+        Some(raw) if !raw.trim().is_empty() => {
+            let wid =
+                Uuid::parse_str(raw.trim()).map_err(|e| format!("invalid workspace UUID: {e}"))?;
+            state
+                .embedded_runtime
+                .store()
+                .get_workspace(wid)
+                .map_err(|e| log_cmd_err("symphony_app::skills", e))?
+                .map(|w| PathBuf::from(w.root_path))
+        }
+        _ => None,
+    };
+
+    let caps = JsToolCapabilities {
+        allow_read: doc.permissions.contains(&ToolPermission::Read),
+        allow_write: doc.permissions.contains(&ToolPermission::Write),
+        allow_network: doc.permissions.contains(&ToolPermission::Network),
+        allow_execute: doc.permissions.contains(&ToolPermission::Execute),
+        code_exec_authorized: state.embedded_runtime.code_exec_enabled(),
+    };
+    let args = if arguments.is_null() {
+        serde_json::json!({})
+    } else {
+        arguments
+    };
+    Ok(execute_custom_js_tool(JsToolRunRequest::new(
+        doc.name, doc.source, args, ws_root, caps,
+    ))
+    .await)
 }
 
 #[tauri::command]

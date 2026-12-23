@@ -899,7 +899,8 @@ export type ToolCategory =
   | "skills"
   | "memory"
   | "orchestration"
-  | "mcp";
+  | "mcp"
+  | "custom";
 
 export type ToolPermission =
   | "read"
@@ -920,6 +921,28 @@ export interface AgentToolDefinition {
   requires_code_exec: boolean;
   enabled: boolean;
   mcp_server?: string | null;
+  custom_tool_path?: string | null;
+}
+
+export interface CustomToolDocument {
+  name: string;
+  description: string;
+  parameters_schema: Record<string, unknown>;
+  permissions: ToolPermission[];
+  allowed_roles: AgentRole[];
+  requires_code_exec: boolean;
+  enabled: boolean;
+  source_path?: string | null;
+  source: string;
+}
+
+export interface JsToolExecutionResult {
+  success: boolean;
+  output: unknown;
+  output_text: string;
+  logs: string[];
+  error?: string | null;
+  duration_ms: number;
 }
 
 export type McpTransport =

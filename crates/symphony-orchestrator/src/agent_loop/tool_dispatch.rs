@@ -12,9 +12,11 @@ use symphony_core::permissions::{
     WebAction,
 };
 use symphony_core::SymphonyStore;
-use symphony_exec::ToolExecutionOutput;
+use symphony_exec::{
+    execute_custom_js_tool, JsToolCapabilities, JsToolRunRequest, ToolExecutionOutput,
+};
 use symphony_inference::ToolCallRequest;
-use symphony_skills::{McpClientManager, SkillCatalog};
+use symphony_skills::{McpClientManager, SkillCatalog, ToolCategory, ToolPermission, ToolRegistry};
 use uuid::Uuid;
 
 use crate::engine::WorkspaceExecPort;
@@ -39,6 +41,7 @@ pub(super) async fn dispatch_single_tool<F>(
     approved_once_calls: &HashSet<String>,
     store: &SymphonyStore,
     exec_port: &Arc<dyn WorkspaceExecPort>,
+    tool_registry: &ToolRegistry,
     skill_catalog: &SkillCatalog,
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
@@ -369,6 +372,72 @@ where
             }
         }
         _ => {
+            if let Some(def) = tool_registry.get(&canon_name) {
+                if def.category == ToolCategory::Custom {
+                    let Some(source_path) = def.custom_tool_path.as_deref() else {
+                        return ToolExecutionOutput::err(
+                            &call.name,
+                            "custom tool is missing its source path",
+                            0,
+                        );
+                    };
+                    let source = match std::fs::read_to_string(source_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return ToolExecutionOutput::err(
+                                &call.name,
+                                format!("failed reading custom tool '{source_path}': {e}"),
+                                started.elapsed().as_millis() as u64,
+                            );
+                        }
+                    };
+                    let caps = JsToolCapabilities {
+                        allow_read: def.permissions.contains(&ToolPermission::Read),
+                        allow_write: !config.read_only
+                            && def.permissions.contains(&ToolPermission::Write),
+                        allow_network: config.allow_web_tools
+                            && def.permissions.contains(&ToolPermission::Network),
+                        allow_execute: !config.read_only
+                            && def.permissions.contains(&ToolPermission::Execute),
+                        code_exec_authorized: !config.read_only,
+                    };
+                    let workspace_root = if !config.worktree_path.trim().is_empty() {
+                        Some(std::path::PathBuf::from(&config.worktree_path))
+                    } else if !config.workspace.root_path.trim().is_empty() {
+                        Some(std::path::PathBuf::from(&config.workspace.root_path))
+                    } else {
+                        None
+                    };
+                    let args_val = if canon_args.is_null() {
+                        json!({})
+                    } else {
+                        canon_args
+                    };
+                    let js_res = execute_custom_js_tool(JsToolRunRequest::new(
+                        canon_name.clone(),
+                        source,
+                        args_val,
+                        workspace_root,
+                        caps,
+                    ))
+                    .await;
+                    return if js_res.success {
+                        let mut out = js_res.output_text;
+                        if !js_res.logs.is_empty() {
+                            out = format!("{out}\n\n[ctx.log]\n{}", js_res.logs.join("\n"));
+                        }
+                        ToolExecutionOutput::ok(&call.name, out, js_res.duration_ms)
+                    } else {
+                        ToolExecutionOutput::err(
+                            &call.name,
+                            js_res
+                                .error
+                                .unwrap_or_else(|| "custom JS tool execution failed".into()),
+                            js_res.duration_ms,
+                        )
+                    };
+                }
+            }
             match exec_port
                 .execute_tool(
                     config.workspace.clone(),

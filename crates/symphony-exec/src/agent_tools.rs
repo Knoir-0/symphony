@@ -1486,7 +1486,7 @@ fn is_forbidden_ssrf_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-async fn validate_public_http_url(url: &str) -> Result<reqwest::Url> {
+pub(crate) async fn validate_public_http_url(url: &str) -> Result<reqwest::Url> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| SymphonyError::Validation(format!("invalid URL '{url}': {e}")))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {

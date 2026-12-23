@@ -7837,6 +7837,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         requires_code_exec: false,
         enabled: true,
         mcp_server: Some("demo".into()),
+        custom_tool_path: None,
     });
 
     let captured_tools = Arc::new(Mutex::new(Vec::new()));

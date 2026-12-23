@@ -29,7 +29,9 @@ import {
 } from "lucide-react";
 import {
   deleteCustomSkill,
+  deleteCustomTool,
   deleteMcpServer,
+  getCustomTool,
   getSkill,
   listAgentTools,
   listMcpServers,
@@ -37,12 +39,16 @@ import {
   recordErrorLog,
   refreshMcpServer,
   saveCustomSkill,
+  saveCustomTool,
   setSkillEnabled,
   setToolEnabled,
+  testCustomTool,
   upsertMcpServer,
 } from "../api";
 import type {
   AgentToolDefinition,
+  CustomToolDocument,
+  JsToolExecutionResult,
   McpServerView,
   McpTransport,
   SkillDocument,
@@ -63,6 +69,12 @@ import {
   type McpStatusFilter,
   type SkillsTab,
 } from "./intelligence/IntelligenceRailPanel";
+import {
+  CUSTOM_TOOL_STARTER_TEMPLATES,
+  CustomToolCreateView,
+  CustomToolSourceAndTestCards,
+  type CustomToolTemplate,
+} from "./intelligence/CustomToolSection";
 
 type EditorMode = "view" | "edit" | "create";
 
@@ -301,6 +313,19 @@ export function SkillsView({
   const [tools, setTools] = useState<AgentToolDefinition[]>([]);
   const [selectedToolName, setSelectedToolName] = useState<string | null>(null);
   const [showToolSchema, setShowToolSchema] = useState(false);
+  const [selectedCustomTool, setSelectedCustomTool] =
+    useState<CustomToolDocument | null>(null);
+  const [loadingCustomTool, setLoadingCustomTool] = useState(false);
+  const [customToolDraftSource, setCustomToolDraftSource] = useState(
+    CUSTOM_TOOL_STARTER_TEMPLATES[0].source,
+  );
+  const [confirmDeleteCustomTool, setConfirmDeleteCustomTool] = useState<
+    string | null
+  >(null);
+  const [customToolTestArgs, setCustomToolTestArgs] = useState("{}");
+  const [customToolTestResult, setCustomToolTestResult] =
+    useState<JsToolExecutionResult | null>(null);
+  const [runningCustomToolTest, setRunningCustomToolTest] = useState(false);
 
   const [mcpServers, setMcpServers] = useState<McpServerView[]>([]);
   const [selectedMcpName, setSelectedMcpName] = useState<string | null>(null);
@@ -980,6 +1005,157 @@ export function SkillsView({
     );
   };
 
+  useEffect(() => {
+    if (!selectedTool || selectedTool.category !== "custom") {
+      setSelectedCustomTool(null);
+      setLoadingCustomTool(false);
+      setConfirmDeleteCustomTool(null);
+      setCustomToolTestResult(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCustomTool(true);
+    setConfirmDeleteCustomTool(null);
+    setCustomToolTestResult(null);
+    getCustomTool(daemonPort, selectedTool.name)
+      .then((doc) => {
+        if (cancelled) return;
+        setSelectedCustomTool(doc);
+        const tpl = CUSTOM_TOOL_STARTER_TEMPLATES.find(
+          (t) => t.name === doc.name,
+        );
+        setCustomToolTestArgs(tpl ? tpl.sampleArgs : "{}");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSelectedCustomTool(null);
+        setError(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCustomTool(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [daemonPort, selectedTool, setError]);
+
+  const openCreateCustomTool = useCallback(() => {
+    const first = CUSTOM_TOOL_STARTER_TEMPLATES[0];
+    setTab("tools");
+    setCustomToolDraftSource(first.source);
+    setCustomToolTestArgs(first.sampleArgs);
+    setCustomToolTestResult(null);
+    setConfirmDeleteCustomTool(null);
+    setEditorMode("create");
+    setMobileDetailOpen(true);
+  }, []);
+
+  const openEditCustomTool = useCallback((doc: CustomToolDocument) => {
+    setCustomToolDraftSource(doc.source);
+    setConfirmDeleteCustomTool(null);
+    setEditorMode("edit");
+  }, []);
+
+  const applyCustomToolTemplate = useCallback((tpl: CustomToolTemplate) => {
+    setCustomToolDraftSource(tpl.source);
+    setCustomToolTestArgs(tpl.sampleArgs);
+  }, []);
+
+  const handleSaveCustomToolDraft = useCallback(async () => {
+    setBusyKey("save-custom-tool");
+    setError(null);
+    try {
+      const saved = await saveCustomTool(daemonPort, customToolDraftSource);
+      const nextTools = await listAgentTools(daemonPort);
+      setTools(nextTools);
+      setSelectedToolName(saved.name);
+      setSelectedCustomTool(saved);
+      setEditorMode("view");
+      setNotice(`Saved custom tool "${saved.name}".`);
+    } catch (err) {
+      const msg = String(err);
+      setError(msg);
+      void recordErrorLog({
+        level: "error",
+        source: "ui::skills.save_custom_tool",
+        message: msg,
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  }, [customToolDraftSource, daemonPort, setError, setNotice]);
+
+  const handleDeleteCustomTool = useCallback(
+    async (name: string) => {
+      setBusyKey(`delete-custom-tool-${name}`);
+      setError(null);
+      try {
+        await deleteCustomTool(daemonPort, name);
+        const nextTools = await listAgentTools(daemonPort);
+        setTools(nextTools);
+        setConfirmDeleteCustomTool(null);
+        setSelectedCustomTool(null);
+        setEditorMode("view");
+        if (selectedToolName === name) {
+          setSelectedToolName(nextTools[0]?.name ?? null);
+        }
+        setNotice(`Deleted custom tool "${name}".`);
+      } catch (err) {
+        const msg = String(err);
+        setError(msg);
+        void recordErrorLog({
+          level: "error",
+          source: "ui::skills.delete_custom_tool",
+          message: msg,
+        });
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [daemonPort, selectedToolName, setError, setNotice],
+  );
+
+  const handleRunCustomToolTest = useCallback(async () => {
+    if (!selectedTool || selectedTool.category !== "custom") return;
+    let parsedArgs: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(customToolTestArgs.trim() || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setError("Test arguments must be a JSON object.");
+        return;
+      }
+      parsedArgs = parsed as Record<string, unknown>;
+    } catch (err) {
+      setError(`Invalid JSON arguments: ${String(err)}`);
+      return;
+    }
+
+    setRunningCustomToolTest(true);
+    setError(null);
+    try {
+      const res = await testCustomTool(
+        daemonPort,
+        selectedTool.name,
+        parsedArgs,
+        activeWorkspaceId,
+        editorMode === "edit" ? customToolDraftSource : null,
+      );
+      setCustomToolTestResult(res);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setRunningCustomToolTest(false);
+    }
+  }, [
+    activeWorkspaceId,
+    customToolDraftSource,
+    customToolTestArgs,
+    daemonPort,
+    editorMode,
+    selectedTool,
+    setError,
+  ]);
+
   const renderHeaderStatusPill = () => {
     if (editorMode === "create") {
       return <StatusPill tone="neutral">Draft</StatusPill>;
@@ -1095,6 +1271,7 @@ export function SkillsView({
         void handleToggleMcpEnabled(server, next)
       }
       onCreatePlaybook={(domain) => openCreatePlaybook(domain)}
+      onCreateCustomTool={openCreateCustomTool}
       onCreateMcp={openCreateMcp}
       onRefresh={() => void loadAll()}
     />
@@ -1107,7 +1284,9 @@ export function SkillsView({
     editorMode === "create"
       ? tab === "playbooks"
         ? "New Playbook"
-        : "Connect MCP Server"
+        : tab === "tools"
+          ? "New Custom Tool"
+          : "Connect MCP Server"
       : tab === "playbooks"
         ? (selectedSkill?.name ?? "Playbooks")
         : tab === "tools"
@@ -1119,9 +1298,17 @@ export function SkillsView({
   const monoInputClass = `${inputClass} font-mono`;
 
   const activeFormId =
-    tab === "playbooks" ? "playbook-editor-form" : "mcp-editor-form";
+    tab === "playbooks"
+      ? "playbook-editor-form"
+      : tab === "tools"
+        ? "custom-tool-editor-form"
+        : "mcp-editor-form";
   const activeSaveBusy =
-    tab === "playbooks" ? busyKey === "save-skill" : busyKey === "save-mcp";
+    tab === "playbooks"
+      ? busyKey === "save-skill"
+      : tab === "tools"
+        ? busyKey === "save-custom-tool"
+        : busyKey === "save-mcp";
 
   return (
     <section className="flex-1 flex flex-col min-h-0">
@@ -1302,6 +1489,16 @@ export function SkillsView({
                 <button
                   type="button"
                   onClick={() => openCreatePlaybook()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  New
+                </button>
+              )}
+              {!railOpen && !isEditing && tab === "tools" && (
+                <button
+                  type="button"
+                  onClick={openCreateCustomTool}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1809,32 +2006,141 @@ export function SkillsView({
                 </div>
               ))}
 
-            {/* TOOL DETAIL */}
+            {/* TOOL DETAIL / CUSTOM TOOL CREATE & EDIT */}
             {tab === "tools" &&
-              (selectedTool ? (
-                <div className="max-w-3xl mx-auto space-y-5 pb-4">
-                  {/* 1. Unboxed Hero */}
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="h-7 flex items-center gap-2">
-                      <span className="text-xs font-mono text-zinc-400 truncate">
-                        {selectedTool.category} ·{" "}
-                        {selectedTool.mcp_server
-                          ? `mcp:${selectedTool.mcp_server}`
-                          : "built-in"}
-                      </span>
+              (editorMode === "create" ? (
+                <CustomToolCreateView
+                  draftSource={customToolDraftSource}
+                  onChangeDraft={setCustomToolDraftSource}
+                  onApplyTemplate={applyCustomToolTemplate}
+                  onCancel={cancelEditing}
+                  onSave={() => void handleSaveCustomToolDraft()}
+                  saving={busyKey === "save-custom-tool"}
+                />
+              ) : selectedTool ? (
+                <form
+                  id="custom-tool-editor-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (editorMode === "edit") {
+                      void handleSaveCustomToolDraft();
+                    }
+                  }}
+                  className="max-w-3xl mx-auto space-y-5 pb-4"
+                >
+                  {/* 1. Unboxed Hero + Inline Custom Tool Actions */}
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="h-7 flex items-center gap-2">
+                        <span className="text-xs font-mono text-zinc-400 truncate">
+                          {selectedTool.category} ·{" "}
+                          {selectedTool.mcp_server
+                            ? `mcp:${selectedTool.mcp_server}`
+                            : selectedTool.category === "custom"
+                              ? "global · .js"
+                              : "built-in"}
+                        </span>
+                      </div>
+                      <div className="min-h-[36px] flex items-center gap-2 flex-wrap">
+                        <h2 className="font-mono text-base md:text-lg font-semibold tracking-tight text-zinc-100 break-all leading-snug">
+                          {selectedTool.name}
+                        </h2>
+                        {selectedTool.category === "custom" && (
+                          <MetaTag tone="violet">custom</MetaTag>
+                        )}
+                        {selectedTool.requires_code_exec && (
+                          <MetaTag tone="amber">
+                            <Terminal className="h-3 w-3" aria-hidden="true" />
+                            code-exec
+                          </MetaTag>
+                        )}
+                      </div>
                     </div>
-                    <div className="min-h-[36px] flex items-center gap-2 flex-wrap">
-                      <h2 className="font-mono text-base md:text-lg font-semibold tracking-tight text-zinc-100 break-all leading-snug">
-                        {selectedTool.name}
-                      </h2>
-                      {selectedTool.requires_code_exec && (
-                        <MetaTag tone="amber">
-                          <Terminal className="h-3 w-3" aria-hidden="true" />
-                          code-exec
-                        </MetaTag>
-                      )}
-                    </div>
+
+                    {selectedTool.category === "custom" && (
+                      <div
+                        className={`${
+                          editorMode === "edit" ? "hidden sm:flex" : "flex"
+                        } items-center gap-2 shrink-0 sm:pt-7`}
+                      >
+                        {editorMode === "edit" ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={cancelEditing}
+                              className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={busyKey === "save-custom-tool"}
+                              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                            >
+                              {busyKey === "save-custom-tool" && (
+                                <Loader2
+                                  className="h-3.5 w-3.5 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              Save Changes
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!selectedCustomTool}
+                              onClick={() =>
+                                selectedCustomTool &&
+                                openEditCustomTool(selectedCustomTool)
+                              }
+                              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
+                            >
+                              <Pencil
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteCustomTool(
+                                  confirmDeleteCustomTool === selectedTool.name
+                                    ? null
+                                    : selectedTool.name,
+                                )
+                              }
+                              className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                              title="Delete custom tool"
+                              aria-label="Delete custom tool"
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
+
+                  {confirmDeleteCustomTool === selectedTool.name && (
+                    <InlineConfirm
+                      variant="bar"
+                      prompt={`Delete custom tool "${selectedTool.name}"?`}
+                      confirmLabel="Confirm Delete"
+                      busy={
+                        busyKey === `delete-custom-tool-${selectedTool.name}`
+                      }
+                      onConfirm={() =>
+                        void handleDeleteCustomTool(selectedTool.name)
+                      }
+                      onCancel={() => setConfirmDeleteCustomTool(null)}
+                    />
+                  )}
 
                   {selectedTool.enabled === false && (
                     <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-3.5 py-2.5 text-xs text-zinc-400 flex items-center gap-2">
@@ -1931,10 +2237,12 @@ export function SkillsView({
                     {renderSettingRow(
                       "Source",
                       <div className="sm:text-right space-y-0.5">
-                        <div className="font-mono text-xs text-zinc-200">
+                        <div className="font-mono text-xs text-zinc-200 break-all">
                           {selectedTool.mcp_server
                             ? `MCP server: ${selectedTool.mcp_server}`
-                            : "Built-in Symphony runtime"}
+                            : selectedTool.custom_tool_path
+                              ? selectedTool.custom_tool_path
+                              : "Built-in Symphony runtime"}
                         </div>
                         {SCOPED_TOOL_NAMES.has(selectedTool.name) && (
                           <p className="text-[0.6875rem] text-zinc-500">
@@ -1945,6 +2253,21 @@ export function SkillsView({
                       </div>,
                     )}
                   </section>
+
+                  {selectedTool.category === "custom" && (
+                    <CustomToolSourceAndTestCards
+                      customDoc={selectedCustomTool}
+                      loadingDoc={loadingCustomTool}
+                      isEditing={editorMode === "edit"}
+                      draftSource={customToolDraftSource}
+                      onChangeDraft={setCustomToolDraftSource}
+                      testArgs={customToolTestArgs}
+                      onChangeTestArgs={setCustomToolTestArgs}
+                      testResult={customToolTestResult}
+                      runningTest={runningCustomToolTest}
+                      onRunTest={() => void handleRunCustomToolTest()}
+                    />
+                  )}
 
                   {/* 4. Related Playbooks */}
                   {relatedPlaybooksForSelectedTool.length > 0 && (
@@ -2011,7 +2334,7 @@ export function SkillsView({
                         )}
                       </section>
                     )}
-                </div>
+                </form>
               ) : (
                 <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 py-16">
                   <div className="h-11 w-11 rounded-2xl border border-zinc-800 bg-zinc-900/60 flex items-center justify-center mb-3">
@@ -2452,8 +2775,10 @@ export function SkillsView({
                 {editorMode === "create"
                   ? tab === "playbooks"
                     ? "Create Playbook"
-                    : "Connect Server"
-                  : tab === "playbooks"
+                    : tab === "tools"
+                      ? "Create Tool"
+                      : "Connect Server"
+                  : tab === "playbooks" || tab === "tools"
                     ? "Save Changes"
                     : "Save & Reconnect"}
               </button>
