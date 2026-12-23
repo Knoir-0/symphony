@@ -14,7 +14,9 @@ import {
   Cloud,
   Cpu,
   HardDriveDownload,
+  Loader2,
   Menu,
+  PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -42,7 +44,6 @@ import { CustomCatalogPane } from "./models/CustomCatalogPane";
 import { LocalRuntimePane } from "./models/LocalRuntimePane";
 import { ProviderDetailPane } from "./models/ProviderDetailPane";
 import { ExternalPolicyPane } from "./models/ExternalPolicyPane";
-import { ProviderFormPane } from "./models/ProviderFormPane";
 import { protocolLabel } from "./models/providerPresets";
 
 const MODELS_RAIL_WIDTH_KEY = "symphony.modelsRailWidth";
@@ -201,6 +202,7 @@ export function ModelsView({
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [railSearch, setRailSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>("all");
+  const [isSavingProvider, setIsSavingProvider] = useState(false);
 
   const [selection, setSelection] = useState<StudioSelection>(() => {
     if (initialFocus === "external") {
@@ -433,6 +435,22 @@ export function ModelsView({
     });
   };
 
+  const isProviderEditing =
+    selection.kind === "edit_provider" || selection.kind === "add_provider";
+
+  const cancelProviderEdit = () => {
+    if (selection.kind === "edit_provider" && selectedProvider) {
+      selectItem({ kind: "provider", providerId: selectedProvider.id });
+    } else if (selection.kind === "add_provider") {
+      setSelection(
+        providers.length > 0
+          ? { kind: "provider", providerId: providers[0].id }
+          : { kind: "policy" },
+      );
+      setMobileDetailOpen(false);
+    }
+  };
+
   // Breadcrumb & mobile detail titles
   const detailGroup =
     selection.kind === "local" ||
@@ -450,10 +468,54 @@ export function ModelsView({
           : selection.kind === "policy"
             ? "Routing & Privacy"
             : selection.kind === "add_provider"
-              ? "Add Provider"
-              : selection.kind === "edit_provider"
-                ? `Edit ${selectedProvider?.name ?? "Provider"}`
-                : (selectedProvider?.name ?? "Provider");
+              ? "New Provider"
+              : (selectedProvider?.name ?? "Provider");
+
+  const renderProviderHeaderStatusPill = () => {
+    if (selection.kind === "add_provider") {
+      return <StatusPill tone="neutral">Draft</StatusPill>;
+    }
+    if (selection.kind === "edit_provider") {
+      return <StatusPill tone="neutral">Editing</StatusPill>;
+    }
+    if (selection.kind !== "provider" || !selectedProvider) return null;
+    if (busyProviderId === selectedProvider.id) {
+      return (
+        <StatusPill tone="amber" dotColor="bg-amber-400" pulse mono>
+          Working…
+        </StatusPill>
+      );
+    }
+    if (!selectedProvider.enabled || selectedProvider.status === "disabled") {
+      return (
+        <StatusPill tone="neutral" dotColor="bg-zinc-500" mono>
+          Disabled
+        </StatusPill>
+      );
+    }
+    if (selectedProvider.status === "error") {
+      return (
+        <StatusPill tone="rose" dotColor="bg-rose-400" mono>
+          Error
+        </StatusPill>
+      );
+    }
+    if (selectedProvider.status === "connected") {
+      return (
+        <StatusPill tone="emerald" dotColor="bg-emerald-400" pulse mono>
+          Online
+          {selectedProvider.latency_ms != null
+            ? ` · ${selectedProvider.latency_ms} ms`
+            : ""}
+        </StatusPill>
+      );
+    }
+    return (
+      <StatusPill tone="neutral" dotColor="bg-zinc-400" mono>
+        Untested
+      </StatusPill>
+    );
+  };
 
   const renderRailContent = (mode: "desktop" | "mobile") => (
     <div className="flex-1 flex flex-col min-h-0">
@@ -628,7 +690,7 @@ export function ModelsView({
             }`}
           >
             <div className="flex items-start gap-2 min-w-0">
-              <Plus
+              <PackagePlus
                 className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
                   selection.kind === "custom_catalog" && mode === "desktop"
                     ? "text-violet-300"
@@ -985,13 +1047,23 @@ export function ModelsView({
           mobileDetailOpen ? "flex" : "hidden lg:flex"
         }`}
       >
-        {/* Mobile Detail Header */}
+        {/* Mobile Detail Header (Navigation-only, mirrors Automate) */}
         <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => setMobileDetailOpen(false)}
-              aria-label="Back to Models list"
+              onClick={() => {
+                if (selection.kind === "edit_provider") {
+                  cancelProviderEdit();
+                } else {
+                  setMobileDetailOpen(false);
+                }
+              }}
+              aria-label={
+                selection.kind === "edit_provider"
+                  ? "Cancel editing"
+                  : "Back to Models list"
+              }
               className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0 transition"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -1007,24 +1079,11 @@ export function ModelsView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {selection.kind === "edit_provider" && selectedProvider && (
-              <button
-                type="button"
-                onClick={() =>
-                  selectItem({
-                    kind: "provider",
-                    providerId: selectedProvider.id,
-                  })
-                }
-                className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-200 text-xs font-medium"
-              >
-                Cancel
-              </button>
-            )}
+            {renderProviderHeaderStatusPill()}
           </div>
         </header>
 
-        {/* Desktop Compact h-12 Studio Header */}
+        {/* Desktop Compact h-12 Studio Header (Navigation-only) */}
         <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
           <div className="flex items-center gap-2 min-w-0 text-xs">
             <button
@@ -1057,28 +1116,14 @@ export function ModelsView({
               </StatusPill>
             )}
 
-            {(selection.kind === "policy" ||
-              selection.kind === "add_provider") && (
+            {selection.kind === "policy" && (
               <StatusPill tone="violet" bordered>
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                 Local-first
               </StatusPill>
             )}
 
-            {selection.kind === "edit_provider" && selectedProvider && (
-              <button
-                type="button"
-                onClick={() =>
-                  selectItem({
-                    kind: "provider",
-                    providerId: selectedProvider.id,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
-              >
-                Back to Provider
-              </button>
-            )}
+            {renderProviderHeaderStatusPill()}
           </div>
         </header>
 
@@ -1135,17 +1180,44 @@ export function ModelsView({
             />
           )}
 
-          {selection.kind === "provider" &&
-            (selectedProvider ? (
+          {(selection.kind === "provider" ||
+            selection.kind === "edit_provider" ||
+            selection.kind === "add_provider") &&
+            (selection.kind === "add_provider" || selectedProvider ? (
               <ProviderDetailPane
-                provider={selectedProvider}
-                isBusy={busyProviderId === selectedProvider.id}
+                mode={
+                  selection.kind === "add_provider"
+                    ? "create"
+                    : selection.kind === "edit_provider"
+                      ? "edit"
+                      : "view"
+                }
+                provider={
+                  selection.kind === "add_provider" ? null : selectedProvider
+                }
+                initialPresetId={
+                  selection.kind === "add_provider"
+                    ? selection.presetId
+                    : selectedProvider?.preset
+                }
+                isBusy={
+                  selectedProvider != null &&
+                  busyProviderId === selectedProvider.id
+                }
+                formId="provider-editor-form"
                 onEdit={openEditProvider}
+                onCancel={cancelProviderEdit}
                 onTest={onTestProvider}
                 onToggle={onToggleProvider}
                 onDelete={onDeleteProvider}
                 onToggleSingleModel={handleToggleSingleModel}
                 onRemoveUnavailableModels={handleRemoveUnavailableModels}
+                onUpsertProvider={onUpsertProvider}
+                onTestDraft={onTestDraft}
+                onSaved={(saved) => {
+                  selectItem({ kind: "provider", providerId: saved.id });
+                }}
+                onSavingChange={setIsSavingProvider}
               />
             ) : (
               <div className="max-w-3xl mx-auto rounded-2xl border border-zinc-800 bg-zinc-900/50 p-8 text-center space-y-2">
@@ -1159,36 +1231,6 @@ export function ModelsView({
               </div>
             ))}
 
-          {selection.kind === "add_provider" && (
-            <ProviderFormPane
-              editingProvider={null}
-              initialPresetId={selection.presetId}
-              onUpsertProvider={onUpsertProvider}
-              onTestDraft={onTestDraft}
-              onSaved={(saved) => {
-                selectItem({ kind: "provider", providerId: saved.id });
-              }}
-            />
-          )}
-
-          {selection.kind === "edit_provider" && selectedProvider && (
-            <ProviderFormPane
-              editingProvider={selectedProvider}
-              initialPresetId={selectedProvider.preset}
-              onCancel={() =>
-                selectItem({
-                  kind: "provider",
-                  providerId: selectedProvider.id,
-                })
-              }
-              onUpsertProvider={onUpsertProvider}
-              onTestDraft={onTestDraft}
-              onSaved={(saved) => {
-                selectItem({ kind: "provider", providerId: saved.id });
-              }}
-            />
-          )}
-
           {selection.kind === "policy" && (
             <ExternalPolicyPane
               providers={providers}
@@ -1200,6 +1242,35 @@ export function ModelsView({
             />
           )}
         </div>
+
+        {/* Mobile Sticky Save / Cancel Footer (only visible on < sm when editing/creating) */}
+        {isProviderEditing && (
+          <div className="sm:hidden border-t border-zinc-800/80 bg-zinc-950/95 backdrop-blur px-4 pt-3 safe-bottom flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={cancelProviderEdit}
+              className="flex-1 h-10 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="provider-editor-form"
+              disabled={isSavingProvider}
+              className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+            >
+              {isSavingProvider && (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              {selection.kind === "add_provider"
+                ? "Save Provider"
+                : "Save Changes"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
