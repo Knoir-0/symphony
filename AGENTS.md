@@ -2,18 +2,19 @@
 
 ## Workflow & Approval Gates
 
-Follow these rules in order before modifying any code:
+Follow these rules in order before commencing work:
 
-1. **No unsolicited redesigns.** Default to minimal, surgical changes within the existing architecture and UI. Never redesign, rewrite, or replace existing UI views, core architecture, state machines, protocols, or data models unless the user explicitly asks for a redesign.
-2. **Clarify before coding (hard stop).** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions and **stop with zero file edits**. Never guess unclear requirements and start implementing.
-3. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
-4. **Interactive HTML UI mock-ups for major UI changes (hard stop).** Before implementing new views, major layout/navigation changes, or comparing multiple visual options (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`):
+1. **Read core docs first.** Always read `README.md` and `DESIGN.md` before commencing work.
+2. **No unsolicited redesigns.** Default to minimal, surgical changes within the existing architecture and UI. Never redesign, rewrite, or replace existing UI views, core architecture, state machines, protocols, or data models unless the user explicitly asks for a redesign.
+3. **Clarify before coding (hard stop).** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions and **stop with zero file edits**. Never guess unclear requirements and start implementing.
+4. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
+5. **Interactive HTML UI mock-ups for major UI changes (hard stop).** Before implementing new views, major layout/navigation changes, or comparing multiple visual options (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`):
    - **Do not edit any source files first.**
    - **Use interactive HTML/CSS previews (generative UI), never static raster images** (do not use image-generation tools for UI mock-ups).
    - Present the interactive preview(s) for approval, clarify any remaining non-visual requirements, and **stop and wait** for explicit user approval before writing code.
    - Never implement major UI changes first and ask for approval afterwards.
-   - **Skip mock-ups for simple, explicit edits** (e.g., removing/renaming a button, tweaking copy/spacing/styles on an existing element, fixing a small visual bug) and for non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) — just apply them directly (or follow Rule 3 if non-trivial).
-5. **Keep changes strictly scoped.** Only modify code required for the approved task. Do not refactor unrelated code in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and never add silent fallbacks, stubbed implementations, or swallowed errors to work around failures.
+   - **Skip mock-ups for simple, explicit edits** (e.g., removing/renaming a button, tweaking copy/spacing/styles on an existing element, fixing a small visual bug) and for non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) — just apply them directly (or follow Rule 4 if non-trivial).
+6. **Keep changes strictly scoped.** Only modify code required for the approved task. Do not refactor unrelated code in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and never add silent fallbacks, stubbed implementations, or swallowed errors to work around failures.
 
 ## Workspace Overview
 

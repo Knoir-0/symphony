@@ -105,7 +105,7 @@ Every top-level view in Symphony (`Orchestrate`, `Automate`, `Intelligence`, `Mo
 
 - **Desktop (`lg+`):** Viewport-locked edge-to-edge split layout:
   - Collapsible, pointer- & keyboard-resizable left rail (`bg-zinc-900/35`, standardized `default 264px / min 200px / max 480px`, `16px` keyboard step, `Home`/`0` & double-click reset to default, `role="separator"` handle) starting directly with search/filters or grouped section rows (no duplicate section title band). All sidebar and studio rail widths/open states can be restored to defaults from **Settings → Appearance → Workspace Panel Layout**.
-  - Compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` studio top bar (rail toggle, breadcrumbs, contextual actions).
+  - Compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` studio top bar inside the detail pane only (rail toggle, breadcrumbs, and passive `StatusPill` — **no actionable buttons** in the top bar; create actions live in the rail footer and edit/save/delete actions live inline in the detail hero).
   - Independently scrolling detail pane (`px-4 sm:px-6 py-5 safe-bottom`) housing a centered `max-w-3xl mx-auto` **Quiet Card Stack** (or conversational thread + optional split `CanvasFocusPane` in `Orchestrate`).
 - **Mobile (`< lg`):** Full-screen rail/list view drilling into a detail view with a back arrow header (`ArrowLeft`), and slide-over drawers / `rounded-t-3xl` mobile bottom sheets (`role="dialog"`, `aria-modal="true"`) for create/edit/pairing forms.
 - Supporting sub-components live under `src/components/orchestrate/`, `src/components/automate/`, `src/components/memory/`, and `src/components/models/`.
