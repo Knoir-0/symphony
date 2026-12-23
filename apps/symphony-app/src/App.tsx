@@ -2320,6 +2320,7 @@ export default function App() {
   }, [projects, activeSession, activeProjectId]);
 
   const isOrchestrate = section === "orchestrate";
+  const isFullBleedStudio = isOrchestrate || section === "automate";
   const hasMobileNavActivity =
     isServingRemoteCompute ||
     hasActiveDownloads ||
@@ -2649,8 +2650,8 @@ export default function App() {
         )}
       </aside>
 
-      {/* Mobile Unified Single-Row Top Header (hidden on Orchestrate, which renders its own unified top bar) */}
-      {!isOrchestrate && (
+      {/* Mobile Unified Single-Row Top Header (hidden on full-bleed studio views, which render their own unified top bar) */}
+      {!isFullBleedStudio && (
         <header className="md:hidden shrink-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-3 pb-2.5 safe-top flex items-center justify-between gap-2">
           <button
             type="button"
@@ -2697,7 +2698,7 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-        {!isOrchestrate && (
+        {!isFullBleedStudio && (
           <header className="hidden md:flex shrink-0 flex-wrap items-center justify-between gap-3 md:px-7 md:pt-7 md:pb-5 border-b border-zinc-800/80">
             <div>
               <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-violet-300 font-medium mb-1">
@@ -2709,7 +2710,6 @@ export default function App() {
                 </span>
               </div>
               <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
-                {section === "automate" && "Automate"}
                 {section === "models" && "Models"}
                 {section === "providers" && "Providers"}
                 {section === "skills" && "Intelligence"}
@@ -2926,26 +2926,29 @@ export default function App() {
             onTriggerFastYield={() => void handleTriggerFastYield()}
           />
           </>
+        ) : section === "automate" ? (
+          <AutomateView
+            daemonPort={status.daemon_port}
+            workspaces={projects}
+            installedModels={inventory.installed}
+            pairedPeers={fleet.paired_peers}
+            localNodeId={status.node_id}
+            localDisplayName={status.display_name}
+            isDeviceComputing={isDeviceComputing}
+            isServingRemoteCompute={isServingRemoteCompute}
+            hasMobileNavActivity={hasMobileNavActivity}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            onSetSection={(next) => setSection(next)}
+            onOpenRunInOrchestrate={(goalId, workspaceId) =>
+              void handleOpenAutomationRunInOrchestrate(goalId, workspaceId)
+            }
+            onSummaryChange={setAutomationsSummary}
+          />
         ) : (
           <div
             key={section}
             className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
           >
-            {section === "automate" && (
-              <AutomateView
-                daemonPort={status.daemon_port}
-                workspaces={projects}
-                installedModels={inventory.installed}
-                pairedPeers={fleet.paired_peers}
-                localNodeId={status.node_id}
-                localDisplayName={status.display_name}
-                onOpenRunInOrchestrate={(goalId, workspaceId) =>
-                  void handleOpenAutomationRunInOrchestrate(goalId, workspaceId)
-                }
-                onSummaryChange={setAutomationsSummary}
-              />
-            )}
-
             {section === "skills" && (
           <SkillsView
             daemonPort={status.daemon_port}
