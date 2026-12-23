@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   Clock,
   Cloud,
@@ -6,7 +14,6 @@ import {
   HardDriveDownload,
   Menu,
   PanelLeftClose,
-  PanelLeftOpen,
   Power,
   Radio,
   Settings,
@@ -132,6 +139,14 @@ type NavSection =
   | "settings";
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
+const SIDEBAR_WIDTH_STORAGE_KEY = "symphony.sidebarWidth";
+const SIDEBAR_DEFAULT_WIDTH = 272;
+const SIDEBAR_MIN_WIDTH = 180;
+const SIDEBAR_MAX_WIDTH = 360;
+const SIDEBAR_COLLAPSED_WIDTH = 56;
+const SIDEBAR_COLLAPSE_THRESHOLD = 130;
+const SIDEBAR_COMPACT_STATUS_THRESHOLD = 235;
+const SIDEBAR_KEYBOARD_STEP = 16;
 const THINKING_LEVEL_STORAGE_KEY = "symphony.thinkingLevel";
 const NEW_CHAT_STATE_KEY = "__new__";
 const EMPTY_MESSAGES: AgentMessage[] = [];
@@ -169,6 +184,32 @@ function loadSidebarCollapsed(): boolean {
   }
 }
 
+function clampSidebarWidth(width: number, viewportWidth?: number): number {
+  const maxAllowed =
+    viewportWidth != null
+      ? Math.min(
+          SIDEBAR_MAX_WIDTH,
+          Math.max(SIDEBAR_MIN_WIDTH, viewportWidth - 360),
+        )
+      : SIDEBAR_MAX_WIDTH;
+  return Math.round(Math.min(maxAllowed, Math.max(SIDEBAR_MIN_WIDTH, width)));
+}
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (raw != null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return clampSidebarWidth(parsed);
+      }
+    }
+  } catch {
+    // Ignore storage read errors in restricted webviews.
+  }
+  return SIDEBAR_DEFAULT_WIDTH;
+}
+
 export default function App() {
   const [section, setSection] = useState<NavSection>("orchestrate");
   const [settingsSubView, setSettingsSubView] = useState<"root" | "error-log">(
@@ -178,9 +219,137 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
   );
-  const [sidebarExpandedOnOrchestrate, setSidebarExpandedOnOrchestrate] =
-    useState<boolean>(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    loadSidebarWidth(),
+  );
+  const [isResizingSidebar, setIsResizingSidebar] = useState<boolean>(false);
+  const sidebarDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+
+  const persistSidebarWidth = useCallback((width: number) => {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+    } catch {
+      // Ignore storage write errors in restricted webviews.
+    }
+  }, []);
+
+  useEffect(() => {
+    function handleWindowResize() {
+      if (window.innerWidth < 768) return;
+      setSidebarWidth((prev) => clampSidebarWidth(prev, window.innerWidth));
+    }
+    window.addEventListener("resize", handleWindowResize);
+    return () => window.removeEventListener("resize", handleWindowResize);
+  }, []);
+
+  const handleSidebarResizePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      sidebarDragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startWidth: sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth,
+      };
+      setIsResizingSidebar(true);
+    },
+    [sidebarCollapsed, sidebarWidth],
+  );
+
+  const handleSidebarResizePointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = sidebarDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const rawWidth = drag.startWidth + (e.clientX - drag.startX);
+      if (rawWidth < SIDEBAR_COLLAPSE_THRESHOLD) {
+        setSidebarCollapsed(true);
+      } else {
+        setSidebarCollapsed(false);
+        setSidebarWidth(clampSidebarWidth(rawWidth, window.innerWidth));
+      }
+    },
+    [],
+  );
+
+  const finishSidebarResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = sidebarDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      const rawWidth = drag.startWidth + (e.clientX - drag.startX);
+      if (rawWidth < SIDEBAR_COLLAPSE_THRESHOLD) {
+        setSidebarCollapsed(true);
+      } else {
+        const finalWidth = clampSidebarWidth(rawWidth, window.innerWidth);
+        setSidebarCollapsed(false);
+        setSidebarWidth(finalWidth);
+        persistSidebarWidth(finalWidth);
+      }
+      sidebarDragRef.current = null;
+      setIsResizingSidebar(false);
+    },
+    [persistSidebarWidth],
+  );
+
+  const handleSidebarResizeDoubleClick = useCallback(() => {
+    const resetWidth = clampSidebarWidth(
+      SIDEBAR_DEFAULT_WIDTH,
+      window.innerWidth,
+    );
+    setSidebarCollapsed(false);
+    setSidebarWidth(resetWidth);
+    persistSidebarWidth(resetWidth);
+  }, [persistSidebarWidth]);
+
+  const handleSidebarResizeKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (sidebarCollapsed) return;
+        const nextRaw = sidebarWidth - SIDEBAR_KEYBOARD_STEP;
+        if (nextRaw < SIDEBAR_MIN_WIDTH) {
+          setSidebarCollapsed(true);
+        } else {
+          const next = clampSidebarWidth(nextRaw, window.innerWidth);
+          setSidebarWidth(next);
+          persistSidebarWidth(next);
+        }
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (sidebarCollapsed) {
+          const restored = clampSidebarWidth(sidebarWidth, window.innerWidth);
+          setSidebarCollapsed(false);
+          setSidebarWidth(restored);
+          persistSidebarWidth(restored);
+        } else {
+          const next = clampSidebarWidth(
+            sidebarWidth + SIDEBAR_KEYBOARD_STEP,
+            window.innerWidth,
+          );
+          setSidebarWidth(next);
+          persistSidebarWidth(next);
+        }
+      } else if (e.key === "Home" || e.key === "0") {
+        e.preventDefault();
+        const resetWidth = clampSidebarWidth(
+          SIDEBAR_DEFAULT_WIDTH,
+          window.innerWidth,
+        );
+        setSidebarCollapsed(false);
+        setSidebarWidth(resetWidth);
+        persistSidebarWidth(resetWidth);
+      }
+    },
+    [persistSidebarWidth, sidebarCollapsed, sidebarWidth],
+  );
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -1094,7 +1263,6 @@ export default function App() {
   // Re-hydrate live synced chat state whenever visiting Orchestrate so it's always up to date immediately.
   useEffect(() => {
     if (section === "orchestrate") {
-      setSidebarExpandedOnOrchestrate(false);
       void refreshSessions();
       void hydrateActiveChatStreams();
     }
@@ -2353,37 +2521,32 @@ export default function App() {
     setMobileNavOpen(false);
   };
 
-  const effectiveSidebarCollapsed = isOrchestrate
-    ? !sidebarExpandedOnOrchestrate
-    : sidebarCollapsed;
-
-  function setEffectiveSidebarCollapsed(nextCollapsed: boolean) {
-    if (isOrchestrate) {
-      setSidebarExpandedOnOrchestrate(!nextCollapsed);
-    } else {
-      setSidebarCollapsed(nextCollapsed);
-    }
-  }
-
   return (
-    <div className="h-[100dvh] overflow-hidden flex flex-col md:flex-row bg-zinc-950 text-zinc-100">
-      {/* Desktop Sidebar (auto-collapses to slim icon strip on Orchestrate) */}
+    <div
+      className={`h-[100dvh] overflow-hidden flex flex-col md:flex-row bg-zinc-950 text-zinc-100 ${
+        isResizingSidebar ? "select-none cursor-col-resize" : ""
+      }`}
+    >
+      {/* Desktop Sidebar (manually resizable all the way to collapsed icon rail) */}
       <aside
-        className={`hidden md:flex md:border-r border-zinc-800/80 bg-zinc-900/50 flex-col justify-between shrink-0 overflow-y-auto transition-[width] duration-200 ${
-          effectiveSidebarCollapsed ? "md:w-14 p-2" : "md:w-68 p-4"
-        }`}
+        style={{
+          width: `${sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth}px`,
+        }}
+        className={`hidden md:flex bg-zinc-900/50 flex-col justify-between shrink-0 overflow-y-auto overflow-x-hidden ${
+          isResizingSidebar ? "" : "transition-[width] duration-200"
+        } ${sidebarCollapsed ? "p-2" : "p-4"}`}
       >
         <div>
-          {effectiveSidebarCollapsed ? (
+          {sidebarCollapsed ? (
             <div className="flex justify-center py-1 mb-4">
               <button
                 type="button"
-                onClick={() => setEffectiveSidebarCollapsed(false)}
-                className="p-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition"
+                onClick={() => setSidebarCollapsed(false)}
+                className="p-2 rounded-lg text-violet-400 hover:text-violet-300 hover:bg-zinc-800/60 transition"
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
               >
-                <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                <Radio className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           ) : (
@@ -2396,7 +2559,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setEffectiveSidebarCollapsed(true)}
+                onClick={() => setSidebarCollapsed(true)}
                 className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition shrink-0"
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
@@ -2408,7 +2571,7 @@ export default function App() {
 
           <nav
             className={`grid grid-cols-2 md:grid-cols-1 ${
-              effectiveSidebarCollapsed ? "gap-2" : "gap-1.5"
+              sidebarCollapsed ? "gap-2" : "gap-1.5"
             }`}
           >
             <NavButton
@@ -2416,14 +2579,14 @@ export default function App() {
               onClick={() => setSection("orchestrate")}
               icon={<TerminalSquare className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Orchestrate"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
             />
             <NavButton
               active={section === "automate"}
               onClick={() => setSection("automate")}
               icon={<Clock className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Automate"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
               badgePulse={automationsSummary.running > 0}
               badge={
                 automationsSummary.running > 0
@@ -2438,7 +2601,7 @@ export default function App() {
               onClick={() => setSection("skills")}
               icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Intelligence"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
               badge={
                 skillsCount != null && skillsCount > 0
                   ? String(skillsCount)
@@ -2450,7 +2613,7 @@ export default function App() {
               onClick={() => setSection("models")}
               icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Models"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
               badgePulse={hasActiveDownloads}
               badge={
                 hasActiveDownloads
@@ -2465,7 +2628,7 @@ export default function App() {
               onClick={() => setSection("providers")}
               icon={<Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Providers"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
               badge={
                 externalProviders.filter((p) => p.enabled).length > 0
                   ? String(externalProviders.filter((p) => p.enabled).length)
@@ -2477,7 +2640,7 @@ export default function App() {
               onClick={() => setSection("sharing")}
               icon={<Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Sharing"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
               badgePulse={isServingRemoteCompute}
               badge={sharingBadge}
             />
@@ -2486,7 +2649,7 @@ export default function App() {
               onClick={() => setSection("network")}
               icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Network"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
               badge={
                 fleet.paired_peers.length > 0
                   ? `${status.online_peers_count}/${fleet.paired_peers.length}`
@@ -2501,17 +2664,17 @@ export default function App() {
               }}
               icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Settings"
-              collapsed={effectiveSidebarCollapsed}
+              collapsed={sidebarCollapsed}
             />
           </nav>
         </div>
 
         {/* Engine, Mesh & Runtime Status Indicator */}
-        {effectiveSidebarCollapsed ? (
+        {sidebarCollapsed ? (
           <div className="hidden md:flex flex-col items-center gap-2 mt-6">
             <button
               type="button"
-              onClick={() => setEffectiveSidebarCollapsed(false)}
+              onClick={() => setSidebarCollapsed(false)}
               className={`h-10 w-10 rounded-xl border flex items-center justify-center transition ${
                 isServingRemoteCompute
                   ? "border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25"
@@ -2550,6 +2713,108 @@ export default function App() {
               />
             </button>
           </div>
+        ) : sidebarWidth < SIDEBAR_COMPACT_STATUS_THRESHOLD ? (
+          <div
+            className={`hidden md:block mt-6 rounded-xl border p-2.5 text-xs space-y-1.5 transition ${
+              isServingRemoteCompute
+                ? "border-violet-500/45 bg-violet-500/10"
+                : isComputingLocally
+                  ? "border-emerald-500/40 bg-emerald-500/10"
+                  : "border-zinc-800 bg-zinc-900/80"
+            }`}
+            title={[
+              `Compute: ${
+                isServingRemoteCompute
+                  ? "Serving peer"
+                  : isComputingLocally
+                    ? "Active local"
+                    : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                        status.lifecycle_state === "MODEL_WARM"
+                      ? "Ready to share"
+                      : "Idle"
+              }`,
+              `Engine: Active · :${status.daemon_port}`,
+              `mTLS Mesh: :${status.mesh_port} · ${status.online_peers_count} online`,
+              `Local LLM: ${
+                sup.state === "ready"
+                  ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                  : sup.state.toUpperCase()
+              }`,
+              `Keystore: ${
+                status.secret_backend === "android_keystore"
+                  ? "Android Keystore"
+                  : status.secret_backend === "os_keychain"
+                    ? "OS Keychain"
+                    : "0600 Vault"
+              }`,
+              ...(activeTps != null
+                ? [`Throughput: ${activeTps.toFixed(1)} tok/s`]
+                : []),
+            ].join("\n")}
+          >
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              {isServingRemoteCompute ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-violet-200 whitespace-nowrap truncate">
+                    <StatusDot tone="violet" pulse />
+                    <span className="truncate">Serving peer</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerFastYield()}
+                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium shrink-0 transition"
+                    title="Stop serving remote compute on this device"
+                  >
+                    Stop
+                  </button>
+                </>
+              ) : isComputingLocally ? (
+                <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-emerald-200 whitespace-nowrap truncate">
+                  <StatusDot tone="emerald" pulse />
+                  <span className="truncate">Active local</span>
+                </span>
+              ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                status.lifecycle_state === "MODEL_WARM" ? (
+                <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-emerald-300 whitespace-nowrap truncate">
+                  <StatusDot tone="emerald" />
+                  <span className="truncate">Ready to share</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-zinc-400 whitespace-nowrap truncate">
+                  <StatusDot tone="emerald" />
+                  <span className="truncate">Idle</span>
+                </span>
+              )}
+            </div>
+
+            <div className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+              :{status.daemon_port} · {status.online_peers_count}{" "}
+              {status.online_peers_count === 1 ? "peer" : "peers"}
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 min-w-0 text-[0.6875rem]">
+              <span
+                className={`truncate font-medium ${
+                  sup.state === "ready"
+                    ? "text-violet-200"
+                    : sup.state === "starting"
+                      ? "text-amber-200"
+                      : sup.state === "error"
+                        ? "text-rose-200"
+                        : "text-zinc-500"
+                }`}
+              >
+                {sup.state === "ready"
+                  ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                  : sup.state.toUpperCase()}
+              </span>
+              {activeTps != null && (
+                <span className="font-mono text-emerald-300 whitespace-nowrap shrink-0">
+                  {activeTps.toFixed(1)} t/s
+                </span>
+              )}
+            </div>
+          </div>
         ) : (
           <div
             className={`hidden md:block mt-6 rounded-xl border p-3.5 text-xs space-y-2.5 transition ${
@@ -2561,55 +2826,55 @@ export default function App() {
             }`}
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
-              <span className="text-zinc-400">Compute</span>
+              <span className="text-zinc-400 whitespace-nowrap shrink-0">Compute</span>
               {isServingRemoteCompute ? (
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium whitespace-nowrap">
                     <StatusDot tone="violet" pulse />
                     Serving peer
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleTriggerFastYield()}
-                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium transition"
+                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium whitespace-nowrap shrink-0 transition"
                     title="Stop serving remote compute on this device"
                   >
                     Stop
                   </button>
                 </div>
               ) : isComputingLocally ? (
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
                   <StatusDot tone="emerald" pulse />
                   Active local
                 </span>
               ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
                 status.lifecycle_state === "MODEL_WARM" ? (
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
                   <StatusDot tone="emerald" />
                   Ready to share
                 </span>
               ) : (
-                <span className="text-zinc-500 font-medium">Idle</span>
+                <span className="text-zinc-500 font-medium whitespace-nowrap">Idle</span>
               )}
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400">Engine</span>
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+              <span className="text-zinc-400 whitespace-nowrap shrink-0">Engine</span>
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium whitespace-nowrap">
                 <StatusDot tone="emerald" />
                 Active · :{status.daemon_port}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400">mTLS Mesh</span>
+              <span className="text-zinc-400 whitespace-nowrap shrink-0">mTLS Mesh</span>
               <span className="font-mono text-violet-200 truncate">
                 :{status.mesh_port} · {status.online_peers_count} online
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400">Local LLM</span>
+              <span className="text-zinc-400 whitespace-nowrap shrink-0">Local LLM</span>
               <span
                 className={`px-2 py-0.5 rounded-full font-medium truncate max-w-[140px] ${
                   sup.state === "ready"
@@ -2628,7 +2893,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400">Keystore</span>
+              <span className="text-zinc-400 whitespace-nowrap shrink-0">Keystore</span>
               <span className="font-mono text-zinc-300 truncate">
                 {status.secret_backend === "android_keystore"
                   ? "Android Keystore"
@@ -2640,8 +2905,8 @@ export default function App() {
 
             {activeTps != null && (
               <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
-                <span className="text-zinc-400">Throughput</span>
-                <span className="font-mono text-emerald-300">
+                <span className="text-zinc-400 whitespace-nowrap shrink-0">Throughput</span>
+                <span className="font-mono text-emerald-300 whitespace-nowrap">
                   {activeTps.toFixed(1)} tok/s
                 </span>
               </div>
@@ -2649,6 +2914,36 @@ export default function App() {
           </div>
         )}
       </aside>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize navigation sidebar"
+        aria-valuemin={SIDEBAR_COLLAPSED_WIDTH}
+        aria-valuemax={SIDEBAR_MAX_WIDTH}
+        aria-valuenow={sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth}
+        tabIndex={0}
+        title="Drag to resize · Drag left to collapse · Double-click to reset"
+        onPointerDown={handleSidebarResizePointerDown}
+        onPointerMove={handleSidebarResizePointerMove}
+        onPointerUp={finishSidebarResize}
+        onPointerCancel={finishSidebarResize}
+        onDoubleClick={handleSidebarResizeDoubleClick}
+        onKeyDown={handleSidebarResizeKeyDown}
+        className="hidden md:flex relative w-px shrink-0 bg-zinc-800/80 cursor-col-resize group focus:outline-none z-10"
+      >
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0 -left-1 -right-1"
+        />
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 transition-all duration-150 ${
+            isResizingSidebar
+              ? "w-0.5 bg-violet-500"
+              : "w-px bg-transparent group-hover:w-0.5 group-hover:bg-violet-500/70 group-focus-visible:w-0.5 group-focus-visible:bg-violet-500"
+          }`}
+        />
+      </div>
 
       {/* Mobile Unified Single-Row Top Header (hidden on full-bleed studio views, which render their own unified top bar) */}
       {!isFullBleedStudio && (

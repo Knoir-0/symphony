@@ -7,9 +7,10 @@ Follow these rules in order before modifying any code:
 1. **No unsolicited redesigns.** Default to minimal, surgical changes within the existing architecture and UI. Never redesign, rewrite, or replace existing UI views, core architecture, state machines, protocols, or data models unless the user explicitly asks for a redesign.
 2. **Clarify before coding (hard stop).** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions and **stop with zero file edits**. Never guess unclear requirements and start implementing.
 3. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
-4. **UI mock-ups BEFORE any code edits (hard stop).** Before modifying layouts, styles, navigation, or view components (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`):
+4. **Full composition UI mock-ups BEFORE any code edits (hard stop).** Before proposing or modifying layouts, styles, navigation, or view components (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`):
    - **Do not edit any source files first.**
-   - Clarify unclear requirements, present a mock-up for approval, and **stop and wait** for explicit user approval before writing code.
+   - **Always pre-generate full composition mock-ups** when proposing view adjustments or UI options — **never describe visual features through text.**
+   - Present the full composition mock-up(s) for approval, clarify any remaining non-visual requirements, and **stop and wait** for explicit user approval before writing code.
    - Never implement UI changes first and ask for approval or generate mock-ups afterwards.
    - *Exception:* Small, targeted updates to non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) for an already-approved backend change do not require a UI mock-up.
 5. **Keep changes strictly scoped.** Only modify code required for the approved task. Do not refactor unrelated code in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and never add silent fallbacks, stubbed implementations, or swallowed errors to work around failures.
