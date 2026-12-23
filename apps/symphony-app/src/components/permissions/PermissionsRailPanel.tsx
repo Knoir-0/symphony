@@ -196,7 +196,7 @@ export function PermissionsRailPanel({
           <button
             type="button"
             onClick={() => onSelectScope("global", isMobile)}
-            className={`w-full text-left flex items-start justify-between gap-2 rounded-xl border transition ${
+            className={`w-full text-left flex items-center justify-between gap-2 rounded-xl border transition ${
               isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
             } ${
               globalSelected
@@ -204,9 +204,9 @@ export function PermissionsRailPanel({
                 : "border-transparent hover:bg-zinc-900/80 text-zinc-200"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <Globe
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   globalSelected ? "text-violet-300" : "text-zinc-400"
                 }`}
                 aria-hidden="true"
@@ -229,7 +229,7 @@ export function PermissionsRailPanel({
             </div>
             {isMobile && (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-600 mt-0.5 shrink-0"
+                className="h-3.5 w-3.5 text-zinc-600 shrink-0"
                 aria-hidden="true"
               />
             )}
@@ -291,7 +291,7 @@ export function PermissionsRailPanel({
                   key={ws.id}
                   type="button"
                   onClick={() => onSelectScope(ws.id, isMobile)}
-                  className={`w-full text-left flex items-start justify-between gap-2 rounded-xl border transition ${
+                  className={`w-full text-left flex items-center justify-between gap-2 rounded-xl border transition ${
                     isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
                   } ${
                     selected
@@ -299,9 +299,9 @@ export function PermissionsRailPanel({
                       : "border-transparent hover:bg-zinc-900/80 text-zinc-200"
                   }`}
                 >
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <Folder
-                      className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                      className={`h-3.5 w-3.5 shrink-0 ${
                         selected ? "text-violet-300" : "text-zinc-400"
                       }`}
                       aria-hidden="true"
@@ -344,7 +344,7 @@ export function PermissionsRailPanel({
                   </div>
                   {isMobile && (
                     <ChevronRight
-                      className="h-3.5 w-3.5 text-zinc-600 mt-0.5 shrink-0"
+                      className="h-3.5 w-3.5 text-zinc-600 shrink-0"
                       aria-hidden="true"
                     />
                   )}

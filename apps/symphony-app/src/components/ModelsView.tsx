@@ -579,15 +579,15 @@ export function ModelsView({
           <button
             type="button"
             onClick={() => selectItem({ kind: "local" })}
-            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
               selection.kind === "local" && mode === "desktop"
                 ? "bg-violet-500/15 border-violet-400/35"
                 : "border-transparent hover:bg-zinc-900/80"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <Cpu
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   selection.kind === "local" && mode === "desktop"
                     ? "text-violet-300"
                     : "text-zinc-400"
@@ -611,7 +611,7 @@ export function ModelsView({
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0 mt-0.5">
+            <div className="flex items-center gap-1 shrink-0">
               {activeDownloadsCount > 0 ? (
                 <span className="font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md bg-violet-500/20 border border-violet-400/35 text-violet-200 animate-pulse">
                   DL
@@ -633,15 +633,15 @@ export function ModelsView({
           <button
             type="button"
             onClick={() => selectItem({ kind: "catalog" })}
-            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
               selection.kind === "catalog" && mode === "desktop"
                 ? "bg-violet-500/15 border-violet-400/35"
                 : "border-transparent hover:bg-zinc-900/80"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <HardDriveDownload
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   selection.kind === "catalog" && mode === "desktop"
                     ? "text-violet-300"
                     : "text-zinc-400"
@@ -666,7 +666,7 @@ export function ModelsView({
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0 mt-0.5">
+            <div className="flex items-center gap-1 shrink-0">
               <span className="font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
                 {inventory.catalog.length}
               </span>
@@ -683,15 +683,15 @@ export function ModelsView({
           <button
             type="button"
             onClick={() => selectItem({ kind: "custom_catalog" })}
-            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
               selection.kind === "custom_catalog" && mode === "desktop"
                 ? "bg-violet-500/15 border-violet-400/35"
                 : "border-transparent hover:bg-zinc-900/80"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <PackagePlus
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   selection.kind === "custom_catalog" && mode === "desktop"
                     ? "text-violet-300"
                     : "text-zinc-400"
@@ -721,7 +721,7 @@ export function ModelsView({
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0 mt-0.5">
+            <div className="flex items-center gap-1 shrink-0">
               {compatibleCustomCount > 0 && (
                 <span className="font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
                   {compatibleCustomCount}
@@ -752,15 +752,15 @@ export function ModelsView({
           <button
             type="button"
             onClick={() => selectItem({ kind: "policy" })}
-            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
               selection.kind === "policy" && mode === "desktop"
                 ? "bg-violet-500/15 border-violet-400/35"
                 : "border-transparent hover:bg-zinc-900/80"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <ShieldCheck
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   selection.kind === "policy" && mode === "desktop"
                     ? "text-violet-300"
                     : "text-zinc-400"
@@ -787,7 +787,7 @@ export function ModelsView({
             </div>
             {mode === "mobile" && (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500 mt-0.5 shrink-0"
+                className="h-3.5 w-3.5 text-zinc-500 shrink-0"
                 aria-hidden="true"
               />
             )}
@@ -830,10 +830,10 @@ export function ModelsView({
                   onClick={() =>
                     selectItem({ kind: "provider", providerId: provider.id })
                   }
-                  className="flex-1 min-w-0 text-left pl-2.5 py-2 flex items-start gap-2"
+                  className="flex-1 min-w-0 text-left pl-2.5 py-2 flex items-center gap-2"
                 >
                   <Cloud
-                    className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                    className={`h-3.5 w-3.5 shrink-0 ${
                       isSelected
                         ? "text-violet-300"
                         : provider.enabled
@@ -892,15 +892,15 @@ export function ModelsView({
           <button
             type="button"
             onClick={() => openAddProvider("anthropic")}
-            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
               selection.kind === "add_provider" && mode === "desktop"
                 ? "bg-violet-500/15 border-violet-400/35"
                 : "border-transparent hover:bg-zinc-900/80"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <Plus
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   selection.kind === "add_provider" && mode === "desktop"
                     ? "text-violet-300"
                     : "text-zinc-400"
@@ -926,7 +926,7 @@ export function ModelsView({
             </div>
             {mode === "mobile" && (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500 mt-0.5 shrink-0"
+                className="h-3.5 w-3.5 text-zinc-500 shrink-0"
                 aria-hidden="true"
               />
             )}

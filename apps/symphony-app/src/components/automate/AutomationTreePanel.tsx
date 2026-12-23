@@ -184,8 +184,8 @@ export function AutomationTreePanel({
             : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
         }`}
       >
-        <div className="flex items-start gap-2 min-w-0 flex-1">
-          <span className="pt-1.5 inline-flex shrink-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="inline-flex shrink-0">
             <StatusDot
               tone={dotTone}
               pulse={auto.is_running}

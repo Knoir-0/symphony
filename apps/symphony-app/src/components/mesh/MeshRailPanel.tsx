@@ -213,10 +213,10 @@ export function MeshRailPanel({
             : "border-transparent hover:bg-zinc-900/80 text-zinc-200"
         } ${!peer.online ? "opacity-75" : ""}`}
       >
-        <div className="flex items-start gap-2 min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <PeerPlatformIcon
             platform={peer.platform}
-            className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+            className={`h-3.5 w-3.5 shrink-0 ${
               isSelected
                 ? "text-violet-300"
                 : peer.online
@@ -350,10 +350,10 @@ export function MeshRailPanel({
                   : "border-transparent hover:bg-zinc-900/80 text-zinc-200"
               }`}
             >
-              <div className="flex items-start gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <PeerPlatformIcon
                   platform={localNode.manifest.os}
-                  className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                  className={`h-3.5 w-3.5 shrink-0 ${
                     localSelected ? "text-violet-300" : "text-zinc-400"
                   }`}
                 />
@@ -479,9 +479,9 @@ export function MeshRailPanel({
                 : "border-transparent hover:bg-zinc-900/80 text-zinc-200"
             }`}
           >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <Wifi
-                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   transportSelected ? "text-violet-300" : "text-zinc-400"
                 }`}
                 aria-hidden="true"

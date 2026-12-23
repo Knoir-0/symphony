@@ -523,8 +523,8 @@ export function IntelligenceRailPanel({
                                 : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
                             } ${!sk.enabled ? "opacity-65" : ""}`}
                           >
-                            <div className="flex items-start gap-2 min-w-0 flex-1">
-                              <span className="pt-1.5 inline-flex shrink-0">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <span className="inline-flex shrink-0">
                                 <StatusDot
                                   tone={sk.enabled ? "emerald" : "neutral"}
                                   className={
@@ -624,8 +624,8 @@ export function IntelligenceRailPanel({
                         : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
                     } ${!isEnabled ? "opacity-65" : ""}`}
                   >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <span className="pt-1.5 inline-flex shrink-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="inline-flex shrink-0">
                         <StatusDot
                           tone={getToolDotTone(tool)}
                           className={!isEnabled ? "text-zinc-600" : ""}
@@ -738,8 +738,8 @@ export function IntelligenceRailPanel({
                         : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
                     } ${!config.enabled ? "opacity-65" : ""}`}
                   >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <span className="pt-1.5 inline-flex shrink-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="inline-flex shrink-0">
                         <StatusDot
                           tone={dotTone}
                           className={!config.enabled ? "text-zinc-600" : ""}
