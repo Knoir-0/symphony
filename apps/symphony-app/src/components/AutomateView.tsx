@@ -120,7 +120,7 @@ interface AutomateViewProps {
   isServingRemoteCompute?: boolean;
   hasMobileNavActivity?: boolean;
   onOpenMobileNav?: () => void;
-  onSetSection?: (section: "orchestrate" | "sharing") => void;
+  onSetSection?: (section: "orchestrate" | "mesh") => void;
   onOpenRunInOrchestrate: (goalId: string, workspaceId: string | null) => void;
   onSummaryChange?: (summary: {
     total: number;
@@ -1032,7 +1032,7 @@ export function AutomateView({
       <button
         type="button"
         onClick={() =>
-          onSetSection?.(isServingRemoteCompute ? "sharing" : "orchestrate")
+          onSetSection?.(isServingRemoteCompute ? "mesh" : "orchestrate")
         }
         className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
           isServingRemoteCompute

@@ -16,7 +16,6 @@ import {
   Power,
   Radio,
   Settings,
-  Share2,
   ShieldCheck,
   Sparkles,
   TerminalSquare,
@@ -98,12 +97,12 @@ import {
 } from "./orchestrateTimeline";
 import { ModelsView } from "./components/ModelsView";
 import { AutomateView } from "./components/AutomateView";
-import { NetworkView } from "./components/NetworkView";
+import { MeshView } from "./components/MeshView";
 import { SkillsView } from "./components/SkillsView";
 import { PermissionsView } from "./components/PermissionsView";
 import { SettingsView } from "./components/SettingsView";
 import { ErrorLogView } from "./components/ErrorLogView";
-import { SharingView, resolveSharingMode } from "./components/SharingView";
+import { resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
 import { StatusDot } from "./components/ui/Badge";
 import { useToast } from "./components/ui/Toast";
@@ -132,8 +131,7 @@ type NavSection =
   | "automate"
   | "models"
   | "skills"
-  | "sharing"
-  | "network"
+  | "mesh"
   | "permissions"
   | "settings";
 
@@ -1081,7 +1079,7 @@ export default function App() {
     handleToggleAndroidFgs,
     handleRequestDozeExemption,
   } = useMeshNetworkControl({
-    isNetworkSectionActive: section === "network",
+    isNetworkSectionActive: section === "mesh",
     status,
     setStatus,
     fleet,
@@ -2519,6 +2517,7 @@ export default function App() {
     isOrchestrate ||
     section === "automate" ||
     section === "models" ||
+    section === "mesh" ||
     section === "permissions" ||
     section === "skills";
   const hasMobileNavActivity =
@@ -2537,6 +2536,11 @@ export default function App() {
         : enabledExternalProvidersCount > 0
           ? String(enabledExternalProvidersCount)
           : undefined;
+  const meshNavBadge = isServingRemoteCompute
+    ? "BUSY"
+    : fleet.paired_peers.length > 0
+      ? `${status.online_peers_count + 1}/${fleet.paired_peers.length + 1}`
+      : sharingBadge;
   const mobileSectionTitle =
     section === "automate"
       ? "Automate"
@@ -2544,15 +2548,13 @@ export default function App() {
         ? "Models"
         : section === "skills"
           ? "Intelligence"
-          : section === "sharing"
-            ? "Sharing"
-            : section === "network"
-              ? "Network"
-              : section === "permissions"
-                ? "Permissions"
-                : settingsSubView === "error-log"
-                  ? "Error Log"
-                  : "Settings";
+          : section === "mesh"
+            ? "Mesh"
+            : section === "permissions"
+              ? "Permissions"
+              : settingsSubView === "error-log"
+                ? "Error Log"
+                : "Settings";
   const mobileSectionSubtitle = electedConductor
     ? `Conductor: ${electedConductor.display_name}`
     : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
@@ -2665,25 +2667,13 @@ export default function App() {
               badge={modelsNavBadge}
             />
             <NavButton
-              active={section === "sharing"}
-              onClick={() => setSection("sharing")}
-              icon={<Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              label="Sharing"
+              active={section === "mesh"}
+              onClick={() => setSection("mesh")}
+              icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
+              label="Mesh"
               collapsed={sidebarCollapsed}
               badgePulse={isServingRemoteCompute}
-              badge={sharingBadge}
-            />
-            <NavButton
-              active={section === "network"}
-              onClick={() => setSection("network")}
-              icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              label="Network"
-              collapsed={sidebarCollapsed}
-              badge={
-                fleet.paired_peers.length > 0
-                  ? `${status.online_peers_count}/${fleet.paired_peers.length}`
-                  : undefined
-              }
+              badge={meshNavBadge}
             />
             <NavButton
               active={section === "permissions"}
@@ -3014,7 +3004,7 @@ export default function App() {
             <button
               type="button"
               onClick={() =>
-                setSection(isServingRemoteCompute ? "sharing" : "orchestrate")
+                setSection(isServingRemoteCompute ? "mesh" : "orchestrate")
               }
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
                 isServingRemoteCompute
@@ -3046,8 +3036,6 @@ export default function App() {
                 </span>
               </div>
               <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
-                {section === "sharing" && "Sharing"}
-                {section === "network" && "Network"}
                 {section === "settings" &&
                   (settingsSubView === "error-log" ? "Error Log" : "Settings")}
               </h2>
@@ -3349,16 +3337,14 @@ export default function App() {
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onSetSection={(next) => setSection(next)}
           />
-        ) : (
-          <div
-            key={section}
-            className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
-          >
-        {/* 3. NETWORK VIEW (Quiet Card Stack) */}
-        {section === "network" && (
-          <NetworkView
+        ) : section === "mesh" ? (
+          <MeshView
+            status={status}
             fleet={fleet}
             electedConductor={electedConductor}
+            isAndroidHost={isAndroidHost}
+            isServiceBusy={isServiceBusy}
+            nodeDisplayLookup={nodeDisplayLookup}
             wizardTab={wizardTab}
             pairingPanelOpen={pairingPanelOpen}
             pairing={pairing}
@@ -3370,6 +3356,11 @@ export default function App() {
             joinQrUri={joinQrUri}
             staticPeerInput={staticPeerInput}
             copiedDeviceField={copiedDeviceField}
+            isDeviceComputing={isDeviceComputing}
+            isServingRemoteCompute={isServingRemoteCompute}
+            hasMobileNavActivity={hasMobileNavActivity}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            onSetSection={(next) => setSection(next)}
             onSetWizardTab={setWizardTab}
             onSetPairingPanelOpen={setPairingPanelOpen}
             onSetJoinEndpoint={setJoinEndpoint}
@@ -3389,30 +3380,18 @@ export default function App() {
               setTargetNodeId(nid);
               setSection("orchestrate");
             }}
-            onOpenSharing={() => setSection("sharing")}
-          />
-        )}
-
-        {/* 4. SHARING VIEW (Sectioned Cards Grid) */}
-        {section === "sharing" && (
-          <SharingView
-            status={status}
-            fleet={fleet}
-            electedConductor={electedConductor}
-            isAndroidHost={isAndroidHost}
-            isServiceBusy={isServiceBusy}
-            nodeDisplayLookup={nodeDisplayLookup}
-            copiedDeviceField={copiedDeviceField}
-            onCopyDeviceField={handleCopyDeviceField}
             onPatchIdlePolicy={handlePatchIdlePolicy}
             onTriggerFastYield={handleTriggerFastYield}
             onToggleAutostart={handleToggleAutostart}
             onToggleAndroidFgs={handleToggleAndroidFgs}
             onRequestDozeExemption={handleRequestDozeExemption}
           />
-        )}
-
-        {/* 6. SETTINGS VIEW */}
+        ) : (
+          <div
+            key={section}
+            className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
+          >
+        {/* SETTINGS VIEW */}
         {section === "settings" &&
           (settingsSubView === "error-log" ? (
             <ErrorLogView
@@ -3519,23 +3498,12 @@ export default function App() {
                   badge={modelsNavBadge}
                 />
                 <NavButton
-                  active={section === "sharing"}
-                  onClick={() => navigateFromMobileDrawer("sharing")}
-                  icon={<Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Sharing"
-                  badgePulse={isServingRemoteCompute}
-                  badge={sharingBadge}
-                />
-                <NavButton
-                  active={section === "network"}
-                  onClick={() => navigateFromMobileDrawer("network")}
+                  active={section === "mesh"}
+                  onClick={() => navigateFromMobileDrawer("mesh")}
                   icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Network"
-                  badge={
-                    fleet.paired_peers.length > 0
-                      ? `${status.online_peers_count}/${fleet.paired_peers.length}`
-                      : undefined
-                  }
+                  label="Mesh"
+                  badgePulse={isServingRemoteCompute}
+                  badge={meshNavBadge}
                 />
                 <NavButton
                   active={section === "permissions"}

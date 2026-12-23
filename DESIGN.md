@@ -66,7 +66,7 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 | Level | Classes | Usage |
 | --- | --- | --- |
-| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level Quiet Card Stack shell header (`Sharing`, `Network`, `Settings`, `Error Log`) |
+| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level Quiet Card Stack shell header (`Settings`, `Error Log`) |
 | Hero / Pairing Display | `text-base md:text-lg font-semibold tracking-tight` (`text-2xl font-mono font-bold tracking-widest` for 6-digit PIN) | Hero status headlines, 6-digit pairing PIN |
 | Section / Card Heading | `text-sm font-semibold` (or `text-xs font-semibold` in compact card headers) | Card titles, drawer headers, loaded model name |
 | Conversational Body | `text-sm leading-relaxed` | User chat bubbles, assistant `MarkdownContent` prose, composer textarea |
@@ -91,24 +91,24 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 - **Desktop (`md:` ≥ 768px)**:
   - Horizontal flex shell with a persistent collapsible left `<aside>` (`md:w-68 p-4` expanded, `md:w-16 p-2.5` collapsed, animated via `transition-[width] duration-200`, persisted in `localStorage["symphony.sidebarCollapsed"]`).
-  - Contains the Symphony brand lockup, a flat 8-item primary navigation list (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Sharing`, `Network`, `Permissions`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
-  - Main content pane either locks to the viewport for **Full-Bleed Studios** (`isFullBleedStudio`: `Orchestrate`, `Automate`, `Intelligence`, `Models`, `Permissions`) or renders the shared shell header above an independently scrolling `max-w-3xl` container for **Quiet Card Stacks** (`Sharing`, `Network`, `Settings`, `ErrorLogView`).
+  - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
+  - Main content pane either locks to the viewport for **Full-Bleed Studios** (`isFullBleedStudio`: `Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`) or renders the shared shell header above an independently scrolling `max-w-3xl` container for **Quiet Card Stacks** (`Settings`, `ErrorLogView`).
 - **Mobile (`< md`)**:
   - Unified single-row sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a left `☰` navigation drawer button (showing a pulsing violet activity dot when serving, downloading, or running automations), the current view or thread title + status subtitle, and only contextual right actions (active compute pill when running, plus `+ New` / `+ Provider` on studios).
   - Full-height content with **no bottom tab bar** (`safe-bottom` applied to scrollable view containers and the flush `Orchestrate` composer).
-  - Global slide-over navigation drawer (`w-[84%] max-w-[310px]`, `Escape` and backdrop dismiss) mirroring the exact desktop 8-item order (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Sharing`, `Network`, `Permissions`, `Settings`) in a scrollable list plus the pinned live Engine/Mesh/LLM/Compute status card at the bottom. On `Orchestrate`, tapping the thread title opens the Projects & Threads drawer; other studios use a mobile list → detail drill-down.
+  - Global slide-over navigation drawer (`w-[84%] max-w-[310px]`, `Escape` and backdrop dismiss) mirroring the exact desktop 7-item order (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings`) in a scrollable list plus the pinned live Engine/Mesh/LLM/Compute status card at the bottom. On `Orchestrate`, tapping the thread title opens the Projects & Threads drawer; other studios use a mobile list → detail drill-down.
 
 ### View Layout Archetypes
 
 Every top-level view in Symphony belongs to one of two formalized archetypes:
 
-1. **Full-Bleed Studio (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Permissions`)**:
-   - **Purpose:** Operational, interactive, or multi-item asset/policy workspaces.
+1. **Full-Bleed Studio (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`)**:
+   - **Purpose:** Operational, interactive, or multi-item asset/policy/device workspaces.
    - **Desktop (`lg+`):** Viewport-locked (`isFullBleedStudio`) edge-to-edge split layout with a collapsible, pointer- & keyboard-resizable left rail (`bg-zinc-900/35` + `role="separator"` handle), a compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` studio top bar (rail toggle, breadcrumbs, contextual actions), and a `max-w-3xl mx-auto` centered detail/workspace pane (plus optional split `CanvasFocusPane` in `Orchestrate`).
-   - **Mobile (`< lg`):** Full-screen rail/list view drilling into a detail view with a back arrow header (`ArrowLeft`), and slide-over drawers / `rounded-t-3xl` mobile bottom sheets for create/edit forms.
+   - **Mobile (`< lg`):** Full-screen rail/list view drilling into a detail view with a back arrow header (`ArrowLeft`), and slide-over drawers / `rounded-t-3xl` mobile bottom sheets for create/edit/pairing forms.
    - Supporting sub-components live under `src/components/orchestrate/`, `src/components/automate/`, `src/components/memory/`, and `src/components/models/`.
-2. **Quiet Card Stack (`Sharing`, `Network`, `Settings`, `ErrorLogView`)**:
-   - **Purpose:** Node status, mesh configuration, and application preferences.
+2. **Quiet Card Stack (`Settings`, `ErrorLogView`)**:
+   - **Purpose:** Application preferences and diagnostics.
    - **Layout:** Shares the application shell's desktop header (`md:px-7 md:pt-7 md:pb-5`) and mobile header, scrolling a centered `max-w-3xl space-y-4` vertical stack of `rounded-2xl` cards.
    - Follows a consistent top-to-bottom rhythm: Hero Status Card → Active/Action Panel → Grouped Entity List Card → Secondary/Advanced Collapsible Card.
 

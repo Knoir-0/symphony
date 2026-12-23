@@ -19,7 +19,7 @@ import type {
   IdlePolicyConfig,
   PairingPreview,
 } from "../types";
-import type { PairingWizardTab } from "../components/NetworkView";
+import type { PairingWizardTab } from "../components/MeshView";
 
 export interface UseMeshNetworkControlParams {
   isNetworkSectionActive: boolean;

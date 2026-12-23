@@ -218,8 +218,7 @@ export interface OrchestrateViewProps {
       | "skills"
       | "models"
       | "providers"
-      | "network"
-      | "sharing"
+      | "mesh"
       | "settings",
   ) => void;
   onSetProjectAddMode: (mode: ProjectAddMode) => void;
@@ -1396,7 +1395,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       }}
       onDeleteSession={onDeleteSession}
       onSyncFleet={onSyncFleet}
-      onOpenNetworkSection={() => onSetSection("network")}
+      onOpenNetworkSection={() => onSetSection("mesh")}
     />
   );
 
@@ -1517,7 +1516,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     type="button"
                     onClick={() =>
                       onSetSection(
-                        isServingRemoteCompute ? "sharing" : "orchestrate",
+                        isServingRemoteCompute ? "mesh" : "orchestrate",
                       )
                     }
                     className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
@@ -1733,7 +1732,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   type="button"
                   onClick={() =>
                     onSetSection(
-                      isServingRemoteCompute ? "sharing" : "orchestrate",
+                      isServingRemoteCompute ? "mesh" : "orchestrate",
                     )
                   }
                   className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
@@ -2401,7 +2400,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => onSetSection("network")}
+                      onClick={() => onSetSection("mesh")}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium"
                     >
                       <QrCode className="h-3 w-3" aria-hidden="true" />
@@ -2470,15 +2469,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openMemoryForProject(activeProject?.id ?? null)}
-                      aria-label="Manage memory"
-                      title="Manage workspace memory (/memory)"
-                      className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
-                    >
-                      <Brain className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
@@ -2581,7 +2571,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => onSetSection("network")}
+                        onClick={() => onSetSection("mesh")}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium hover:bg-zinc-800 transition"
                       >
                         <QrCode className="h-3 w-3" aria-hidden="true" />
@@ -2665,16 +2655,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </>
                   ) : (
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openMemoryForProject(activeProject?.id ?? null)}
-                        aria-label="Manage memory"
-                        title="Manage workspace memory (/memory)"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
-                      >
-                        <Brain className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Memory</span>
-                      </button>
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}

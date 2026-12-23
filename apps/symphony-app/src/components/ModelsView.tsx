@@ -140,7 +140,7 @@ export interface ModelsViewProps {
   isServingRemoteCompute?: boolean;
   hasMobileNavActivity?: boolean;
   onOpenMobileNav?: () => void;
-  onSetSection?: (section: "orchestrate" | "sharing") => void;
+  onSetSection?: (section: "orchestrate" | "mesh") => void;
 }
 
 export function ModelsView({
@@ -297,16 +297,29 @@ export function ModelsView({
     [clampRailWidth],
   );
 
-  const handleRailResizePointerUp = useCallback(
+  const finishRailResize = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       const drag = railDragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      const finalW = clampRailWidth(
+        drag.startWidth + (e.clientX - drag.startX),
+      );
+      setRailWidth(finalW);
+      persistRailWidth(finalW);
       railDragRef.current = null;
       setIsResizingRail(false);
-      persistRailWidth(railWidth);
     },
-    [persistRailWidth, railWidth],
+    [clampRailWidth, persistRailWidth],
   );
+
+  const handleRailResizeDoubleClick = useCallback(() => {
+    const resetW = clampRailWidth(RAIL_DEFAULT_WIDTH);
+    setRailWidth(resetW);
+    persistRailWidth(resetW);
+  }, [clampRailWidth, persistRailWidth]);
 
   const handleRailResizeKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -320,7 +333,7 @@ export function ModelsView({
         const next = clampRailWidth(railWidth + RAIL_KEYBOARD_STEP);
         setRailWidth(next);
         persistRailWidth(next);
-      } else if (e.key === "Home") {
+      } else if (e.key === "Home" || e.key === "0") {
         e.preventDefault();
         const next = clampRailWidth(RAIL_DEFAULT_WIDTH);
         setRailWidth(next);
@@ -778,7 +791,7 @@ export function ModelsView({
       <button
         type="button"
         onClick={() =>
-          onSetSection?.(isServingRemoteCompute ? "sharing" : "orchestrate")
+          onSetSection?.(isServingRemoteCompute ? "mesh" : "orchestrate")
         }
         className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full border border-violet-400/35 bg-violet-500/15 text-violet-200 text-[0.6875rem] font-mono shrink-0"
       >
@@ -806,19 +819,34 @@ export function ModelsView({
           </aside>
           <div
             role="separator"
-            tabIndex={0}
             aria-orientation="vertical"
             aria-label="Resize models panel"
             aria-valuemin={RAIL_MIN_WIDTH}
             aria-valuemax={RAIL_MAX_WIDTH}
             aria-valuenow={railWidth}
+            tabIndex={0}
+            title="Drag to resize · Double-click to reset"
             onPointerDown={handleRailResizePointerDown}
             onPointerMove={handleRailResizePointerMove}
-            onPointerUp={handleRailResizePointerUp}
-            onPointerCancel={handleRailResizePointerUp}
+            onPointerUp={finishRailResize}
+            onPointerCancel={finishRailResize}
+            onDoubleClick={handleRailResizeDoubleClick}
             onKeyDown={handleRailResizeKeyDown}
-            className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-zinc-800/70 hover:bg-violet-500/50 focus:bg-violet-500/60 transition-colors"
-          />
+            className="hidden lg:flex relative w-px shrink-0 bg-zinc-800/80 cursor-col-resize group focus:outline-none z-10"
+          >
+            <span
+              aria-hidden="true"
+              className="absolute inset-y-0 -left-1 -right-1"
+            />
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 transition-all duration-150 ${
+                isResizingRail
+                  ? "w-0.5 bg-violet-500"
+                  : "w-px bg-transparent group-hover:w-0.5 group-hover:bg-violet-500/70 group-focus-visible:w-0.5 group-focus-visible:bg-violet-500"
+              }`}
+            />
+          </div>
         </>
       )}
 

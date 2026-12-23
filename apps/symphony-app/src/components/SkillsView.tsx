@@ -84,7 +84,7 @@ export interface SkillsViewProps {
   isServingRemoteCompute?: boolean;
   hasMobileNavActivity?: boolean;
   onOpenMobileNav?: () => void;
-  onSetSection?: (section: "orchestrate" | "sharing") => void;
+  onSetSection?: (section: "orchestrate" | "mesh") => void;
   onSkillsCountChange?: (count: number) => void;
 }
 
@@ -822,7 +822,7 @@ export function SkillsView({
       <button
         type="button"
         onClick={() =>
-          onSetSection?.(isServingRemoteCompute ? "sharing" : "orchestrate")
+          onSetSection?.(isServingRemoteCompute ? "mesh" : "orchestrate")
         }
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
           isServingRemoteCompute
