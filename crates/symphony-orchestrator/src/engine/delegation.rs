@@ -583,16 +583,18 @@ pub(super) fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::V
                 None => format!("\"{q}\""),
             }
         }
-        "list_dir" => canon_args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or(".")
-            .to_string(),
-        "find_files" => canon_args
-            .get("pattern")
-            .and_then(|v| v.as_str())
-            .unwrap_or("*")
-            .to_string(),
+        "files" => match canon_args.get("action").and_then(|v| v.as_str()) {
+            Some("find") => canon_args
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .unwrap_or("*")
+                .to_string(),
+            _ => canon_args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(".")
+                .to_string(),
+        },
         _ => String::new(),
     }
 }

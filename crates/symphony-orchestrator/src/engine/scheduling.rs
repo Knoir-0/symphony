@@ -1042,7 +1042,7 @@ impl OrchestratorEngine {
     }
 
     /// Executes an ad-hoc delegated subagent with a bounded workspace tool loop:
-    /// - Always exposes read-only tools (`read_file`, `grep_search`, `list_dir`, `find_files`, `symbol_outline`).
+    /// - Always exposes read-only tools (`file`, `files`, `grep_search`, `git`).
     /// - When `allow_writes` is true and `role == AgentRole::Coder` with non-empty `owned_target_files`,
     ///   also exposes `edit_file` and `write_file` strictly confined to `owned_target_files`,
     ///   serialized via `exec_port` (wrapped in `WorktreeWriteLockExecPort`), and halts blind
@@ -1317,10 +1317,7 @@ impl OrchestratorEngine {
                     );
                 let is_read_only = is_file_read
                     || is_git_read
-                    || matches!(
-                        canon_name.as_str(),
-                        "grep_search" | "list_dir" | "find_files"
-                    );
+                    || matches!(canon_name.as_str(), "grep_search" | "files");
                 let is_scoped_write = writes_enabled && is_file_write;
 
                 let mut clipped_by_ctx = false;

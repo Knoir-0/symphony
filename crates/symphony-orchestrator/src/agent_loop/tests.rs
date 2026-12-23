@@ -3112,7 +3112,7 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
     );
     assert!(specs[0]
         .user_prompt
-        .contains("new file — does not exist yet; create it with `write_file`"));
+        .contains("new file — does not exist yet; create it with `file` (`action: \"write\"`)"));
     assert!(!specs[1].allow_writes);
     assert!(specs[1].owned_target_files.is_empty());
 }
@@ -7898,8 +7898,9 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
 
     let tools = captured_tools.lock().unwrap();
     assert!(tools.iter().any(|t| t == "file"));
-    assert!(tools.iter().any(|t| t == "list_dir"));
-    assert!(tools.iter().any(|t| t == "find_files"));
+    assert!(tools.iter().any(|t| t == "files"));
+    assert!(!tools.iter().any(|t| t == "list_dir"));
+    assert!(!tools.iter().any(|t| t == "find_files"));
     assert!(tools.iter().any(|t| t == "grep_search"));
     assert!(!tools.iter().any(|t| t == "run_shell"));
     assert!(!tools.iter().any(|t| t == "git"));

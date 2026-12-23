@@ -632,18 +632,31 @@ pub(super) fn evaluate_tool_call(
             }
             policy.evaluate(&ToolInvocation::File { action, path })
         }
-        "list_dir" => {
+        "files" => {
+            let action = match canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("list")
+            {
+                "list" => FileAction::List,
+                "find" => FileAction::Search,
+                other => {
+                    return PolicyEvaluation {
+                        decision: PermissionDecision::Deny,
+                        matched_rule_id: None,
+                        reason: format!("unsupported files action '{other}'; use list or find"),
+                        suggested_rule: None,
+                    };
+                }
+            };
             let path = canon_args
                 .get("path")
                 .and_then(Value::as_str)
                 .unwrap_or(".")
                 .to_string();
-            policy.evaluate(&ToolInvocation::File {
-                action: FileAction::List,
-                path,
-            })
+            policy.evaluate(&ToolInvocation::File { action, path })
         }
-        "find_files" | "grep_search" => {
+        "grep_search" => {
             let path = canon_args
                 .get("path")
                 .and_then(Value::as_str)
@@ -844,7 +857,7 @@ pub(super) fn build_static_orchestration_guidance(
     let write_hint = if read_only {
         ""
     } else {
-        " For `role: \"coder\"` subtasks that should create or edit files directly on disk, pass `\"allow_writes\": true` and declare disjoint `target_files` (including new file paths to create) so the subagent receives `write_file`/`edit_file` instead of read-only tools."
+        " For `role: \"coder\"` subtasks that should create or edit files directly on disk, declare disjoint `target_files` (including new file paths to create) so the subagent automatically receives scoped `file` (`write`/`edit`) access (pass `\"allow_writes\": false` to keep a coder read-only)."
     };
     lines.push(format!(
         "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local `role: \"researcher\"` subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
@@ -1696,7 +1709,7 @@ pub(super) async fn execute_delegate_subtasks(
                         Ok(out) => {
                             let reason = out.output.lines().next().unwrap_or("unreadable").trim();
                             let note = if allow_writes {
-                                "new file — does not exist yet; create it with `write_file`"
+                                "new file — does not exist yet; create it with `file` (`action: \"write\"`)"
                                     .to_string()
                             } else {
                                 format!("unavailable: {reason}")
@@ -1747,16 +1760,16 @@ pub(super) async fn execute_delegate_subtasks(
         // across chunks in a batch.
         let sys_prompt = match (role, allow_writes) {
             (AgentRole::Coder, true) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`) plus scoped write tools (`edit_file`, `write_file`) strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`, `grep_search`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
             ),
             (AgentRole::Coder, false) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`, `grep_search`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
                 workspace.name
             ),
             _ => format!(
-                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`read_file`, `grep_search`, `list_dir`, `find_files`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
+                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`, `grep_search`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 workspace.name
             ),
         };

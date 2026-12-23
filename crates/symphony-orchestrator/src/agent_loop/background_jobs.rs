@@ -26,8 +26,8 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> boo
     let (canon_name, canon_args) =
         symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     match canon_name.as_str() {
-        "list_dir" | "find_files" | "grep_search" | "web_search" | "fetch_url"
-        | "symphony_status" | "delegate_subtasks" => true,
+        "files" | "grep_search" | "web_search" | "fetch_url" | "symphony_status"
+        | "delegate_subtasks" => true,
         "file" => matches!(
             canon_args.get("action").and_then(Value::as_str),
             Some("read")
@@ -50,17 +50,11 @@ pub(super) fn is_background_eligible(
     if !explicit_background && grace_ms == 0 {
         return false;
     }
-    let (canon_name, canon_args) =
-        symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
+    let (canon_name, _) = symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     matches!(
         canon_name.as_str(),
         "run_shell" | "delegate_subtasks" | "web_search" | "fetch_url"
-    ) || (canon_name == "git"
-        && matches!(
-            canon_args.get("action").and_then(Value::as_str),
-            Some("push" | "create_pr")
-        ))
-        || canon_name.starts_with("mcp__")
+    ) || canon_name.starts_with("mcp__")
 }
 
 pub(super) fn extract_background_flag(arguments: &Value) -> bool {
@@ -564,8 +558,8 @@ impl Drop for BackgroundJobManager {
     }
 }
 
-/// Builds a `'static` future for any background-eligible tool (`run_shell`, `run_tests`,
-/// `run_linter`, `delegate_subtasks`, `mcp__*`, web/remote git tools).
+/// Builds a `'static` future for any background-eligible tool (`run_shell`, `delegate_subtasks`,
+/// `mcp__*`, `web_search`, `fetch_url`).
 pub(super) fn build_backgroundable_tool_future(
     config: &AgentLoopConfig,
     call: &ToolCallRequest,
@@ -625,7 +619,7 @@ pub(super) fn build_backgroundable_tool_future(
         }));
     }
 
-    // Built-in exec_port backgroundable tools (`run_shell`, `run_tests`, `run_linter`, web, git_push, PR).
+    // Built-in exec_port backgroundable tools (`run_shell`, `web_search`, `fetch_url`).
     let exec_clone = Arc::clone(exec_port);
     let workspace = config.workspace.clone();
     let worktree_path = config.worktree_path.clone();

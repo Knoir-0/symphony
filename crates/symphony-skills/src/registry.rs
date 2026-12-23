@@ -49,6 +49,9 @@ pub struct ToolDefinition {
     pub parameters_schema: Value,
     pub allowed_roles: Vec<AgentRole>,
     pub permissions: Vec<ToolPermission>,
+    /// Whether this tool is available in read-only/Plan mode (its `permissions` only require
+    /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
+    /// mutating actions per-action via `PermissionPolicy`).
     pub read_only: bool,
     pub requires_code_exec: bool,
     #[serde(default = "default_true")]
@@ -90,12 +93,15 @@ impl ToolDefinition {
 #[derive(Debug, Clone, Default)]
 pub struct ToolFilter {
     pub role: Option<AgentRole>,
+    /// Whether this tool is available in read-only/Plan mode (its `permissions` only require
+    /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
+    /// mutating actions per-action via `PermissionPolicy`).
     pub read_only: bool,
     /// When `false`, outbound web tools (`web_search`, `fetch_url`) are hidden.
     pub allow_web_tools: bool,
-    /// When `false`, remote-mutating git tools (`git_remote`) are hidden.
+    /// Legacy opt-in flag retained for backwards compatibility with config/API callers.
     pub allow_git_push: bool,
-    /// When `false`, orchestration tools (`symphony_status`, `delegate_subtasks`, `manage_goal`) are hidden.
+    /// When `false`, orchestration tools (`symphony_status`, `delegate_subtasks`) are hidden.
     pub allow_delegation: bool,
     /// Optional explicit set of permitted [`ToolPermission`] capabilities.
     /// When `None`, the allowed set is derived from `read_only`, `allow_web_tools`, and `allow_git_push`.
@@ -215,8 +221,7 @@ impl ToolRegistry {
         if let Some(preferred) = &filter.preferred_tools {
             if !preferred.is_empty() {
                 const ALWAYS_KEEP: &[&str] = &[
-                    "list_dir",
-                    "find_files",
+                    "files",
                     "file",
                     "grep_search",
                     "run_shell",
@@ -264,10 +269,10 @@ impl ToolRegistry {
     }
 }
 
-/// Normalizes legacy split tool calls (`read_file`, `write_file`, `edit_file`, `delete_file`,
-/// `move_file`, `git_read`, `git_commit`, `git_remote`) into canonical `file` / `git` invocations
-/// so smaller local models don't burn turns on name mismatches while still passing through the
-/// exact same scoped permission checks.
+/// Normalizes legacy split tool calls (`list_dir`, `find_files`, `read_file`, `write_file`,
+/// `edit_file`, `delete_file`, `move_file`, `git_read`) and common singular/plural `file`/`files`
+/// mixups into canonical `files` / `file` / `git` invocations so smaller local models don't burn
+/// turns on name mismatches while still passing through the exact same scoped permission checks.
 pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String, Value) {
     let with_action = |canonical: &str, action: &str| -> (String, Value) {
         let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -277,12 +282,36 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
     };
 
     match tool_name {
+        "list_dir" => with_action("files", "list"),
+        "find_files" => with_action("files", "find"),
         "read_file" => with_action("file", "read"),
         "write_file" => with_action("file", "write"),
         "edit_file" => with_action("file", "edit"),
         "delete_file" => with_action("file", "delete"),
         "move_file" => with_action("file", "move"),
         "git_read" => ("git".to_string(), arguments.clone()),
+        "file" => match arguments.get("action").and_then(Value::as_str) {
+            Some("list" | "find") => ("files".to_string(), arguments.clone()),
+            _ => ("file".to_string(), arguments.clone()),
+        },
+        "files" => match arguments.get("action").and_then(Value::as_str) {
+            Some("read" | "write" | "edit" | "delete" | "move") => {
+                ("file".to_string(), arguments.clone())
+            }
+            Some(_) => ("files".to_string(), arguments.clone()),
+            None => {
+                let inferred = if arguments
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    "find"
+                } else {
+                    "list"
+                };
+                with_action("files", inferred)
+            }
+        },
         other => (other.to_string(), arguments.clone()),
     }
 }
@@ -299,32 +328,22 @@ fn all_roles() -> Vec<AgentRole> {
 fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
-            name: "list_dir".into(),
-            description: "List files and subdirectories inside a relative workspace directory.".into(),
+            name: "files".into(),
+            description: "List workspace directory contents ('list') or find tracked/source files matching a glob or substring pattern ('find', e.g. '*.rs', 'auth').".into(),
             category: ToolCategory::Filesystem,
             parameters_schema: json!({
                 "type": "object",
+                "required": ["action"],
                 "properties": {
-                    "path": { "type": "string", "description": "Relative directory path (default '.')." },
-                    "max_depth": { "type": "integer", "description": "Directory recursion depth (1-5, default 2)." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            enabled: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "find_files".into(),
-            description: "Find tracked or source files matching a glob or substring pattern (e.g. '*.rs', 'auth').".into(),
-            category: ToolCategory::Search,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "Glob or substring pattern to match relative file paths." },
-                    "max_results": { "type": "integer", "description": "Maximum number of paths to return (default 80)." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "find"],
+                        "description": "Read-only file discovery operation: 'list' a directory tree or 'find' files by pattern."
+                    },
+                    "path": { "type": "string", "description": "For 'list': relative directory path (default '.')." },
+                    "max_depth": { "type": "integer", "description": "For 'list': directory recursion depth (1-5, default 2)." },
+                    "pattern": { "type": "string", "description": "For 'find': glob or substring pattern to match relative file paths." },
+                    "max_results": { "type": "integer", "description": "For 'find': maximum number of paths to return (1-300, default 80)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -588,7 +607,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Coder subtasks (`role: 'coder'`) automatically receive scoped `write_file`/`edit_file` access to their disjoint `target_files` in writable sessions (set `allow_writes: false` to keep a coder read-only). Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Coder subtasks (`role: 'coder'`) automatically receive scoped `file` (`write`/`edit`) access to their disjoint `target_files` in writable sessions (set `allow_writes: false` to keep a coder read-only). Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -600,7 +619,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "allow_writes": {
                         "type": "boolean",
-                        "description": "Optional batch default (default false). When true, 'coder' subtasks in this batch may edit/write ONLY their own disjoint target_files."
+                        "description": "Optional batch override. In writable sessions, 'coder' subtasks with disjoint target_files auto-enable scoped writes unless set to false."
                     },
                     "single_shot": {
                         "type": "boolean",
@@ -617,7 +636,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                                 "role": { "type": "string", "description": "Optional role: 'researcher' (default) or 'coder'." },
                                 "allow_writes": {
                                     "type": "boolean",
-                                    "description": "Optional (default false). Only valid when role is 'coder' and target_files is non-empty and disjoint from other write-enabled subtasks."
+                                    "description": "Optional per-subtask override. Only valid when role is 'coder' and target_files is non-empty and disjoint; auto-enabled in writable sessions unless set to false."
                                 },
                                 "single_shot": {
                                     "type": "boolean",

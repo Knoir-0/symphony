@@ -752,7 +752,7 @@ impl PermissionPolicy {
                 .decision
                     != PermissionDecision::Deny
             }
-            "file" | "read_file" | "list_dir" | "find_files" | "grep_search" => true,
+            "file" | "files" | "read_file" | "list_dir" | "find_files" | "grep_search" => true,
             "edit_file" | "write_file" => {
                 matches!(role, AgentRole::Conductor | AgentRole::Coder)
                     && self

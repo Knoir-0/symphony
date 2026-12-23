@@ -162,15 +162,15 @@ pub struct AgentLoopConfig {
     /// When `true`, injects XML `<tool_call>` instructions into the system prompt alongside
     /// OpenAI `tools` JSON so both 14B–70B `--jinja` models and 3B–8B local models can invoke tools.
     pub include_xml_tool_guide: bool,
-    /// Opt-in flag to expose outbound web tools (`web_search`, `fetch_url`, `lookup_package_docs`).
+    /// Opt-in flag to expose outbound web tools (`web_search`, `fetch_url`).
     pub allow_web_tools: bool,
     /// Opt-in flag to expose `git_push` and `create_pull_request`.
     pub allow_git_push: bool,
     /// When `true` and auto-matched skills declare `recommended_tools`, trim non-essential tools
     /// to reduce prompt tokens for smaller local GGUFs.
     pub trim_tools_to_skills: bool,
-    /// Grace period (in milliseconds) before eligible long-running tools (`run_tests`,
-    /// `run_linter`, `run_shell`, `delegate_subtasks`, `mcp__*`, and slow web/remote git calls)
+    /// Grace period (in milliseconds) before eligible long-running tools (`run_shell`,
+    /// `delegate_subtasks`, `mcp__*`, and slow web calls)
     /// automatically detach into a background job and return a `job_id`.
     /// `None` uses [`DEFAULT_BACKGROUND_TOOL_GRACE_MS`] (4000ms); `Some(0)` disables
     /// auto-detaching (only explicit `background: true` detaches).
@@ -577,7 +577,7 @@ where
 
     if is_android_hosted && !config.read_only {
         enriched_system.push_str(
-            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`list_dir`, `find_files`, `grep_search`, `file`), but shell commands (`run_shell`), git, and MCP tools are unavailable.",
+            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `grep_search`, `file`), but shell commands (`run_shell`), git, and MCP tools are unavailable.",
         );
     }
 

@@ -81,10 +81,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Dispatches a named built-in agent tool (`list_dir`, `find_files`, `read_file`, `grep_search`,
-/// `symbol_outline`, `edit_file`, `write_file`, `delete_file`, `move_file`, `run_shell`,
-/// `run_tests`, `run_linter`, `git_status`, `git_diff`, `git_show`, `git_log`, `git_blame`,
-/// `git_commit`, `git_push`, `create_pull_request`, `web_search`, `fetch_url`, `lookup_package_docs`)
+/// Dispatches a named built-in agent tool (`files`, `file`, `grep_search`, `run_shell`,
+/// `git`, `web_search`, `fetch_url`, plus legacy aliases `list_dir`, `find_files`,
+/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`)
 /// strictly confined to `worktree_root` on an authorized `code_exec` host.
 pub async fn execute_exec_tool(
     host_manifest: &CapabilityManifest,
@@ -137,15 +136,36 @@ pub async fn execute_exec_tool(
         _ => {}
     }
 
-    // Normalize legacy split tool names (`read_file`, `edit_file`, `write_file`, `delete_file`,
-    // `move_file`, `git_read`) into canonical `file` / `git` calls.
+    // Normalize legacy split tool names (`list_dir`, `find_files`, `read_file`, `edit_file`,
+    // `write_file`, `delete_file`, `move_file`, `git_read`) and `file`/`files` singular-plural
+    // mixups into canonical `files` / `file` / `git` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
+        "list_dir" => with_default_action("files", "list", arguments),
+        "find_files" => with_default_action("files", "find", arguments),
         "read_file" => with_default_action("file", "read", arguments),
         "write_file" => with_default_action("file", "write", arguments),
         "edit_file" => with_default_action("file", "edit", arguments),
         "delete_file" => with_default_action("file", "delete", arguments),
         "move_file" => with_default_action("file", "move", arguments),
         "git_read" => ("git".to_string(), arguments.clone()),
+        "file" => match arguments.get("action").and_then(Value::as_str) {
+            Some("list" | "find") => ("files".to_string(), arguments.clone()),
+            _ => ("file".to_string(), arguments.clone()),
+        },
+        "files" => match arguments.get("action").and_then(Value::as_str) {
+            Some("read" | "write" | "edit" | "delete" | "move") => {
+                ("file".to_string(), arguments.clone())
+            }
+            Some(_) => ("files".to_string(), arguments.clone()),
+            None => {
+                let inferred = if opt_str(arguments, "pattern").is_some() {
+                    "find"
+                } else {
+                    "list"
+                };
+                with_default_action("files", inferred, arguments)
+            }
+        },
         other => (other.to_string(), arguments.clone()),
     };
     let canon_name = canon_name_owned.as_str();
@@ -167,17 +187,25 @@ pub async fn execute_exec_tool(
     let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_root)?;
 
     let res: Result<(String, Vec<String>)> = match canon_name {
-        "list_dir" => {
-            let rel = opt_str(canon_args, "path").unwrap_or(".");
-            let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
-            tool_list_dir(&canon_wt, rel, max_depth).map(|s| (s, vec![]))
-        }
-        "find_files" => {
-            let pattern = opt_str(canon_args, "pattern").unwrap_or("");
-            let max_results = opt_usize(canon_args, "max_results")
-                .unwrap_or(80)
-                .clamp(1, 300);
-            tool_find_files(&canon_wt, pattern, max_results).map(|s| (s, vec![]))
+        "files" => {
+            let action = req_str(canon_args, "action")?;
+            match action {
+                "list" => {
+                    let rel = opt_str(canon_args, "path").unwrap_or(".");
+                    let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
+                    tool_list_dir(&canon_wt, rel, max_depth).map(|s| (s, vec![]))
+                }
+                "find" => {
+                    let pattern = opt_str(canon_args, "pattern").unwrap_or("");
+                    let max_results = opt_usize(canon_args, "max_results")
+                        .unwrap_or(80)
+                        .clamp(1, 300);
+                    tool_find_files(&canon_wt, pattern, max_results).map(|s| (s, vec![]))
+                }
+                other => Err(SymphonyError::Validation(format!(
+                    "unsupported files action '{other}'; use list or find"
+                ))),
+            }
         }
         "file" => {
             let action = req_str(canon_args, "action")?;
@@ -191,7 +219,14 @@ pub async fn execute_exec_tool(
                 "edit" => tool_edit_file(host_manifest, &canon_wt, canon_args),
                 "write" => {
                     let path = req_str(canon_args, "path")?;
-                    let content = req_str(canon_args, "content")?;
+                    let content = canon_args
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            SymphonyError::Validation(
+                                "missing required string parameter 'content'".into(),
+                            )
+                        })?;
                     let applied = apply_file_changes(
                         host_manifest,
                         &canon_wt,
@@ -567,11 +602,7 @@ fn collect_dir_entries(
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with(".git")
-            || rel.starts_with(".symphony")
-            || rel.contains("node_modules")
-            || rel.starts_with("target")
-        {
+        if rel.is_empty() || should_skip_repo_path(&rel) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
@@ -755,23 +786,37 @@ async fn execute_saf_tool(
 
     let uri = tree_uri.to_string();
     let res: Result<(String, Vec<String>)> = match canon_name {
-        "list_dir" => {
-            let rel = opt_str(canon_args, "path").unwrap_or(".").to_string();
-            let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
-            tokio::task::spawn_blocking(move || provider.list_dir(&uri, &rel, max_depth))
-                .await
-                .map_err(|e| SymphonyError::Validation(format!("SAF list_dir join failed: {e}")))?
-                .map(|s| (s, vec![]))
-        }
-        "find_files" => {
-            let pattern = opt_str(canon_args, "pattern").unwrap_or("").to_string();
-            let max_results = opt_usize(canon_args, "max_results")
-                .unwrap_or(80)
-                .clamp(1, 300);
-            tokio::task::spawn_blocking(move || provider.find_files(&uri, &pattern, max_results))
-                .await
-                .map_err(|e| SymphonyError::Validation(format!("SAF find_files join failed: {e}")))?
-                .map(|s| (s, vec![]))
+        "files" => {
+            let action = req_str(canon_args, "action")?;
+            match action {
+                "list" => {
+                    let rel = opt_str(canon_args, "path").unwrap_or(".").to_string();
+                    let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
+                    tokio::task::spawn_blocking(move || provider.list_dir(&uri, &rel, max_depth))
+                        .await
+                        .map_err(|e| {
+                            SymphonyError::Validation(format!("SAF list_dir join failed: {e}"))
+                        })?
+                        .map(|s| (s, vec![]))
+                }
+                "find" => {
+                    let pattern = opt_str(canon_args, "pattern").unwrap_or("").to_string();
+                    let max_results = opt_usize(canon_args, "max_results")
+                        .unwrap_or(80)
+                        .clamp(1, 300);
+                    tokio::task::spawn_blocking(move || {
+                        provider.find_files(&uri, &pattern, max_results)
+                    })
+                    .await
+                    .map_err(|e| {
+                        SymphonyError::Validation(format!("SAF find_files join failed: {e}"))
+                    })?
+                    .map(|s| (s, vec![]))
+                }
+                other => Err(SymphonyError::Validation(format!(
+                    "unsupported files action '{other}'; use list or find"
+                ))),
+            }
         }
         "file" => {
             let action = req_str(canon_args, "action")?;
@@ -1604,10 +1649,66 @@ mod tests {
             .unwrap();
         assert!(listed.success && listed.output.contains("src/"));
 
+        let listed_canon = execute_exec_tool(&m, &repo, &repo, "files", &json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(listed_canon.success && listed_canon.output.contains("src/"));
+
         let found = execute_exec_tool(&m, &repo, &repo, "find_files", &json!({"pattern": "*.rs"}))
             .await
             .unwrap();
         assert!(found.success && found.output.contains("src/lib.rs"));
+
+        let found_canon = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "find", "pattern": "*.rs"}),
+        )
+        .await
+        .unwrap();
+        assert!(found_canon.success && found_canon.output.contains("src/lib.rs"));
+
+        // Verify file(action="write") preserves leading/trailing whitespace and supports empty files.
+        let empty_write = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "file",
+            &json!({"action": "write", "path": "src/.gitkeep", "content": ""}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            empty_write.success,
+            "empty file write failed: {}",
+            empty_write.output
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("src/.gitkeep")).unwrap(),
+            ""
+        );
+
+        let ws_content = "  indented\nline2\n\n";
+        let ws_write = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "file",
+            &json!({"action": "write", "path": "src/ws.txt", "content": ws_content}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            ws_write.success,
+            "whitespace write failed: {}",
+            ws_write.output
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("src/ws.txt")).unwrap(),
+            ws_content
+        );
 
         let read = execute_exec_tool(
             &m,

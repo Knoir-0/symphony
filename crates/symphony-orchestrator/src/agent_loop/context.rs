@@ -159,7 +159,23 @@ fn format_ledger_entry(tc: &Value, tool_output: Option<&str>) -> String {
                 .unwrap_or_else(|| meta.name.clone());
             format!("- {} `{cmd}` -> {outcome}", meta.name)
         }
-        ("grep_search" | "find_files", _) => {
+        ("files", Some("find")) | ("find_files", _) => {
+            let q = meta
+                .query
+                .as_deref()
+                .map(|s| clip_inline(s, 32))
+                .unwrap_or_default();
+            if q.is_empty() {
+                format!("- files(find) -> {outcome}")
+            } else {
+                format!("- files(find) `{q}` -> {outcome}")
+            }
+        }
+        ("files", Some("list")) | ("list_dir", _) => {
+            let path = meta.path.as_deref().unwrap_or(".");
+            format!("- files(list) `{path}` -> {outcome}")
+        }
+        ("grep_search", _) => {
             let q = meta
                 .query
                 .as_deref()

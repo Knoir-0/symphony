@@ -9,14 +9,14 @@ name: codebase-explorer
 description: Rapidly map an unfamiliar repository's architecture, entrypoints, data flow, and test harness.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [list_dir, find_files, grep_search, file, git, memory]
+tools: [files, grep_search, file, git, memory]
 auto_match: [explore, architecture, understand codebase, overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
 ---
 # Codebase Explorer Playbook
 
-1. **Map the Top-Level Layout**: Call `list_dir` on `.` and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
-2. **Locate Entrypoints & Core Modules**: Use `find_files` and `grep_search` to identify main binaries, services, routers, and domain models.
+1. **Map the Top-Level Layout**: Call `files` (`action: "list"`, path `.`) and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
+2. **Locate Entrypoints & Core Modules**: Use `files` (`action: "find"`) and `grep_search` to identify main binaries, services, routers, and domain models.
 3. **Trace Call Chains**: Use `grep_search` on key symbols to follow request/data flow end-to-end.
 4. **Check Recent History**: Run `git` (`action: "log"`, limit 10) to see recent conventions and active areas of change.
 5. **Deliver a Crisp Brief**: Summarize exact file paths, line ranges, key interfaces, and the test command — never guess paths you did not inspect.
@@ -29,13 +29,13 @@ name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [list_dir, find_files, grep_search, file, git]
+tools: [files, grep_search, file, git]
 auto_match: [plan, design, architect, proposal, spec, breakdown, implementation plan, architecture plan]
 min_model_tier: small
 ---
 # Implementation Planner Playbook
 
-1. **Inspect Before Proposing**: Use `list_dir`, `find_files`, `grep_search`, and `file` (`action: "read"`) to verify every file path, type, and function signature you reference.
+1. **Inspect Before Proposing**: Use `files` (`action: "list"` / `"find"`), `grep_search`, and `file` (`action: "read"`) to verify every file path, type, and function signature you reference.
 2. **Scope the Change**: Identify the minimal set of files to create, modify, or delete, and note any backwards-compatibility or cross-crate impacts.
 3. **Structure the Plan**:
    - **Goal & Constraints**: 2-sentence summary of what changes and what stays untouched.
@@ -51,7 +51,7 @@ name: mesh-delegation
 description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`).
 domain: core_engineering
 roles: [conductor, researcher, coder]
-tools: [symphony_status, delegate_subtasks, find_files, grep_search, file]
+tools: [symphony_status, delegate_subtasks, files, grep_search, file]
 auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet]
 min_model_tier: small
 ---
@@ -97,13 +97,13 @@ name: tdd-and-testing
 description: Implement features with TDD and expand deterministic test coverage for edge cases and error paths.
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
-tools: [find_files, grep_search, file, run_shell]
+tools: [files, grep_search, file, run_shell]
 auto_match: [implement, add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
 ---
 # TDD & Testing Playbook
 
-1. **Study Existing Patterns & Test Conventions**: Use `find_files`, `grep_search`, and `file` (`action: "read"`) to match repo naming, error types, contracts, and test/fixture organization.
+1. **Study Existing Patterns & Test Conventions**: Use `files` (`action: "find"`), `grep_search`, and `file` (`action: "read"`) to match repo naming, error types, contracts, and test/fixture organization.
 2. **Design Minimal Interfaces**: For new features, keep public types small, strictly typed, and backwards-compatible; avoid speculative abstractions.
 3. **Target High-Value Deterministic Tests**: Cover happy paths, untested branches, boundary/empty inputs, error propagation, and concurrency/state transitions using tempdirs or mocks rather than sleeps or external network calls. For new features, write failing tests first.
 4. **Implement Incrementally (or Propose in Plan Mode)**: Use `file` (`action: "edit"` or `"write"`) in focused changes rather than whole-file rewrites. (In read-only/Plan mode where edit/test tools are unavailable, list exact target files, test cases, and assertions to add.)
@@ -136,7 +136,7 @@ name: ui-mockup-designer
 description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
 domain: core_engineering
 roles: [conductor, coder, researcher]
-tools: [file, find_files, grep_search]
+tools: [file, files, grep_search]
 auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
 min_model_tier: small
 ---
@@ -156,7 +156,7 @@ name: api-contract-engineer
 description: Evolve REST, RPC, GraphQL, and IPC contracts safely with boundary validation and synced client/server types.
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
-tools: [find_files, grep_search, file, run_shell]
+tools: [files, grep_search, file, run_shell]
 auto_match: [api contract, ipc, endpoint, rest api, graphql, rpc, breaking change, request schema, response schema, payload, webhook, openapi]
 min_model_tier: small
 ---
@@ -175,13 +175,13 @@ name: database-sql-engineer
 description: Design safe SQLite/Postgres/MySQL schemas, additive migrations, indexed queries, and transactional data access.
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
-tools: [find_files, grep_search, file, run_shell]
+tools: [files, grep_search, file, run_shell]
 auto_match: [sql, sqlite, postgres, postgresql, mysql, database, migration, schema migration, query plan, sqlx, diesel, rusqlite, prisma, drizzle, alembic, orm]
 min_model_tier: small
 ---
 # Database & SQL Engineer Playbook
 
-1. **Inspect Existing Schema & Migrations**: Use `find_files`, `grep_search`, and `file` (`action: "read"`) to read current table definitions, indexes, foreign keys, and migration conventions before changing anything.
+1. **Inspect Existing Schema & Migrations**: Use `files` (`action: "find"`), `grep_search`, and `file` (`action: "read"`) to read current table definitions, indexes, foreign keys, and migration conventions before changing anything.
 2. **Write Safe, Additive Migrations**: Prefer additive changes (`ADD COLUMN` with defaults, new tables/indexes) and idempotent guards (`IF NOT EXISTS`); avoid destructive `DROP`/`ALTER` rewrites without an explicit data-backfill and rollback plan.
 3. **Guard Performance & Integrity**: Always use parameterized queries (never string-interpolate values), verify indexes on filter/join keys (`EXPLAIN QUERY PLAN` / `EXPLAIN`), and wrap multi-step writes in atomic transactions.
 4. **Verify Against Real Data Paths**: Test migrations on both a fresh database and an existing populated schema via `run_shell`. (In read-only/Plan mode, specify the exact DDL, backfill steps, and rollback plan without executing.)
@@ -380,7 +380,7 @@ name: security-auditor
 description: Audit code and diffs for injection, path traversal, auth bypass, secret leaks, and unsafe command execution.
 domain: quality_security
 roles: [verifier, researcher, conductor]
-tools: [grep_search, file, git, find_files]
+tools: [grep_search, file, git, files]
 auto_match: [security, vulnerability, security audit, auth bypass, injection, path traversal, tls, secret leak, cve, xss, csrf]
 min_model_tier: small
 ---
@@ -457,7 +457,7 @@ name: api-docs-writer
 description: Write accurate, concise READMEs, API docs, architecture notes, and inline doc comments grounded in actual code.
 domain: git_docs_ops
 roles: [conductor, coder, researcher]
-tools: [find_files, file, grep_search]
+tools: [files, file, grep_search]
 auto_match: [write docs, update docs, documentation, readme, docstring, api docs, changelog, doc comment]
 min_model_tier: small
 ---
