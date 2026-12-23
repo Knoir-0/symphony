@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -970,6 +971,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const shouldAutoScrollRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const wasOutputtingRef = useRef(false);
+  const pendingInitialScrollRef = useRef(true);
+  const lastScrolledGoalIdRef = useRef<string | null | undefined>(undefined);
 
   const isAutonomousPipelineActive =
     activeSession?.status === "planning" ||
@@ -1004,6 +1007,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     // If the user scrolled upward away from the bottom, stop following output.
     if (currentScrollTop < prevScrollTop - 2) {
       shouldAutoScrollRef.current = false;
+      pendingInitialScrollRef.current = false;
       return;
     }
 
@@ -1097,6 +1101,49 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const hasChatContent =
     timeline.length > 0 || liveStreamBlocks.length > 0 || isGenerating;
 
+  // Load into the bottom scroll position when switching chats (both cached and async-loaded).
+  useLayoutEffect(() => {
+    if (lastScrolledGoalIdRef.current !== activeGoalId) {
+      lastScrolledGoalIdRef.current = activeGoalId;
+      shouldAutoScrollRef.current = true;
+      lastScrollTopRef.current = 0;
+      pendingInitialScrollRef.current = true;
+    }
+
+    if (
+      !pendingInitialScrollRef.current ||
+      !shouldAutoScrollRef.current ||
+      canvasPreviewIndex !== null ||
+      !hasChatContent
+    ) {
+      return;
+    }
+
+    scrollMessagesToBottom();
+  }, [
+    activeGoalId,
+    hasChatContent,
+    timeline,
+    liveStreamBlocks,
+    canvasPreviewIndex,
+    scrollMessagesToBottom,
+  ]);
+
+  // End the initial-load scroll settle window shortly after content appears.
+  useEffect(() => {
+    if (
+      !pendingInitialScrollRef.current ||
+      canvasPreviewIndex !== null ||
+      !hasChatContent
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pendingInitialScrollRef.current = false;
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [activeGoalId, hasChatContent, canvasPreviewIndex]);
+
   // Auto-scroll while the agent is outputting unless the user scrolled away from the bottom.
   useEffect(() => {
     const startedOutputting = isAgentOutputting && !wasOutputtingRef.current;
@@ -1129,7 +1176,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     if (!contentEl || typeof ResizeObserver === "undefined") return;
 
     const observer = new ResizeObserver(() => {
-      if (isAgentOutputtingRef.current && shouldAutoScrollRef.current) {
+      if (
+        (isAgentOutputtingRef.current || pendingInitialScrollRef.current) &&
+        shouldAutoScrollRef.current
+      ) {
         scrollMessagesToBottom();
       }
     });
