@@ -53,7 +53,8 @@ type SettingsSectionId =
   | "storage"
   | "runtime"
   | "errors"
-  | "licenses";
+  | "licenses"
+  | "attributions";
 
 interface SettingsViewProps {
   themePreference: ThemePreference;
@@ -252,8 +253,13 @@ const SECTION_META: Record<
     icon: ScrollText,
   },
   licenses: {
-    label: "Licenses & Attributions",
-    subtitle: "MIT / Apache-2.0 & third-party notices",
+    label: "Licenses",
+    subtitle: "Symphony MIT & Apache-2.0 licenses",
+    icon: ShieldCheck,
+  },
+  attributions: {
+    label: "Attributions",
+    subtitle: "Third-party open-source notices",
     icon: Scale,
   },
 };
@@ -500,7 +506,7 @@ export function SettingsView({
     }> = [
       { eyebrow: "Preferences", items: ["appearance", "notifications"] },
       { eyebrow: "System", items: ["storage", "runtime", "errors"] },
-      { eyebrow: "About", items: ["licenses"] },
+      { eyebrow: "About", items: ["licenses", "attributions"] },
     ];
 
     const renderBadge = (id: SettingsSectionId) => {
@@ -538,6 +544,7 @@ export function SettingsView({
             </span>
           );
         case "licenses":
+        case "attributions":
           return null;
       }
     };
@@ -1320,7 +1327,11 @@ export function SettingsView({
       case "errors":
         return <ErrorLogView embedded onCountChange={onErrorLogCountChange} />;
       case "licenses":
-        return <LicensesView embedded />;
+        return <LicensesView key="licenses" embedded section="licenses" />;
+      case "attributions":
+        return (
+          <LicensesView key="attributions" embedded section="attributions" />
+        );
     }
   };
 

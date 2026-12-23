@@ -20,9 +20,12 @@ import { SegmentedControl } from "./ui/SegmentedControl";
 type CategoryFilter = "all" | LicenseCategory;
 type OwnLicenseTab = "mit" | "apache";
 
+export type LicensesSection = "all" | "licenses" | "attributions";
+
 interface LicensesViewProps {
   onBack?: () => void;
   embedded?: boolean;
+  section?: LicensesSection;
 }
 
 const CATEGORY_LABELS: Record<LicenseCategory, string> = {
@@ -31,9 +34,9 @@ const CATEGORY_LABELS: Record<LicenseCategory, string> = {
   web: "Web",
 };
 
-function formatAllNoticesForCopy(): string {
-  const { own, attributions, licenseTexts } = LICENSE_MANIFEST;
-  const sections: string[] = [
+function formatOwnLicensesForCopy(): string {
+  const { own, licenseTexts } = LICENSE_MANIFEST;
+  return [
     `${own.name} v${own.version}`,
     `${own.copyright}`,
     `License: ${own.spdx}`,
@@ -43,7 +46,12 @@ function formatAllNoticesForCopy(): string {
     "",
     "=== APACHE LICENSE 2.0 ===",
     licenseTexts[own.apacheTextIndex] ?? "",
-    "",
+  ].join("\n");
+}
+
+function formatAttributionsForCopy(): string {
+  const { attributions, licenseTexts } = LICENSE_MANIFEST;
+  const sections: string[] = [
     "=== THIRD-PARTY OPEN-SOURCE ATTRIBUTIONS ===",
   ];
 
@@ -65,9 +73,14 @@ function formatAllNoticesForCopy(): string {
   return sections.join("\n");
 }
 
+function formatAllNoticesForCopy(): string {
+  return `${formatOwnLicensesForCopy()}\n\n${formatAttributionsForCopy()}`;
+}
+
 export function LicensesView({
   onBack,
   embedded = false,
+  section = "all",
 }: LicensesViewProps) {
   const [ownTab, setOwnTab] = useState<OwnLicenseTab>("mit");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
@@ -128,8 +141,17 @@ export function LicensesView({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
 
+  const showLicenses = section === "all" || section === "licenses";
+  const showAttributions = section === "all" || section === "attributions";
+
   const handleCopyAllNotices = useCallback(async () => {
-    const ok = await copyTextToClipboard(formatAllNoticesForCopy());
+    const text =
+      section === "licenses"
+        ? formatOwnLicensesForCopy()
+        : section === "attributions"
+          ? formatAttributionsForCopy()
+          : formatAllNoticesForCopy();
+    const ok = await copyTextToClipboard(text);
     if (!ok) return;
     setCopiedAll(true);
     if (copyTimerRef.current !== null) {
@@ -138,7 +160,16 @@ export function LicensesView({
     copyTimerRef.current = window.setTimeout(() => {
       setCopiedAll(false);
     }, 1800);
-  }, []);
+  }, [section]);
+
+  const copyLabel =
+    section === "licenses" ? "Copy Licenses" : "Copy All Notices";
+  const copyTitle =
+    section === "licenses"
+      ? "Copy Symphony MIT and Apache-2.0 licenses"
+      : section === "attributions"
+        ? "Copy all third-party open-source notices"
+        : "Copy Symphony licenses and all third-party notices";
 
   const ownLicenseText =
     ownTab === "mit"
@@ -167,139 +198,147 @@ export function LicensesView({
         <CopyButton
           copied={copiedAll}
           onCopy={() => void handleCopyAllNotices()}
-          label="Copy All Notices"
+          label={copyLabel}
           copiedLabel="Copied"
-          title="Copy Symphony licenses and all third-party notices"
+          title={copyTitle}
         />
       </div>
 
       {/* Symphony Own Dual-License Card */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-zinc-100">
-                  {own.name} v{own.version}
-                </h2>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border border-violet-500/35 bg-violet-500/15 text-violet-200">
-                  {own.spdx}
-                </span>
+      {showLicenses && (
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               </div>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                {own.copyright} · Dual-licensed under MIT or Apache-2.0 at your
-                option.
-              </p>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-zinc-100">
+                    {own.name} v{own.version}
+                  </h2>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border border-violet-500/35 bg-violet-500/15 text-violet-200">
+                    {own.spdx}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {own.copyright} · Dual-licensed under MIT or Apache-2.0 at your
+                  option.
+                </p>
+              </div>
             </div>
+
+            <SegmentedControl<OwnLicenseTab>
+              value={ownTab}
+              onChange={setOwnTab}
+              ariaLabel="Symphony license text"
+              size="sm"
+              options={[
+                { value: "mit", label: "MIT" },
+                { value: "apache", label: "Apache-2.0" },
+              ]}
+            />
           </div>
 
-          <SegmentedControl<OwnLicenseTab>
-            value={ownTab}
-            onChange={setOwnTab}
-            ariaLabel="Symphony license text"
-            size="sm"
-            options={[
-              { value: "mit", label: "MIT" },
-              { value: "apache", label: "Apache-2.0" },
-            ]}
-          />
+          <pre
+            className={`rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 text-[0.6875rem] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed overflow-y-auto select-text ${
+              section === "licenses" ? "max-h-[65vh]" : "max-h-60"
+            }`}
+          >
+            {ownLicenseText}
+          </pre>
         </div>
-
-        <pre className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 text-[0.6875rem] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto select-text">
-          {ownLicenseText}
-        </pre>
-      </div>
+      )}
 
       {/* Third-Party Open-Source Attributions */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
-              <Scale className="h-4 w-4" aria-hidden="true" />
+      {showAttributions && (
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 sm:p-5 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+                <Scale className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Open-Source Attributions
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Bundled native engines, direct Rust workspace crates, and
+                  frontend libraries used by Symphony.
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Open-Source Attributions
-              </h3>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Bundled native engines, direct Rust workspace crates, and
-                frontend libraries used by Symphony.
-              </p>
-            </div>
-          </div>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300 shrink-0">
-            {filteredAttributions.length} of {attributions.length}
-          </span>
-        </div>
-
-        {/* Search & Category Filter */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search package, license (MIT, Apache-2.0, BSD…), or author…"
-              aria-label="Search open-source attributions"
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-950/80 pl-9 pr-9 py-2 text-xs sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 focus:ring-1 focus:ring-violet-500/30 transition"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                aria-label="Clear search filter"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/80 transition"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-300 shrink-0">
+              {filteredAttributions.length} of {attributions.length}
+            </span>
           </div>
 
-          <SegmentedControl<CategoryFilter>
-            value={categoryFilter}
-            onChange={setCategoryFilter}
-            ariaLabel="Filter by dependency category"
-            fullWidthMobile
-            size="sm"
-            options={[
-              { value: "all", label: "All", badge: counts.all },
-              { value: "native", label: "Native", badge: counts.native },
-              { value: "rust", label: "Rust", badge: counts.rust },
-              { value: "web", label: "Web", badge: counts.web },
-            ]}
-          />
-        </div>
-
-        {/* Attribution List */}
-        {filteredAttributions.length === 0 ? (
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-6 text-center text-xs text-zinc-400">
-            No attributions match your current search or category filter.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {filteredAttributions.map((entry) => (
-              <AttributionRow
-                key={entry.id}
-                entry={entry}
-                expanded={Boolean(expandedIds[entry.id])}
-                licenseText={
-                  entry.licenseTextIndex !== null
-                    ? (licenseTexts[entry.licenseTextIndex] ?? null)
-                    : null
-                }
-                onToggle={() => toggleExpanded(entry.id)}
+          {/* Search & Category Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400"
+                aria-hidden="true"
               />
-            ))}
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search package, license (MIT, Apache-2.0, BSD…), or author…"
+                aria-label="Search open-source attributions"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/80 pl-9 pr-9 py-2 text-xs sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 focus:ring-1 focus:ring-violet-500/30 transition"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search filter"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/80 transition"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <SegmentedControl<CategoryFilter>
+              value={categoryFilter}
+              onChange={setCategoryFilter}
+              ariaLabel="Filter by dependency category"
+              fullWidthMobile
+              size="sm"
+              options={[
+                { value: "all", label: "All", badge: counts.all },
+                { value: "native", label: "Native", badge: counts.native },
+                { value: "rust", label: "Rust", badge: counts.rust },
+                { value: "web", label: "Web", badge: counts.web },
+              ]}
+            />
           </div>
-        )}
-      </div>
+
+          {/* Attribution List */}
+          {filteredAttributions.length === 0 ? (
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-6 text-center text-xs text-zinc-400">
+              No attributions match your current search or category filter.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredAttributions.map((entry) => (
+                <AttributionRow
+                  key={entry.id}
+                  entry={entry}
+                  expanded={Boolean(expandedIds[entry.id])}
+                  licenseText={
+                    entry.licenseTextIndex !== null
+                      ? (licenseTexts[entry.licenseTextIndex] ?? null)
+                      : null
+                  }
+                  onToggle={() => toggleExpanded(entry.id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }
