@@ -861,6 +861,35 @@ export function SkillsView({
     }
   }
 
+  async function handleToggleMcpEnabled(
+    server: McpServerView,
+    nextEnabled: boolean,
+  ) {
+    const name = server.config.name;
+    setBusyKey(`toggle-mcp-${name}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await upsertMcpServer(
+        daemonPort,
+        name,
+        server.config.transport,
+        nextEnabled,
+      );
+      setMcpServers((prev) =>
+        prev.map((m) => (m.config.name === name ? updated : m)),
+      );
+      await loadAll();
+    } catch (e) {
+      reportError(
+        e,
+        `Failed to ${nextEnabled ? "enable" : "disable"} MCP server "${name}"`,
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function handleRefreshMcp(name: string) {
     setBusyKey(`refresh-mcp-${name}`);
     setError(null);
@@ -980,6 +1009,9 @@ export function SkillsView({
       );
     }
     if (tab === "mcp" && selectedMcp) {
+      if (!selectedMcp.config.enabled) {
+        return <StatusPill tone="neutral">Disabled</StatusPill>;
+      }
       return (
         <StatusPill
           tone={selectedMcp.status.connected ? "emerald" : "rose"}
@@ -1059,6 +1091,9 @@ export function SkillsView({
         setConfirmDeleteMcp(null);
         if (variant === "mobile") setMobileDetailOpen(true);
       }}
+      onToggleMcpEnabled={(server, next) =>
+        void handleToggleMcpEnabled(server, next)
+      }
       onCreatePlaybook={(domain) => openCreatePlaybook(domain)}
       onCreateMcp={openCreateMcp}
       onRefresh={() => void loadAll()}
@@ -1779,51 +1814,26 @@ export function SkillsView({
               (selectedTool ? (
                 <div className="max-w-3xl mx-auto space-y-5 pb-4">
                   {/* 1. Unboxed Hero */}
-                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="h-7 flex items-center gap-2">
-                        <span className="text-xs font-mono text-zinc-400 truncate">
-                          {selectedTool.category} ·{" "}
-                          {selectedTool.mcp_server
-                            ? `mcp:${selectedTool.mcp_server}`
-                            : "built-in"}
-                        </span>
-                      </div>
-                      <div className="min-h-[36px] flex items-center gap-2 flex-wrap">
-                        <h2 className="font-mono text-base md:text-lg font-semibold tracking-tight text-zinc-100 break-all leading-snug">
-                          {selectedTool.name}
-                        </h2>
-                        {selectedTool.requires_code_exec && (
-                          <MetaTag tone="amber">
-                            <Terminal className="h-3 w-3" aria-hidden="true" />
-                            code-exec
-                          </MetaTag>
-                        )}
-                      </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="h-7 flex items-center gap-2">
+                      <span className="text-xs font-mono text-zinc-400 truncate">
+                        {selectedTool.category} ·{" "}
+                        {selectedTool.mcp_server
+                          ? `mcp:${selectedTool.mcp_server}`
+                          : "built-in"}
+                      </span>
                     </div>
-
-                    {!selectedTool.mcp_server && (
-                      <div className="flex items-center gap-2 shrink-0 sm:pt-7">
-                        <span className="text-xs text-zinc-400">
-                          {selectedTool.enabled !== false
-                            ? "Enabled"
-                            : "Disabled"}
-                        </span>
-                        <Switch
-                          checked={selectedTool.enabled !== false}
-                          disabled={
-                            busyKey === `toggle-tool-${selectedTool.name}`
-                          }
-                          label={`${selectedTool.enabled !== false ? "Disable" : "Enable"} ${selectedTool.name} tool`}
-                          onChange={() =>
-                            void handleToggleToolEnabled(
-                              selectedTool.name,
-                              selectedTool.enabled === false,
-                            )
-                          }
-                        />
-                      </div>
-                    )}
+                    <div className="min-h-[36px] flex items-center gap-2 flex-wrap">
+                      <h2 className="font-mono text-base md:text-lg font-semibold tracking-tight text-zinc-100 break-all leading-snug">
+                        {selectedTool.name}
+                      </h2>
+                      {selectedTool.requires_code_exec && (
+                        <MetaTag tone="amber">
+                          <Terminal className="h-3 w-3" aria-hidden="true" />
+                          code-exec
+                        </MetaTag>
+                      )}
+                    </div>
                   </div>
 
                   {selectedTool.enabled === false && (
@@ -1841,10 +1851,32 @@ export function SkillsView({
 
                   {/* 2. Description Card */}
                   <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 overflow-hidden">
-                    <div className="px-4 py-3 border-b border-zinc-800/80">
+                    <div className="px-4 py-3 border-b border-zinc-800/80 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-zinc-400">
                         Description
                       </span>
+                      {!selectedTool.mcp_server && (
+                        <div className="inline-flex items-center gap-2">
+                          <span className="text-xs text-zinc-400">
+                            {selectedTool.enabled !== false
+                              ? "Enabled"
+                              : "Disabled"}
+                          </span>
+                          <Switch
+                            checked={selectedTool.enabled !== false}
+                            disabled={
+                              busyKey === `toggle-tool-${selectedTool.name}`
+                            }
+                            label={`${selectedTool.enabled !== false ? "Disable" : "Enable"} ${selectedTool.name} tool`}
+                            onChange={() =>
+                              void handleToggleToolEnabled(
+                                selectedTool.name,
+                                selectedTool.enabled === false,
+                              )
+                            }
+                          />
+                        </div>
+                      )}
                     </div>
                     <div className="p-4">
                       <p className="text-sm text-zinc-200 leading-relaxed">
@@ -2095,8 +2127,14 @@ export function SkillsView({
                                 key="mcp-reconnect"
                                 type="button"
                                 disabled={
+                                  !selectedMcp.config.enabled ||
                                   busyKey ===
-                                  `refresh-mcp-${selectedMcp.config.name}`
+                                    `refresh-mcp-${selectedMcp.config.name}`
+                                }
+                                title={
+                                  !selectedMcp.config.enabled
+                                    ? "Enable this server to reconnect"
+                                    : undefined
                                 }
                                 onClick={() =>
                                   void handleRefreshMcp(selectedMcp.config.name)
@@ -2171,18 +2209,56 @@ export function SkillsView({
                       )}
                   </div>
 
-                  {!isEditing && selectedMcp?.status.last_error && (
-                    <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-                      {selectedMcp.status.last_error}
+                  {!isEditing && selectedMcp && !selectedMcp.config.enabled && (
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-3.5 py-2.5 text-xs text-zinc-400 flex items-center gap-2">
+                      <Info
+                        className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Disabled — disconnected and excluded from agent tool
+                        schemas until re-enabled.
+                      </span>
                     </div>
                   )}
 
+                  {!isEditing &&
+                    selectedMcp?.config.enabled &&
+                    selectedMcp.status.last_error && (
+                      <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+                        {selectedMcp.status.last_error}
+                      </div>
+                    )}
+
                   {/* 2. Connection Card (Identical row-by-row skeleton in View & Edit/Create) */}
                   <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
-                    <div className="px-4 py-3">
+                    <div className="px-4 py-3 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-zinc-400">
                         Connection
                       </span>
+                      {editorMode !== "create" && selectedMcp && (
+                        <div className="inline-flex items-center gap-2">
+                          <span className="text-xs text-zinc-400">
+                            {selectedMcp.config.enabled
+                              ? "Enabled"
+                              : "Disabled"}
+                          </span>
+                          <Switch
+                            checked={selectedMcp.config.enabled}
+                            disabled={
+                              busyKey ===
+                              `toggle-mcp-${selectedMcp.config.name}`
+                            }
+                            label={`${selectedMcp.config.enabled ? "Disable" : "Enable"} ${selectedMcp.config.name} MCP server`}
+                            onChange={() =>
+                              void handleToggleMcpEnabled(
+                                selectedMcp,
+                                !selectedMcp.config.enabled,
+                              )
+                            }
+                          />
+                        </div>
+                      )}
                     </div>
 
                     {renderSettingRow(

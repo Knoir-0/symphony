@@ -108,6 +108,7 @@ export interface IntelligenceRailPanelProps {
   onSelectTool: (name: string) => void;
   onToggleToolEnabled: (name: string, nextEnabled: boolean) => void;
   onSelectMcp: (name: string) => void;
+  onToggleMcpEnabled: (server: McpServerView, nextEnabled: boolean) => void;
   onCreatePlaybook: (domain?: string) => void;
   onCreateMcp: () => void;
   onRefresh: () => void;
@@ -143,6 +144,7 @@ export function IntelligenceRailPanel({
   onSelectTool,
   onToggleToolEnabled,
   onSelectMcp,
+  onToggleMcpEnabled,
   onCreatePlaybook,
   onCreateMcp,
   onRefresh,
@@ -714,9 +716,16 @@ export function IntelligenceRailPanel({
             </div>
           ) : (
             <div className="space-y-0.5">
-              {filteredMcpServers.map(({ config, status }) => {
+              {filteredMcpServers.map((server) => {
+                const { config, status } = server;
                 const isSelected =
                   !isMobile && !isCreating && selectedMcpName === config.name;
+                const isTogglingThis = busyKey === `toggle-mcp-${config.name}`;
+                const dotTone: SemanticTone = !config.enabled
+                  ? "neutral"
+                  : status.connected
+                    ? "emerald"
+                    : "rose";
                 return (
                   <div
                     key={config.name}
@@ -727,36 +736,53 @@ export function IntelligenceRailPanel({
                       isSelected
                         ? "bg-violet-500/15 border-violet-500/30 text-violet-100 font-medium"
                         : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
-                    }`}
+                    } ${!config.enabled ? "opacity-65" : ""}`}
                   >
                     <div className="flex items-start gap-2 min-w-0 flex-1">
                       <span className="pt-1.5 inline-flex shrink-0">
                         <StatusDot
-                          tone={status.connected ? "emerald" : "rose"}
+                          tone={dotTone}
+                          className={!config.enabled ? "text-zinc-600" : ""}
                         />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <span className="font-mono text-xs font-medium text-zinc-100 truncate">
                             {config.name}
                           </span>
                           <MetaTag mono>{config.transport.type}</MetaTag>
                         </div>
                         <div className="text-[0.6875rem] font-mono text-zinc-500 truncate mt-0.5 leading-tight">
-                          {status.connected
-                            ? `${status.tools_count} ${
-                                status.tools_count === 1 ? "tool" : "tools"
-                              } ready`
-                            : "Disconnected"}
+                          {!config.enabled
+                            ? "Disabled"
+                            : status.connected
+                              ? `${status.tools_count} ${
+                                  status.tools_count === 1 ? "tool" : "tools"
+                                } ready`
+                              : "Disconnected"}
                         </div>
                       </div>
                     </div>
-                    {isMobile && (
-                      <ChevronRight
-                        className="h-3.5 w-3.5 text-zinc-600 shrink-0"
-                        aria-hidden="true"
+                    <div
+                      className="flex items-center gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Switch
+                        size="sm"
+                        checked={config.enabled}
+                        disabled={isTogglingThis}
+                        label={`${config.enabled ? "Disable" : "Enable"} ${config.name} MCP server`}
+                        onChange={() =>
+                          onToggleMcpEnabled(server, !config.enabled)
+                        }
                       />
-                    )}
+                      {isMobile && (
+                        <ChevronRight
+                          className="h-3.5 w-3.5 text-zinc-600 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
                   </div>
                 );
               })}
