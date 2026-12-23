@@ -150,10 +150,8 @@ export interface RuntimePopoverProps {
   showLocalModelControl: boolean;
   isLocalModelWarm: boolean;
   isModelBusy: string | null;
-  thinkingLevel: ThinkingLevel;
   onSetTargetNodeId: (nodeId: string) => void;
   onSetSelectedModelId: (modelId: string) => void;
-  onSetThinkingLevel: (level: ThinkingLevel) => void;
   onSetRoutePopoverOpen: (open: boolean) => void;
   onLoadModel: (modelId: string) => void;
   onOpenModelsSection: () => void;
@@ -174,10 +172,8 @@ export function RuntimePopover({
   showLocalModelControl,
   isLocalModelWarm,
   isModelBusy,
-  thinkingLevel,
   onSetTargetNodeId,
   onSetSelectedModelId,
-  onSetThinkingLevel,
   onSetRoutePopoverOpen,
   onLoadModel,
   onOpenModelsSection,
@@ -197,13 +193,6 @@ export function RuntimePopover({
           latencyMs: p.latency_ms,
         })),
     );
-
-  const thinkingCaps = resolveModelThinkingCapabilities({
-    selectedModelId,
-    selectedLocalModel,
-    sup,
-    externalProviders,
-  });
 
   return (
     <div className="absolute bottom-full left-0 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-3 z-30 space-y-3">
@@ -433,46 +422,6 @@ export function RuntimePopover({
           </div>
         )}
       </div>
-
-      {/* Thinking */}
-      {thinkingCaps.options.length > 0 && (
-        <div className="space-y-1.5 pt-2.5 border-t border-zinc-800">
-          <div className="px-1 flex items-center justify-between gap-2">
-            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
-              Thinking
-            </span>
-            {thinkingCaps.unprobed && (
-              <span className="text-[0.625rem] text-zinc-500">Load to detect</span>
-            )}
-          </div>
-          <div
-            className={`grid gap-1 ${
-              thinkingCaps.options.length <= 3
-                ? "grid-cols-3"
-                : thinkingCaps.options.length === 4
-                  ? "grid-cols-4"
-                  : thinkingCaps.options.length === 5
-                    ? "grid-cols-5"
-                    : "grid-cols-4"
-            }`}
-          >
-            {thinkingCaps.options.map((lvl) => (
-              <button
-                key={lvl.id}
-                type="button"
-                onClick={() => onSetThinkingLevel(lvl.id)}
-                className={`py-1.5 rounded-lg border text-xs font-medium transition ${
-                  thinkingLevel === lvl.id
-                    ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
-                    : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {lvl.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

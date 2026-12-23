@@ -14,6 +14,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUp,
   Brain,
   Check,
   CheckCircle2,
@@ -84,6 +85,7 @@ import {
 import { PersistedAttachmentChip } from "./orchestrate/PersistedAttachmentChip";
 import {
   RuntimePopover,
+  THINKING_LEVEL_LABELS,
   THINKING_SHORT_BADGE_LABELS,
   resolveModelThinkingCapabilities,
 } from "./orchestrate/RuntimePopover";
@@ -666,6 +668,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const canSendCurrentDraft =
     Boolean(promptInput.trim()) || pendingAttachments.length > 0;
   const [modePopoverOpen, setModePopoverOpen] = useState(false);
+  const [thinkingPopoverOpen, setThinkingPopoverOpen] = useState(false);
   const [canvasPreviewIndex, setCanvasPreviewIndex] = useState<number | null>(
     null,
   );
@@ -1044,6 +1047,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     setAttachmentError(null);
     setIsDraggingFiles(false);
     setModePopoverOpen(false);
+    setThinkingPopoverOpen(false);
     setMobileRuntimeSheetOpen(false);
     shouldAutoScrollRef.current = true;
     lastScrollTopRef.current = 0;
@@ -1186,23 +1190,25 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   }, []);
 
   useEffect(() => {
-    if (!mobileRuntimeSheetOpen && !modePopoverOpen) {
+    if (!mobileRuntimeSheetOpen && !modePopoverOpen && !thinkingPopoverOpen) {
       return;
     }
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setMobileRuntimeSheetOpen(false);
         setModePopoverOpen(false);
+        setThinkingPopoverOpen(false);
       }
     }
     function handlePointerDown(e: MouseEvent) {
       const target = e.target as Node;
       if (
-        modePopoverOpen &&
+        (modePopoverOpen || thinkingPopoverOpen) &&
         composerControlsRef.current &&
         !composerControlsRef.current.contains(target)
       ) {
         setModePopoverOpen(false);
+        setThinkingPopoverOpen(false);
       }
     }
     document.addEventListener("keydown", handleKeyDown);
@@ -1211,7 +1217,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("mousedown", handlePointerDown);
     };
-  }, [mobileRuntimeSheetOpen, modePopoverOpen, composerControlsRef]);
+  }, [
+    mobileRuntimeSheetOpen,
+    modePopoverOpen,
+    thinkingPopoverOpen,
+    composerControlsRef,
+  ]);
 
   const parsedExternalModel = parseExternalModelId(selectedModelId);
   const selectedExternalEntry = parsedExternalModel
@@ -1309,10 +1320,19 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     }
   }, [thinkingCaps.options, thinkingLevel, onSetThinkingLevel]);
 
-  const thinkingShortLabel =
-    thinkingCaps.options.length === 0
-      ? null
-      : (THINKING_SHORT_BADGE_LABELS[thinkingLevel] ?? null);
+  const selectableThinkingOptions = useMemo(
+    () => thinkingCaps.options.filter((o) => o.id !== "auto"),
+    [thinkingCaps.options],
+  );
+  const showThinkingControl = selectableThinkingOptions.length > 1;
+  const isBinaryThinkingToggle =
+    selectableThinkingOptions.length === 2 &&
+    selectableThinkingOptions.some((o) => o.id === "off") &&
+    selectableThinkingOptions.some((o) => o.id === "on");
+
+  const thinkingShortLabel = !showThinkingControl
+    ? null
+    : (THINKING_SHORT_BADGE_LABELS[thinkingLevel] ?? null);
 
   const mobileStatusSubtitle = (() => {
     const parts: string[] = [];
@@ -1417,10 +1437,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       showLocalModelControl={showLocalModelControl}
       isLocalModelWarm={isLocalModelWarm}
       isModelBusy={isModelBusy}
-      thinkingLevel={thinkingLevel}
       onSetTargetNodeId={onSetTargetNodeId}
       onSetSelectedModelId={onSetSelectedModelId}
-      onSetThinkingLevel={onSetThinkingLevel}
       onSetRoutePopoverOpen={onSetRoutePopoverOpen}
       onLoadModel={onLoadModel}
       onOpenModelsSection={() => onSetSection("models")}
@@ -2122,7 +2140,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </div>
           )}
 
-          {/* Streamlined Adaptive Composer */}
+          {/* Quiet Capsule Adaptive Composer */}
           <div className="px-3 pt-2 pb-2.5 safe-bottom border-t border-zinc-800/80 bg-zinc-950/95 sm:border-t-0 sm:bg-transparent sm:px-6 sm:pb-4 sm:pt-1 shrink-0">
             <div className="max-w-3xl mx-auto">
               {pendingClearWorkspaceConfirm && activeProject && (
@@ -2162,32 +2180,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onDismiss={onDismissQuestions}
               />
             )}
-            <div
-              ref={composerControlsRef}
-              onDragOver={handleComposerDragOver}
-              onDragLeave={handleComposerDragLeave}
-              onDrop={handleComposerDrop}
-              className={`max-w-3xl mx-auto relative rounded-2xl border bg-zinc-900/85 sm:bg-zinc-900 p-2 sm:p-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition ${
-                isDraggingFiles
-                  ? "border-violet-400 ring-2 ring-violet-500/35"
-                  : "border-zinc-800"
-              } ${(pendingQuestions.length > 0 || pendingApprovals.length > 0) && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files.length > 0) {
-                    void handleFilesSelected(e.target.files);
-                  }
-                  e.target.value = "";
-                }}
-              />
-              {/* Queued Follow-Up Prompts Tray */}
-              {queuedPrompts.length > 0 && (
-                <div className="mb-1.5 rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 space-y-1.5">
+
+            {/* Docked Queued Follow-Up Prompts Rail (above the capsule) */}
+            {queuedPrompts.length > 0 && (
+              <div className="max-w-3xl mx-auto">
+                <div className="mx-3 rounded-t-xl border border-b-0 border-zinc-800/90 bg-zinc-950/85 px-3 py-2 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
                     <div className="flex items-center gap-1.5 text-zinc-400 font-medium">
                       <Clock className="h-3 w-3 text-violet-400" aria-hidden="true" />
@@ -2282,13 +2279,38 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     ))}
                   </div>
                 </div>
-              )}
+              </div>
+            )}
+
+            <div
+              ref={composerControlsRef}
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
+              className={`max-w-3xl mx-auto relative rounded-[22px] border bg-zinc-900/90 px-3 pt-2.5 pb-2 sm:px-3.5 sm:pt-3 sm:pb-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition ${
+                isDraggingFiles
+                  ? "border-violet-400 ring-2 ring-violet-500/35"
+                  : "border-zinc-800/90"
+              } ${(pendingQuestions.length > 0 || pendingApprovals.length > 0) && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void handleFilesSelected(e.target.files);
+                  }
+                  e.target.value = "";
+                }}
+              />
 
               {/* Pending Attachments Strip */}
               {(pendingAttachments.length > 0 || attachmentError) && (
                 <div className="mb-1.5 space-y-1.5">
                   {pendingAttachments.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 px-1">
+                    <div className="flex flex-wrap items-center gap-1.5 px-0.5">
                       {pendingAttachments.map((att) => (
                         <div
                           key={att.localId}
@@ -2416,17 +2438,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             ? `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""} (via ${onlineInferencePeers[0].display_name})…`
                             : `Ask Symphony${activeProject ? ` about ${activeProject.name}` : ""}…`
                 }
-                className="w-full resize-none bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
               {/* Mobile Single-Row Controls (< sm) */}
-              <div className="flex sm:hidden items-center justify-between gap-2 pt-1.5 mt-1 border-t border-zinc-800/70">
+              <div className="flex sm:hidden items-center justify-between gap-2 pt-1.5">
                 {inventory.installed.length === 0 && !canServeRemotely ? (
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
                       onClick={() => onSetSection("models")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium"
                     >
                       <Download className="h-3 w-3" aria-hidden="true" />
                       Get Model
@@ -2434,7 +2456,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <button
                       type="button"
                       onClick={() => onSetSection("mesh")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium"
                     >
                       <QrCode className="h-3 w-3" aria-hidden="true" />
                       Pair
@@ -2444,7 +2466,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <button
                     type="button"
                     onClick={() => setMobileRuntimeSheetOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/90 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-3.25rem)]"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800/80 bg-zinc-950/80 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-4.75rem)]"
                   >
                     {projects.length > 0 && (
                       <>
@@ -2485,7 +2507,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={onSendPrompt}
                         aria-label="Queue follow-up message"
                         title="Queue follow-up message"
-                        className="h-8 px-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
+                        className="h-8 px-2.5 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
                       >
                         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         Queue
@@ -2495,7 +2517,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       type="button"
                       onClick={onStopGeneration}
                       aria-label="Stop generation"
-                      className="h-8 w-8 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
+                      className="h-8 w-8 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
                     >
                       <Square className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2511,46 +2533,58 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           ? "Attach text, code, or image files"
                           : "Attach text or code files"
                       }
-                      className="h-8 w-8 rounded-xl border border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+                      className="h-8 w-8 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                     >
-                      <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Paperclip className="h-4 w-4" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       disabled={!canSendCurrentDraft}
                       onClick={handleSubmitComposer}
                       aria-label="Send message"
-                      className="h-8 w-8 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition"
+                      className="h-8 w-8 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition"
                     >
-                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      <ArrowUp className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* Desktop Streamlined 2-Zone Controls Row (>= sm) */}
-              <div className="hidden sm:flex items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
+              {/* Desktop Quiet Capsule Controls Row (>= sm) */}
+              <div className="hidden sm:flex items-center justify-between gap-2 pt-1.5">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  {/* Compact Mode Dropdown */}
+                  {/* Compact Mode Pill Dropdown */}
                   {projects.length > 0 && (
                     <div className="relative shrink-0">
                       <button
                         type="button"
                         onClick={() => {
                           setModePopoverOpen((v) => !v);
+                          setThinkingPopoverOpen(false);
                           onSetRoutePopoverOpen(false);
                           onSetModelPopoverOpen(false);
                         }}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition ${
                           modePopoverOpen
-                            ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
-                            : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-200"
+                            ? "border-violet-400/45 bg-violet-500/15 text-violet-100"
+                            : composeMode === "agent"
+                              ? "border-emerald-400/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-200"
+                              : composeMode === "plan"
+                                ? "border-violet-400/30 bg-violet-500/10 hover:bg-violet-500/15 text-violet-200"
+                                : "border-zinc-800 bg-zinc-950/75 hover:border-zinc-700 text-zinc-200"
                         }`}
                       >
-                        <span className={modeAccentTextClass}>
-                          {modeDisplayLabel}
-                        </span>
-                        <ChevronDown className="h-3 w-3 text-zinc-400" aria-hidden="true" />
+                        <StatusDot
+                          tone={
+                            composeMode === "agent"
+                              ? "emerald"
+                              : composeMode === "plan"
+                                ? "violet"
+                                : "neutral"
+                          }
+                        />
+                        <span>{modeDisplayLabel}</span>
+                        <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
                       </button>
 
                       {modePopoverOpen && (
@@ -2591,13 +2625,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </div>
                   )}
 
-                  {/* Single Unified Runtime Chip (Node + Model + Thinking + Live tok/s) */}
+                  {/* Route + Model Pill */}
                   {inventory.installed.length === 0 && !canServeRemotely ? (
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => onSetSection("models")}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium hover:bg-violet-500/25 transition"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-violet-400/30 bg-violet-500/15 text-violet-200 text-xs font-medium hover:bg-violet-500/25 transition"
                       >
                         <Download className="h-3 w-3" aria-hidden="true" />
                         Get Model
@@ -2605,7 +2639,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       <button
                         type="button"
                         onClick={() => onSetSection("mesh")}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium hover:bg-zinc-800 transition"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-zinc-700 bg-zinc-900 text-zinc-200 text-xs font-medium hover:bg-zinc-800 transition"
                       >
                         <QrCode className="h-3 w-3" aria-hidden="true" />
                         Pair Peer
@@ -2619,11 +2653,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           onSetRoutePopoverOpen(!routePopoverOpen);
                           onSetModelPopoverOpen(false);
                           setModePopoverOpen(false);
+                          setThinkingPopoverOpen(false);
                         }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs min-w-0 max-w-full transition ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs min-w-0 max-w-full transition ${
                           routePopoverOpen
-                            ? "border-violet-500/60 bg-violet-500/15 text-violet-100"
-                            : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100"
+                            ? "border-violet-400/45 bg-violet-500/15 text-violet-100"
+                            : "border-transparent bg-zinc-950/75 hover:border-zinc-800 text-zinc-300 hover:text-zinc-100"
                         }`}
                       >
                         <StatusDot tone={routeStatusTone} />
@@ -2645,11 +2680,6 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               Cold
                             </span>
                           )}
-                        {thinkingShortLabel && (
-                          <span className="text-[0.6875rem] text-violet-300 shrink-0">
-                            · {thinkingShortLabel}
-                          </span>
-                        )}
                         {activeTps != null && (
                           <span className="text-[0.6875rem] font-mono text-emerald-400 shrink-0">
                             · {activeTps.toFixed(1)} t/s
@@ -2658,8 +2688,91 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <ChevronDown className="h-3 w-3 text-zinc-400 shrink-0" aria-hidden="true" />
                       </button>
 
-                      {/* Unified Desktop Runtime Popover (Route + Model + Thinking) */}
+                      {/* Route + Model Popover */}
                       {renderUnifiedRuntimePopover()}
+                    </div>
+                  )}
+
+                  {/* Dedicated Thinking Toggle / Selector (hidden if no thinking or only 1 option) */}
+                  {showThinkingControl && (
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isBinaryThinkingToggle) {
+                            onSetThinkingLevel(
+                              thinkingLevel === "off" ? "on" : "off",
+                            );
+                            setThinkingPopoverOpen(false);
+                            return;
+                          }
+                          setThinkingPopoverOpen((v) => !v);
+                          setModePopoverOpen(false);
+                          onSetRoutePopoverOpen(false);
+                          onSetModelPopoverOpen(false);
+                        }}
+                        title={
+                          isBinaryThinkingToggle
+                            ? thinkingLevel === "off"
+                              ? "Enable thinking"
+                              : "Disable thinking"
+                            : `Thinking: ${THINKING_LEVEL_LABELS[thinkingLevel] ?? thinkingLevel}`
+                        }
+                        aria-label="Thinking"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition ${
+                          thinkingPopoverOpen ||
+                          (thinkingLevel !== "off" && thinkingLevel !== "auto")
+                            ? "border-violet-400/35 bg-violet-500/15 text-violet-200 hover:bg-violet-500/20"
+                            : thinkingLevel === "off"
+                              ? "border-zinc-800 bg-zinc-950/60 text-zinc-500 hover:text-zinc-300"
+                              : "border-transparent bg-zinc-950/75 hover:border-zinc-800 text-zinc-300 hover:text-zinc-100"
+                        }`}
+                      >
+                        <Brain className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          {THINKING_LEVEL_LABELS[thinkingLevel] ?? thinkingLevel}
+                        </span>
+                        {!isBinaryThinkingToggle && (
+                          <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
+                        )}
+                      </button>
+
+                      {thinkingPopoverOpen && !isBinaryThinkingToggle && (
+                        <div className="absolute bottom-full left-0 mb-2 w-44 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30 space-y-1">
+                          <div className="px-2 pt-0.5 pb-1 flex items-center justify-between gap-2">
+                            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
+                              Thinking
+                            </span>
+                            {thinkingCaps.unprobed && (
+                              <span className="text-[0.625rem] text-zinc-500">
+                                Load to detect
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-col space-y-0.5">
+                            {thinkingCaps.options.map((lvl) => (
+                              <button
+                                key={lvl.id}
+                                type="button"
+                                onClick={() => {
+                                  onSetThinkingLevel(lvl.id);
+                                  setThinkingPopoverOpen(false);
+                                }}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
+                                  thinkingLevel === lvl.id
+                                    ? "bg-violet-500/15 text-violet-100 font-medium"
+                                    : "hover:bg-zinc-800/80 text-zinc-200"
+                                }`}
+                              >
+                                <span>{lvl.label}</span>
+                                {thinkingLevel === lvl.id && (
+                                  <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2671,7 +2784,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <button
                           type="button"
                           onClick={onSendPrompt}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+                          className="h-8 inline-flex items-center gap-1.5 px-3 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
                         >
                           <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                           Queue
@@ -2680,14 +2793,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       <button
                         type="button"
                         onClick={onStopGeneration}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition"
+                        aria-label="Stop generation"
+                        title="Stop generation"
+                        className="h-8 w-8 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center transition"
                       >
                         <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                        Stop
                       </button>
                     </>
                   ) : (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
@@ -2699,19 +2813,19 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               ? "Attach text, code, or image files (or drag & drop / paste)"
                               : "Attach text or code files (or drag & drop)"
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition"
+                        className="h-8 w-8 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 flex items-center justify-center transition"
                       >
-                        <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Attach</span>
+                        <Paperclip className="h-4 w-4" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         disabled={!canSendCurrentDraft}
                         onClick={handleSubmitComposer}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
+                        aria-label="Send message"
+                        title="Send message (Enter)"
+                        className="h-8 w-8 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center transition"
                       >
-                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                        Send
+                        <ArrowUp className="h-4 w-4" aria-hidden="true" />
                       </button>
                     </div>
                   )}
@@ -2787,7 +2901,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               </div>
             )}
 
-            {thinkingCaps.options.length > 0 && (
+            {showThinkingControl && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
