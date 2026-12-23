@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Copy,
   Download,
   FileAudio,
   FileText,
@@ -668,6 +669,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [canvasPreviewIndex, setCanvasPreviewIndex] = useState<number | null>(
     null,
   );
+  const [adhocCanvasPreview, setAdhocCanvasPreview] =
+    useState<HtmlPreviewItem | null>(null);
+  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [activeMemoryProjectId, setActiveMemoryProjectId] = useState<
     string | null
   >(null);
@@ -1036,6 +1040,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   // Reset transient per-chat UI state when switching chat sessions.
   useEffect(() => {
     setCanvasPreviewIndex(null);
+    setAdhocCanvasPreview(null);
     setAttachmentError(null);
     setIsDraggingFiles(false);
     setModePopoverOpen(false);
@@ -1157,10 +1162,27 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         item.code.trim() === targetTrimmed,
     );
     if (matchIdx !== -1) {
+      setAdhocCanvasPreview(null);
       setCanvasPreviewIndex(matchIdx);
-    } else if (list.length > 0) {
-      setCanvasPreviewIndex(list.length - 1);
+    } else {
+      setAdhocCanvasPreview({
+        id: `adhoc-${Date.now()}`,
+        code: payload.code,
+        language: payload.language,
+        title: payload.title ?? "Preview",
+      });
+      setCanvasPreviewIndex(null);
     }
+  }, []);
+
+  const handleCopyAssistantTurn = useCallback((turnId: string, text: string) => {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text);
+    }
+    setCopiedTurnId(turnId);
+    window.setTimeout(() => {
+      setCopiedTurnId((prev) => (prev === turnId ? null : prev));
+    }, 1800);
   }, []);
 
   useEffect(() => {
@@ -1825,7 +1847,15 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </header>
 
           {/* Borderless Editorial Messages Stream */}
-          {canvasPreviewIndex !== null && sessionPreviews.length > 0 ? (
+          {adhocCanvasPreview !== null ? (
+            <CanvasFocusPane
+              items={[adhocCanvasPreview]}
+              activeIndex={0}
+              isGenerating={isGenerating}
+              onSelectIndex={() => undefined}
+              onClose={() => setAdhocCanvasPreview(null)}
+            />
+          ) : canvasPreviewIndex !== null && sessionPreviews.length > 0 ? (
             <CanvasFocusPane
               items={sessionPreviews}
               activeIndex={canvasPreviewIndex}
@@ -1919,7 +1949,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       const msgAttachments = entry.message.attachments ?? [];
                       return (
                         <div key={entry.id} className="flex justify-end">
-                          <div className="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words bg-violet-600 text-white shadow-sm space-y-2">
+                          <div className="max-w-[85%] rounded-2xl rounded-br-md border border-violet-400/35 bg-violet-500/15 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-zinc-100 space-y-2">
                             {msgAttachments.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
                                 {msgAttachments.map((att) => (
@@ -1947,8 +1977,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     const sessionRunning =
                       !isGenerating && isAutonomousPipelineActive;
 
+                    const turnMarkdownText = entry.blocks
+                      .filter(
+                        (b): b is Extract<typeof b, { kind: "text" }> =>
+                          b.kind === "text",
+                      )
+                      .map((b) => b.message.content)
+                      .join("\n\n")
+                      .trim();
+
                     return (
-                      <div key={entry.id} className="flex flex-col gap-2.5">
+                      <div key={entry.id} className="group flex flex-col gap-2.5">
                         {entry.hasMessageHeader && (
                           <div className="flex items-center gap-2 text-xs text-zinc-400">
                             <span className="h-1.5 w-1.5 rounded-full bg-violet-400 shrink-0" />
@@ -1984,7 +2023,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           return (
                             <div
                               key={block.id}
-                              className="px-1 py-0.5 text-zinc-100 leading-relaxed"
+                              className="px-0.5 py-0.5 text-zinc-100 leading-relaxed"
                             >
                               <MarkdownContent
                                 content={block.message.content}
@@ -1993,6 +2032,30 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             </div>
                           );
                         })}
+                        {turnMarkdownText.length > 0 && (
+                          <div className="flex items-center gap-2 pt-0.5 text-[0.6875rem] text-zinc-500 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyAssistantTurn(entry.id, turnMarkdownText)
+                              }
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-zinc-900 hover:text-zinc-200 transition"
+                              title="Copy response"
+                            >
+                              {copiedTurnId === entry.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                  <span className="text-emerald-300">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" aria-hidden="true" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2000,8 +2063,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   {isGenerating && (
                     <div className="flex flex-col gap-2.5">
                       <div className="flex items-center gap-2 text-xs text-violet-300">
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                        <span>Streaming…</span>
+                        <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse shrink-0" />
+                        <span className="font-medium">Streaming…</span>
                       </div>
                       {liveStreamBlocks.length === 0 ? (
                         <div className="px-1 py-0.5 text-sm text-zinc-400">

@@ -466,19 +466,19 @@ export function ToolCallsPanel({
   };
 
   return (
-    <div className="my-1 mx-0.5">
+    <div className="my-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left text-xs transition ${
+        className={`inline-flex max-w-full items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs transition ${
           runningItem || isRunning
-            ? "border-violet-500/30 bg-violet-500/5 hover:bg-violet-500/10"
+            ? "border-violet-400/35 bg-violet-500/10 hover:bg-violet-500/15"
             : failedCount > 0
-              ? "border-amber-500/25 bg-amber-500/5 hover:bg-amber-500/10"
-              : "border-transparent hover:border-zinc-800/80 hover:bg-zinc-900/55"
+              ? "border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/15"
+              : "border-zinc-800/90 bg-zinc-900/55 hover:border-zinc-700 hover:bg-zinc-900/80"
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           {runningItem || isRunning ? (
             <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
           ) : failedCount > 0 ? (
@@ -486,12 +486,12 @@ export function ToolCallsPanel({
           ) : (
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
           )}
-          <span className="font-medium text-zinc-300 shrink-0">
+          <span className="font-medium text-zinc-200 shrink-0">
             {summaryText}
           </span>
           {!runningItem && toolNamePreview && (
             <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
-              — {toolNamePreview}
+              · {toolNamePreview}
             </span>
           )}
           {runningItem && toolCount > 1 && (
@@ -506,24 +506,24 @@ export function ToolCallsPanel({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
-          {totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>}
+        <div className="flex items-center gap-1 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
+          {totalDurationMs > 0 && <span>· {formatDuration(totalDurationMs)}</span>}
           {open ? (
-            <ChevronDown className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+            <ChevronDown className="h-3 w-3 text-zinc-500" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+            <ChevronRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
           )}
         </div>
       </button>
 
       {!open && runningDelegation && (
-        <div className="mt-1">
+        <div className="mt-1.5">
           <SubagentBatchFeed item={runningDelegation} />
         </div>
       )}
 
       {open && (
-        <div className="mt-1 ml-3 pl-3 border-l border-zinc-800/80 space-y-0.5 py-1">
+        <div className="mt-1.5 rounded-xl border border-zinc-800/80 bg-zinc-950/65 divide-y divide-zinc-800/60 overflow-hidden">
           {items.map((item) => {
             if (item.tool_name === "delegate_subtasks") {
               const subs = resolveSubagentsForItem(item);
@@ -543,12 +543,12 @@ export function ToolCallsPanel({
               !!item.output_preview;
 
             return (
-              <div key={item.id} className="py-0.5">
+              <div key={item.id} className="px-2 py-1">
                 <button
                   type="button"
                   disabled={!hasDetails}
                   onClick={() => hasDetails && toggleItem(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1.5 transition ${
+                  className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1 transition ${
                     hasDetails
                       ? "cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100"
                       : "cursor-default"

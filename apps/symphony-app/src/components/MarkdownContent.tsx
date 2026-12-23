@@ -1,4 +1,6 @@
 import {
+  Children,
+  cloneElement,
   createContext,
   isValidElement,
   memo,
@@ -9,27 +11,44 @@ import {
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
   Code2,
   Copy,
   Eye,
+  Info,
+  Lightbulb,
   Maximize2,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import {
   HtmlPreviewFrame,
   PREVIEWABLE_HTML_LANGUAGES,
+  shouldAutoPreviewHtml,
 } from "./HtmlPreviewFrame";
+import { parseFenceMeta } from "./markdown/blockUtils";
+import { DiffCodeBlock } from "./markdown/DiffCodeBlock";
+import { EnhancedCodeBlock } from "./markdown/EnhancedCodeBlock";
+import { CsvTableBlock } from "./markdown/CsvTableBlock";
+import { JsonTreeBlock } from "./markdown/JsonTreeBlock";
+import { MermaidBlock } from "./markdown/MermaidBlock";
+import { MathBlock } from "./markdown/MathBlock";
 
 const REMARK_PLUGINS = [remarkGfm];
+
+const DIFF_LANGUAGES = new Set(["diff", "patch"]);
+const CSV_LANGUAGES = new Set(["csv", "tsv"]);
+const MATH_LANGUAGES = new Set(["math", "latex", "tex"]);
 
 export interface ExpandPreviewPayload {
   code: string;
   language: string;
+  title?: string;
 }
 
 const ExpandPreviewContext = createContext<
@@ -49,118 +68,191 @@ function extractText(node: ReactNode): string {
   return "";
 }
 
-function CodeBlock({
-  children,
+type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
+
+const CALLOUT_STYLES: Record<
+  CalloutKind,
+  {
+    label: string;
+    container: string;
+    title: string;
+    Icon: typeof Info;
+  }
+> = {
+  note: {
+    label: "Note",
+    container: "border-violet-500/60 bg-violet-500/10",
+    title: "text-violet-300",
+    Icon: Info,
+  },
+  tip: {
+    label: "Tip",
+    container: "border-emerald-500/60 bg-emerald-500/10",
+    title: "text-emerald-300",
+    Icon: Lightbulb,
+  },
+  important: {
+    label: "Important",
+    container: "border-violet-400/70 bg-violet-500/12",
+    title: "text-violet-200",
+    Icon: Sparkles,
+  },
+  warning: {
+    label: "Warning",
+    container: "border-amber-500/60 bg-amber-500/10",
+    title: "text-amber-300",
+    Icon: AlertTriangle,
+  },
+  caution: {
+    label: "Caution",
+    container: "border-rose-500/60 bg-rose-500/10",
+    title: "text-rose-300",
+    Icon: ShieldAlert,
+  },
+};
+
+function stripCalloutTag(
+  children: ReactNode,
+): { kind: CalloutKind; body: ReactNode } | null {
+  const items = Children.toArray(children).filter(
+    (child) => !(typeof child === "string" && child.trim() === ""),
+  );
+  if (items.length === 0) return null;
+
+  const first = items[0];
+  if (!isValidElement<{ children?: ReactNode }>(first)) return null;
+
+  const firstText = extractText(first.props.children).trimStart();
+  const tagMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*\n|\s+)?/i.exec(
+    firstText,
+  );
+  if (!tagMatch) return null;
+
+  const kind = tagMatch[1].toLowerCase() as CalloutKind;
+  const firstChildren = Children.toArray(first.props.children);
+  let stripped = false;
+  const nextFirstChildren = firstChildren.map((part) => {
+    if (!stripped && typeof part === "string") {
+      const m = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*\n|\s+)?/i.exec(
+        part,
+      );
+      if (m) {
+        stripped = true;
+        return part.slice(m[0].length);
+      }
+    }
+    return part;
+  });
+
+  const hasRemainingInFirst = nextFirstChildren.some(
+    (part) => !(typeof part === "string" && part.trim() === ""),
+  );
+
+  const rest = items.slice(1);
+  const body = hasRemainingInFirst
+    ? [cloneElement(first, { key: "callout-first" }, nextFirstChildren), ...rest]
+    : rest;
+
+  return { kind, body };
+}
+
+function HtmlCodeBlock({
+  code,
+  language,
   compact,
   isStreaming,
+  onExpandPreview,
 }: {
-  children?: ReactNode;
+  code: string;
+  language: string;
   compact: boolean;
   isStreaming: boolean;
+  onExpandPreview?: (payload: ExpandPreviewPayload) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [userMode, setUserMode] = useState<"preview" | "code" | null>(null);
   const [resetCounter, setResetCounter] = useState(0);
-  const onExpandPreview = useContext(ExpandPreviewContext);
 
-  let language = "";
-  let codeText = "";
-
-  if (
-    isValidElement<{ className?: string; children?: ReactNode }>(children)
-  ) {
-    const match = /language-([\w-]+)/.exec(children.props.className ?? "");
-    if (match) {
-      language = match[1].toLowerCase();
-    }
-    codeText = extractText(children.props.children);
-  } else {
-    codeText = extractText(children);
-  }
-
-  const trimmed = codeText.replace(/\n$/, "");
-  const isPreviewable =
-    PREVIEWABLE_HTML_LANGUAGES.has(language) && trimmed.trim().length > 0;
+  const autoPreview = shouldAutoPreviewHtml(language, code);
   const defaultMode: "preview" | "code" =
-    isPreviewable && !isStreaming && !compact ? "preview" : "code";
-  const activeMode: "preview" | "code" =
-    !isPreviewable || isStreaming ? "code" : (userMode ?? defaultMode);
+    autoPreview && !isStreaming && !compact ? "preview" : "code";
+  const activeMode: "preview" | "code" = isStreaming
+    ? "code"
+    : (userMode ?? defaultMode);
 
   function handleCopy() {
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(trimmed);
+      void navigator.clipboard.writeText(code);
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   }
 
   return (
-    <div className="my-3 first:mt-0 last:mb-0 rounded-xl border border-zinc-800 bg-zinc-900/90 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-950/60 text-[0.6875rem]">
+    <div className="my-3 first:mt-0 last:mb-0 rounded-xl border border-zinc-800 bg-zinc-950/85 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-800/90 bg-zinc-900/80 text-[0.6875rem]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-mono text-zinc-400 lowercase">
-            {language || "code"}
+          <span className="px-1.5 py-0.5 rounded-md border border-zinc-800 bg-zinc-950/70 font-mono text-zinc-400 lowercase">
+            {language}
           </span>
-          {isPreviewable && (
+          {activeMode === "preview" && (
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 text-[0.625rem]"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 text-[0.625rem]"
               title="Sandboxed iframe (no Tauri IPC, offline CSP)"
             >
-              <ShieldCheck className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />
+              <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>sandboxed</span>
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5">
-          {isPreviewable && (
-            <div
-              className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
-              role="tablist"
-              aria-label="HTML block view mode"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeMode === "preview"}
-                disabled={isStreaming}
-                onClick={() => setUserMode("preview")}
-                title={
-                  isStreaming
-                    ? "Preview becomes available once streaming finishes"
-                    : "Render interactive preview"
-                }
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
-                  activeMode === "preview"
-                    ? "bg-violet-600 text-white"
-                    : "text-zinc-400 hover:text-zinc-100 disabled:opacity-45 disabled:cursor-not-allowed"
-                }`}
-              >
-                <Eye className="h-3 w-3" aria-hidden="true" />
-                <span>Preview</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeMode === "code"}
-                onClick={() => setUserMode("code")}
-                title="View raw source"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
-                  activeMode === "code"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                <Code2 className="h-3 w-3" aria-hidden="true" />
-                <span>Code</span>
-              </button>
-            </div>
-          )}
-
-          {isPreviewable && !isStreaming && onExpandPreview && (
+          <div
+            className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
+            role="tablist"
+            aria-label="HTML block view mode"
+          >
             <button
               type="button"
-              onClick={() => onExpandPreview({ code: trimmed, language })}
+              role="tab"
+              aria-selected={activeMode === "preview"}
+              disabled={isStreaming}
+              onClick={() => setUserMode("preview")}
+              title={
+                isStreaming
+                  ? "Preview becomes available once streaming finishes"
+                  : "Render interactive preview"
+              }
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+                activeMode === "preview"
+                  ? "bg-violet-500/25 text-violet-200 border border-violet-400/35"
+                  : "text-zinc-400 hover:text-zinc-100 border border-transparent disabled:opacity-45 disabled:cursor-not-allowed"
+              }`}
+            >
+              <Eye className="h-3 w-3" aria-hidden="true" />
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === "code"}
+              onClick={() => setUserMode("code")}
+              title="View raw source"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+                activeMode === "code"
+                  ? "bg-zinc-800 text-zinc-100"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Code2 className="h-3 w-3" aria-hidden="true" />
+              <span>Code</span>
+            </button>
+          </div>
+
+          {!isStreaming && onExpandPreview && (
+            <button
+              type="button"
+              onClick={() => onExpandPreview({ code, language })}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
               title="Expand to Canvas Focus"
             >
@@ -204,17 +296,136 @@ function CodeBlock({
 
       {activeMode === "preview" ? (
         <HtmlPreviewFrame
-          code={trimmed}
+          code={code}
           language={language}
           compact={compact}
           resetCounter={resetCounter}
         />
       ) : (
         <pre className="overflow-x-auto p-3.5 text-xs leading-relaxed font-mono text-zinc-100">
-          <code>{trimmed}</code>
+          <code>{code}</code>
         </pre>
       )}
     </div>
+  );
+}
+
+function CodeBlock({
+  children,
+  compact,
+  isStreaming,
+}: {
+  children?: ReactNode;
+  compact: boolean;
+  isStreaming: boolean;
+}) {
+  const onExpandPreview = useContext(ExpandPreviewContext);
+
+  let language = "";
+  let codeText = "";
+  let fenceMeta = "";
+
+  if (
+    isValidElement<{
+      className?: string;
+      children?: ReactNode;
+      node?: { data?: { meta?: string } };
+    }>(children)
+  ) {
+    const match = /language-([\w-]+)/.exec(children.props.className ?? "");
+    if (match) {
+      language = match[1].toLowerCase();
+    }
+    fenceMeta = children.props.node?.data?.meta ?? "";
+    codeText = extractText(children.props.children);
+  } else {
+    codeText = extractText(children);
+  }
+
+  const trimmed = codeText.replace(/\n$/, "");
+  const parsedMeta = parseFenceMeta(fenceMeta);
+
+  if (DIFF_LANGUAGES.has(language) && trimmed.trim().length > 0) {
+    return (
+      <DiffCodeBlock
+        code={trimmed}
+        language={language}
+        filePath={parsedMeta.path}
+      />
+    );
+  }
+
+  if (language === "mermaid" && trimmed.trim().length > 0) {
+    return (
+      <MermaidBlock
+        code={trimmed}
+        isStreaming={isStreaming}
+        compact={compact}
+        onExpandSvg={
+          onExpandPreview
+            ? (svg) =>
+                onExpandPreview({
+                  code: svg,
+                  language: "svg",
+                  title: parsedMeta.title || "Mermaid Diagram",
+                })
+            : undefined
+        }
+      />
+    );
+  }
+
+  if (CSV_LANGUAGES.has(language) && trimmed.trim().length > 0) {
+    return (
+      <CsvTableBlock
+        code={trimmed}
+        language={language}
+        isStreaming={isStreaming}
+      />
+    );
+  }
+
+  if (language === "json" && trimmed.trim().length > 0) {
+    return (
+      <JsonTreeBlock
+        code={trimmed}
+        isStreaming={isStreaming}
+        compact={compact}
+      />
+    );
+  }
+
+  if (MATH_LANGUAGES.has(language) && trimmed.trim().length > 0) {
+    return (
+      <MathBlock
+        code={trimmed}
+        language={language}
+        isStreaming={isStreaming}
+      />
+    );
+  }
+
+  if (PREVIEWABLE_HTML_LANGUAGES.has(language) && trimmed.trim().length > 0) {
+    return (
+      <HtmlCodeBlock
+        code={trimmed}
+        language={language}
+        compact={compact}
+        isStreaming={isStreaming}
+        onExpandPreview={onExpandPreview}
+      />
+    );
+  }
+
+  return (
+    <EnhancedCodeBlock
+      code={trimmed}
+      language={language}
+      filePath={parsedMeta.path}
+      title={parsedMeta.title}
+      isStreaming={isStreaming}
+      compact={compact}
+    />
   );
 }
 
@@ -280,11 +491,34 @@ function buildComponents(compact: boolean, isStreaming: boolean): Components {
         {children}
       </a>
     ),
-    blockquote: ({ children }) => (
-      <blockquote className="my-3 first:mt-0 last:mb-0 border-l-2 border-violet-500/60 bg-violet-500/5 pl-3.5 pr-3 py-1.5 rounded-r-lg text-zinc-300">
-        {children}
-      </blockquote>
-    ),
+    blockquote: ({ children }) => {
+      const callout = stripCalloutTag(children);
+      if (callout) {
+        const cfg = CALLOUT_STYLES[callout.kind];
+        const Icon = cfg.Icon;
+        return (
+          <div
+            className={`my-3 first:mt-0 last:mb-0 border-l-2 pl-3.5 pr-3 py-2 rounded-r-xl text-zinc-200 ${cfg.container}`}
+          >
+            <div
+              className={`flex items-center gap-1.5 text-xs font-semibold mb-1 ${cfg.title}`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{cfg.label}</span>
+            </div>
+            <div className="text-xs leading-relaxed [&>p]:my-1 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0">
+              {callout.body}
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <blockquote className="my-3 first:mt-0 last:mb-0 border-l-2 border-violet-500/60 bg-violet-500/5 pl-3.5 pr-3 py-1.5 rounded-r-lg text-zinc-300">
+          {children}
+        </blockquote>
+      );
+    },
     hr: () => <hr className="my-4 border-zinc-800" />,
     strong: ({ children }) => (
       <strong className="font-semibold text-zinc-50">{children}</strong>
@@ -440,27 +674,32 @@ function ThinkingBlock({
   const isOpen = userExpanded ?? isStreaming;
 
   return (
-    <div className="my-2 first:mt-0 last:mb-0 rounded-xl border border-zinc-800/80 bg-zinc-900/50 overflow-hidden">
+    <div className="my-2 first:mt-0 last:mb-0">
       <button
         type="button"
         onClick={() => setUserExpanded(!isOpen)}
-        className="w-full flex items-center gap-1.5 px-3 py-1.5 text-left text-[0.6875rem] font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 transition"
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[0.6875rem] font-medium transition ${
+          isStreaming
+            ? "border-violet-400/35 bg-violet-500/10 text-violet-200"
+            : "border-zinc-800/90 bg-zinc-900/55 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+        }`}
       >
-        {isOpen ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
-        )}
         <Sparkles
           className={`h-3 w-3 shrink-0 ${
-            isStreaming ? "text-violet-400 animate-pulse" : "text-zinc-500"
+            isStreaming ? "text-violet-400 animate-pulse" : "text-violet-400/80"
           }`}
+          aria-hidden="true"
         />
         <span>{isStreaming ? "Thinking…" : "Thought process"}</span>
+        {isOpen ? (
+          <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+        )}
       </button>
       {isOpen && (
         <div
-          className={`px-3 pb-2.5 pt-1 border-t border-zinc-800/60 whitespace-pre-wrap leading-relaxed text-zinc-400 ${
+          className={`mt-1.5 rounded-xl border border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5 whitespace-pre-wrap leading-relaxed text-zinc-400 ${
             compact ? "text-[0.6875rem]" : "text-xs"
           }`}
         >

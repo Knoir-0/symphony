@@ -10,6 +10,32 @@ export const PREVIEWABLE_HTML_LANGUAGES = new Set([
   "html-preview",
 ]);
 
+/**
+ * Determines whether a previewable HTML/SVG block should auto-render in Preview
+ * mode by default. Always auto-previews `html-preview` and `svg`; for plain
+ * `html`/`htm`, auto-previews full documents or interactive widgets while
+ * defaulting short markup snippets to Code mode (with an opt-in Preview tab).
+ */
+export function shouldAutoPreviewHtml(language: string, code: string): boolean {
+  const lang = language.toLowerCase();
+  if (lang === "html-preview" || lang === "svg") {
+    return true;
+  }
+  if (lang !== "html" && lang !== "htm") {
+    return false;
+  }
+  const trimmed = code.trim();
+  if (
+    /<!doctype\s+html/i.test(trimmed) ||
+    /<html[\s>]/i.test(trimmed) ||
+    /<style[\s>]/i.test(trimmed) ||
+    /<script[\s>]/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return trimmed.split("\n").length >= 10;
+}
+
 export interface HtmlPreviewItem {
   id: string;
   code: string;

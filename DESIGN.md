@@ -196,11 +196,18 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
 - **Responsive Drawer / Bottom Sheet (`ModelsView`, `SkillsView`, `AutomateView`, `MeshView`, `PermissionsView`, `OrchestrateView`)**: Full-screen backdrop `fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]` with `role="dialog"`, `aria-modal="true"`, and `aria-label`/`aria-labelledby`; `bg-zinc-900` surface, mobile bottom sheets with `rounded-t-3xl`, `max-h-[85dvh]` / `max-h-[88dvh]`, centered `w-10 h-1` grab handle, and bordered square `<X>` close button (`h-8 w-8 rounded-lg border-zinc-800 bg-zinc-950/70`). Desktop drawers dock right (`md:max-w-md` / `md:max-w-lg`, `md:rounded-none`); mobile project drawer docks left (`w-[84%] max-w-[320px]`). Avoid centered modal dialogs for create/edit forms.
 
 ### Conversational & Agentic Components
-- **User Message**: Right-aligned `max-w-[85%] rounded-2xl rounded-br-md bg-violet-600 text-white px-4 py-3 text-sm shadow-sm`.
-- **Assistant Message**: Full-width `rounded-2xl border border-zinc-800/90 bg-zinc-900/60 px-4 py-3.5` (switches to `border-violet-500/35` while streaming) rendering `MarkdownContent` (GFM tables, syntax-labeled copyable code blocks, violet-accented blockquotes and links).
-- **Tool Execution Panel (`ToolCallsPanel`)**: Collapsible `rounded-xl border` summary showing running spinner / emerald check / amber warning, tool & skill counts, total duration, and per-call expandable JSON arguments and output previews.
+- **User Message (Quiet Editorial)**: Right-aligned `max-w-[85%] rounded-2xl rounded-br-md border border-violet-400/35 bg-violet-500/15 text-zinc-100 px-4 py-2.5 text-sm`, paired with `PersistedAttachmentChip` cards (`border-zinc-800 bg-zinc-900/85`).
+- **Assistant Message**: Borderless editorial stream (`max-w-3xl`) with subtle eyebrow metadata (`sender · time`), quiet hover/footer **Copy** action, and `MarkdownContent` supporting GFM tables, GitHub-style alert callouts (`> [!NOTE]` / `[!TIP]` / `[!WARNING]` / `[!CAUTION]` / `[!IMPORTANT]`), and modular custom fenced code blocks (`src/components/markdown/`):
+  - `diff` / `patch` (`DiffCodeBlock`: `+`/`-`/`@@` highlighting, `+N / -M` pills, toggleable line numbers)
+  - Standard code blocks (`EnhancedCodeBlock`: `path=`/`title=` header pill, lightweight offline syntax tinting, auto-collapse >30 lines)
+  - `html` / `htm` / `svg` / `html-preview` (`HtmlPreviewFrame`: auto-previews `html-preview`, `svg`, and full HTML documents; defaults short `html` snippets to **Code** with opt-in **Preview**)
+  - `mermaid` (`MermaidBlock`: lazy offline theme-synced SVG diagrams with `Diagram`/`Code` toggle and `CanvasFocusPane` expand)
+  - `csv` / `tsv` (`CsvTableBlock`: `Table`/`Raw` toggle with column sorting)
+  - `json` (`JsonTreeBlock`: collapsible `Tree`/`Raw` inspector)
+  - `math` / `latex` / `tex` (`MathBlock`: lazy offline KaTeX display rendering with `Rendered`/`TeX` toggle)
+- **Thinking & Tool Execution (`ThinkingBlock`, `ToolCallsPanel`)**: Inline collapsible pills (`border-zinc-800/90 bg-zinc-900/55`, switching to violet while running/streaming or amber on failure) that expand into inset `rounded-xl border-zinc-800/80 bg-zinc-950/65` detail panels with expandable tool arguments/output and live `SubagentBatchFeed` progress.
 - **Queued Prompts Tray**: Inset `rounded-xl border-zinc-800/90 bg-zinc-950/75` strip above the composer textarea with numbered follow-ups, mode badges, edit-back-to-composer, and remove controls.
-- **HTML Artifact Preview (`CanvasFocusPane` + `HtmlPreviewFrame`)**: Interactive split pane in `OrchestrateView` with `Preview`/`Code` toggle, desktop/mobile viewport switch, reload/copy controls, and sandboxed iframe rendering.
+- **HTML & Diagram Preview (`CanvasFocusPane` + `HtmlPreviewFrame`)**: Interactive split pane in `OrchestrateView` with `Preview`/`Code` toggle, desktop/mobile viewport switch, reload/copy controls, and sandboxed iframe rendering.
 
 ---
 
