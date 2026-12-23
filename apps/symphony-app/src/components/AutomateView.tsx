@@ -1088,12 +1088,12 @@ export function AutomateView({
           </header>
 
           {/* Desktop Quiet Header (Empty State) */}
-          <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
-            <span className="text-sm font-medium text-zinc-100">Automate</span>
+          <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+            <span className="text-sm font-semibold text-zinc-100">Automate</span>
             <button
               type="button"
               onClick={() => openCreateDrawer()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               New Automation
@@ -1332,12 +1332,12 @@ export function AutomateView({
             )}
 
             {/* Desktop Quiet Single-Line Header */}
-            <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+            <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
                   onClick={toggleRailOpen}
-                  className="p-1.5 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 transition shrink-0"
+                  className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                   title={
                     railOpen
                       ? "Collapse automations rail"
@@ -1369,7 +1369,7 @@ export function AutomateView({
                   </>
                 )}
 
-                <span className="text-sm font-medium text-zinc-100 truncate">
+                <span className="text-sm font-semibold text-zinc-100 truncate">
                   {selectedAutomation ? selectedAutomation.name : "Automate"}
                 </span>
 
@@ -1477,7 +1477,7 @@ export function AutomateView({
                             : selectedAutomation.id,
                         )
                       }
-                      className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition"
+                      className="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition"
                       title="Delete automation"
                       aria-label="Delete automation"
                     >
@@ -1489,7 +1489,7 @@ export function AutomateView({
             </header>
 
             {/* Centered Editorial Detail Canvas */}
-            <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6 safe-bottom">
+            <div className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-5 safe-bottom">
               {selectedAutomation && selectedOwner ? (
                 <div className="max-w-3xl mx-auto space-y-5">
                   {confirmDeleteId === selectedAutomation.id && (

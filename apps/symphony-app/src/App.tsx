@@ -142,6 +142,7 @@ type NavSection =
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "symphony.sidebarCollapsed";
 const SIDEBAR_WIDTH_STORAGE_KEY = "symphony.sidebarWidth";
+const ORCHESTRATE_RAIL_OPEN_STORAGE_KEY = "symphony.orchestrateRailOpen";
 const SIDEBAR_DEFAULT_WIDTH = 272;
 const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 360;
@@ -736,7 +737,28 @@ export default function App() {
   const isGenerating = Boolean(activeGoalId && generatingGoalIds[activeGoalId]);
   const isAnyGenerating = Object.keys(generatingGoalIds).length > 0;
   const [lastTurnTps, setLastTurnTps] = useState<number | null>(null);
-  const [orchestrateRailOpen, setOrchestrateRailOpen] = useState(true);
+  const [orchestrateRailOpen, setOrchestrateRailOpen] = useState<boolean>(
+    () => {
+      try {
+        return (
+          window.localStorage.getItem(ORCHESTRATE_RAIL_OPEN_STORAGE_KEY) !==
+          "false"
+        );
+      } catch {
+        return true;
+      }
+    },
+  );
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        ORCHESTRATE_RAIL_OPEN_STORAGE_KEY,
+        String(orchestrateRailOpen),
+      );
+    } catch {
+      // Ignore storage write errors in restricted webviews.
+    }
+  }, [orchestrateRailOpen]);
 
   const setPromptInput = useCallback(
     (next: string | ((prev: string) => string)) => {

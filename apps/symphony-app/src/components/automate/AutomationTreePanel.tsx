@@ -237,7 +237,7 @@ export function AutomationTreePanel({
       <div
         className={`${
           isMobile ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
-        } space-y-2 shrink-0`}
+        } space-y-2 shrink-0 border-b border-zinc-800/70`}
       >
         <div className="flex items-center gap-1.5">
           <div className="relative flex-1 min-w-0 flex items-center">
@@ -245,7 +245,7 @@ export function AutomationTreePanel({
               Filter automations
             </label>
             <Search
-              className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 pointer-events-none"
+              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -254,8 +254,8 @@ export function AutomationTreePanel({
               value={searchQuery}
               onChange={(e) => onSetSearchQuery(e.target.value)}
               placeholder="Filter automations…"
-              className={`w-full min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
-                isMobile ? "py-2" : "py-1.5"
+              className={`w-full min-w-0 rounded-full border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
+                isMobile ? "h-9" : "h-8"
               } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
             />
             {searchQuery && (
@@ -263,7 +263,7 @@ export function AutomationTreePanel({
                 type="button"
                 onClick={() => onSetSearchQuery("")}
                 aria-label="Clear filter"
-                className="absolute right-2 p-0.5 rounded text-zinc-500 hover:text-zinc-200 transition"
+                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -274,7 +274,7 @@ export function AutomationTreePanel({
             <button
               type="button"
               onClick={() => onCreateAutomation(null)}
-              className="inline-flex items-center gap-1 h-[30px] px-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
               title="New automation"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -293,7 +293,7 @@ export function AutomationTreePanel({
                 onClick={() => onSetFilter(chip.id)}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium border transition shrink-0 ${
                   active
-                    ? "bg-violet-500/20 border-violet-400/40 text-violet-200"
+                    ? "bg-violet-500/20 border-violet-400/35 text-violet-200"
                     : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200"
                 }`}
               >
@@ -310,14 +310,17 @@ export function AutomationTreePanel({
       {/* Scrollable Project-Grouped Automation Tree */}
       <div
         className={`flex-1 overflow-y-auto min-h-0 ${
-          isMobile ? "px-3 pb-3 space-y-3" : "px-2.5 pb-2 space-y-3"
+          isMobile ? "px-3 py-3 space-y-3" : "px-2.5 py-2 space-y-3"
         }`}
       >
         {runningPinned.length > 0 && (
           <>
             <div className="space-y-1">
-              <div className="px-1.5 text-[0.6875rem] uppercase tracking-wider font-semibold text-zinc-500">
-                Running Now
+              <div className="px-2 flex items-center justify-between text-[0.6875rem] uppercase tracking-wider font-semibold text-zinc-500">
+                <span>Running Now</span>
+                <span className="font-mono text-[0.625rem]">
+                  {runningPinned.length}
+                </span>
               </div>
               <div className="space-y-0.5">
                 {runningPinned.map((auto) =>

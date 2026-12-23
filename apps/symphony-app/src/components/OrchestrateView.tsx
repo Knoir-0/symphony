@@ -120,7 +120,7 @@ export type ProjectAddMode = "none" | "clone" | "manual_folder";
 export type OrchestrateComposeMode = "chat" | "plan" | "agent";
 
 const RAIL_WIDTH_STORAGE_KEY = "symphony.orchestrateRailWidth";
-const RAIL_DEFAULT_WIDTH = 240;
+const RAIL_DEFAULT_WIDTH = 264;
 const RAIL_MIN_WIDTH = 200;
 const RAIL_MAX_WIDTH = 480;
 const MAIN_COLUMN_MIN_WIDTH = 360;
@@ -1610,12 +1610,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               </header>
 
               {/* Desktop Inline Memory Header */}
-              <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+              <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
                     onClick={onToggleRail}
-                    className="p-1.5 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 transition shrink-0"
+                    className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                     title={
                       orchestrateRailOpen
                         ? "Collapse threads rail"
@@ -1648,7 +1648,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <span>{activeMemoryProject.name}</span>
                   </span>
                   <span className="text-zinc-600 text-xs">/</span>
-                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-100 truncate">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-100 truncate">
                     <Brain
                       className="h-3.5 w-3.5 text-violet-300 shrink-0"
                       aria-hidden="true"
@@ -1762,12 +1762,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           </header>
 
           {/* Desktop Quiet Title-Only Header */}
-          <header className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+          <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={onToggleRail}
-                className="p-1.5 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 transition shrink-0"
+                className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                 title={
                   orchestrateRailOpen
                     ? "Collapse threads rail"
@@ -1786,7 +1786,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 )}
               </button>
 
-              {!orchestrateRailOpen && activeProject && (
+              {activeProject && (
                 <>
                   <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
                     <FolderGit2 className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
@@ -1796,7 +1796,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 </>
               )}
 
-              <span className="text-sm font-medium text-zinc-100 truncate">
+              <span className="text-sm font-semibold text-zinc-100 truncate">
                 {activeSession?.title ??
                   (activeProject ? "New Chat" : "Symphony")}
               </span>

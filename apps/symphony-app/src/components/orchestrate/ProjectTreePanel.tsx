@@ -337,12 +337,18 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
       <div
         className={`${
           isMobile ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
-        } space-y-2 shrink-0`}
+        } space-y-2 shrink-0 ${
+          projects.length > 0 ||
+          unassignedSessions.length > 0 ||
+          projectAddMode !== "none"
+            ? "border-b border-zinc-800/70"
+            : ""
+        }`}
       >
         {(projects.length > 0 || unassignedSessions.length > 0) && (
           <div className="relative flex items-center">
             <Search
-              className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 pointer-events-none"
+              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -351,8 +357,8 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter projects & threads…"
               aria-label="Filter projects and threads"
-              className={`w-full min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
-                isMobile ? "py-2" : "py-1.5"
+              className={`w-full min-w-0 rounded-full border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
+                isMobile ? "h-9" : "h-8"
               } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
             />
             {searchQuery && (
@@ -360,7 +366,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                 type="button"
                 onClick={() => setSearchQuery("")}
                 aria-label="Clear filter"
-                className="absolute right-2 p-0.5 rounded text-zinc-500 hover:text-zinc-200 transition"
+                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -389,7 +395,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
       {/* Scrollable Live Project Tree */}
       <div
         className={`flex-1 overflow-y-auto min-h-0 ${
-          isMobile ? "px-3 pb-3 space-y-4" : "px-2.5 pb-2 space-y-3"
+          isMobile ? "px-3 py-3 space-y-4" : "px-2.5 py-2 space-y-3"
         }`}
       >
         {projects.length === 0 && unassignedSessions.length === 0 ? (
@@ -762,7 +768,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                                   : "px-2 py-1.5 text-xs"
                               } ${
                                 activeMemoryProjectId === proj.id
-                                  ? "bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium"
+                                  ? "bg-violet-500/15 border border-violet-500/30 text-violet-100 font-medium"
                                   : "text-zinc-300 hover:bg-zinc-800/50 hover:text-zinc-100 border border-transparent"
                               }`}
                             >
@@ -846,7 +852,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
       <div
         className={`${
           isMobile ? "px-3 pt-2.5 pb-3 safe-bottom" : "px-2.5 pt-2.5 pb-2.5"
-        } border-t border-zinc-800/80 space-y-2 shrink-0`}
+        } border-t border-zinc-800/80 bg-zinc-950/60 space-y-2 shrink-0`}
       >
         {canCreateProjects ? (
           <div className="grid grid-cols-2 gap-1.5">

@@ -44,7 +44,7 @@ import type {
   WebAction,
 } from "../types";
 import { formatPermissionMatcher } from "./orchestrate/ApprovalQueueCard";
-import { StatusDot } from "./ui/Badge";
+import { StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { useToast } from "./ui/Toast";
@@ -55,9 +55,9 @@ type DecisionFilter = "all" | PermissionDecision;
 
 const PERMISSIONS_RAIL_WIDTH_KEY = "symphony.permissionsRailWidth";
 const PERMISSIONS_RAIL_OPEN_KEY = "symphony.permissionsRailOpen";
-const RAIL_DEFAULT_WIDTH = 272;
-const RAIL_MIN_WIDTH = 208;
-const RAIL_MAX_WIDTH = 440;
+const RAIL_DEFAULT_WIDTH = 264;
+const RAIL_MIN_WIDTH = 200;
+const RAIL_MAX_WIDTH = 480;
 const MAIN_COLUMN_MIN_WIDTH = 360;
 const RAIL_KEYBOARD_STEP = 16;
 
@@ -724,54 +724,41 @@ export function PermissionsView({
 
     return (
       <div className="flex flex-col flex-1 min-h-0">
-        {/* Search + Quick Add + Filter Chips */}
+        {/* Search + Filter Chips */}
         <div
           className={`${
             isMobile ? "px-3 pt-3 pb-2" : "px-2.5 pt-2.5 pb-2"
-          } space-y-2 shrink-0 border-b border-zinc-800/80`}
+          } space-y-2 shrink-0 border-b border-zinc-800/70`}
         >
-          <div className="flex items-center gap-1.5">
-            <div className="relative flex-1 min-w-0 flex items-center">
-              <label
-                htmlFor={`permissions-filter-${variant}`}
-                className="sr-only"
-              >
-                Filter workspaces
-              </label>
-              <Search
-                className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                id={`permissions-filter-${variant}`}
-                type="text"
-                value={railSearch}
-                onChange={(e) => setRailSearch(e.target.value)}
-                placeholder="Filter workspaces…"
-                className={`w-full min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
-                  isMobile ? "py-2" : "py-1.5"
-                } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
-              />
-              {railSearch && (
-                <button
-                  type="button"
-                  onClick={() => setRailSearch("")}
-                  aria-label="Clear filter"
-                  className="absolute right-2 text-zinc-500 hover:text-zinc-200 transition"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-            {!isMobile && (
+          <div className="relative flex items-center">
+            <label
+              htmlFor={`permissions-filter-${variant}`}
+              className="sr-only"
+            >
+              Filter workspaces
+            </label>
+            <Search
+              className="h-3.5 w-3.5 text-zinc-500 absolute left-3 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id={`permissions-filter-${variant}`}
+              type="text"
+              value={railSearch}
+              onChange={(e) => setRailSearch(e.target.value)}
+              placeholder="Filter workspaces…"
+              className={`w-full min-w-0 rounded-full border border-zinc-800 bg-zinc-950/80 pl-8 pr-7 ${
+                isMobile ? "h-9" : "h-8"
+              } text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition`}
+            />
+            {railSearch && (
               <button
                 type="button"
-                onClick={() => openAddRuleDrawer()}
-                title="Add permission rule"
-                aria-label="Add permission rule"
-                className="h-7 w-7 rounded-xl bg-violet-600 hover:bg-violet-500 text-white flex items-center justify-center shrink-0 transition"
+                onClick={() => setRailSearch("")}
+                aria-label="Clear filter"
+                className="absolute right-2.5 p-0.5 rounded-full text-zinc-500 hover:text-zinc-200 transition"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -785,14 +772,16 @@ export function PermissionsView({
                     key={chip.id}
                     type="button"
                     onClick={() => setRailFilter(chip.id)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-medium transition shrink-0 ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium border transition shrink-0 ${
                       active
-                        ? "bg-violet-500/20 text-violet-200 border border-violet-400/35"
-                        : "text-zinc-400 hover:text-zinc-200 border border-transparent hover:bg-zinc-800/50"
+                        ? "bg-violet-500/20 border-violet-400/35 text-violet-200"
+                        : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200"
                     }`}
                   >
-                    {chip.label}{" "}
-                    <span className="font-mono opacity-75">{chip.count}</span>
+                    <span>{chip.label}</span>
+                    <span className="font-mono text-[0.625rem] opacity-80">
+                      {chip.count}
+                    </span>
                   </button>
                 );
               })}
@@ -803,7 +792,7 @@ export function PermissionsView({
         {/* Scrollable Scope List */}
         <div
           className={`flex-1 overflow-y-auto ${
-            isMobile ? "px-3 py-3" : "px-2 py-2.5"
+            isMobile ? "px-3 py-3" : "px-2.5 py-2"
           } space-y-3 min-h-0`}
         >
           {/* Pinned Global Defaults (no "System-Wide" label) */}
@@ -813,7 +802,7 @@ export function PermissionsView({
               isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
             } ${
               globalSelected
-                ? "bg-violet-500/15 border-violet-500/30 text-violet-100"
+                ? "bg-violet-500/15 border-violet-500/30 text-violet-100 font-medium"
                 : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
             }`}
           >
@@ -842,9 +831,10 @@ export function PermissionsView({
 
           {/* Workspaces Section */}
           <div className="space-y-1">
-            <div className="px-2 flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Workspaces ({filteredWorkspaces.length})
+            <div className="px-2 flex items-center justify-between text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-500">
+              <span>Workspaces</span>
+              <span className="font-mono text-[0.625rem]">
+                {filteredWorkspaces.length}
               </span>
             </div>
 
@@ -873,7 +863,7 @@ export function PermissionsView({
                       isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
                     } ${
                       selected
-                        ? "bg-violet-500/15 border-violet-500/30 text-violet-100"
+                        ? "bg-violet-500/15 border-violet-500/30 text-violet-100 font-medium"
                         : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
                     }`}
                   >
@@ -928,7 +918,7 @@ export function PermissionsView({
         </div>
 
         {/* Rail Footer */}
-        <div className="px-3 py-2 border-t border-zinc-800/80 text-[11px] text-zinc-500 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-3 py-2 border-t border-zinc-800/80 bg-zinc-950/60 text-[0.6875rem] text-zinc-500 flex items-center justify-between gap-2 shrink-0 safe-bottom md:pb-2">
           <span className="truncate">Hard safety always enforced</span>
           <span className="font-mono text-zinc-400 shrink-0">
             {totalRulesCount} {totalRulesCount === 1 ? "rule" : "rules"}
@@ -1032,26 +1022,55 @@ export function PermissionsView({
             isResizingRail ? "pointer-events-none" : ""
           }`}
         >
-          {/* Quiet Single-Row Top Header (No Add Rule / No Reset to Global buttons here) */}
-          <header className="safe-top lg:pt-2.5 pb-2.5 px-3 lg:px-4 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              {/* Mobile Back Button */}
-              <button
-                type="button"
-                onClick={() => setMobileDetailOpen(false)}
-                aria-label="Back to scopes"
-                className="lg:hidden h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
-              >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              </button>
+          {/* Mobile / Tablet Page 2: Sticky Detail Header */}
+          <header className="lg:hidden safe-top md:pt-2.5 pb-2.5 px-3 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileDetailOpen(false)}
+              aria-label="Back to scopes"
+              className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
 
-              {/* Desktop Rail Toggle */}
+            <div className="flex-1 min-w-0 px-0.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-sm font-semibold text-zinc-100 truncate leading-tight">
+                  {isGlobalSelected
+                    ? "Global Defaults"
+                    : (selectedWorkspace?.name ?? "Workspace")}
+                </span>
+                <StatusDot
+                  tone={
+                    isGlobalSelected || !isInheritingGlobal
+                      ? "violet"
+                      : "neutral"
+                  }
+                />
+              </div>
+              <div className="text-[0.6875rem] font-mono text-zinc-400 truncate leading-tight mt-0.5">
+                {isGlobalSelected
+                  ? `${getTrustProfileOption(globalProfile).name} · ${globalRules.length} ${globalRules.length === 1 ? "rule" : "rules"}`
+                  : isInheritingGlobal
+                    ? `Inheriting Global (${getTrustProfileOption(globalProfile).name})`
+                    : `${getTrustProfileOption(effectiveProfile).name} · ${currentScopeRules.length} local`}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {renderComputePill()}
+            </div>
+          </header>
+
+          {/* Desktop Quiet Single-Line Header */}
+          <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setRailOpen((prev) => !prev)}
                 title={railOpen ? "Hide scopes rail" : "Show scopes rail"}
                 aria-label={railOpen ? "Hide scopes rail" : "Show scopes rail"}
-                className="hidden lg:flex h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 items-center justify-center shrink-0 transition"
+                className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
               >
                 {railOpen ? (
                   <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1060,48 +1079,47 @@ export function PermissionsView({
                 )}
               </button>
 
-              {/* Breadcrumb & Scope Identity */}
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <span className="hidden sm:inline text-xs text-zinc-500 shrink-0">
-                  Permissions
-                </span>
-                <span className="hidden sm:inline text-xs text-zinc-600 shrink-0">
-                  /
-                </span>
-                <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                  <h1 className="text-sm font-semibold text-zinc-100 truncate">
-                    {isGlobalSelected
-                      ? "Global Defaults"
-                      : (selectedWorkspace?.name ?? "Workspace")}
-                  </h1>
-                  {!isGlobalSelected && selectedWorkspace?.root_path && (
-                    <span className="hidden xl:inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 font-mono text-[11px] text-zinc-400 truncate max-w-[260px]">
-                      {selectedWorkspace.root_path}
-                    </span>
-                  )}
-                  <span
-                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0 ${
-                      isGlobalSelected || !isInheritingGlobal
-                        ? "bg-violet-500/15 text-violet-200 border border-violet-400/35"
-                        : "bg-zinc-800 text-zinc-300"
-                    }`}
-                  >
-                    {isGlobalSelected
-                      ? "System Baseline"
-                      : isInheritingGlobal
-                        ? `Inheriting Global (${getTrustProfileOption(globalProfile).name})`
-                        : "Workspace Override"}
-                  </span>
-                </div>
-              </div>
-            </div>
+              <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+                <ShieldCheck
+                  className="h-3.5 w-3.5 text-violet-400"
+                  aria-hidden="true"
+                />
+                <span>Permissions</span>
+              </span>
+              <span className="text-zinc-600 text-xs shrink-0">/</span>
 
-            <div className="lg:hidden shrink-0">{renderComputePill()}</div>
+              <h1 className="text-sm font-semibold text-zinc-100 truncate">
+                {isGlobalSelected
+                  ? "Global Defaults"
+                  : (selectedWorkspace?.name ?? "Workspace")}
+              </h1>
+
+              {!isGlobalSelected && selectedWorkspace?.root_path && (
+                <span className="hidden xl:inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 font-mono text-[11px] text-zinc-400 truncate max-w-[260px]">
+                  {selectedWorkspace.root_path}
+                </span>
+              )}
+
+              {isGlobalSelected ? (
+                <StatusPill tone="violet" dotColor="bg-violet-400">
+                  System Baseline
+                </StatusPill>
+              ) : isInheritingGlobal ? (
+                <StatusPill tone="neutral">
+                  Inheriting Global ({getTrustProfileOption(globalProfile).name}
+                  )
+                </StatusPill>
+              ) : (
+                <StatusPill tone="violet" dotColor="bg-violet-400">
+                  Workspace Override
+                </StatusPill>
+              )}
+            </div>
           </header>
 
           {/* Scrollable Detail Content */}
-          <div className="flex-1 overflow-y-auto px-4 lg:px-6 py-5 safe-bottom">
-            <div className="max-w-3xl mx-auto space-y-4">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 safe-bottom">
+            <div className="max-w-3xl mx-auto space-y-5">
               {/* Scope Impact Summary Strip */}
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 {isGlobalSelected ? (
