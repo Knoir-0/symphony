@@ -208,6 +208,27 @@ object SymphonyNativeBridge {
     }
 
     @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safWriteFileBase64(treeUri: String, relPath: String, contentBase64: String): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.writeFileBase64(ctx, treeUri, relPath, contentBase64)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safDeleteFile(treeUri: String, relPath: String): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.deleteFile(ctx, treeUri, relPath)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`AndroidSafWorkspaceProvider`)
+    fun safMoveFile(treeUri: String, srcRelPath: String, destRelPath: String): String {
+        val ctx = appContext ?: return "ERR:Android app context unavailable"
+        return SymphonySafBridge.moveFile(ctx, treeUri, srcRelPath, destRelPath)
+    }
+
+    @JvmStatic
     @Suppress("unused") // Invoked from Rust (`launch_android_battery_exemption_prompt`)
     fun requestBatteryOptimizationExemption(): Boolean {
         val ctx = appContext ?: return false

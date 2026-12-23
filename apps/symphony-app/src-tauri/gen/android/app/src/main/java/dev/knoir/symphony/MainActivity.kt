@@ -179,7 +179,8 @@ class MainActivity : TauriActivity() {
 
     /**
      * Launches Android's Storage Access Framework folder picker (`ACTION_OPEN_DOCUMENT_TREE`),
-     * persists read-only URI permission, and returns the selected `content://` tree URI.
+     * persists read/write URI permission (falling back to read-only if write is unsupported),
+     * and returns the selected `content://` tree URI.
      * Returns `""` if cancelled or `"ERR:<reason>"` on failure. Must be called off the UI thread.
      */
     fun pickScopedFolder(): String {
@@ -212,15 +213,27 @@ class MainActivity : TauriActivity() {
             return
         }
         try {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-            Log.i(TAG, "Persisted read-only SAF folder access: $uri")
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                Log.i(TAG, "Persisted read/write SAF folder access: $uri")
+            } catch (writeErr: SecurityException) {
+                Log.w(
+                    TAG,
+                    "Write SAF permission unavailable for $uri, falling back to read-only: ${writeErr.message}"
+                )
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                Log.i(TAG, "Persisted read-only SAF folder access: $uri")
+            }
             future.complete(uri.toString())
         } catch (err: Throwable) {
             Log.w(TAG, "Failed to persist SAF folder permission: ${err.message}", err)
-            future.complete("ERR:Unable to persist read access to selected folder: ${err.message ?: err.javaClass.simpleName}")
+            future.complete("ERR:Unable to persist access to selected folder: ${err.message ?: err.javaClass.simpleName}")
         }
     }
 

@@ -2287,35 +2287,31 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       {modePopoverOpen && (
                         <div className="absolute bottom-full left-0 mb-2 w-56 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1 z-30 space-y-0.5">
                           {MODE_OPTIONS.map((opt) => {
-                            const disabled =
-                              isAndroidWorkspaceActive && opt.id === "agent";
+                            const description =
+                              isAndroidWorkspaceActive && opt.id === "agent"
+                                ? "Edit folder files (no shell, git, or MCP)"
+                                : opt.description;
                             return (
                               <button
                                 key={opt.id}
                                 type="button"
-                                disabled={disabled}
                                 onClick={() => {
-                                  if (disabled) return;
                                   onSetComposeMode(opt.id);
                                   setModePopoverOpen(false);
                                 }}
                                 className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition ${
-                                  disabled
-                                    ? "opacity-50 cursor-not-allowed text-zinc-500"
-                                    : composeMode === opt.id
-                                      ? "bg-violet-500/15 text-violet-100"
-                                      : "hover:bg-zinc-800/80 text-zinc-200"
+                                  composeMode === opt.id
+                                    ? "bg-violet-500/15 text-violet-100"
+                                    : "hover:bg-zinc-800/80 text-zinc-200"
                                 }`}
                               >
                                 <div className="min-w-0">
                                   <div className="font-medium">{opt.label}</div>
                                   <div className="text-[0.6875rem] text-zinc-400 truncate">
-                                    {disabled
-                                      ? "Unavailable for Android folders"
-                                      : opt.description}
+                                    {description}
                                   </div>
                                 </div>
-                                {composeMode === opt.id && !disabled && (
+                                {composeMode === opt.id && (
                                   <Check className="h-3.5 w-3.5 text-violet-300 shrink-0" aria-hidden="true" />
                                 )}
                               </button>
@@ -2499,38 +2495,29 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   Execution Mode
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {MODE_OPTIONS.map((m) => {
-                    const disabled =
-                      isAndroidWorkspaceActive && m.id === "agent";
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => {
-                          if (!disabled) onSetComposeMode(m.id);
-                        }}
-                        title={
-                          disabled
-                            ? "Unavailable for Android folders (Chat & Plan only)"
-                            : m.description
-                        }
-                        className={`py-2 rounded-xl border text-xs font-medium transition ${
-                          disabled
-                            ? "border-zinc-800/60 bg-zinc-950/30 text-zinc-600 cursor-not-allowed"
-                            : composeMode === m.id
-                              ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
-                              : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
+                  {MODE_OPTIONS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onSetComposeMode(m.id)}
+                      title={
+                        isAndroidWorkspaceActive && m.id === "agent"
+                          ? "Edit folder files (no shell, git, or MCP)"
+                          : m.description
+                      }
+                      className={`py-2 rounded-xl border text-xs font-medium transition ${
+                        composeMode === m.id
+                          ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
+                          : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
                 </div>
                 {isAndroidWorkspaceActive && (
                   <p className="text-[0.6875rem] text-zinc-500">
-                    Android folders support Chat &amp; Plan (read-only) modes.
+                    Android folders allow file edits in Agent mode (no shell, git, or MCP).
                   </p>
                 )}
               </div>

@@ -62,7 +62,6 @@ import {
   upsertExternalProvider,
 } from "./api";
 import {
-  isAndroidHostedWorkspace,
   type AgentMessage,
   type ChatSession,
   type ExternalProviderConfig,
@@ -1795,18 +1794,7 @@ export default function App() {
     },
   ) {
     const requestedMode = opts?.composeMode ?? composeMode;
-    const targetSessionForMode = initialGoalId
-      ? sessions.find((s) => s.id === initialGoalId) ?? null
-      : activeSession;
-    const targetWsIdForMode =
-      targetSessionForMode?.workspace_id ?? activeProjectId;
-    const targetWsForMode = targetWsIdForMode
-      ? projects.find((p) => p.id === targetWsIdForMode) ?? null
-      : null;
-    const effectiveMode: OrchestrateComposeMode =
-      isAndroidHostedWorkspace(targetWsForMode) && requestedMode === "agent"
-        ? "plan"
-        : requestedMode;
+    const effectiveMode: OrchestrateComposeMode = requestedMode;
     const effectiveTargetNode = opts?.targetNodeId ?? targetNodeId;
     const effectiveThinking = opts?.thinkingLevel ?? thinkingLevel;
     const effectiveAttachments = opts?.attachments ?? [];
@@ -2807,11 +2795,7 @@ export default function App() {
             isMeshBusy={isMeshBusy}
             mobileProjectsOpen={mobileProjectsOpen}
             orchestrateRailOpen={orchestrateRailOpen}
-            composeMode={
-              isAndroidHostedWorkspace(activeProject) && composeMode === "agent"
-                ? "plan"
-                : composeMode
-            }
+            composeMode={composeMode}
             thinkingLevel={thinkingLevel}
             routePopoverOpen={routePopoverOpen}
             modelPopoverOpen={modelPopoverOpen}

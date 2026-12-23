@@ -8,9 +8,10 @@ import android.util.Log
 import java.io.ByteArrayOutputStream
 
 /**
- * Read-only Storage Access Framework (SAF) workspace inspection bridge for Android.
+ * Storage Access Framework (SAF) workspace bridge for Android.
  *
- * Implements bounded `list_dir`, `find_files`, `read_file`, and `grep_search` over a persisted
+ * Implements bounded `list_dir`, `find_files`, `read_file`, `grep_search`, and scoped file
+ * mutations (`write_file`, `delete_file`, `move_file`) over a persisted
  * `ACTION_OPEN_DOCUMENT_TREE` `content://` URI without requiring `MANAGE_EXTERNAL_STORAGE`.
  */
 object SymphonySafBridge {
@@ -18,6 +19,10 @@ object SymphonySafBridge {
     private const val MAX_WALK_NODES = 2_000
     private const val MAX_WALK_DEPTH = 12
     private const val MAX_GREP_FILE_BYTES = 512 * 1024
+    private const val MAX_WRITE_FILE_BYTES = 512 * 1024
+    // Using application/octet-stream prevents Android's ExternalStorageProvider from
+    // auto-appending extra extensions (e.g. `.txt`) to filenames like `notes.md` or `config.toml`.
+    private const val SAF_GENERIC_FILE_MIME = "application/octet-stream"
 
     private val SKIPPED_DIRS = setOf(
         ".git",
@@ -301,6 +306,236 @@ object SymphonySafBridge {
         } catch (err: Throwable) {
             "ERR:Failed to search Android folder: ${err.message ?: err.javaClass.simpleName}"
         }
+    }
+
+    fun writeFileBase64(
+        ctx: Context,
+        treeUriStr: String,
+        relPath: String,
+        contentBase64: String,
+    ): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            if (!hasPersistedWritePermission(ctx, treeUri)) {
+                return "ERR:This Android folder only has read-only access. Re-add the folder to grant write permission."
+            }
+            val normalized = normalizeRelPath(relPath)
+            if (normalized.isEmpty()) {
+                return "ERR:Target file path cannot be empty."
+            }
+            val bytes = Base64.decode(contentBase64, Base64.DEFAULT)
+            if (bytes.size > MAX_WRITE_FILE_BYTES) {
+                return "ERR:File write exceeds Android SAF limit of $MAX_WRITE_FILE_BYTES bytes."
+            }
+
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val segments = normalized.split('/')
+            val fileName = segments.last()
+            val parentSegments = segments.dropLast(1)
+            val parentDocId = ensureDirectoryPath(ctx, treeUri, rootDocId, parentSegments)
+
+            val existing = listChildren(ctx, treeUri, parentDocId).firstOrNull { it.name == fileName }
+            val docUri = if (existing != null) {
+                if (existing.isDir) {
+                    return "ERR:'$relPath' is a directory, not a file."
+                }
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+            } else {
+                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                DocumentsContract.createDocument(
+                    ctx.contentResolver,
+                    parentUri,
+                    SAF_GENERIC_FILE_MIME,
+                    fileName,
+                ) ?: return "ERR:Unable to create '$relPath' in Android folder."
+            }
+
+            ctx.contentResolver.openOutputStream(docUri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return "ERR:Unable to open '$relPath' for writing in Android storage."
+
+            "OK"
+        } catch (err: Throwable) {
+            "ERR:Failed to write '$relPath': ${err.message ?: err.javaClass.simpleName}"
+        }
+    }
+
+    fun deleteFile(ctx: Context, treeUriStr: String, relPath: String): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            if (!hasPersistedWritePermission(ctx, treeUri)) {
+                return "ERR:This Android folder only has read-only access. Re-add the folder to grant write permission."
+            }
+            val normalized = normalizeRelPath(relPath)
+            if (normalized.isEmpty()) {
+                return "ERR:Cannot delete the Android workspace root folder."
+            }
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val target = resolveRelativeDoc(ctx, treeUri, rootDocId, normalized)
+                ?: return "ERR:File '$relPath' does not exist in Android folder."
+            if (target.isDir) {
+                return "ERR:'$relPath' is a directory; only files can be deleted."
+            }
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.docId)
+            val deleted = DocumentsContract.deleteDocument(ctx.contentResolver, docUri)
+            if (!deleted) {
+                return "ERR:Android storage refused to delete '$relPath'."
+            }
+            "OK"
+        } catch (err: Throwable) {
+            "ERR:Failed to delete '$relPath': ${err.message ?: err.javaClass.simpleName}"
+        }
+    }
+
+    fun moveFile(
+        ctx: Context,
+        treeUriStr: String,
+        srcRelPath: String,
+        destRelPath: String,
+    ): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            if (!hasPersistedWritePermission(ctx, treeUri)) {
+                return "ERR:This Android folder only has read-only access. Re-add the folder to grant write permission."
+            }
+            val srcNorm = normalizeRelPath(srcRelPath)
+            val destNorm = normalizeRelPath(destRelPath)
+            if (srcNorm.isEmpty() || destNorm.isEmpty()) {
+                return "ERR:Source and destination paths must be non-empty relative file paths."
+            }
+            if (srcNorm == destNorm) {
+                return "OK"
+            }
+
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val srcSegments = srcNorm.split('/')
+            val srcParentRel = srcSegments.dropLast(1).joinToString("/")
+            val srcParent = resolveRelativeDoc(ctx, treeUri, rootDocId, srcParentRel)
+                ?: return "ERR:Source file '$srcRelPath' does not exist in Android folder."
+            val srcEntry = listChildren(ctx, treeUri, srcParent.docId)
+                .firstOrNull { it.name == srcSegments.last() }
+                ?: return "ERR:Source file '$srcRelPath' does not exist in Android folder."
+            if (srcEntry.isDir) {
+                return "ERR:'$srcRelPath' is a directory; only files can be moved."
+            }
+
+            val destSegments = destNorm.split('/')
+            val destName = destSegments.last()
+            val destParentDocId = ensureDirectoryPath(
+                ctx,
+                treeUri,
+                rootDocId,
+                destSegments.dropLast(1),
+            )
+
+            val existingDest = listChildren(ctx, treeUri, destParentDocId)
+                .firstOrNull { it.name == destName }
+            if (existingDest != null) {
+                if (existingDest.isDir) {
+                    return "ERR:Destination '$destRelPath' is an existing directory."
+                }
+                val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existingDest.docId)
+                DocumentsContract.deleteDocument(ctx.contentResolver, existingUri)
+            }
+
+            val srcDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, srcEntry.docId)
+            if (srcParent.docId == destParentDocId) {
+                DocumentsContract.renameDocument(ctx.contentResolver, srcDocUri, destName)
+                    ?: return "ERR:Android storage refused to rename '$srcRelPath' to '$destRelPath'."
+                return "OK"
+            }
+
+            // Cross-directory move: try DocumentsContract.moveDocument first, then fall back to
+            // copy + delete for providers that do not support FLAG_SUPPORTS_MOVE.
+            val srcParentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, srcParent.docId)
+            val destParentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, destParentDocId)
+            val movedUri = try {
+                DocumentsContract.moveDocument(
+                    ctx.contentResolver,
+                    srcDocUri,
+                    srcParentUri,
+                    destParentUri,
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            if (movedUri != null) {
+                if (srcEntry.name != destName) {
+                    DocumentsContract.renameDocument(ctx.contentResolver, movedUri, destName)
+                        ?: return "ERR:Moved '$srcRelPath' but failed to rename to '$destName'."
+                }
+                return "OK"
+            }
+
+            // Copy + delete fallback
+            val bytes = ctx.contentResolver.openInputStream(srcDocUri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_WRITE_FILE_BYTES) {
+                        return "ERR:Cannot move '$srcRelPath': exceeds Android SAF copy limit of $MAX_WRITE_FILE_BYTES bytes."
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            } ?: return "ERR:Unable to read '$srcRelPath' for move."
+
+            val createdUri = DocumentsContract.createDocument(
+                ctx.contentResolver,
+                destParentUri,
+                SAF_GENERIC_FILE_MIME,
+                destName,
+            ) ?: return "ERR:Unable to create destination '$destRelPath'."
+
+            ctx.contentResolver.openOutputStream(createdUri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return "ERR:Unable to write destination '$destRelPath'."
+
+            DocumentsContract.deleteDocument(ctx.contentResolver, srcDocUri)
+            "OK"
+        } catch (err: Throwable) {
+            "ERR:Failed to move '$srcRelPath' to '$destRelPath': ${err.message ?: err.javaClass.simpleName}"
+        }
+    }
+
+    private fun hasPersistedWritePermission(ctx: Context, treeUri: Uri): Boolean {
+        return ctx.contentResolver.persistedUriPermissions.any { perm ->
+            perm.uri == treeUri && perm.isWritePermission
+        }
+    }
+
+    private fun ensureDirectoryPath(
+        ctx: Context,
+        treeUri: Uri,
+        rootDocId: String,
+        dirSegments: List<String>,
+    ): String {
+        var currentDocId = rootDocId
+        for (segment in dirSegments) {
+            val existing = listChildren(ctx, treeUri, currentDocId).firstOrNull { it.name == segment }
+            currentDocId = if (existing != null) {
+                if (!existing.isDir) {
+                    throw IllegalArgumentException("'$segment' already exists as a file, not a directory")
+                }
+                existing.docId
+            } else {
+                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
+                val createdUri = DocumentsContract.createDocument(
+                    ctx.contentResolver,
+                    parentUri,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    segment,
+                ) ?: throw IllegalStateException("Unable to create directory '$segment'")
+                DocumentsContract.getDocumentId(createdUri)
+            }
+        }
+        return currentDocId
     }
 
     private fun normalizeRelPath(relPath: String): String {

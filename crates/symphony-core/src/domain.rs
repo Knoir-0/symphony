@@ -1186,7 +1186,8 @@ pub struct RegisteredWorkspace {
 
 impl RegisteredWorkspace {
     /// Returns `true` when this workspace is hosted on an Android device (or backed by an Android
-    /// SAF `content://` tree URI). Android-hosted workspaces are strictly restricted to Chat & Plan.
+    /// SAF `content://` tree URI). Android-hosted workspaces support Chat, Plan, and a scoped
+    /// Agent mode limited to SAF file operations (no shell, git, MCP, or autonomous coding goals).
     pub fn is_android_hosted(&self) -> bool {
         self.owner_platform == Some(PlatformTarget::Android)
             || self.root_path.starts_with("content://")

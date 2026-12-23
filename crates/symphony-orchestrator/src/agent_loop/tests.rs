@@ -7983,3 +7983,141 @@ fn dedup_redundant_file_read_skips_duplicate_but_allows_post_edit_or_changed_rea
         "post-edit read must not be deduplicated against pre-edit read"
     );
 }
+
+#[tokio::test]
+async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_and_manage_goal() {
+    use std::sync::{Arc, Mutex};
+    use symphony_core::domain::PlatformTarget;
+    use symphony_skills::{ToolCategory, ToolDefinition, ToolPermission};
+
+    struct CaptureToolsLlm {
+        captured_tools: Arc<Mutex<Vec<String>>>,
+        captured_system: Arc<Mutex<String>>,
+    }
+
+    impl AgentLlmPort for CaptureToolsLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let names: Vec<String> = openai_tools
+                .iter()
+                .filter_map(|t| {
+                    t.get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect();
+            *self.captured_tools.lock().unwrap() = names;
+            if let Some(sys) = messages
+                .iter()
+                .find(|m| m.role == "system")
+                .and_then(|m| m.content.as_deref())
+            {
+                *self.captured_system.lock().unwrap() = sys.to_string();
+            }
+            Box::pin(async {
+                Ok(ToolChatCompletionOutput {
+                    content: "Done.".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 10.0,
+                    model_id: "mock-4b".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let mut ws = store
+        .register_workspace(
+            "Phone Notes",
+            "content://com.android.externalstorage.documents/tree/primary%3ANotes",
+            "main",
+        )
+        .unwrap();
+    ws.owner_node_id = Some(NodeId::new("node_android_phone").unwrap());
+    ws.owner_display_name = Some("Pixel".into());
+    ws.owner_platform = Some(PlatformTarget::Android);
+    let goal = store
+        .create_goal(Some(ws.id), "Update todo", "Update todo.md", None)
+        .unwrap();
+
+    let mut registry = ToolRegistry::with_builtins();
+    registry.register(ToolDefinition {
+        name: "mcp__demo__ping".into(),
+        description: "Demo MCP tool".into(),
+        category: ToolCategory::Mcp,
+        parameters_schema: json!({"type": "object", "properties": {}}),
+        allowed_roles: vec![AgentRole::Conductor],
+        permissions: vec![ToolPermission::Read],
+        read_only: true,
+        requires_code_exec: false,
+        mcp_server: Some("demo".into()),
+    });
+
+    let captured_tools = Arc::new(Mutex::new(Vec::new()));
+    let captured_system = Arc::new(Mutex::new(String::new()));
+    let llm = CaptureToolsLlm {
+        captured_tools: Arc::clone(&captured_tools),
+        captured_system: Arc::clone(&captured_system),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let catalog = SkillCatalog::default();
+    let config = AgentLoopConfig {
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: ws.root_path.clone(),
+        role: AgentRole::Conductor,
+        read_only: false,
+        max_turns: Some(2),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        context_length: Some(32_768),
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    let result = run_agent_loop(
+        &config,
+        "Base system prompt",
+        "Update todo.md",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.final_content, "Done.");
+
+    let tools = captured_tools.lock().unwrap();
+    assert!(tools.iter().any(|t| t == "file"));
+    assert!(tools.iter().any(|t| t == "list_dir"));
+    assert!(tools.iter().any(|t| t == "find_files"));
+    assert!(tools.iter().any(|t| t == "grep_search"));
+    assert!(!tools.iter().any(|t| t == "run_shell"));
+    assert!(!tools.iter().any(|t| t == "git"));
+    assert!(!tools.iter().any(|t| t == "manage_goal"));
+    assert!(!tools.iter().any(|t| t == "mcp__demo__ping"));
+
+    let sys = captured_system.lock().unwrap();
+    assert!(sys.contains("Mobile-Hosted Workspace Scope"));
+}

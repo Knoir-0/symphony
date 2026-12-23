@@ -1745,10 +1745,6 @@ export function AutomateView({
                         ...prev,
                         workspaceId: nextWsId,
                         ownerNodeId: nextWs?.owner_node_id || prev.ownerNodeId || localNodeId,
-                        agentMode:
-                          isAndroidHostedWorkspace(nextWs) && prev.agentMode === "agent"
-                            ? "plan"
-                            : prev.agentMode,
                       }));
                     }}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
@@ -1780,16 +1776,11 @@ export function AutomateView({
                     }
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
                   >
-                    <option
-                      value="agent"
-                      disabled={isAndroidHostedWorkspace(
-                        workspaces.find((w) => w.id === draft.workspaceId) ?? null,
-                      )}
-                    >
+                    <option value="agent">
                       {isAndroidHostedWorkspace(
                         workspaces.find((w) => w.id === draft.workspaceId) ?? null,
                       )
-                        ? "Agent (Full Tools — unavailable on Android folders)"
+                        ? "Agent (Files Only — no shell, git, or MCP)"
                         : "Agent (Full Tools)"}
                     </option>
                     <option value="plan">Plan (Read-Only)</option>

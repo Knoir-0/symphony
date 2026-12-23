@@ -546,7 +546,8 @@ where
     let (mut permission_policy, mut approved_once_calls) =
         tool_dispatch::build_session_permission_policy(config, store);
 
-    let is_git_workspace = !config.workspace.is_android_hosted()
+    let is_android_hosted = config.workspace.is_android_hosted();
+    let is_git_workspace = !is_android_hosted
         && std::path::Path::new(&config.worktree_path)
             .join(".git")
             .exists();
@@ -566,10 +567,23 @@ where
     if !is_git_workspace {
         role_tools.retain(|t| t.category != ToolCategory::Git);
     }
+    if is_android_hosted {
+        role_tools.retain(|t| {
+            t.category != ToolCategory::Shell
+                && t.category != ToolCategory::Mcp
+                && t.name != "manage_goal"
+        });
+    }
     role_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let mut openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
     let mut allowed_tool_names: HashSet<String> =
         role_tools.iter().map(|t| t.name.clone()).collect();
+
+    if is_android_hosted && !config.read_only {
+        enriched_system.push_str(
+            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`list_dir`, `find_files`, `grep_search`, `file`), but shell commands (`run_shell`), git, MCP tools, and autonomous coding goals are unavailable.",
+        );
+    }
 
     if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
         if !memories.is_empty() {
@@ -1729,6 +1743,13 @@ where
                                         });
                                     if !is_git_workspace {
                                         updated_tools.retain(|t| t.category != ToolCategory::Git);
+                                    }
+                                    if is_android_hosted {
+                                        updated_tools.retain(|t| {
+                                            t.category != ToolCategory::Shell
+                                                && t.category != ToolCategory::Mcp
+                                                && t.name != "manage_goal"
+                                        });
                                     }
                                     updated_tools.sort_by(|a, b| a.name.cmp(&b.name));
                                     let newly_unlocked: Vec<_> = updated_tools

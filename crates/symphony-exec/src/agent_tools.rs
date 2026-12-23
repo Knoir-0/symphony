@@ -14,7 +14,9 @@ use crate::ingest::{
     cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
 };
 use crate::runner::run_sandboxed_verification;
-use crate::saf::{is_saf_tree_uri, saf_workspace_provider, MAX_SAF_READ_BYTES};
+use crate::saf::{
+    is_saf_tree_uri, saf_workspace_provider, MAX_SAF_READ_BYTES, MAX_SAF_WRITE_BYTES,
+};
 use crate::tools::{
     apply_file_changes, resolve_confined_relative_path, should_skip_repo_path, FileChangeSpec,
 };
@@ -136,13 +138,6 @@ pub async fn execute_exec_tool(
         _ => {}
     }
 
-    if !host_manifest.has_capability(NodeCapability::CodeExec) {
-        return Err(SymphonyError::Validation(format!(
-            "node {} does not have opt-in code_exec authorization",
-            host_manifest.node_id
-        )));
-    }
-
     // Normalize legacy split tool names (`read_file`, `edit_file`, `write_file`, `delete_file`,
     // `move_file`, `git_read`, `git_commit`, `git_remote`) into canonical `file` / `git` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
@@ -158,11 +153,17 @@ pub async fn execute_exec_tool(
     let canon_name = canon_name_owned.as_str();
     let canon_args = &canon_args_owned;
 
-    // Android Storage Access Framework (`content://`) workspaces are strictly read-only
-    // (Chat & Plan only) and dispatch through the registered SAF provider instead of `std::fs`.
+    // Android Storage Access Framework (`content://`) workspaces dispatch through the registered
+    // OS-scoped SAF provider instead of `std::fs` and do not require desktop `code_exec`.
     if let Some(tree_uri) = workspace_root.to_str().filter(|p| is_saf_tree_uri(p)) {
-        return execute_saf_readonly_tool(tree_uri, tool_name, canon_name, canon_args, started)
-            .await;
+        return execute_saf_tool(tree_uri, tool_name, canon_name, canon_args, started).await;
+    }
+
+    if !host_manifest.has_capability(NodeCapability::CodeExec) {
+        return Err(SymphonyError::Validation(format!(
+            "node {} does not have opt-in code_exec authorization",
+            host_manifest.node_id
+        )));
     }
 
     let canon_wt = authorize_workspace_access(host_manifest, workspace_root, worktree_root)?;
@@ -779,7 +780,7 @@ fn format_numbered_text_file(
     Ok(out)
 }
 
-async fn execute_saf_readonly_tool(
+async fn execute_saf_tool(
     tree_uri: &str,
     tool_name: &str,
     canon_name: &str,
@@ -795,13 +796,14 @@ async fn execute_saf_readonly_tool(
     };
 
     let uri = tree_uri.to_string();
-    let res: Result<String> = match canon_name {
+    let res: Result<(String, Vec<String>)> = match canon_name {
         "list_dir" => {
             let rel = opt_str(canon_args, "path").unwrap_or(".").to_string();
             let max_depth = opt_usize(canon_args, "max_depth").unwrap_or(2).clamp(1, 5);
             tokio::task::spawn_blocking(move || provider.list_dir(&uri, &rel, max_depth))
                 .await
                 .map_err(|e| SymphonyError::Validation(format!("SAF list_dir join failed: {e}")))?
+                .map(|s| (s, vec![]))
         }
         "find_files" => {
             let pattern = opt_str(canon_args, "pattern").unwrap_or("").to_string();
@@ -810,29 +812,194 @@ async fn execute_saf_readonly_tool(
                 .clamp(1, 300);
             tokio::task::spawn_blocking(move || provider.find_files(&uri, &pattern, max_results))
                 .await
-                .map_err(|e| {
-                    SymphonyError::Validation(format!("SAF find_files join failed: {e}"))
-                })?
+                .map_err(|e| SymphonyError::Validation(format!("SAF find_files join failed: {e}")))?
+                .map(|s| (s, vec![]))
         }
         "file" => {
             let action = req_str(canon_args, "action")?;
-            if action != "read" {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    "Android folder workspaces are read-only (Chat & Plan only).",
-                    started.elapsed().as_millis() as u64,
-                ));
+            match action {
+                "read" => {
+                    let path = req_str(canon_args, "path")?.to_string();
+                    let start_line = opt_usize(canon_args, "start_line");
+                    let end_line = opt_usize(canon_args, "end_line");
+                    let path_for_read = path.clone();
+                    let raw = tokio::task::spawn_blocking(move || {
+                        provider.read_file_bytes(&uri, &path_for_read, MAX_SAF_READ_BYTES)
+                    })
+                    .await
+                    .map_err(|e| {
+                        SymphonyError::Validation(format!("SAF read_file join failed: {e}"))
+                    })??;
+                    format_numbered_text_file(&path, &raw, start_line, end_line)
+                        .map(|s| (s, vec![]))
+                }
+                "write" => {
+                    let path = req_str(canon_args, "path")?.to_string();
+                    let content = canon_args
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            SymphonyError::Validation(
+                                "missing required string parameter 'content'".into(),
+                            )
+                        })?;
+                    let bytes = content.as_bytes().to_vec();
+                    if bytes.len() > MAX_SAF_WRITE_BYTES {
+                        Err(SymphonyError::Validation(format!(
+                            "file write exceeds Android SAF limit of {MAX_SAF_WRITE_BYTES} bytes"
+                        )))
+                    } else {
+                        let byte_len = bytes.len();
+                        let path_for_write = path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            provider.write_file_bytes(&uri, &path_for_write, &bytes)
+                        })
+                        .await
+                        .map_err(|e| {
+                            SymphonyError::Validation(format!("SAF write_file join failed: {e}"))
+                        })??;
+                        Ok((format!("Wrote {byte_len} bytes to `{path}`."), vec![path]))
+                    }
+                }
+                "edit" => {
+                    let path = req_str(canon_args, "path")?.to_string();
+                    let mut edits: Vec<(String, String)> = Vec::new();
+                    if let Some(arr) = canon_args.get("edits").and_then(Value::as_array) {
+                        for item in arr {
+                            let search = item
+                                .get("target")
+                                .or_else(|| item.get("search"))
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    SymphonyError::Validation(
+                                        "each edit requires a 'target' string".into(),
+                                    )
+                                })?;
+                            let replace = item
+                                .get("replacement")
+                                .or_else(|| item.get("replace"))
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    SymphonyError::Validation(
+                                        "each edit requires a 'replacement' string".into(),
+                                    )
+                                })?;
+                            edits.push((search.to_string(), replace.to_string()));
+                        }
+                    } else {
+                        let search = canon_args
+                            .get("target")
+                            .or_else(|| canon_args.get("search"))
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                SymphonyError::Validation(
+                                    "file (action='edit') requires 'target' (or 'edits' array)"
+                                        .into(),
+                                )
+                            })?;
+                        let replace = canon_args
+                            .get("replacement")
+                            .or_else(|| canon_args.get("replace"))
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                SymphonyError::Validation(
+                                    "file (action='edit') requires 'replacement'".into(),
+                                )
+                            })?;
+                        edits.push((search.to_string(), replace.to_string()));
+                    }
+
+                    if edits.is_empty() {
+                        Err(SymphonyError::Validation(
+                            "file (action='edit') requires at least one edit".into(),
+                        ))
+                    } else {
+                        let uri_read = uri.clone();
+                        let path_read = path.clone();
+                        let provider_read = provider.clone();
+                        let raw = tokio::task::spawn_blocking(move || {
+                            provider_read.read_file_bytes(&uri_read, &path_read, MAX_SAF_READ_BYTES)
+                        })
+                        .await
+                        .map_err(|e| {
+                            SymphonyError::Validation(format!("SAF edit read join failed: {e}"))
+                        })??;
+
+                        let mut text = String::from_utf8(raw).map_err(|_| {
+                            SymphonyError::Validation(format!(
+                                "cannot edit non-UTF-8 binary file '{path}'"
+                            ))
+                        })?;
+                        let edit_count = edits.len();
+                        for (search, replace) in edits {
+                            if search.is_empty() {
+                                return Ok(ToolExecutionOutput::err(
+                                    tool_name,
+                                    "edit target cannot be empty",
+                                    started.elapsed().as_millis() as u64,
+                                ));
+                            }
+                            if !text.contains(&search) {
+                                return Ok(ToolExecutionOutput::err(
+                                    tool_name,
+                                    format!("edit target not found in '{path}'"),
+                                    started.elapsed().as_millis() as u64,
+                                ));
+                            }
+                            text = text.replacen(&search, &replace, 1);
+                        }
+
+                        let updated = text.into_bytes();
+                        if updated.len() > MAX_SAF_WRITE_BYTES {
+                            Err(SymphonyError::Validation(format!(
+                                "edited file exceeds Android SAF limit of {MAX_SAF_WRITE_BYTES} bytes"
+                            )))
+                        } else {
+                            let path_write = path.clone();
+                            tokio::task::spawn_blocking(move || {
+                                provider.write_file_bytes(&uri, &path_write, &updated)
+                            })
+                            .await
+                            .map_err(|e| {
+                                SymphonyError::Validation(format!(
+                                    "SAF edit write join failed: {e}"
+                                ))
+                            })??;
+                            Ok((
+                                format!("Applied {edit_count} surgical edit(s) to `{path}`."),
+                                vec![path],
+                            ))
+                        }
+                    }
+                }
+                "delete" => {
+                    let path = req_str(canon_args, "path")?.to_string();
+                    let path_for_del = path.clone();
+                    tokio::task::spawn_blocking(move || provider.delete_file(&uri, &path_for_del))
+                        .await
+                        .map_err(|e| {
+                            SymphonyError::Validation(format!("SAF delete_file join failed: {e}"))
+                        })??;
+                    Ok((format!("Deleted `{path}`."), vec![path]))
+                }
+                "move" => {
+                    let src = req_str(canon_args, "path")?.to_string();
+                    let dest = req_str(canon_args, "dest_path")?.to_string();
+                    let src_for_move = src.clone();
+                    let dest_for_move = dest.clone();
+                    tokio::task::spawn_blocking(move || {
+                        provider.move_file(&uri, &src_for_move, &dest_for_move)
+                    })
+                    .await
+                    .map_err(|e| {
+                        SymphonyError::Validation(format!("SAF move_file join failed: {e}"))
+                    })??;
+                    Ok((format!("Moved `{src}` to `{dest}`."), vec![src, dest]))
+                }
+                other => Err(SymphonyError::Validation(format!(
+                    "unsupported file action '{other}'; use read, write, edit, delete, or move"
+                ))),
             }
-            let path = req_str(canon_args, "path")?.to_string();
-            let start_line = opt_usize(canon_args, "start_line");
-            let end_line = opt_usize(canon_args, "end_line");
-            let path_for_read = path.clone();
-            let raw = tokio::task::spawn_blocking(move || {
-                provider.read_file_bytes(&uri, &path_for_read, MAX_SAF_READ_BYTES)
-            })
-            .await
-            .map_err(|e| SymphonyError::Validation(format!("SAF read_file join failed: {e}")))??;
-            format_numbered_text_file(&path, &raw, start_line, end_line)
         }
         "grep_search" => {
             let query = req_str(canon_args, "query")?.to_string();
@@ -861,6 +1028,7 @@ async fn execute_saf_readonly_tool(
             })
             .await
             .map_err(|e| SymphonyError::Validation(format!("SAF grep_search join failed: {e}")))?
+            .map(|s| (s, vec![]))
         }
         "git" => {
             return Ok(ToolExecutionOutput::err(
@@ -887,7 +1055,12 @@ async fn execute_saf_readonly_tool(
 
     let elapsed = started.elapsed().as_millis() as u64;
     match res {
-        Ok(output) => Ok(ToolExecutionOutput::ok(tool_name, output, elapsed)),
+        Ok((output, modified_files)) => Ok(ToolExecutionOutput::ok_with_files(
+            tool_name,
+            output,
+            elapsed,
+            modified_files,
+        )),
         Err(err) => Ok(ToolExecutionOutput::err(
             tool_name,
             err.to_string(),

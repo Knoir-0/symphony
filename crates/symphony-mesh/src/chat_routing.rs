@@ -310,12 +310,6 @@ impl MeshManager {
                 .and_then(|wid| self.inner.runtime.store().get_workspace(wid).ok().flatten());
 
             if let Some(workspace) = maybe_workspace {
-                if workspace.is_android_hosted() && normalized_mode == "agent" {
-                    return Err(SymphonyError::Validation(
-                        "Workspaces hosted on Android are restricted to Chat and Plan modes."
-                            .into(),
-                    ));
-                }
                 let read_only = normalized_mode == "plan";
                 let local_cfg = self.inner.runtime.node_config()?;
                 let mcp = mcp_override.unwrap_or(&self.inner.mcp_manager);

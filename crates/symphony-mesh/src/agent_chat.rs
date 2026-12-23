@@ -836,12 +836,6 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     trust_profile_override: Option<symphony_core::permissions::TrustProfile>,
     approval_timeout_secs: Option<u64>,
 ) -> Result<ChatTurnResponse> {
-    if workspace.is_android_hosted() && !read_only {
-        return Err(SymphonyError::Validation(
-            "Workspaces hosted on Android are restricted to Chat and Plan modes.".into(),
-        ));
-    }
-
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(
@@ -1371,12 +1365,6 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     external_cancel: Option<CancellationToken>,
 ) -> Result<ChatTurnResponse> {
-    if workspace.is_android_hosted() && !read_only {
-        return Err(SymphonyError::Validation(
-            "Workspaces hosted on Android are restricted to Chat and Plan modes.".into(),
-        ));
-    }
-
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
         return Err(SymphonyError::Validation(
