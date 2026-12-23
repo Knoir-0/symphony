@@ -7,13 +7,15 @@ use crate::domain::{
     AutomationTriggerSource, ThinkingLevel,
 };
 use crate::error::Result;
+use crate::permissions::TrustProfile;
 use crate::schedule::AutomationSchedule;
 
 use super::{from_json_enum, parse_dt, parse_uuid, to_json_enum, SymphonyStore};
 
 const AUTOMATION_SELECT_COLS: &str = "id, name, prompt, workspace_id, agent_mode, thinking_level,
                     model_id, owner_node_id, target_node_id, schedule_json, enabled,
-                    next_run_at, last_run_at, last_run_status, created_at, updated_at";
+                    next_run_at, last_run_at, last_run_status, created_at, updated_at,
+                    trust_profile, approval_timeout_secs";
 
 impl SymphonyStore {
     pub fn insert_automation(&self, auto: &Automation) -> Result<()> {
@@ -21,12 +23,14 @@ impl SymphonyStore {
         let schedule_json = serde_json::to_string(&auto.schedule)?;
         let thinking_str = to_json_enum(auto.thinking_level)?;
         let last_status_str = auto.last_run_status.map(to_json_enum).transpose()?;
+        let trust_profile_str = auto.trust_profile.map(to_json_enum).transpose()?;
         guard.execute(
             "INSERT INTO automations (
                 id, name, prompt, workspace_id, agent_mode, thinking_level,
                 model_id, owner_node_id, target_node_id, schedule_json, enabled,
-                next_run_at, last_run_at, last_run_status, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                next_run_at, last_run_at, last_run_status, created_at, updated_at,
+                trust_profile, approval_timeout_secs
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 auto.id.to_string(),
                 &auto.name,
@@ -44,6 +48,8 @@ impl SymphonyStore {
                 last_status_str,
                 auto.created_at.to_rfc3339(),
                 auto.updated_at.to_rfc3339(),
+                trust_profile_str,
+                auto.approval_timeout_secs.map(|v| v as i64),
             ],
         )?;
         Ok(())
@@ -54,6 +60,7 @@ impl SymphonyStore {
         let schedule_json = serde_json::to_string(&auto.schedule)?;
         let thinking_str = to_json_enum(auto.thinking_level)?;
         let last_status_str = auto.last_run_status.map(to_json_enum).transpose()?;
+        let trust_profile_str = auto.trust_profile.map(to_json_enum).transpose()?;
         let affected = guard.execute(
             "UPDATE automations
              SET name = ?2,
@@ -69,7 +76,9 @@ impl SymphonyStore {
                  next_run_at = ?12,
                  last_run_at = ?13,
                  last_run_status = ?14,
-                 updated_at = ?15
+                 updated_at = ?15,
+                 trust_profile = ?16,
+                 approval_timeout_secs = ?17
              WHERE id = ?1",
             params![
                 auto.id.to_string(),
@@ -87,6 +96,8 @@ impl SymphonyStore {
                 auto.last_run_at.map(|dt| dt.to_rfc3339()),
                 last_status_str,
                 auto.updated_at.to_rfc3339(),
+                trust_profile_str,
+                auto.approval_timeout_secs.map(|v| v as i64),
             ],
         )?;
         Ok(affected > 0)
@@ -347,6 +358,7 @@ impl SymphonyStore {
         let schedule_json = serde_json::to_string(&a.schedule)?;
         let thinking_str = to_json_enum(a.thinking_level)?;
         let last_status_str = a.last_run_status.map(to_json_enum).transpose()?;
+        let trust_profile_str = a.trust_profile.map(to_json_enum).transpose()?;
 
         match existing_updated {
             None => {
@@ -354,8 +366,9 @@ impl SymphonyStore {
                     "INSERT INTO automations (
                         id, name, prompt, workspace_id, agent_mode, thinking_level,
                         model_id, owner_node_id, target_node_id, schedule_json, enabled,
-                        next_run_at, last_run_at, last_run_status, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        next_run_at, last_run_at, last_run_status, created_at, updated_at,
+                        trust_profile, approval_timeout_secs
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                     params![
                         a.id.to_string(),
                         &a.name,
@@ -373,6 +386,8 @@ impl SymphonyStore {
                         last_status_str,
                         a.created_at.to_rfc3339(),
                         a.updated_at.to_rfc3339(),
+                        trust_profile_str,
+                        a.approval_timeout_secs.map(|v| v as i64),
                     ],
                 )?;
                 changed = true;
@@ -393,7 +408,9 @@ impl SymphonyStore {
                          next_run_at = ?12,
                          last_run_at = COALESCE(?13, last_run_at),
                          last_run_status = COALESCE(?14, last_run_status),
-                         updated_at = ?15
+                         updated_at = ?15,
+                         trust_profile = ?16,
+                         approval_timeout_secs = ?17
                      WHERE id = ?1",
                     params![
                         a.id.to_string(),
@@ -411,6 +428,8 @@ impl SymphonyStore {
                         a.last_run_at.map(|dt| dt.to_rfc3339()),
                         last_status_str,
                         a.updated_at.to_rfc3339(),
+                        trust_profile_str,
+                        a.approval_timeout_secs.map(|v| v as i64),
                     ],
                 )?;
                 changed = true;
@@ -629,6 +648,8 @@ pub(super) fn map_automation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Au
     let next_raw: Option<String> = row.get(11)?;
     let last_raw: Option<String> = row.get(12)?;
     let last_status_raw: Option<String> = row.get(13)?;
+    let trust_profile_raw: Option<String> = row.get(16)?;
+    let approval_timeout_i64: Option<i64> = row.get(17)?;
 
     let schedule: AutomationSchedule = serde_json::from_str(&schedule_raw).unwrap_or_default();
     let thinking_level =
@@ -636,6 +657,10 @@ pub(super) fn map_automation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Au
     let last_run_status = last_status_raw
         .as_deref()
         .and_then(|raw| from_json_enum::<AutomationRunStatus>(raw).ok());
+    let trust_profile = trust_profile_raw
+        .as_deref()
+        .and_then(|raw| from_json_enum::<TrustProfile>(raw).ok());
+    let approval_timeout_secs = approval_timeout_i64.map(|v| v.max(0) as u64);
 
     Ok(Automation {
         id: parse_uuid(&row.get::<_, String>(0)?),
@@ -649,6 +674,8 @@ pub(super) fn map_automation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Au
         target_node_id,
         schedule,
         enabled: row.get::<_, i64>(10)? != 0,
+        trust_profile,
+        approval_timeout_secs,
         next_run_at: next_raw.as_deref().map(parse_dt),
         last_run_at: last_raw.as_deref().map(parse_dt),
         last_run_status,

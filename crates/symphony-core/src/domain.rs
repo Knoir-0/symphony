@@ -1442,6 +1442,12 @@ pub struct Automation {
     pub target_node_id: Option<String>,
     pub schedule: crate::schedule::AutomationSchedule,
     pub enabled: bool,
+    /// Optional trust profile override pinned to this automation (`None` inherits workspace).
+    #[serde(default)]
+    pub trust_profile: Option<crate::permissions::TrustProfile>,
+    /// Optional approval wait timeout in seconds (`None` = default 300s, `Some(0)` = auto-deny immediately).
+    #[serde(default)]
+    pub approval_timeout_secs: Option<u64>,
     pub next_run_at: Option<DateTime<Utc>>,
     pub last_run_at: Option<DateTime<Utc>>,
     pub last_run_status: Option<AutomationRunStatus>,
@@ -1485,6 +1491,10 @@ pub struct UpsertAutomationRequest {
     pub schedule: crate::schedule::AutomationSchedule,
     #[serde(default = "default_automation_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub trust_profile: Option<crate::permissions::TrustProfile>,
+    #[serde(default)]
+    pub approval_timeout_secs: Option<u64>,
 }
 
 /// Self-contained replication bundle for syncing an [`Automation`] and its run history across the mesh.

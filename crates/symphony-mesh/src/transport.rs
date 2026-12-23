@@ -1215,6 +1215,8 @@ async fn handle_remote_agent_chat(
             Some(tx.clone()),
             None,
             Some(cancel_token),
+            None,
+            None,
         )
         .await;
 

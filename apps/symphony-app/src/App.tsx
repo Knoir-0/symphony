@@ -2181,14 +2181,6 @@ export default function App() {
         delete next[goalId];
         return next;
       });
-
-      if (!generatingGoalIdsRef.current[goalId]) {
-        const resumePrompt =
-          status === "denied"
-            ? `Permission denied for \`${approval.summary}\`. Please choose a safe alternative or summarize what is blocked.`
-            : `Approved \`${approval.summary}\` (${status.replace("approved_", "")}). Please continue.`;
-        await dispatchChatPrompt(goalId, resumePrompt);
-      }
     } catch (err) {
       setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));
     } finally {

@@ -100,7 +100,34 @@ where
                         if let Some(waiter) = approval_waiter {
                             let waiter_fut = waiter.register_waiter(approval_id);
                             on_event(AgentLoopEvent::ApprovalRequired { approval });
-                            match waiter_fut.await {
+                            let resolution = if let Some(timeout_secs) =
+                                config.approval_timeout_secs
+                            {
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(timeout_secs),
+                                    waiter_fut,
+                                )
+                                .await
+                                {
+                                    Ok(res) => res,
+                                    Err(_) => {
+                                        let _ = store.resolve_permission_approval(
+                                            approval_id,
+                                            PermissionApprovalStatus::Denied,
+                                        );
+                                        return ToolExecutionOutput::err(
+                                            &call.name,
+                                            format!(
+                                                "Permission approval timed out after {timeout_secs}s for `{summary}`. Choose an alternative approach that does not require interactive approval."
+                                            ),
+                                            started.elapsed().as_millis() as u64,
+                                        );
+                                    }
+                                }
+                            } else {
+                                waiter_fut.await
+                            };
+                            match resolution {
                                 Some(
                                     PermissionApprovalStatus::ApprovedOnce
                                     | PermissionApprovalStatus::ApprovedSession
@@ -618,14 +645,19 @@ pub(super) fn build_session_permission_policy(
         }
     }
 
-    let trust_profile = store
-        .get_trust_profile(Some(config.workspace.id))
-        .map(|s| s.effective_profile)
-        .unwrap_or_default();
+    let trust_profile = config.trust_profile_override.unwrap_or_else(|| {
+        store
+            .get_trust_profile(Some(config.workspace.id))
+            .map(|s| s.effective_profile)
+            .unwrap_or_default()
+    });
 
-    let policy = PermissionPolicy::from_preset(preset)
+    let mut policy = PermissionPolicy::from_preset(preset)
         .with_trust_profile(trust_profile)
         .with_rules(global_rules, workspace_rules, session_rules);
+    if config.approval_timeout_secs == Some(0) {
+        policy.interactive = false;
+    }
     (policy, approved_once_calls)
 }
 

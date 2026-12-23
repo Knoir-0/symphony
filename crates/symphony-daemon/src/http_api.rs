@@ -1202,6 +1202,8 @@ async fn handle_chat_completions(
         target_node_id: req.target_node_id,
         agent_mode: req.agent_mode,
         thinking_level: req.thinking_level,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     if !req.stream {

@@ -49,6 +49,8 @@ pub struct SendChatTurnRequest {
     pub target_node_id: Option<String>,
     pub agent_mode: Option<String>,
     pub thinking_level: Option<ThinkingLevel>,
+    pub trust_profile_override: Option<symphony_core::permissions::TrustProfile>,
+    pub approval_timeout_secs: Option<u64>,
 }
 
 struct ActiveRemotePeerGuard {
@@ -831,6 +833,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     exec_port_override: Option<Arc<dyn WorkspaceExecPort>>,
     external_cancel: Option<CancellationToken>,
+    trust_profile_override: Option<symphony_core::permissions::TrustProfile>,
+    approval_timeout_secs: Option<u64>,
 ) -> Result<ChatTurnResponse> {
     if workspace.is_android_hosted() && !read_only {
         return Err(SymphonyError::Validation(
@@ -1102,6 +1106,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         allow_git_push: cfg.allow_git_push,
         trim_tools_to_skills: false,
         background_tool_grace_ms: None,
+        trust_profile_override,
+        approval_timeout_secs,
     };
 
     let sys_prompt = if read_only {
@@ -1120,6 +1126,19 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         inner: Arc<crate::MeshInner>,
     }
 
+    struct WaiterCleanupGuard {
+        inner: Arc<crate::MeshInner>,
+        approval_id: Uuid,
+    }
+
+    impl Drop for WaiterCleanupGuard {
+        fn drop(&mut self) {
+            if let Ok(mut waiters) = self.inner.pending_approval_waiters.lock() {
+                waiters.remove(&self.approval_id);
+            }
+        }
+    }
+
     impl ApprovalWaiterPort for MeshApprovalWaiter {
         fn register_waiter(
             &self,
@@ -1130,7 +1149,14 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             if let Ok(mut waiters) = self.inner.pending_approval_waiters.lock() {
                 waiters.insert(approval_id, tx);
             }
-            Box::pin(async move { rx.await.ok() })
+            let guard = WaiterCleanupGuard {
+                inner: Arc::clone(&self.inner),
+                approval_id,
+            };
+            Box::pin(async move {
+                let _guard = guard;
+                rx.await.ok()
+            })
         }
     }
 
@@ -1256,8 +1282,26 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     .await;
 
     let res = match loop_res {
-        Ok(r) => r,
+        Ok(r) => {
+            if runtime
+                .store()
+                .dismiss_pending_permission_approvals(goal_id)
+                .unwrap_or(0)
+                > 0
+            {
+                mesh.broadcast_goal_bundle(goal_id).await;
+            }
+            r
+        }
         Err(err) => {
+            if runtime
+                .store()
+                .dismiss_pending_permission_approvals(goal_id)
+                .unwrap_or(0)
+                > 0
+            {
+                mesh.broadcast_goal_bundle(goal_id).await;
+            }
             let err_msg = err.to_string();
             if !err_msg.eq_ignore_ascii_case("generation cancelled") {
                 // `run_agent_loop` and the top-level caller (HTTP/scheduler) already log the failure.
@@ -1532,6 +1576,8 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             tx,
             Some(remote_exec),
             Some(cancel_token),
+            None,
+            None,
         )
         .await;
     }

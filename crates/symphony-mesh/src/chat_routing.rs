@@ -357,6 +357,8 @@ impl MeshManager {
                         tx,
                         None,
                         Some(cancel_token),
+                        req.trust_profile_override,
+                        req.approval_timeout_secs,
                     )
                     .await
                 };

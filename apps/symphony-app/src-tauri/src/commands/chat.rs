@@ -105,6 +105,8 @@ pub async fn send_chat_message(
             target_node_id,
             agent_mode,
             thinking_level: parsed_thinking,
+            trust_profile_override: None,
+            approval_timeout_secs: None,
         },
         Some(&state.embedded_mcp),
         None,

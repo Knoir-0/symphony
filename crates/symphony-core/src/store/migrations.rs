@@ -383,6 +383,8 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
         "owner_node_id",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    ensure_column_exists(conn, "automations", "trust_profile", "TEXT")?;
+    ensure_column_exists(conn, "automations", "approval_timeout_secs", "INTEGER")?;
     ensure_column_exists(conn, "workspaces", "owner_platform", "TEXT")?;
 
     Ok(())

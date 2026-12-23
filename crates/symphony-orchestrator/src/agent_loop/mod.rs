@@ -175,6 +175,13 @@ pub struct AgentLoopConfig {
     /// `None` uses [`DEFAULT_BACKGROUND_TOOL_GRACE_MS`] (4000ms); `Some(0)` disables
     /// auto-detaching (only explicit `background: true` detaches).
     pub background_tool_grace_ms: Option<u64>,
+    /// Optional trust profile override pinned to this execution (e.g. from a scheduled
+    /// automation). When `None`, the workspace/global trust profile from SQLite is used.
+    pub trust_profile_override: Option<symphony_core::permissions::TrustProfile>,
+    /// Optional timeout (in seconds) when waiting for interactive permission approval.
+    /// `None` waits indefinitely; `Some(0)` disables interactive prompts (auto-deny immediately);
+    /// `Some(n)` pauses up to `n` seconds then auto-denies so the agent can adapt.
+    pub approval_timeout_secs: Option<u64>,
 }
 
 /// Default grace period before long-running tools detach to a background job.
@@ -1134,16 +1141,60 @@ where
                                     Ok(approval) => {
                                         let approval_id = approval.id;
                                         if let Some(waiter) = approval_waiter.as_ref() {
+                                            let wait_started = Instant::now();
                                             let waiter_fut = waiter.register_waiter(approval_id);
                                             on_event(AgentLoopEvent::ApprovalRequired { approval });
-                                            let resolution = tokio::select! {
-                                                biased;
-                                                _ = cancel_token.cancelled() => {
-                                                    cancelled_in_tools = true;
-                                                    break;
+                                            let mut timed_out = false;
+                                            let resolution = if let Some(timeout_secs) =
+                                                config.approval_timeout_secs
+                                            {
+                                                let sleep = tokio::time::sleep(
+                                                    std::time::Duration::from_secs(timeout_secs),
+                                                );
+                                                tokio::pin!(sleep);
+                                                tokio::select! {
+                                                    biased;
+                                                    _ = cancel_token.cancelled() => {
+                                                        let _ = store.dismiss_pending_permission_approvals(config.goal_id);
+                                                        cancelled_in_tools = true;
+                                                        break;
+                                                    }
+                                                    _ = &mut sleep => {
+                                                        timed_out = true;
+                                                        None
+                                                    }
+                                                    res = waiter_fut => res,
                                                 }
-                                                res = waiter_fut => res,
+                                            } else {
+                                                tokio::select! {
+                                                    biased;
+                                                    _ = cancel_token.cancelled() => {
+                                                        let _ = store.dismiss_pending_permission_approvals(config.goal_id);
+                                                        cancelled_in_tools = true;
+                                                        break;
+                                                    }
+                                                    res = waiter_fut => res,
+                                                }
                                             };
+                                            if timed_out {
+                                                let _ = store.resolve_permission_approval(
+                                                    approval_id,
+                                                    PermissionApprovalStatus::Denied,
+                                                );
+                                                let secs =
+                                                    config.approval_timeout_secs.unwrap_or(0);
+                                                let out = ToolExecutionOutput::err(
+                                                    &call.name,
+                                                    format!(
+                                                        "Permission approval timed out after {secs}s for `{summary}`. Choose an alternative approach that does not require interactive approval."
+                                                    ),
+                                                    wait_started.elapsed().as_millis() as u64,
+                                                );
+                                                batch_futs.push(Box::pin(async move {
+                                                    BatchCallOutcome::Finished(out)
+                                                }));
+                                                continue;
+                                            }
                                             match resolution {
                                                 Some(
                                                     PermissionApprovalStatus::ApprovedOnce
@@ -1600,6 +1651,7 @@ where
                             let out = tokio::select! {
                                 biased;
                                 _ = cancel_token.cancelled() => {
+                                    let _ = store.dismiss_pending_permission_approvals(config.goal_id);
                                     on_event(AgentLoopEvent::ToolEnd {
                                         turn,
                                         call_id: call.id.clone(),

@@ -956,6 +956,8 @@ export interface Automation {
   target_node_id: string | null;
   schedule: AutomationSchedule;
   enabled: boolean;
+  trust_profile?: TrustProfile | null;
+  approval_timeout_secs?: number | null;
   next_run_at: string | null;
   last_run_at: string | null;
   last_run_status: AutomationRunStatus | null;
@@ -990,6 +992,8 @@ export interface UpsertAutomationRequest {
   target_node_id?: string | null;
   schedule: AutomationSchedule;
   enabled?: boolean;
+  trust_profile?: TrustProfile | null;
+  approval_timeout_secs?: number | null;
 }
 
 export type AutomationEventPayload =

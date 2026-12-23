@@ -322,6 +322,8 @@ impl AutomationScheduler {
             target_node_id: Some(owner_node_id),
             schedule: normalized.schedule,
             enabled: normalized.enabled,
+            trust_profile: normalized.trust_profile,
+            approval_timeout_secs: normalized.approval_timeout_secs,
             next_run_at,
             last_run_at: None,
             last_run_status: None,
@@ -385,6 +387,8 @@ impl AutomationScheduler {
             target_node_id: Some(owner_node_id),
             schedule: normalized.schedule,
             enabled: normalized.enabled,
+            trust_profile: normalized.trust_profile,
+            approval_timeout_secs: normalized.approval_timeout_secs,
             next_run_at,
             last_run_at: existing.last_run_at,
             last_run_status: existing.last_run_status,
@@ -641,6 +645,8 @@ impl AutomationScheduler {
                 target_node_id: Some(execution_node_id),
                 agent_mode: Some(automation.agent_mode.clone()),
                 thinking_level: Some(automation.thinking_level),
+                trust_profile_override: automation.trust_profile,
+                approval_timeout_secs: Some(automation.approval_timeout_secs.unwrap_or(300)),
             };
 
             let turn_res = inner.mesh.send_chat_turn(req, Some(&mcp), None).await;

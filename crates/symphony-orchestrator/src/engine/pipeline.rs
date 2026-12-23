@@ -724,6 +724,8 @@ impl OrchestratorEngine {
             allow_git_push: false,
             trim_tools_to_skills: false,
             background_tool_grace_ms: None,
+            trust_profile_override: None,
+            approval_timeout_secs: None,
         };
         let llm = ScheduledTaskLlmAdapter {
             engine: self,

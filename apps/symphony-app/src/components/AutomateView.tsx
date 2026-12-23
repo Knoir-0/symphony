@@ -47,6 +47,7 @@ import {
   PairedPeerStatusView,
   RegisteredWorkspace,
   ThinkingLevel,
+  TrustProfile,
   UpsertAutomationRequest,
 } from "../types";
 import { useToast } from "./ui/Toast";
@@ -88,6 +89,19 @@ interface AutomationDraft {
   weekdays: number[];
   cronExpression: string;
   enabled: boolean;
+  trustProfile: TrustProfile | "";
+  approvalTimeoutSecs: string;
+}
+
+function formatTrustProfileLabel(profile: TrustProfile): string {
+  switch (profile) {
+    case "strict":
+      return "Strict";
+    case "standard_dev":
+      return "Standard Dev";
+    case "trusted":
+      return "Trusted";
+  }
 }
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -154,6 +168,8 @@ function createEmptyDraft(
     weekdays: [1, 2, 3, 4, 5],
     cronExpression: "0 9 * * 1-5",
     enabled: true,
+    trustProfile: "",
+    approvalTimeoutSecs: "",
   };
 }
 
@@ -167,6 +183,11 @@ function draftFromAutomation(auto: Automation, localNodeId: string): AutomationD
   base.modelId = auto.model_id ?? "";
   base.ownerNodeId = auto.owner_node_id || auto.target_node_id || localNodeId;
   base.enabled = auto.enabled;
+  base.trustProfile = auto.trust_profile ?? "";
+  base.approvalTimeoutSecs =
+    auto.approval_timeout_secs === null || auto.approval_timeout_secs === undefined
+      ? ""
+      : String(auto.approval_timeout_secs);
   base.scheduleKind = auto.schedule.kind;
 
   if (auto.schedule.kind === "interval") {
@@ -651,6 +672,14 @@ export function AutomateView({
       target_node_id: ownerNodeId,
       schedule: buildScheduleFromDraft(draft),
       enabled: draft.enabled,
+      trust_profile:
+        draft.agentMode === "agent" && draft.trustProfile
+          ? draft.trustProfile
+          : null,
+      approval_timeout_secs:
+        draft.agentMode === "agent" && draft.approvalTimeoutSecs !== ""
+          ? Number(draft.approvalTimeoutSecs)
+          : null,
     };
 
     setBusyKey("save");
@@ -999,6 +1028,11 @@ export function AutomateView({
                           >
                             {auto.agent_mode}
                           </MetaTag>
+                          {auto.agent_mode === "agent" && auto.trust_profile && (
+                            <MetaTag tone="violet">
+                              {formatTrustProfileLabel(auto.trust_profile)}
+                            </MetaTag>
+                          )}
                           {(() => {
                             const owner = resolveOwner(
                               auto.owner_node_id || auto.target_node_id,
@@ -1831,6 +1865,68 @@ export function AutomateView({
                     Owns the schedule and runs inference. Any peer can edit or trigger manual runs while this device is online.
                   </p>
                 </div>
+
+                {draft.agentMode === "agent" && (
+                  <>
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="automation-trust-profile"
+                        className="block text-[0.6875rem] font-medium text-zinc-300"
+                      >
+                        Permissions (Trust Profile)
+                      </label>
+                      <select
+                        id="automation-trust-profile"
+                        value={draft.trustProfile}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            trustProfile: e.target.value as TrustProfile | "",
+                          }))
+                        }
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
+                      >
+                        <option value="">Inherit Workspace</option>
+                        <option value="strict">Strict (Approve writes &amp; shell)</option>
+                        <option value="standard_dev">Standard Dev (Safe local dev)</option>
+                        <option value="trusted">Trusted (Autonomous)</option>
+                      </select>
+                      <p className="text-[0.6875rem] text-zinc-500">
+                        Pinning decouples this schedule from workspace permission changes.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="automation-approval-timeout"
+                        className="block text-[0.6875rem] font-medium text-zinc-300"
+                      >
+                        Approval Timeout
+                      </label>
+                      <select
+                        id="automation-approval-timeout"
+                        value={draft.approvalTimeoutSecs}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            approvalTimeoutSecs: e.target.value,
+                          }))
+                        }
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
+                      >
+                        <option value="">5 minutes (Default)</option>
+                        <option value="60">1 minute</option>
+                        <option value="120">2 minutes</option>
+                        <option value="600">10 minutes</option>
+                        <option value="900">15 minutes</option>
+                        <option value="0">Auto-deny immediately</option>
+                      </select>
+                      <p className="text-[0.6875rem] text-zinc-500">
+                        Auto-denies unapproved actions after timeout so runs recover instead of hanging.
+                      </p>
+                    </div>
+                  </>
+                )}
               </div>
 
               {installedModels.length > 0 && (

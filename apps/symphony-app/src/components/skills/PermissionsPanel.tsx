@@ -231,7 +231,12 @@ export function PermissionsPanel({
     setSavingProfile(true);
     try {
       const updated = await setTrustProfile(targetWs, next);
-      setTrustState(updated);
+      if (!targetWs && activeWorkspaceId) {
+        const refreshed = await getTrustProfile(activeWorkspaceId);
+        setTrustState(refreshed);
+      } else {
+        setTrustState(updated);
+      }
       const label = getTrustProfileOption(next).name;
       toast.success(
         targetWs

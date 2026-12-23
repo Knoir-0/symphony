@@ -231,6 +231,8 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -383,6 +385,8 @@ async fn compact_context_tool_compacts_history_and_continues() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -499,6 +503,8 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -607,6 +613,8 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -819,6 +827,8 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(DelayedReadExecPort);
@@ -1070,6 +1080,8 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(30),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowTestExecPort);
@@ -1326,6 +1338,8 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         model_tier: None,
         // Even with auto-grace disabled (`Some(0)`), explicit `background: true` detaches!
         background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     store
@@ -1507,6 +1521,8 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -1674,6 +1690,8 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FastDelegationPort);
@@ -1939,6 +1957,8 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
     store
         .upsert_permission_rule(&symphony_core::permissions::PermissionRuleInput {
@@ -2153,6 +2173,8 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let llm = EditRereadLlm {
@@ -2472,6 +2494,8 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let llm = OrchestrationTestLlm {
@@ -2666,6 +2690,8 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
     run_agent_loop(
         &cfg_agent,
@@ -3402,6 +3428,8 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let cancel_token = CancellationToken::new();
@@ -3551,6 +3579,8 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(100),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(SlowBgExecPort);
@@ -3813,6 +3843,8 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(40),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -4036,6 +4068,8 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -4212,6 +4246,8 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(50),
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -4611,6 +4647,8 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -4778,6 +4816,8 @@ async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -4912,6 +4952,8 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -5110,6 +5152,8 @@ async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -5254,6 +5298,8 @@ async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -5411,6 +5457,8 @@ async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -5515,6 +5563,8 @@ async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -5656,6 +5706,8 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -6199,6 +6251,8 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let res = run_agent_loop(
@@ -6383,6 +6437,8 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let llm1 = WorkspaceMemoryMockLlm {
@@ -6547,6 +6603,8 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
         trim_tools_to_skills: true,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let llm = SkillUnlockMockLlm {
@@ -6656,6 +6714,8 @@ async fn non_git_workspace_omits_git_tools_from_agent_loop() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let llm = InspectToolsLlm {
@@ -6775,6 +6835,8 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
     let llm = DisabledSkillMockLlm {
         turn: AtomicUsize::new(0),
@@ -6938,6 +7000,8 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
         trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let run_with_devices = |devices: Vec<MeshDeviceStatus>| {
@@ -7094,6 +7158,8 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
         trim_tools_to_skills: true,
         model_tier: None,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let systems = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -7246,6 +7312,8 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
         trim_tools_to_skills: false,
         model_tier: Some(ModelTier::Medium),
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let result = run_agent_loop(
@@ -7409,6 +7477,8 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
         allow_git_push: false,
         trim_tools_to_skills: false,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -7563,6 +7633,8 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
         allow_git_push: false,
         trim_tools_to_skills: false,
         background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
     };
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);

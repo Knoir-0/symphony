@@ -259,6 +259,21 @@ impl SymphonyStore {
         Ok(rec)
     }
 
+    /// Marks any still-pending permission approvals for a goal as `denied` (e.g. when the
+    /// active turn is cancelled or finishes while waiting on approval) and returns the count.
+    pub fn dismiss_pending_permission_approvals(&self, goal_id: Uuid) -> Result<usize> {
+        let now = Utc::now();
+        let status_str = to_json_enum(PermissionApprovalStatus::Denied)?;
+        let guard = self.lock()?;
+        let updated = guard.execute(
+            "UPDATE permission_approvals
+             SET status = ?1, resolved_at = ?2
+             WHERE goal_id = ?3 AND status = 'pending'",
+            params![status_str, now.to_rfc3339(), goal_id.to_string()],
+        )?;
+        Ok(updated)
+    }
+
     /// Reads the persisted global trust profile and optional workspace override, returning
     /// the resolved effective profile (defaulting to [`TrustProfile::Strict`]).
     pub fn get_trust_profile(&self, workspace_id: Option<Uuid>) -> Result<TrustProfileState> {
@@ -586,9 +601,75 @@ mod tests {
         assert_eq!(ws_overridden.workspace_profile, Some(TrustProfile::Trusted));
         assert_eq!(ws_overridden.effective_profile, TrustProfile::Trusted);
 
-        // Clearing workspace override reverts to Global
+        // Changing Global must NOT overwrite an existing workspace override
+        let _ = store
+            .set_trust_profile(None, Some(TrustProfile::Strict))
+            .unwrap();
+        let ws_after_global = store.get_trust_profile(Some(ws.id)).unwrap();
+        assert_eq!(ws_after_global.global_profile, TrustProfile::Strict);
+        assert_eq!(
+            ws_after_global.workspace_profile,
+            Some(TrustProfile::Trusted)
+        );
+        assert_eq!(ws_after_global.effective_profile, TrustProfile::Trusted);
+
+        // Clearing workspace override reverts to current Global
         let ws_reset = store.set_trust_profile(Some(ws.id), None).unwrap();
         assert_eq!(ws_reset.workspace_profile, None);
-        assert_eq!(ws_reset.effective_profile, TrustProfile::StandardDev);
+        assert_eq!(ws_reset.effective_profile, TrustProfile::Strict);
+    }
+
+    #[test]
+    fn dismiss_pending_permission_approvals_clears_only_pending() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let ws = store
+            .register_workspace("demo", "/tmp/demo", "main")
+            .unwrap();
+        let goal = store
+            .create_goal(Some(ws.id), "Test", "Prompt", None)
+            .unwrap();
+        let a1 = store
+            .insert_permission_approval(
+                goal.id,
+                &PermissionApprovalInput {
+                    call_id: "call_1".into(),
+                    tool_name: "run_shell".into(),
+                    arguments: serde_json::json!({ "command": "echo hi" }),
+                    summary: "run_shell: echo hi".into(),
+                    reason: "needs approval".into(),
+                    suggested_rule: None,
+                },
+            )
+            .unwrap();
+        let a2 = store
+            .insert_permission_approval(
+                goal.id,
+                &PermissionApprovalInput {
+                    call_id: "call_2".into(),
+                    tool_name: "run_shell".into(),
+                    arguments: serde_json::json!({ "command": "echo bye" }),
+                    summary: "run_shell: echo bye".into(),
+                    reason: "needs approval".into(),
+                    suggested_rule: None,
+                },
+            )
+            .unwrap();
+        store
+            .resolve_permission_approval(a1.id, PermissionApprovalStatus::ApprovedOnce)
+            .unwrap();
+
+        let dismissed = store.dismiss_pending_permission_approvals(goal.id).unwrap();
+        assert_eq!(dismissed, 1);
+        assert!(store.list_pending_approval_goal_ids().unwrap().is_empty());
+
+        let all = store.list_permission_approvals(goal.id).unwrap();
+        assert_eq!(
+            all.iter().find(|a| a.id == a1.id).unwrap().status,
+            PermissionApprovalStatus::ApprovedOnce
+        );
+        assert_eq!(
+            all.iter().find(|a| a.id == a2.id).unwrap().status,
+            PermissionApprovalStatus::Denied
+        );
     }
 }
