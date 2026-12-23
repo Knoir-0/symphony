@@ -179,7 +179,7 @@ async fn main() -> anyhow::Result<()> {
     let default_label = overrides
         .node_name
         .clone()
-        .unwrap_or_else(|| hw.platform.display_label().to_string());
+        .unwrap_or_else(|| symphony_core::config::detect_system_display_name(hw.platform));
 
     let mut node_cfg = NodeConfig::load_or_init(&paths, &default_label, hw.platform)
         .context("failed loading or initializing NodeConfig")?;

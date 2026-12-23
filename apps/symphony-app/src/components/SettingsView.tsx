@@ -1,21 +1,59 @@
 import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  ArrowLeft,
+  Bell,
   ChevronRight,
+  Cpu,
+  HardDrive,
+  Menu,
   Monitor,
   Moon,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  RotateCcw,
   Scale,
   ScrollText,
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import type { FoundationStatus } from "../types";
-import type {
-  ColorPalettePreference,
-  ResolvedTheme,
-  TextScalePreference,
-  ThemePreference,
+import {
+  copyTextToClipboard,
+  fetchStorageBreakdown,
+  formatBytes,
+} from "../api";
+import type { FoundationStatus, StorageBreakdown } from "../types";
+import {
+  WORKSPACE_LAYOUT_RESET_EVENT,
+  type ColorPalettePreference,
+  type ResolvedTheme,
+  type TextScalePreference,
+  type ThemePreference,
 } from "../theme";
-import { StatusDot } from "./ui/Badge";
+import { ErrorLogView } from "./ErrorLogView";
+import { LicensesView } from "./LicensesView";
+import { MetaTag, StatusDot } from "./ui/Badge";
+import { Banner } from "./ui/Banner";
+import { CopyButton } from "./ui/CopyableField";
+import { InlineConfirm } from "./ui/InlineConfirm";
+import { Switch } from "./ui/Switch";
+import { useToast } from "./ui/Toast";
+
+type SettingsSectionId =
+  | "appearance"
+  | "notifications"
+  | "storage"
+  | "runtime"
+  | "errors"
+  | "licenses";
 
 interface SettingsViewProps {
   themePreference: ThemePreference;
@@ -25,10 +63,72 @@ interface SettingsViewProps {
   onChangePalette: (preference: ColorPalettePreference) => void;
   textScalePreference: TextScalePreference;
   onChangeTextScale: (preference: TextScalePreference) => void;
+  reducedMotion: boolean;
+  onChangeReducedMotion: (reduced: boolean) => void;
+  onResetWorkspaceLayout: () => void;
   status: FoundationStatus;
   errorLogCount: number;
-  onOpenErrorLog: () => void;
-  onOpenLicenses: () => void;
+  onErrorLogCountChange: (count: number) => void;
+  hasMobileNavActivity?: boolean;
+  onOpenMobileNav: () => void;
+}
+
+const SETTINGS_RAIL_WIDTH_KEY = "symphony.settingsRailWidth";
+const SETTINGS_RAIL_OPEN_KEY = "symphony.settingsRailOpen";
+const RAIL_DEFAULT_WIDTH = 264;
+const RAIL_MIN_WIDTH = 200;
+const RAIL_MAX_WIDTH = 480;
+const MAIN_COLUMN_MIN_WIDTH = 360;
+const RAIL_KEYBOARD_STEP = 16;
+
+function clampRailWidth(width: number, containerWidth?: number): number {
+  const maxAllowed =
+    containerWidth != null && containerWidth > 0
+      ? Math.min(
+          RAIL_MAX_WIDTH,
+          Math.max(RAIL_MIN_WIDTH, containerWidth - MAIN_COLUMN_MIN_WIDTH),
+        )
+      : RAIL_MAX_WIDTH;
+  return Math.round(Math.min(maxAllowed, Math.max(RAIL_MIN_WIDTH, width)));
+}
+
+function readStoredRailWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_RAIL_WIDTH_KEY);
+    if (raw != null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return clampRailWidth(parsed);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return RAIL_DEFAULT_WIDTH;
+}
+
+function readStoredRailOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_RAIL_OPEN_KEY);
+    if (raw === "false") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+function formatDuration(secs: number | null): string {
+  if (secs == null || secs < 0) return "—";
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatMbToGb(mb: number): string {
+  return `${(mb / 1024).toFixed(1)} GB`;
 }
 
 const THEME_OPTIONS: Array<{
@@ -122,6 +222,51 @@ const TEXT_SCALE_OPTIONS: Array<{
   },
 ];
 
+const SECTION_META: Record<
+  SettingsSectionId,
+  { label: string; subtitle: string; icon: typeof Palette }
+> = {
+  appearance: {
+    label: "Appearance",
+    subtitle: "Theme, palette, text size, motion & layout",
+    icon: Palette,
+  },
+  notifications: {
+    label: "Notifications",
+    subtitle: "Desktop & mobile alerts (Coming soon)",
+    icon: Bell,
+  },
+  storage: {
+    label: "Storage & Data",
+    subtitle: "Local disk usage & state directories",
+    icon: HardDrive,
+  },
+  runtime: {
+    label: "Runtime & Hardware",
+    subtitle: "Compute profile, ports & diagnostics",
+    icon: Cpu,
+  },
+  errors: {
+    label: "Error Log",
+    subtitle: "Recorded runtime, mesh & UI errors",
+    icon: ScrollText,
+  },
+  licenses: {
+    label: "Licenses & Attributions",
+    subtitle: "MIT / Apache-2.0 & third-party notices",
+    icon: Scale,
+  },
+};
+
+const STORAGE_BAR_CLASSES: Record<string, { bar: string; dot: string }> = {
+  models: { bar: "bg-violet-500", dot: "bg-violet-500" },
+  bin: { bar: "bg-emerald-500", dot: "bg-emerald-500" },
+  attachments: { bar: "bg-amber-400", dot: "bg-amber-400" },
+  database: { bar: "bg-zinc-400", dot: "bg-zinc-400" },
+  worktrees: { bar: "bg-zinc-500", dot: "bg-zinc-500" },
+  logs: { bar: "bg-zinc-600", dot: "bg-zinc-600" },
+};
+
 export function SettingsView({
   themePreference,
   resolvedTheme,
@@ -130,12 +275,336 @@ export function SettingsView({
   onChangePalette,
   textScalePreference,
   onChangeTextScale,
+  reducedMotion,
+  onChangeReducedMotion,
+  onResetWorkspaceLayout,
   status,
   errorLogCount,
-  onOpenErrorLog,
-  onOpenLicenses,
+  onErrorLogCountChange,
+  hasMobileNavActivity = false,
+  onOpenMobileNav,
 }: SettingsViewProps) {
-  return (
+  const toast = useToast();
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const [railOpen, setRailOpen] = useState<boolean>(() => readStoredRailOpen());
+  const [railWidth, setRailWidth] = useState<number>(() =>
+    readStoredRailWidth(),
+  );
+  const [isResizingRail, setIsResizingRail] = useState(false);
+  const railDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  const [selectedSection, setSelectedSection] =
+    useState<SettingsSectionId>("appearance");
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+
+  const [confirmResetLayout, setConfirmResetLayout] = useState(false);
+  const [storage, setStorage] = useState<StorageBreakdown | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SETTINGS_RAIL_OPEN_KEY, String(railOpen));
+    } catch {
+      // ignore storage errors
+    }
+  }, [railOpen]);
+
+  const persistRailWidth = useCallback((width: number) => {
+    try {
+      window.localStorage.setItem(SETTINGS_RAIL_WIDTH_KEY, String(width));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    function handleLayoutReset() {
+      setRailOpen(true);
+      setRailWidth(RAIL_DEFAULT_WIDTH);
+    }
+    window.addEventListener(WORKSPACE_LAYOUT_RESET_EVENT, handleLayoutReset);
+    return () =>
+      window.removeEventListener(
+        WORKSPACE_LAYOUT_RESET_EVENT,
+        handleLayoutReset,
+      );
+  }, []);
+
+  useEffect(() => {
+    function handleResize() {
+      const containerWidth = splitContainerRef.current?.clientWidth;
+      if (!containerWidth) return;
+      setRailWidth((prev) => clampRailWidth(prev, containerWidth));
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const handleRailPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    railDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth: railWidth,
+    };
+    setIsResizingRail(true);
+  };
+
+  const handleRailPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = railDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const containerWidth = splitContainerRef.current?.clientWidth;
+    const nextWidth = clampRailWidth(
+      drag.startWidth + (e.clientX - drag.startX),
+      containerWidth,
+    );
+    setRailWidth(nextWidth);
+  };
+
+  const finishRailDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = railDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const containerWidth = splitContainerRef.current?.clientWidth;
+    const finalWidth = clampRailWidth(
+      drag.startWidth + (e.clientX - drag.startX),
+      containerWidth,
+    );
+    setRailWidth(finalWidth);
+    persistRailWidth(finalWidth);
+    railDragRef.current = null;
+    setIsResizingRail(false);
+  };
+
+  const handleRailKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const containerWidth = splitContainerRef.current?.clientWidth;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      const next = clampRailWidth(
+        railWidth - RAIL_KEYBOARD_STEP,
+        containerWidth,
+      );
+      setRailWidth(next);
+      persistRailWidth(next);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = clampRailWidth(
+        railWidth + RAIL_KEYBOARD_STEP,
+        containerWidth,
+      );
+      setRailWidth(next);
+      persistRailWidth(next);
+    } else if (e.key === "Home" || e.key === "0") {
+      e.preventDefault();
+      const next = clampRailWidth(RAIL_DEFAULT_WIDTH, containerWidth);
+      setRailWidth(next);
+      persistRailWidth(next);
+    }
+  };
+
+  const loadStorage = useCallback(async () => {
+    setStorageLoading(true);
+    setStorageError(null);
+    try {
+      const result = await fetchStorageBreakdown();
+      setStorage(result);
+    } catch (err) {
+      setStorageError(`Failed to inspect local storage: ${String(err)}`);
+    } finally {
+      setStorageLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStorage();
+  }, [loadStorage]);
+
+  const handleCopyValue = useCallback(
+    async (key: string, value: string, toastMessage?: string) => {
+      const ok = await copyTextToClipboard(value);
+      if (!ok) {
+        toast.error("Clipboard access is unavailable in this environment.");
+        return;
+      }
+      setCopiedKey(key);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedKey(null);
+      }, 1800);
+      if (toastMessage) {
+        toast.success(toastMessage);
+      }
+    },
+    [toast],
+  );
+
+  const handleCopyDiagnostics = useCallback(() => {
+    const hw = status.hardware;
+    const lines = [
+      "Symphony Diagnostic Snapshot",
+      `Version: Symphony v0.1`,
+      `Device: ${status.display_name} (${status.node_id})`,
+      `Platform: ${hw.os}/${hw.arch} (${hw.platform})`,
+      `CPU: ${hw.cpu_brand} (${hw.cpu_cores} cores)`,
+      `GPU: ${hw.gpu_name}`,
+      `Memory: ${formatMbToGb(hw.total_ram_mb)} total / ${formatMbToGb(hw.usable_mem_mb)} usable${hw.discrete_vram_mb ? ` / ${formatMbToGb(hw.discrete_vram_mb)} VRAM` : ""}`,
+      `Inference Backend: ${hw.recommended_backend} (tier: ${hw.recommended_tier})`,
+      `Runtime: In-Process (:${status.daemon_port}), Mesh :${status.mesh_port} (mTLS 1.3)`,
+      `Uptime: ${formatDuration(status.daemon_uptime_secs)}`,
+      `Secret Storage: ${status.secret_backend}`,
+      `SQLite: ${status.sqlite_journal_mode} (${status.db_path})`,
+      `Error Log Entries: ${errorLogCount}`,
+    ];
+    void handleCopyValue(
+      "diagnostics",
+      lines.join("\n"),
+      "Copied diagnostic snapshot",
+    );
+  }, [status, errorLogCount, handleCopyValue]);
+
+  const handleSelectSection = (id: SettingsSectionId, isMobile: boolean) => {
+    setSelectedSection(id);
+    if (isMobile) {
+      setMobileDetailOpen(true);
+    }
+    if (id === "storage" && !storage && !storageLoading) {
+      void loadStorage();
+    }
+  };
+
+  const renderRailContent = (isMobile: boolean) => {
+    const groups: Array<{
+      eyebrow: string;
+      items: SettingsSectionId[];
+    }> = [
+      { eyebrow: "Preferences", items: ["appearance", "notifications"] },
+      { eyebrow: "System", items: ["storage", "runtime", "errors"] },
+      { eyebrow: "About", items: ["licenses"] },
+    ];
+
+    const renderBadge = (id: SettingsSectionId) => {
+      switch (id) {
+        case "appearance":
+          return (
+            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
+              {resolvedTheme === "dark" ? "Dark" : "Light"}
+            </span>
+          );
+        case "notifications":
+          return <MetaTag tone="amber">Soon</MetaTag>;
+        case "storage":
+          return (
+            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
+              {storage ? formatBytes(storage.total_bytes) : "—"}
+            </span>
+          );
+        case "runtime":
+          return (
+            <span className="text-[0.6875rem] font-mono text-zinc-400 uppercase shrink-0">
+              {status.hardware.recommended_backend}
+            </span>
+          );
+        case "errors":
+          return (
+            <span
+              className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border shrink-0 ${
+                errorLogCount > 0
+                  ? "border-rose-500/35 bg-rose-500/15 text-rose-200"
+                  : "border-zinc-800 bg-zinc-950/70 text-zinc-400"
+              }`}
+            >
+              {errorLogCount}
+            </span>
+          );
+        case "licenses":
+          return null;
+      }
+    };
+
+    return (
+      <div
+        className={`${isMobile ? "px-3 py-3 safe-bottom" : "p-3"} flex-1 min-h-0 overflow-y-auto space-y-4`}
+      >
+        {groups.map((group) => (
+          <div key={group.eyebrow} className="space-y-1">
+            <div className="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-wider text-zinc-500">
+              {group.eyebrow}
+            </div>
+            {group.items.map((id) => {
+              const meta = SECTION_META[id];
+              const Icon = meta.icon;
+              const active = selectedSection === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleSelectSection(id, isMobile)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition ${
+                    active && !isMobile
+                      ? "bg-violet-500/15 text-violet-100 border border-violet-400/35"
+                      : "border border-transparent text-zinc-300 hover:bg-zinc-800/60 hover:text-zinc-100"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active && !isMobile
+                          ? "text-violet-300"
+                          : "text-zinc-400"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium truncate">
+                        {meta.label}
+                      </div>
+                      {isMobile && (
+                        <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
+                          {meta.subtitle}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {renderBadge(id)}
+                    {isMobile && (
+                      <ChevronRight
+                        className="h-3.5 w-3.5 text-zinc-500"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderAppearancePane = () => (
     <section className="mx-auto w-full max-w-3xl space-y-4">
       {/* Appearance Card */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
@@ -165,7 +634,7 @@ export function SettingsView({
           </span>
         </div>
 
-        {/* Auto / Light / Dark Segmented Control */}
+        {/* Auto / Light / Dark Radio Cards */}
         <div
           role="radiogroup"
           aria-label="Theme mode"
@@ -319,9 +788,7 @@ export function SettingsView({
         <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="text-xs font-semibold text-zinc-200">
-                Text Size
-              </h4>
+              <h4 className="text-xs font-semibold text-zinc-200">Text Size</h4>
               <p className="text-xs text-zinc-400 mt-0.5">
                 Adjust interface text and control scale across all views.
               </p>
@@ -427,117 +894,572 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Environment Summary Card */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3">
-        <div className="flex items-center gap-2.5">
-          <ShieldCheck className="h-4 w-4 text-violet-300" aria-hidden="true" />
-          <h3 className="text-sm font-semibold text-zinc-100">
-            Application & Runtime
-          </h3>
+      {/* Motion & Workspace Layout Card */}
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Reduced Motion
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Disable pulsing status dots, sidebar animations, and progress
+              transitions across all views.
+            </p>
+          </div>
+          <Switch
+            checked={reducedMotion}
+            onChange={onChangeReducedMotion}
+            label="Reduced Motion"
+          />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Version</span>
-            <span className="font-mono text-zinc-200">Symphony v0.1</span>
-          </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Runtime Mode</span>
-            <span className="font-mono text-zinc-200">
-              In-Process Engine (:{status.daemon_port})
-            </span>
-          </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Mesh Port</span>
-            <span className="font-mono text-zinc-200">
-              :{status.mesh_port} (mTLS 1.3)
-            </span>
-          </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
-            <span className="text-zinc-400">Secret Storage</span>
-            <span className="font-mono text-zinc-200">
-              {status.secret_backend === "android_keystore"
-                ? "Android Keystore"
-                : status.secret_backend === "os_keychain"
-                  ? "OS Keychain"
-                  : "0600 Vault"}
-            </span>
-          </div>
-        </div>
-      </div>
 
-      {/* Diagnostics & Error Log Card */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300 shrink-0">
-              <ScrollText className="h-4 w-4" aria-hidden="true" />
-            </div>
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-zinc-100">
-                  Error Log
-                </h3>
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border ${
-                    errorLogCount > 0
-                      ? "border-rose-500/35 bg-rose-500/15 text-rose-200"
-                      : "border-zinc-800 bg-zinc-950/70 text-zinc-400"
-                  }`}
-                >
-                  {errorLogCount} {errorLogCount === 1 ? "entry" : "entries"}
-                </span>
-              </div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Workspace Panel Layout
+              </h3>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Inspect, search, and copy recorded runtime, mesh, inference, and
-                interface errors.
+                Restore the navigation sidebar and all studio rail widths and
+                open states back to defaults.
               </p>
             </div>
+            {!confirmResetLayout && (
+              <button
+                type="button"
+                onClick={() => setConfirmResetLayout(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset Layout
+              </button>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenErrorLog}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-700 bg-zinc-950/80 hover:border-violet-500/50 hover:bg-violet-500/15 text-zinc-100 text-xs font-medium transition shrink-0"
-          >
-            Open Error Log
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      {/* Licenses & Attributions Card */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
-              <Scale className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-zinc-100">
-                  Licenses &amp; Attributions
-                </h3>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.6875rem] font-mono font-medium border border-zinc-800 bg-zinc-950/70 text-zinc-400">
-                  MIT / Apache-2.0
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                View Symphony&apos;s dual license and open-source attributions
-                for bundled engines, Rust crates, and UI libraries.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onOpenLicenses}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-700 bg-zinc-950/80 hover:border-violet-500/50 hover:bg-violet-500/15 text-zinc-100 text-xs font-medium transition shrink-0"
-          >
-            View Licenses
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-          </button>
+          {confirmResetLayout && (
+            <InlineConfirm
+              variant="bar"
+              prompt="Reset sidebar and all studio rail widths/open states to defaults?"
+              confirmLabel="Reset Layout"
+              onConfirm={() => {
+                onResetWorkspaceLayout();
+                setConfirmResetLayout(false);
+                toast.success(
+                  "Sidebar and studio rail layouts restored to defaults.",
+                );
+              }}
+              onCancel={() => setConfirmResetLayout(false)}
+            />
+          )}
         </div>
       </div>
     </section>
+  );
+
+  const renderNotificationsPane = () => {
+    const plannedItems = [
+      {
+        title: "Permission Approvals & Questions",
+        description:
+          "Notify when a running agent pauses for human confirmation or asks a clarifying question.",
+      },
+      {
+        title: "Automation Runs",
+        description:
+          "Notify when scheduled automations complete or encounter an error.",
+      },
+      {
+        title: "Model Downloads",
+        description:
+          "Notify when local or LAN peer model downloads finish verifying.",
+      },
+    ];
+
+    return (
+      <section className="mx-auto w-full max-w-3xl space-y-4">
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="h-9 w-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-300 shrink-0">
+                <Bell className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-zinc-100">
+                    Notifications
+                  </h3>
+                  <MetaTag tone="amber">Coming Soon</MetaTag>
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  OS notification controls are planned for a future release and
+                  are not active yet.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div
+          aria-disabled="true"
+          className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden opacity-60"
+        >
+          {plannedItems.map((item) => (
+            <div
+              key={item.title}
+              className="p-4 flex items-center justify-between gap-4"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-200">
+                  {item.title}
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {item.description}
+                </p>
+              </div>
+              <Switch
+                checked={false}
+                disabled
+                onChange={() => {}}
+                label={`${item.title} (Coming soon)`}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
+  const renderStoragePane = () => {
+    const totalBytes = storage?.total_bytes ?? 0;
+    const categories = storage?.categories ?? [];
+
+    return (
+      <section className="mx-auto w-full max-w-3xl space-y-4">
+        {storageError && (
+          <Banner
+            variant="error"
+            message={storageError}
+            onDismiss={() => setStorageError(null)}
+          />
+        )}
+
+        {/* Hero Footprint Card */}
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="text-xs text-zinc-400">Local Footprint</div>
+              <h3 className="text-base md:text-lg font-semibold tracking-tight font-mono text-zinc-100 mt-0.5">
+                {storage ? formatBytes(totalBytes) : storageLoading ? "Scanning…" : "—"}
+              </h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Stored locally on this device · SQLite{" "}
+                <span className="font-mono text-zinc-300">
+                  {storage?.sqlite_journal_mode ?? status.sqlite_journal_mode}
+                </span>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadStorage()}
+              disabled={storageLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition shrink-0"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${storageLoading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
+            </button>
+          </div>
+
+          {/* Segmented Disk Usage Bar */}
+          <div className="h-2.5 w-full rounded-full border border-zinc-800 bg-zinc-950 overflow-hidden flex gap-0.5 p-0.5">
+            {totalBytes > 0 ? (
+              categories
+                .filter((cat) => cat.bytes > 0)
+                .map((cat) => {
+                  const pct = Math.max(2, (cat.bytes / totalBytes) * 100);
+                  const style =
+                    STORAGE_BAR_CLASSES[cat.id] ?? STORAGE_BAR_CLASSES.logs;
+                  return (
+                    <div
+                      key={cat.id}
+                      style={{ width: `${pct}%` }}
+                      title={`${cat.label}: ${formatBytes(cat.bytes)}`}
+                      className={`h-full first:rounded-l-full last:rounded-r-full ${style.bar}`}
+                    />
+                  );
+                })
+            ) : (
+              <div className="h-full w-full rounded-full bg-zinc-800/60" />
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[0.6875rem] text-zinc-400">
+            {categories.map((cat) => {
+              const style =
+                STORAGE_BAR_CLASSES[cat.id] ?? STORAGE_BAR_CLASSES.logs;
+              return (
+                <span
+                  key={cat.id}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <span className={`h-2 w-2 rounded-full ${style.dot}`} />
+                  <span>{cat.label}</span>
+                  <span className="font-mono text-zinc-300">
+                    {formatBytes(cat.bytes)}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Category Breakdown Card */}
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+          <div className="px-4 py-3 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-zinc-100">
+              Directories &amp; State
+            </span>
+            <span className="text-[0.6875rem] font-mono text-zinc-500">
+              {categories.length} locations
+            </span>
+          </div>
+
+          {categories.map((cat) => (
+            <div
+              key={cat.id}
+              className="p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-zinc-100">
+                    {cat.label}
+                  </span>
+                  <span className="text-[0.6875rem] font-mono text-zinc-500">
+                    {cat.file_count} {cat.file_count === 1 ? "file" : "files"}
+                  </span>
+                </div>
+                <div className="text-[0.6875rem] font-mono text-zinc-400 truncate mt-0.5">
+                  {cat.path}
+                </div>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <span className="text-xs font-mono text-zinc-200 tabular-nums">
+                  {formatBytes(cat.bytes)}
+                </span>
+                <CopyButton
+                  copied={copiedKey === `storage-${cat.id}`}
+                  onCopy={() =>
+                    void handleCopyValue(
+                      `storage-${cat.id}`,
+                      cat.path,
+                      `Copied ${cat.label} path`,
+                    )
+                  }
+                  label="Copy"
+                  copiedLabel="Copied"
+                  title={`Copy ${cat.label} path`}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
+  const renderRuntimePane = () => {
+    const hw = status.hardware;
+
+    return (
+      <section className="mx-auto w-full max-w-3xl space-y-4">
+        {/* Hardware Profile Card (surfaces status.hardware) */}
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+                <Cpu className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Hardware Profile
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Detected local compute capabilities used for model fit and
+                  mesh routing.
+                </p>
+              </div>
+            </div>
+
+            <MetaTag tone="violet">
+              Tier: {hw.recommended_tier.toUpperCase()}
+            </MetaTag>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400 shrink-0">CPU</span>
+              <span
+                className="font-mono text-zinc-200 truncate"
+                title={`${hw.cpu_brand} (${hw.cpu_cores} cores)`}
+              >
+                {hw.cpu_brand} ({hw.cpu_cores}c)
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400 shrink-0">GPU</span>
+              <span
+                className="font-mono text-zinc-200 truncate"
+                title={hw.gpu_name}
+              >
+                {hw.gpu_name}
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400 shrink-0">System Memory</span>
+              <span className="font-mono text-zinc-200 tabular-nums">
+                {formatMbToGb(hw.total_ram_mb)} ({formatMbToGb(hw.usable_mem_mb)}{" "}
+                usable)
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400 shrink-0">Backend</span>
+              <span className="font-mono text-zinc-200">
+                {hw.recommended_backend} · {hw.os}/{hw.arch}
+              </span>
+            </div>
+            {hw.discrete_vram_mb != null && hw.discrete_vram_mb > 0 && (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2 sm:col-span-2">
+                <span className="text-zinc-400 shrink-0">Discrete VRAM</span>
+                <span className="font-mono text-zinc-200 tabular-nums">
+                  {formatMbToGb(hw.discrete_vram_mb)}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Application & Runtime Card */}
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck
+                className="h-4 w-4 text-violet-300"
+                aria-hidden="true"
+              />
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Application &amp; Runtime
+              </h3>
+            </div>
+            <CopyButton
+              copied={copiedKey === "diagnostics"}
+              onCopy={handleCopyDiagnostics}
+              label="Copy Diagnostics"
+              copiedLabel="Copied"
+              title="Copy hardware and runtime diagnostic summary"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Version</span>
+              <span className="font-mono text-zinc-200">Symphony v0.1</span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Runtime Mode</span>
+              <span className="font-mono text-zinc-200">
+                In-Process Engine (:{status.daemon_port})
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Mesh Port</span>
+              <span className="font-mono text-zinc-200">
+                :{status.mesh_port} (mTLS 1.3)
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Secret Storage</span>
+              <span className="font-mono text-zinc-200">
+                {status.secret_backend === "android_keystore"
+                  ? "Android Keystore"
+                  : status.secret_backend === "os_keychain"
+                    ? "OS Keychain"
+                    : "0600 Vault"}
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Uptime</span>
+              <span className="font-mono text-zinc-200 tabular-nums">
+                {formatDuration(status.daemon_uptime_secs)}
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 flex items-center justify-between gap-2">
+              <span className="text-zinc-400">Device Name</span>
+              <span className="font-mono text-zinc-200 truncate">
+                {status.display_name}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  };
+
+  const renderActiveDetailPane = () => {
+    switch (selectedSection) {
+      case "appearance":
+        return renderAppearancePane();
+      case "notifications":
+        return renderNotificationsPane();
+      case "storage":
+        return renderStoragePane();
+      case "runtime":
+        return renderRuntimePane();
+      case "errors":
+        return <ErrorLogView embedded onCountChange={onErrorLogCountChange} />;
+      case "licenses":
+        return <LicensesView embedded />;
+    }
+  };
+
+  const activeMeta = SECTION_META[selectedSection];
+
+  return (
+    <div
+      ref={splitContainerRef}
+      className="flex-1 flex flex-col lg:flex-row min-h-0 min-w-0 overflow-hidden bg-zinc-950"
+    >
+      {/* Mobile Unified Single-Row Top Header (< lg) */}
+      <header className="lg:hidden shrink-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-3 pb-2.5 safe-top flex items-center justify-between gap-2">
+        {mobileDetailOpen ? (
+          <button
+            type="button"
+            onClick={() => setMobileDetailOpen(false)}
+            aria-label="Back to settings sections"
+            className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenMobileNav}
+            aria-label="Open navigation menu"
+            className="relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+          >
+            <Menu className="h-4 w-4" aria-hidden="true" />
+            {hasMobileNavActivity && (
+              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+            )}
+          </button>
+        )}
+
+        <div className="flex-1 min-w-0 px-1">
+          <h2 className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+            {mobileDetailOpen ? activeMeta.label : "Settings"}
+          </h2>
+          <div className="text-[0.6875rem] text-zinc-400 truncate leading-tight mt-0.5">
+            {mobileDetailOpen
+              ? activeMeta.subtitle
+              : `${status.display_name} · :${status.daemon_port}`}
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Full-Screen Rail List (< lg when !mobileDetailOpen) */}
+      {!mobileDetailOpen && (
+        <div className="lg:hidden flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950">
+          {renderRailContent(true)}
+        </div>
+      )}
+
+      {/* Desktop Collapsible & Resizable Left Rail (lg+) */}
+      {railOpen && (
+        <div className="hidden lg:flex shrink-0 min-h-0 relative">
+          <aside
+            style={{ width: `${railWidth}px` }}
+            aria-label="Settings sections"
+            className="flex flex-col min-h-0 border-r border-zinc-800/80 bg-zinc-900/35 overflow-hidden"
+          >
+            {renderRailContent(false)}
+          </aside>
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize settings rail"
+            aria-valuemin={RAIL_MIN_WIDTH}
+            aria-valuemax={RAIL_MAX_WIDTH}
+            aria-valuenow={railWidth}
+            tabIndex={0}
+            onPointerDown={handleRailPointerDown}
+            onPointerMove={handleRailPointerMove}
+            onPointerUp={finishRailDrag}
+            onPointerCancel={finishRailDrag}
+            onDoubleClick={() => {
+              const next = clampRailWidth(
+                RAIL_DEFAULT_WIDTH,
+                splitContainerRef.current?.clientWidth,
+              );
+              setRailWidth(next);
+              persistRailWidth(next);
+            }}
+            onKeyDown={handleRailKeyDown}
+            className={`w-1 cursor-col-resize select-none transition-colors ${
+              isResizingRail
+                ? "bg-violet-500/60"
+                : "bg-transparent hover:bg-violet-500/40"
+            }`}
+          />
+        </div>
+      )}
+
+      {/* Right Workspace Pane (desktop always visible, mobile visible when mobileDetailOpen) */}
+      <div
+        className={`${
+          mobileDetailOpen ? "flex" : "hidden lg:flex"
+        } flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-zinc-950`}
+      >
+        {/* Desktop Quiet Studio Top Bar */}
+        <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setRailOpen((prev) => !prev)}
+              aria-label={railOpen ? "Hide settings rail" : "Show settings rail"}
+              title={railOpen ? "Hide settings rail" : "Show settings rail"}
+              className="h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+            >
+              {railOpen ? (
+                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            <div className="flex items-center gap-1.5 text-xs min-w-0">
+              <span className="text-zinc-400">Settings</span>
+              <span className="text-zinc-700">/</span>
+              <span className="font-semibold text-zinc-100 truncate">
+                {activeMeta.label}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 text-[0.6875rem] text-zinc-500 font-mono shrink-0">
+            <span>{status.display_name}</span>
+            <span className="text-zinc-700">·</span>
+            <span>:{status.daemon_port}</span>
+          </div>
+        </header>
+
+        {/* Scrollable Detail Pane */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 safe-bottom">
+          {renderActiveDetailPane()}
+        </div>
+      </div>
+    </div>
   );
 }

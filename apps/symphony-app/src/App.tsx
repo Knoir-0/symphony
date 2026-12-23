@@ -11,7 +11,6 @@ import {
   Clock,
   Cpu,
   HardDriveDownload,
-  Menu,
   PanelLeftClose,
   Radio,
   Settings,
@@ -100,8 +99,6 @@ import { MeshView } from "./components/MeshView";
 import { SkillsView } from "./components/SkillsView";
 import { PermissionsView } from "./components/PermissionsView";
 import { SettingsView } from "./components/SettingsView";
-import { ErrorLogView } from "./components/ErrorLogView";
-import { LicensesView } from "./components/LicensesView";
 import { resolveSharingMode } from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
 import { StatusDot } from "./components/ui/Badge";
@@ -111,13 +108,17 @@ import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
 import {
   applyPaletteToDocument,
+  applyReducedMotionToDocument,
   applyTextScaleToDocument,
   applyThemeToDocument,
   loadPalettePreference,
+  loadReducedMotionPreference,
   loadTextScalePreference,
   loadThemePreference,
+  resetWorkspaceLayoutStorage,
   resolveTheme,
   savePalettePreference,
+  saveReducedMotionPreference,
   saveTextScalePreference,
   saveThemePreference,
   type ColorPalettePreference,
@@ -213,9 +214,6 @@ export default function App() {
   const [modelsInitialFocus, setModelsInitialFocus] = useState<
     "local" | "external"
   >("local");
-  const [settingsSubView, setSettingsSubView] = useState<
-    "root" | "error-log" | "licenses"
-  >("root");
   const [errorLogCount, setErrorLogCount] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
@@ -383,6 +381,9 @@ export default function App() {
     useState<ColorPalettePreference>(() => loadPalettePreference());
   const [textScalePreference, setTextScalePreference] =
     useState<TextScalePreference>(() => loadTextScalePreference());
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
+    loadReducedMotionPreference(),
+  );
 
   useEffect(() => {
     savePalettePreference(palettePreference);
@@ -393,6 +394,11 @@ export default function App() {
     saveTextScalePreference(textScalePreference);
     applyTextScaleToDocument(textScalePreference);
   }, [textScalePreference]);
+
+  useEffect(() => {
+    saveReducedMotionPreference(reducedMotion);
+    applyReducedMotionToDocument(reducedMotion);
+  }, [reducedMotion]);
 
   useEffect(() => {
     saveThemePreference(themePreference);
@@ -612,10 +618,8 @@ export default function App() {
       void listErrorLogs()
         .then((list) => setErrorLogCount(list.length))
         .catch(() => {});
-    } else if (settingsSubView !== "root") {
-      setSettingsSubView("root");
     }
-  }, [section, settingsSubView]);
+  }, [section]);
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
@@ -1078,6 +1082,8 @@ export default function App() {
     handleAddStaticPeer,
     handleRemoveStaticPeer,
     handleToggleAutostart,
+    handleSaveDisplayName,
+    handleDetectDisplayName,
     handleToggleAndroidFgs,
     handleRequestDozeExemption,
   } = useMeshNetworkControl({
@@ -2515,13 +2521,6 @@ export default function App() {
   }, [projects, activeSession, activeProjectId]);
 
   const isOrchestrate = section === "orchestrate";
-  const isFullBleedStudio =
-    isOrchestrate ||
-    section === "automate" ||
-    section === "models" ||
-    section === "mesh" ||
-    section === "permissions" ||
-    section === "skills";
   const hasMobileNavActivity =
     isServingRemoteCompute ||
     hasActiveDownloads ||
@@ -2543,31 +2542,20 @@ export default function App() {
     : fleet.paired_peers.length > 0
       ? `${status.online_peers_count + 1}/${fleet.paired_peers.length + 1}`
       : sharingBadge;
-  const mobileSectionTitle =
-    section === "automate"
-      ? "Automate"
-      : section === "models"
-        ? "Models"
-        : section === "skills"
-          ? "Intelligence"
-          : section === "mesh"
-            ? "Mesh"
-            : section === "permissions"
-              ? "Permissions"
-              : settingsSubView === "error-log"
-                ? "Error Log"
-                : settingsSubView === "licenses"
-                  ? "Licenses & Attributions"
-                  : "Settings";
+
   const mobileSectionSubtitle = electedConductor
     ? `Conductor: ${electedConductor.display_name}`
     : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
 
+  const handleResetWorkspaceLayout = useCallback(() => {
+    resetWorkspaceLayoutStorage();
+    setSidebarCollapsed(false);
+    setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+    setOrchestrateRailOpen(true);
+  }, []);
+
   const navigateFromMobileDrawer = (next: NavSection) => {
     setSection(next);
-    if (next === "settings") {
-      setSettingsSubView("root");
-    }
     setMobileNavOpen(false);
   };
 
@@ -2693,10 +2681,7 @@ export default function App() {
             />
             <NavButton
               active={section === "settings"}
-              onClick={() => {
-                setSection("settings");
-                setSettingsSubView("root");
-              }}
+              onClick={() => setSection("settings")}
               icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Settings"
               collapsed={sidebarCollapsed}
@@ -2980,92 +2965,8 @@ export default function App() {
         />
       </div>
 
-      {/* Mobile Unified Single-Row Top Header (hidden on full-bleed studio views, which render their own unified top bar) */}
-      {!isFullBleedStudio && (
-        <header className="md:hidden shrink-0 z-30 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur px-3 pb-2.5 safe-top flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Open navigation menu"
-            className="relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
-          >
-            <Menu className="h-4 w-4" aria-hidden="true" />
-            {hasMobileNavActivity && (
-              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
-            )}
-          </button>
-
-          <div className="flex-1 min-w-0 px-1">
-            <h2 className="text-sm font-semibold text-zinc-100 leading-tight truncate">
-              {mobileSectionTitle}
-            </h2>
-            <div className="text-[0.6875rem] text-zinc-400 truncate leading-tight mt-0.5">
-              {mobileSectionSubtitle}
-            </div>
-          </div>
-
-          {isDeviceComputing && (
-            <button
-              type="button"
-              onClick={() =>
-                setSection(isServingRemoteCompute ? "mesh" : "orchestrate")
-              }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
-                isServingRemoteCompute
-                  ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                  : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
-              }`}
-            >
-              <StatusDot
-                tone={isServingRemoteCompute ? "violet" : "emerald"}
-                pulse
-              />
-              {isServingRemoteCompute ? "Serving" : "Computing"}
-            </button>
-          )}
-        </header>
-      )}
-
-      {/* Main Content */}
+      {/* Main Content (all 7 top-level views use the full-bleed Quiet Studio frame) */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-        {!isFullBleedStudio && (
-          <header className="hidden md:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
-            <div className="flex items-center gap-2 min-w-0 text-xs">
-              {settingsSubView !== "root" ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setSettingsSubView("root")}
-                    className="text-zinc-400 hover:text-zinc-100 transition"
-                  >
-                    Settings
-                  </button>
-                  <span className="text-zinc-700">/</span>
-                  <span className="font-semibold text-zinc-100 truncate">
-                    {settingsSubView === "error-log"
-                      ? "Error Log"
-                      : "Licenses & Attributions"}
-                  </span>
-                </>
-              ) : (
-                <span className="font-semibold text-zinc-100 truncate">
-                  Settings
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 text-[0.6875rem] text-zinc-500 font-mono shrink-0">
-              <span>:{status.daemon_port}</span>
-              <span className="text-zinc-700">·</span>
-              <span>
-                {electedConductor
-                  ? `Conductor: ${electedConductor.display_name}`
-                  : "Zero-Cloud LAN Mesh"}
-              </span>
-            </div>
-          </header>
-        )}
-
         {isOrchestrate ? (
           <>
             {activeChatError && (
@@ -3397,39 +3298,29 @@ export default function App() {
             onPatchIdlePolicy={handlePatchIdlePolicy}
             onTriggerFastYield={handleTriggerFastYield}
             onToggleAutostart={handleToggleAutostart}
+            onSaveDisplayName={handleSaveDisplayName}
+            onDetectDisplayName={handleDetectDisplayName}
             onToggleAndroidFgs={handleToggleAndroidFgs}
             onRequestDozeExemption={handleRequestDozeExemption}
           />
         ) : (
-          <div
-            key={section}
-            className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 safe-bottom"
-          >
-        {/* SETTINGS VIEW */}
-        {section === "settings" &&
-          (settingsSubView === "error-log" ? (
-            <ErrorLogView
-              onBack={() => setSettingsSubView("root")}
-              onCountChange={setErrorLogCount}
-            />
-          ) : settingsSubView === "licenses" ? (
-            <LicensesView onBack={() => setSettingsSubView("root")} />
-          ) : (
-            <SettingsView
-              themePreference={themePreference}
-              resolvedTheme={resolvedTheme}
-              onChangeTheme={setThemePreference}
-              palettePreference={palettePreference}
-              onChangePalette={setPalettePreference}
-              textScalePreference={textScalePreference}
-              onChangeTextScale={setTextScalePreference}
-              status={status}
-              errorLogCount={errorLogCount}
-              onOpenErrorLog={() => setSettingsSubView("error-log")}
-              onOpenLicenses={() => setSettingsSubView("licenses")}
-            />
-          ))}
-          </div>
+          <SettingsView
+            themePreference={themePreference}
+            resolvedTheme={resolvedTheme}
+            onChangeTheme={setThemePreference}
+            palettePreference={palettePreference}
+            onChangePalette={setPalettePreference}
+            textScalePreference={textScalePreference}
+            onChangeTextScale={setTextScalePreference}
+            reducedMotion={reducedMotion}
+            onChangeReducedMotion={setReducedMotion}
+            onResetWorkspaceLayout={handleResetWorkspaceLayout}
+            status={status}
+            errorLogCount={errorLogCount}
+            onErrorLogCountChange={setErrorLogCount}
+            hasMobileNavActivity={hasMobileNavActivity}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+          />
         )}
       </main>
 

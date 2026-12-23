@@ -1,6 +1,7 @@
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import {
   addStaticMeshPeer,
+  detectDisplayName,
   generatePairingPreview,
   isTauriRuntime,
   joinMeshPeer,
@@ -9,6 +10,7 @@ import {
   requestAndroidBatteryExemption,
   setAndroidForegroundServiceEnabled,
   setAutostartEnabled,
+  setDisplayName,
   syncMeshPeers,
   triggerFastYield,
   updateIdlePolicy,
@@ -263,6 +265,61 @@ export function useMeshNetworkControl({
     }
   }
 
+  async function handleSaveDisplayName(nextName: string): Promise<string> {
+    setBannerError(null);
+    setIsServiceBusy(true);
+    try {
+      const saved = await setDisplayName(nextName);
+      setStatus((prev) => ({ ...prev, display_name: saved }));
+      setFleet((prev) => ({
+        ...prev,
+        local_node: {
+          ...prev.local_node,
+          manifest: {
+            ...prev.local_node.manifest,
+            display_name: saved,
+          },
+        },
+      }));
+      setBannerSuccess(`Device name updated to "${saved}".`);
+      await refreshAll();
+      return saved;
+    } catch (err) {
+      setBannerError(String(err));
+      throw err;
+    } finally {
+      setIsServiceBusy(false);
+    }
+  }
+
+  async function handleDetectDisplayName(): Promise<string> {
+    setBannerError(null);
+    setIsServiceBusy(true);
+    try {
+      const detected = await detectDisplayName();
+      const saved = await setDisplayName(detected);
+      setStatus((prev) => ({ ...prev, display_name: saved }));
+      setFleet((prev) => ({
+        ...prev,
+        local_node: {
+          ...prev.local_node,
+          manifest: {
+            ...prev.local_node.manifest,
+            display_name: saved,
+          },
+        },
+      }));
+      setBannerSuccess(`Auto-detected device name: "${saved}".`);
+      await refreshAll();
+      return saved;
+    } catch (err) {
+      setBannerError(String(err));
+      throw err;
+    } finally {
+      setIsServiceBusy(false);
+    }
+  }
+
   async function handleToggleAutostart() {
     setBannerError(null);
     setIsServiceBusy(true);
@@ -347,6 +404,8 @@ export function useMeshNetworkControl({
     handleAddStaticPeer,
     handleRemoveStaticPeer,
     handleToggleAutostart,
+    handleSaveDisplayName,
+    handleDetectDisplayName,
     handleToggleAndroidFgs,
     handleRequestDozeExemption,
   };

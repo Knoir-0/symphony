@@ -45,6 +45,11 @@
           } else {
             delete root.dataset.textScale;
           }
+          if (localStorage.getItem("symphony.reducedMotion") === "true") {
+            root.dataset.reducedMotion = "true";
+          } else {
+            delete root.dataset.reducedMotion;
+          }
         } catch (e) {}
       })();
     </script>

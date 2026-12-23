@@ -136,6 +136,23 @@ export interface ElectedConductorView {
   is_local: boolean;
 }
 
+export interface StorageCategory {
+  id: string;
+  label: string;
+  path: string;
+  bytes: number;
+  file_count: number;
+}
+
+export interface StorageBreakdown {
+  total_bytes: number;
+  data_dir: string;
+  config_dir: string;
+  db_path: string;
+  sqlite_journal_mode: string;
+  categories: StorageCategory[];
+}
+
 export interface FoundationStatus {
   connection_mode: RuntimeConnectionMode;
   daemon_pid: number | null;

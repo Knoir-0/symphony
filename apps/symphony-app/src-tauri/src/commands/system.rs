@@ -1,4 +1,7 @@
+use std::path::Path;
+
 use serde::Serialize;
+use symphony_core::config::{detect_system_display_name, sanitize_display_name};
 use symphony_core::domain::{
     CpuArch, GoalStatus, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
 };
@@ -263,6 +266,188 @@ pub async fn record_error_log(
 pub async fn clear_error_logs() -> Result<bool, String> {
     clear_global_error_logs();
     Ok(true)
+}
+
+#[derive(Debug, Serialize)]
+pub struct StorageCategoryDto {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub bytes: u64,
+    pub file_count: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StorageBreakdownDto {
+    pub total_bytes: u64,
+    pub data_dir: String,
+    pub config_dir: String,
+    pub db_path: String,
+    pub sqlite_journal_mode: String,
+    pub categories: Vec<StorageCategoryDto>,
+}
+
+fn dir_usage_stats(root: &Path) -> (u64, u64) {
+    if !root.exists() {
+        return (0, 0);
+    }
+    if root.is_file() {
+        let size = root.metadata().map(|m| m.len()).unwrap_or(0);
+        return (size, 1);
+    }
+    let mut total_bytes: u64 = 0;
+    let mut file_count: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() {
+                total_bytes = total_bytes.saturating_add(meta.len());
+                file_count = file_count.saturating_add(1);
+            } else if meta.is_dir() && !meta.file_type().is_symlink() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    (total_bytes, file_count)
+}
+
+fn sqlite_db_usage_stats(db_path: &Path) -> (u64, u64) {
+    let mut total_bytes: u64 = 0;
+    let mut file_count: u64 = 0;
+    let db_str = db_path.to_string_lossy();
+    let candidates = [
+        db_path.to_path_buf(),
+        Path::new(&format!("{db_str}-wal")).to_path_buf(),
+        Path::new(&format!("{db_str}-shm")).to_path_buf(),
+    ];
+    for candidate in candidates {
+        if let Ok(meta) = std::fs::metadata(&candidate) {
+            if meta.is_file() {
+                total_bytes = total_bytes.saturating_add(meta.len());
+                file_count = file_count.saturating_add(1);
+            }
+        }
+    }
+    (total_bytes, file_count)
+}
+
+#[tauri::command]
+pub async fn set_display_name(
+    display_name: String,
+    state: State<'_, AppCoreState>,
+) -> Result<String, String> {
+    let sanitized = sanitize_display_name(&display_name)
+        .ok_or_else(|| "Device display name cannot be empty".to_string())?;
+    let updated = state
+        .embedded_runtime
+        .update_node_config(|cfg| {
+            cfg.display_name = sanitized.clone();
+        })
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
+    if let Ok(mesh) = state.ensure_embedded_mesh().await {
+        let _ = mesh.sync_peers_now().await;
+    }
+    Ok(updated.display_name)
+}
+
+#[tauri::command]
+pub async fn detect_display_name(state: State<'_, AppCoreState>) -> Result<String, String> {
+    let platform = state
+        .embedded_runtime
+        .node_config()
+        .map(|c| c.platform)
+        .unwrap_or_else(|_| state.embedded_runtime.hardware_profile().platform);
+    let detected = tokio::task::spawn_blocking(move || detect_system_display_name(platform))
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::system", e))?;
+    Ok(detected)
+}
+
+#[tauri::command]
+pub async fn get_storage_breakdown(
+    state: State<'_, AppCoreState>,
+) -> Result<StorageBreakdownDto, String> {
+    let paths = state.embedded_runtime.paths().clone();
+    let sqlite_journal_mode = state
+        .embedded_runtime
+        .store()
+        .journal_mode()
+        .unwrap_or_else(|_| "WAL".to_string());
+
+    tokio::task::spawn_blocking(move || {
+        let (models_bytes, models_files) = dir_usage_stats(&paths.models_dir);
+        let (bin_bytes, bin_files) = dir_usage_stats(&paths.bin_dir);
+        let (attach_bytes, attach_files) = dir_usage_stats(&paths.attachments_dir);
+        let (db_bytes, db_files) = sqlite_db_usage_stats(&paths.db_path);
+        let (worktrees_bytes, worktrees_files) = dir_usage_stats(&paths.worktrees_dir);
+        let (logs_bytes, logs_files) = dir_usage_stats(&paths.logs_dir);
+
+        let categories = vec![
+            StorageCategoryDto {
+                id: "models".to_string(),
+                label: "Models".to_string(),
+                path: paths.models_dir.display().to_string(),
+                bytes: models_bytes,
+                file_count: models_files,
+            },
+            StorageCategoryDto {
+                id: "bin".to_string(),
+                label: "Managed Binaries".to_string(),
+                path: paths.bin_dir.display().to_string(),
+                bytes: bin_bytes,
+                file_count: bin_files,
+            },
+            StorageCategoryDto {
+                id: "attachments".to_string(),
+                label: "Attachments".to_string(),
+                path: paths.attachments_dir.display().to_string(),
+                bytes: attach_bytes,
+                file_count: attach_files,
+            },
+            StorageCategoryDto {
+                id: "database".to_string(),
+                label: "SQLite Database".to_string(),
+                path: paths.db_path.display().to_string(),
+                bytes: db_bytes,
+                file_count: db_files,
+            },
+            StorageCategoryDto {
+                id: "worktrees".to_string(),
+                label: "Worktrees".to_string(),
+                path: paths.worktrees_dir.display().to_string(),
+                bytes: worktrees_bytes,
+                file_count: worktrees_files,
+            },
+            StorageCategoryDto {
+                id: "logs".to_string(),
+                label: "Logs".to_string(),
+                path: paths.logs_dir.display().to_string(),
+                bytes: logs_bytes,
+                file_count: logs_files,
+            },
+        ];
+
+        let total_bytes = categories
+            .iter()
+            .fold(0u64, |acc, c| acc.saturating_add(c.bytes));
+
+        StorageBreakdownDto {
+            total_bytes,
+            data_dir: paths.data_dir.display().to_string(),
+            config_dir: paths.config_dir.display().to_string(),
+            db_path: paths.db_path.display().to_string(),
+            sqlite_journal_mode,
+            categories,
+        }
+    })
+    .await
+    .map_err(|e| log_cmd_err("symphony_app::system", e))
 }
 
 #[tauri::command]

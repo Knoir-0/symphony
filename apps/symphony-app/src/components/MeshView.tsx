@@ -178,6 +178,8 @@ export interface MeshViewProps {
   onPatchIdlePolicy: (patch: Partial<IdlePolicyConfig>) => Promise<void>;
   onTriggerFastYield: () => Promise<void>;
   onToggleAutostart: () => Promise<void>;
+  onSaveDisplayName: (displayName: string) => Promise<string>;
+  onDetectDisplayName: () => Promise<string>;
   onToggleAndroidFgs: () => Promise<void>;
   onRequestDozeExemption: () => Promise<void>;
 }
@@ -224,6 +226,8 @@ export function MeshView({
   onPatchIdlePolicy,
   onTriggerFastYield,
   onToggleAutostart,
+  onSaveDisplayName,
+  onDetectDisplayName,
   onToggleAndroidFgs,
   onRequestDozeExemption,
 }: MeshViewProps) {
@@ -669,22 +673,19 @@ export function MeshView({
               <button
                 type="button"
                 onClick={() => handleSelectItem("local", isMobile)}
-                className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-center justify-between gap-2 ${
+                className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
                   localSelected
                     ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
                     : "border-transparent hover:border-zinc-800 hover:bg-zinc-900/60 text-zinc-200"
                 }`}
               >
-                <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                  <span className="mt-1.5 shrink-0">
-                    <StatusDot
-                      tone={localStateTone}
-                      pulse={
-                        localNode.manifest.state === "COMPUTING" &&
-                        localIsSharing
-                      }
-                    />
-                  </span>
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <PeerPlatformIcon
+                    platform={localNode.manifest.os}
+                    className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                      localSelected ? "text-violet-300" : "text-zinc-400"
+                    }`}
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-xs font-semibold truncate">
@@ -706,12 +707,21 @@ export function MeshView({
                     </div>
                   </div>
                 </div>
-                {isMobile && (
-                  <ChevronRight
-                    className="h-3.5 w-3.5 text-zinc-500 shrink-0"
-                    aria-hidden="true"
+                <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                  <StatusDot
+                    tone={localStateTone}
+                    pulse={
+                      localNode.manifest.state === "COMPUTING" &&
+                      localIsSharing
+                    }
                   />
-                )}
+                  {isMobile && (
+                    <ChevronRight
+                      className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
               </button>
             </div>
           )}
@@ -790,21 +800,23 @@ export function MeshView({
                       key={peer.node_id}
                       type="button"
                       onClick={() => handleSelectItem(peer.node_id, isMobile)}
-                      className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-center justify-between gap-2 ${
+                      className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
                         isSelected
                           ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
                           : "border-transparent hover:border-zinc-800 hover:bg-zinc-900/60 text-zinc-200"
                       }`}
                     >
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <span className="mt-1.5 shrink-0">
-                          <StatusDot
-                            tone={dotTone}
-                            pulse={
-                              isSharing && m?.state === "COMPUTING"
-                            }
-                          />
-                        </span>
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <PeerPlatformIcon
+                          platform={peer.platform}
+                          className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                            isSelected
+                              ? "text-violet-300"
+                              : peer.online
+                                ? "text-zinc-400"
+                                : "text-zinc-500"
+                          }`}
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-xs font-semibold truncate">
@@ -819,12 +831,20 @@ export function MeshView({
                           </div>
                         </div>
                       </div>
-                      {isMobile && (
-                        <ChevronRight
-                          className="h-3.5 w-3.5 text-zinc-500 shrink-0"
-                          aria-hidden="true"
+                      <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                        <StatusDot
+                          tone={dotTone}
+                          pulse={
+                            isSharing && m?.state === "COMPUTING"
+                          }
                         />
-                      )}
+                        {isMobile && (
+                          <ChevronRight
+                            className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
                     </button>
                   );
                 })}
@@ -842,33 +862,37 @@ export function MeshView({
           <button
             type="button"
             onClick={() => handleSelectItem("transport", isMobile)}
-            className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-center justify-between gap-2 ${
+            className={`w-full rounded-xl border px-2.5 py-2 text-left transition flex items-start justify-between gap-2 ${
               transportSelected
                 ? "border-violet-400/40 bg-violet-500/15 text-zinc-100"
                 : "border-zinc-800/80 bg-zinc-950/50 hover:bg-zinc-900/70 hover:border-zinc-700 text-zinc-200"
             }`}
           >
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
-                <Wifi
-                  className="h-3.5 w-3.5 text-violet-400 shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="truncate">Mesh Transport &amp; Static Peers</span>
-              </div>
-              <div className="flex items-center gap-2 mt-0.5 text-[0.6875rem] font-mono text-zinc-400">
-                <span className="truncate">_symphony._tcp.local</span>
-                {discoveredUnpaired.length > 0 && (
-                  <span className="inline-flex items-center gap-1 text-violet-300 shrink-0">
-                    <StatusDot tone="violet" pulse />
-                    {discoveredUnpaired.length} nearby
-                  </span>
-                )}
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <Wifi
+                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                  transportSelected ? "text-violet-300" : "text-zinc-400"
+                }`}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-zinc-100 truncate">
+                  Mesh Transport &amp; Static Peers
+                </div>
+                <div className="flex items-center gap-2 mt-0.5 text-[0.6875rem] font-mono text-zinc-400">
+                  <span className="truncate">_symphony._tcp.local</span>
+                  {discoveredUnpaired.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-violet-300 shrink-0">
+                      <StatusDot tone="violet" pulse />
+                      {discoveredUnpaired.length} nearby
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
             {isMobile && (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                className="h-3.5 w-3.5 text-zinc-500 mt-0.5 shrink-0"
                 aria-hidden="true"
               />
             )}
@@ -1581,6 +1605,8 @@ export function MeshView({
               onPatchIdlePolicy={onPatchIdlePolicy}
               onTriggerFastYield={onTriggerFastYield}
               onToggleAutostart={onToggleAutostart}
+              onSaveDisplayName={onSaveDisplayName}
+              onDetectDisplayName={onDetectDisplayName}
               onToggleAndroidFgs={onToggleAndroidFgs}
               onRequestDozeExemption={onRequestDozeExemption}
             />

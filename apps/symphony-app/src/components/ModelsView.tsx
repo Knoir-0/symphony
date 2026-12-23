@@ -631,15 +631,14 @@ export function ModelsView({
             }`}
           >
             <div className="flex items-start gap-2 min-w-0">
-              <span
-                className={`mt-0.5 h-5 w-5 rounded-md border border-dashed flex items-center justify-center shrink-0 ${
+              <Plus
+                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
                   selection.kind === "custom_catalog" && mode === "desktop"
-                    ? "border-violet-400/50 bg-violet-500/20 text-violet-200"
-                    : "border-zinc-700 bg-zinc-950/70 text-violet-300"
+                    ? "text-violet-300"
+                    : "text-zinc-400"
                 }`}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
+                aria-hidden="true"
+              />
               <div className="min-w-0">
                 <div
                   className={`text-xs truncate ${
@@ -772,14 +771,16 @@ export function ModelsView({
                 }`}
               >
                 <div className="flex items-start gap-2 min-w-0">
-                  <span className="mt-1.5 shrink-0">
-                    <StatusDot
-                      tone={dotTone}
-                      pulse={
-                        provider.enabled && provider.status === "connected"
-                      }
-                    />
-                  </span>
+                  <Cloud
+                    className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                      isSelected
+                        ? "text-violet-300"
+                        : provider.enabled
+                          ? "text-zinc-400"
+                          : "text-zinc-500"
+                    }`}
+                    aria-hidden="true"
+                  />
                   <div className="min-w-0">
                     <div
                       className={`text-xs truncate ${
@@ -799,7 +800,13 @@ export function ModelsView({
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0 mt-0.5">
+                <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                  <StatusDot
+                    tone={dotTone}
+                    pulse={
+                      provider.enabled && provider.status === "connected"
+                    }
+                  />
                   {provider.enabled &&
                     provider.status === "connected" &&
                     provider.latency_ms != null && (
@@ -822,22 +829,21 @@ export function ModelsView({
           <button
             type="button"
             onClick={() => openAddProvider("anthropic")}
-            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+            className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-start justify-between gap-2 ${
               selection.kind === "add_provider" && mode === "desktop"
                 ? "bg-violet-500/15 border-violet-400/35"
                 : "border-transparent hover:bg-zinc-900/80"
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`h-5 w-5 rounded-md border border-dashed flex items-center justify-center shrink-0 ${
+            <div className="flex items-start gap-2 min-w-0">
+              <Plus
+                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
                   selection.kind === "add_provider" && mode === "desktop"
-                    ? "border-violet-400/50 bg-violet-500/20 text-violet-200"
-                    : "border-zinc-700 bg-zinc-950/70 text-violet-300"
+                    ? "text-violet-300"
+                    : "text-zinc-400"
                 }`}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
+                aria-hidden="true"
+              />
               <div className="min-w-0">
                 <div
                   className={`text-xs truncate ${
@@ -857,7 +863,7 @@ export function ModelsView({
             </div>
             {mode === "mobile" && (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-500 shrink-0"
+                className="h-3.5 w-3.5 text-zinc-500 mt-0.5 shrink-0"
                 aria-hidden="true"
               />
             )}

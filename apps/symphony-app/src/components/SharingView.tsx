@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   ChevronDown,
   ChevronRight,
+  RefreshCw,
   Server,
   ShieldCheck,
   Smartphone,
   Square,
+  Tag,
 } from "lucide-react";
 import type {
   ElectedConductorView,
@@ -33,6 +35,8 @@ interface SharingViewProps {
   onPatchIdlePolicy: (patch: Partial<IdlePolicyConfig>) => Promise<void>;
   onTriggerFastYield: () => Promise<void>;
   onToggleAutostart: () => Promise<void>;
+  onSaveDisplayName: (displayName: string) => Promise<string>;
+  onDetectDisplayName: () => Promise<string>;
   onToggleAndroidFgs: () => Promise<void>;
   onRequestDozeExemption: () => Promise<void>;
 }
@@ -88,12 +92,49 @@ export function SharingView({
   onPatchIdlePolicy,
   onTriggerFastYield,
   onToggleAutostart,
+  onSaveDisplayName,
+  onDetectDisplayName,
   onToggleAndroidFgs,
   onRequestDozeExemption,
 }: SharingViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const localNode = fleet.local_node;
+  const [displayNameDraft, setDisplayNameDraft] = useState(
+    localNode.manifest.display_name,
+  );
+  const [savingDisplayName, setSavingDisplayName] = useState(false);
+
+  useEffect(() => {
+    setDisplayNameDraft(localNode.manifest.display_name);
+  }, [localNode.manifest.display_name]);
+
+  const trimmedDraft = displayNameDraft.trim();
+  const displayNameDirty =
+    trimmedDraft.length > 0 && trimmedDraft !== localNode.manifest.display_name;
+
+  async function handleSubmitDisplayName(e: FormEvent) {
+    e.preventDefault();
+    if (!displayNameDirty || savingDisplayName) return;
+    setSavingDisplayName(true);
+    try {
+      const saved = await onSaveDisplayName(trimmedDraft);
+      setDisplayNameDraft(saved);
+    } finally {
+      setSavingDisplayName(false);
+    }
+  }
+
+  async function handleAutoDetectDisplayName() {
+    if (savingDisplayName) return;
+    setSavingDisplayName(true);
+    try {
+      const saved = await onDetectDisplayName();
+      setDisplayNameDraft(saved);
+    } finally {
+      setSavingDisplayName(false);
+    }
+  }
   const idleStatus = localNode.idle_status;
   const idlePolicy = localNode.idle_policy;
   const snap = idleStatus.snapshot;
@@ -705,6 +746,60 @@ export function SharingView({
 
       {/* 3. System Runtime & Collapsed Advanced / Diagnostics Drawer */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+        {/* Device Display Name Row */}
+        <form
+          onSubmit={(e) => void handleSubmitDisplayName(e)}
+          className="p-4 space-y-2.5"
+        >
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <Tag className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+              <label
+                htmlFor="sharing-device-display-name"
+                className="text-xs font-medium text-zinc-100"
+              >
+                Device Display Name
+              </label>
+            </div>
+            <div className="text-[0.6875rem] text-zinc-400">
+              Shown to paired peers across Mesh, Orchestrate, and Automate.
+              Auto-detected from this device&apos;s OS name on first run.
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="sharing-device-display-name"
+              type="text"
+              maxLength={64}
+              value={displayNameDraft}
+              onChange={(e) => setDisplayNameDraft(e.target.value)}
+              disabled={isServiceBusy || savingDisplayName}
+              placeholder="Enter device name"
+              className="flex-1 min-w-[180px] rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 disabled:opacity-50"
+            />
+            <button
+              type="button"
+              onClick={() => void handleAutoDetectDisplayName()}
+              disabled={isServiceBusy || savingDisplayName}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition shrink-0"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${savingDisplayName ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Auto-detect
+            </button>
+            <button
+              type="submit"
+              disabled={!displayNameDirty || isServiceBusy || savingDisplayName}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
+            >
+              Save
+            </button>
+          </div>
+        </form>
+
         {isAndroidHost ? (
           <div className="p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">

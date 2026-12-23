@@ -9,6 +9,7 @@ import type {
   JoinMeshRequest,
   PairedPeerStatusView,
   PairingPreview,
+  StorageBreakdown,
   TriggerYieldResponse,
 } from "../types";
 import { isTauriRuntime } from "./core";
@@ -94,6 +95,74 @@ export async function removeStaticMeshPeer(
 export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
   if (!isTauriRuntime()) return enabled;
   return invoke<boolean>("set_autostart_enabled", { enabled });
+}
+
+export async function setDisplayName(displayName: string): Promise<string> {
+  const trimmed = displayName.trim();
+  if (!isTauriRuntime()) return trimmed || FALLBACK_STATUS.display_name;
+  return invoke<string>("set_display_name", { displayName: trimmed });
+}
+
+export async function detectDisplayName(): Promise<string> {
+  if (!isTauriRuntime()) return FALLBACK_STATUS.display_name;
+  return invoke<string>("detect_display_name");
+}
+
+export async function fetchStorageBreakdown(): Promise<StorageBreakdown> {
+  if (!isTauriRuntime()) {
+    return {
+      total_bytes: 0,
+      data_dir: ".symphony",
+      config_dir: ".symphony",
+      db_path: FALLBACK_STATUS.db_path,
+      sqlite_journal_mode: FALLBACK_STATUS.sqlite_journal_mode,
+      categories: [
+        {
+          id: "models",
+          label: "Models",
+          path: ".symphony/models",
+          bytes: 0,
+          file_count: 0,
+        },
+        {
+          id: "bin",
+          label: "Managed Binaries",
+          path: ".symphony/bin",
+          bytes: 0,
+          file_count: 0,
+        },
+        {
+          id: "attachments",
+          label: "Attachments",
+          path: ".symphony/attachments",
+          bytes: 0,
+          file_count: 0,
+        },
+        {
+          id: "database",
+          label: "SQLite Database",
+          path: FALLBACK_STATUS.db_path,
+          bytes: 0,
+          file_count: 0,
+        },
+        {
+          id: "worktrees",
+          label: "Worktrees",
+          path: ".symphony/worktrees",
+          bytes: 0,
+          file_count: 0,
+        },
+        {
+          id: "logs",
+          label: "Logs",
+          path: ".symphony/logs",
+          bytes: 0,
+          file_count: 0,
+        },
+      ],
+    };
+  }
+  return invoke<StorageBreakdown>("get_storage_breakdown");
 }
 
 

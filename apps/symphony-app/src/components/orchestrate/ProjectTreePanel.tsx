@@ -208,7 +208,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {statusIndicator ? (
             <span
-              className="inline-flex shrink-0"
+              className="w-3.5 inline-flex items-center justify-center shrink-0"
               title={statusIndicator.label}
               aria-label={statusIndicator.label}
             >
@@ -218,10 +218,12 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
               />
             </span>
           ) : (
-            <MessageSquare
-              className="h-3 w-3 shrink-0 opacity-50"
-              aria-hidden="true"
-            />
+            <span className="w-3.5 inline-flex items-center justify-center shrink-0">
+              <MessageSquare
+                className="h-3 w-3 opacity-50"
+                aria-hidden="true"
+              />
+            </span>
           )}
           <div className="min-w-0 flex-1">
             <div className="truncate leading-snug">{sess.title}</div>

@@ -221,7 +221,7 @@ fn bootstrap_core_state() -> Result<AppCoreState, String> {
     let host_label = std::env::var("SYMPHONY_NODE_NAME")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| hw.platform.display_label().to_string());
+        .unwrap_or_else(|| symphony_core::config::detect_system_display_name(hw.platform));
 
     let mut node_cfg =
         NodeConfig::load_or_init(&paths, host_label, hw.platform).map_err(|e| e.to_string())?;
@@ -427,6 +427,9 @@ pub fn run() {
             commands::system::get_foundation_status,
             commands::system::set_autostart_enabled,
             commands::system::set_share_idle_compute,
+            commands::system::set_display_name,
+            commands::system::detect_display_name,
+            commands::system::get_storage_breakdown,
             commands::fleet::get_fleet_overview,
             commands::fleet::sync_mesh_peers,
             commands::fleet::generate_pairing_preview,

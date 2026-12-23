@@ -12,6 +12,28 @@ export const DEFAULT_PALETTE_PREFERENCE: ColorPalettePreference = "default";
 export const TEXT_SCALE_STORAGE_KEY = "symphony.textScale";
 export const DEFAULT_TEXT_SCALE_PREFERENCE: TextScalePreference = "default";
 
+export const REDUCED_MOTION_STORAGE_KEY = "symphony.reducedMotion";
+export const WORKSPACE_LAYOUT_RESET_EVENT = "symphony:layout-reset";
+
+export const WORKSPACE_LAYOUT_STORAGE_KEYS = [
+  "symphony.sidebarCollapsed",
+  "symphony.sidebarWidth",
+  "symphony.orchestrateRailOpen",
+  "symphony.orchestrateRailWidth",
+  "symphony.automateRailOpen",
+  "symphony.automateRailWidth",
+  "symphony.intelligenceRailOpen",
+  "symphony.intelligenceRailWidth",
+  "symphony.modelsRailOpen",
+  "symphony.modelsRailWidth",
+  "symphony.meshRailOpen",
+  "symphony.meshRailWidth",
+  "symphony.permissionsRailOpen",
+  "symphony.permissionsRailWidth",
+  "symphony.settingsRailOpen",
+  "symphony.settingsRailWidth",
+] as const;
+
 export function isThemePreference(value: unknown): value is ThemePreference {
   return value === "auto" || value === "light" || value === "dark";
 }
@@ -150,4 +172,46 @@ export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme
   root.dataset.theme = resolved;
   root.dataset.themePreference = preference;
   return resolved;
+}
+
+export function loadReducedMotionPreference(): boolean {
+  try {
+    return window.localStorage.getItem(REDUCED_MOTION_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage read errors in restricted webviews.
+    return false;
+  }
+}
+
+export function saveReducedMotionPreference(reduced: boolean): void {
+  try {
+    window.localStorage.setItem(
+      REDUCED_MOTION_STORAGE_KEY,
+      reduced ? "true" : "false",
+    );
+  } catch {
+    // Ignore storage write errors in restricted webviews.
+  }
+}
+
+export function applyReducedMotionToDocument(reduced: boolean): void {
+  const root = document.documentElement;
+  if (reduced) {
+    root.dataset.reducedMotion = "true";
+  } else {
+    delete root.dataset.reducedMotion;
+  }
+}
+
+export function resetWorkspaceLayoutStorage(): void {
+  try {
+    for (const key of WORKSPACE_LAYOUT_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage write errors in restricted webviews.
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(WORKSPACE_LAYOUT_RESET_EVENT));
+  }
 }

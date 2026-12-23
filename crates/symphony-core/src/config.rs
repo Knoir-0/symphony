@@ -228,3 +228,109 @@ impl NodeConfig {
         Ok(())
     }
 }
+
+/// Trims, unquotes, collapses whitespace, and caps a candidate device display name.
+pub fn sanitize_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    let capped: String = normalized.chars().take(64).collect();
+    Some(capped)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+fn run_short_command(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    sanitize_display_name(&stdout)
+}
+
+/// Best-effort OS-native detection of a human-friendly device display name.
+/// Falls back to `platform.display_label()` if no OS name is available.
+pub fn detect_system_display_name(platform: PlatformTarget) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        for (cmd, args) in [
+            ("scutil", &["--get", "ComputerName"][..]),
+            ("scutil", &["--get", "LocalHostName"][..]),
+            ("hostname", &["-s"][..]),
+        ] {
+            if let Some(name) = run_short_command(cmd, args) {
+                return name;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/etc/machine-info") {
+            for line in content.lines() {
+                if let Some(val) = line.trim().strip_prefix("PRETTY_HOSTNAME=") {
+                    if let Some(name) = sanitize_display_name(val) {
+                        return name;
+                    }
+                }
+            }
+        }
+        if let Some(name) = run_short_command("hostnamectl", &["--pretty"]) {
+            return name;
+        }
+        if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+            if let Some(name) = sanitize_display_name(&raw) {
+                return name;
+            }
+        }
+        if let Some(name) = run_short_command("hostname", &["-s"]) {
+            return name;
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        for prop in [
+            "ro.product.marketname",
+            "ro.product.vendor.marketname",
+            "ro.product.model",
+            "ro.product.device",
+        ] {
+            if let Some(name) = run_short_command("getprop", &[prop]) {
+                return name;
+            }
+        }
+    }
+
+    platform.display_label().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_display_name_handles_quotes_whitespace_and_length() {
+        assert_eq!(sanitize_display_name("   "), None);
+        assert_eq!(
+            sanitize_display_name("  \"Alex's   MacBook  Pro\" \n"),
+            Some("Alex's MacBook Pro".to_string())
+        );
+        let long = "a".repeat(100);
+        assert_eq!(sanitize_display_name(&long).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn detect_system_display_name_is_non_empty() {
+        let name = detect_system_display_name(PlatformTarget::Macos);
+        assert!(!name.trim().is_empty());
+    }
+}

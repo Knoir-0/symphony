@@ -91,8 +91,8 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 - **Desktop (`md:` ≥ 768px)**:
   - Horizontal flex shell with a persistent collapsible left `<aside>` (`md:w-68 p-4` expanded, `md:w-16 p-2.5` collapsed, animated via `transition-[width] duration-200`, persisted in `localStorage["symphony.sidebarCollapsed"]`).
-  - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
-  - Main content pane uses a unified **Quiet Studio** frame across all 7 views: a compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` desktop top bar above either a split rail + workspace pane (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`) or a rail-free scrolling Quiet Card Stack (`Settings`, `ErrorLogView`).
+  - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` and `LicensesView` render directly inside the `Settings` Quiet Studio detail pane.
+  - Main content pane uses a unified **Rail-Backed Quiet Studio** frame across all 7 top-level views: a compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` desktop top bar above a collapsible, resizable left rail + independently scrolling detail pane (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings`).
 - **Mobile (`< md`)**:
   - Unified single-row sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a left `☰` navigation drawer button (showing a pulsing violet activity dot when serving, downloading, or running automations), the current view or thread title + status subtitle, and only contextual right actions (active compute pill when running, plus `+ New` / `+ Provider` on studios).
   - Full-height content with **no bottom tab bar** (`safe-bottom` applied to scrollable view containers and the flush `Orchestrate` composer).
@@ -100,20 +100,14 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 ### Quiet Studio Layout Architecture
 
-Every top-level view in Symphony shares the **Quiet Studio** frame, expressed in two configurations of the same system:
+Every top-level view in Symphony (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings`) shares the unified **Rail-Backed Quiet Studio** frame:
 
-1. **Rail-Backed Quiet Studio (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`)**:
-   - **Purpose:** Operational, interactive, or multi-item asset/policy/device workspaces.
-   - **Desktop (`lg+`):** Viewport-locked (`isFullBleedStudio`) edge-to-edge split layout:
-     - Collapsible, pointer- & keyboard-resizable left rail (`bg-zinc-900/35`, standardized `default 264px / min 200px / max 480px`, `16px` keyboard step, `Home`/`0` & double-click reset to default, `role="separator"` handle) starting directly with search/filters (no duplicate section title band).
-     - Compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` studio top bar (rail toggle, breadcrumbs, contextual actions).
-     - Independently scrolling detail pane (`px-4 sm:px-6 py-5 safe-bottom`) housing a centered `max-w-3xl mx-auto` **Quiet Card Stack** (or conversational thread + optional split `CanvasFocusPane` in `Orchestrate`).
-   - **Mobile (`< lg`):** Full-screen rail/list view drilling into a detail view with a back arrow header (`ArrowLeft`), and slide-over drawers / `rounded-t-3xl` mobile bottom sheets (`role="dialog"`, `aria-modal="true"`) for create/edit/pairing forms.
-   - Supporting sub-components live under `src/components/orchestrate/`, `src/components/automate/`, `src/components/memory/`, and `src/components/models/`.
-2. **Rail-Free Quiet Studio (`Settings`, `ErrorLogView`)**:
-   - **Purpose:** Application preferences and diagnostics that don't require a secondary entity rail.
-   - **Layout:** Shares the exact same `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` desktop top bar (with breadcrumb navigation for sub-views like `Settings / Error Log`), mobile top header, and `px-4 sm:px-6 py-5 safe-bottom` scrolling `max-w-3xl mx-auto` stack of `rounded-2xl` cards.
-   - Follows the same Quiet Card Stack rhythm: Hero Status Card → Active/Action Panel → Grouped Entity List Card → Secondary/Advanced Collapsible Card.
+- **Desktop (`lg+`):** Viewport-locked edge-to-edge split layout:
+  - Collapsible, pointer- & keyboard-resizable left rail (`bg-zinc-900/35`, standardized `default 264px / min 200px / max 480px`, `16px` keyboard step, `Home`/`0` & double-click reset to default, `role="separator"` handle) starting directly with search/filters or grouped section rows (no duplicate section title band). All sidebar and studio rail widths/open states can be restored to defaults from **Settings → Appearance → Workspace Panel Layout**.
+  - Compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` studio top bar (rail toggle, breadcrumbs, contextual actions).
+  - Independently scrolling detail pane (`px-4 sm:px-6 py-5 safe-bottom`) housing a centered `max-w-3xl mx-auto` **Quiet Card Stack** (or conversational thread + optional split `CanvasFocusPane` in `Orchestrate`).
+- **Mobile (`< lg`):** Full-screen rail/list view drilling into a detail view with a back arrow header (`ArrowLeft`), and slide-over drawers / `rounded-t-3xl` mobile bottom sheets (`role="dialog"`, `aria-modal="true"`) for create/edit/pairing forms.
+- Supporting sub-components live under `src/components/orchestrate/`, `src/components/automate/`, `src/components/memory/`, and `src/components/models/`.
 
 ### Custom Utility Classes (`apps/symphony-app/src/index.css`)
 

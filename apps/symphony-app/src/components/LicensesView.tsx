@@ -21,7 +21,8 @@ type CategoryFilter = "all" | LicenseCategory;
 type OwnLicenseTab = "mit" | "apache";
 
 interface LicensesViewProps {
-  onBack: () => void;
+  onBack?: () => void;
+  embedded?: boolean;
 }
 
 const CATEGORY_LABELS: Record<LicenseCategory, string> = {
@@ -64,7 +65,10 @@ function formatAllNoticesForCopy(): string {
   return sections.join("\n");
 }
 
-export function LicensesView({ onBack }: LicensesViewProps) {
+export function LicensesView({
+  onBack,
+  embedded = false,
+}: LicensesViewProps) {
   const [ownTab, setOwnTab] = useState<OwnLicenseTab>("mit");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -144,15 +148,21 @@ export function LicensesView({ onBack }: LicensesViewProps) {
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Back to Settings
-        </button>
+      <div
+        className={`flex flex-wrap items-center gap-2.5 ${
+          embedded ? "justify-end" : "justify-between"
+        }`}
+      >
+        {!embedded && onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back to Settings
+          </button>
+        )}
 
         <CopyButton
           copied={copiedAll}

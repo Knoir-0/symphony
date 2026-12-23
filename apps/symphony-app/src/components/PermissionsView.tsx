@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Folder,
   Globe,
   Menu,
   PanelLeftClose,
@@ -823,7 +824,7 @@ export function PermissionsView({
           {/* Pinned Global Defaults (no "System-Wide" label) */}
           <div
             onClick={() => handleSelectScope("global", isMobile)}
-            className={`group flex items-center justify-between gap-2 rounded-xl border cursor-pointer transition ${
+            className={`group flex items-start justify-between gap-2 rounded-xl border cursor-pointer transition ${
               isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
             } ${
               globalSelected
@@ -831,10 +832,13 @@ export function PermissionsView({
                 : "border-transparent text-zinc-300 hover:bg-zinc-800/50"
             }`}
           >
-            <div className="flex items-start gap-2.5 min-w-0 flex-1">
-              <div className="h-6 w-6 rounded-lg bg-violet-500/15 border border-violet-400/35 flex items-center justify-center text-violet-300 shrink-0 mt-0.5">
-                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-              </div>
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <Globe
+                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                  globalSelected ? "text-violet-300" : "text-zinc-400"
+                }`}
+                aria-hidden="true"
+              />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-zinc-100 truncate">
                   Global Defaults
@@ -848,7 +852,7 @@ export function PermissionsView({
             </div>
             {isMobile && (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-600 shrink-0"
+                className="h-3.5 w-3.5 text-zinc-600 mt-0.5 shrink-0"
                 aria-hidden="true"
               />
             )}
@@ -884,7 +888,7 @@ export function PermissionsView({
                   <div
                     key={ws.id}
                     onClick={() => handleSelectScope(ws.id, isMobile)}
-                    className={`group flex items-center justify-between gap-2 rounded-xl border cursor-pointer transition ${
+                    className={`group flex items-start justify-between gap-2 rounded-xl border cursor-pointer transition ${
                       isMobile ? "px-3 py-2.5" : "px-2.5 py-2"
                     } ${
                       selected
@@ -893,33 +897,39 @@ export function PermissionsView({
                     }`}
                   >
                     <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <span className="pt-1.5 inline-flex shrink-0">
-                        <StatusDot
-                          tone={
-                            hasCustomProfile || localRules.length > 0
-                              ? "violet"
-                              : "neutral"
-                          }
-                          className={
-                            !hasCustomProfile && localRules.length === 0
-                              ? "text-zinc-600"
-                              : ""
-                          }
-                        />
-                      </span>
+                      <Folder
+                        className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${
+                          selected ? "text-violet-300" : "text-zinc-400"
+                        }`}
+                        aria-hidden="true"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="text-xs font-medium text-zinc-100 truncate">
                             {ws.name}
                           </span>
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 text-[0.625rem] font-medium shrink-0 ${
-                              hasCustomProfile
-                                ? "bg-violet-500/20 text-violet-200 border border-violet-400/35"
-                                : "bg-zinc-800 text-zinc-400"
-                            }`}
-                          >
-                            {getTrustProfileOption(effProf).name}
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            <StatusDot
+                              tone={
+                                hasCustomProfile || localRules.length > 0
+                                  ? "violet"
+                                  : "neutral"
+                              }
+                              className={
+                                !hasCustomProfile && localRules.length === 0
+                                  ? "text-zinc-600"
+                                  : ""
+                              }
+                            />
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[0.625rem] font-medium shrink-0 ${
+                                hasCustomProfile
+                                  ? "bg-violet-500/20 text-violet-200 border border-violet-400/35"
+                                  : "bg-zinc-800 text-zinc-400"
+                              }`}
+                            >
+                              {getTrustProfileOption(effProf).name}
+                            </span>
                           </span>
                         </div>
                         <div className="text-[0.6875rem] font-mono text-zinc-500 truncate mt-0.5">
@@ -931,7 +941,7 @@ export function PermissionsView({
                     </div>
                     {isMobile && (
                       <ChevronRight
-                        className="h-3.5 w-3.5 text-zinc-600 shrink-0"
+                        className="h-3.5 w-3.5 text-zinc-600 mt-0.5 shrink-0"
                         aria-hidden="true"
                       />
                     )}
