@@ -479,7 +479,7 @@ export function ModelsView({
       <div className="p-2.5 border-b border-zinc-800/60 shrink-0">
         <div className="relative">
           <Search
-            className="h-3.5 w-3.5 text-zinc-500 absolute left-2.5 top-2"
+            className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-2"
             aria-hidden="true"
           />
           <input
@@ -487,14 +487,14 @@ export function ModelsView({
             value={railSearch}
             onChange={(e) => setRailSearch(e.target.value)}
             placeholder="Filter models or providers…"
-            className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-8 pr-7 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+            className="w-full rounded-full bg-zinc-950 border border-zinc-800 pl-9 pr-8 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
           />
           {railSearch && (
             <button
               type="button"
               onClick={() => setRailSearch("")}
               aria-label="Clear filter"
-              className="absolute right-2 top-2 text-zinc-500 hover:text-zinc-300"
+              className="absolute right-2.5 top-2 text-zinc-500 hover:text-zinc-300"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
