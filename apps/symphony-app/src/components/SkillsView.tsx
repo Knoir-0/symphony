@@ -120,7 +120,7 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     description:
       "Structured review pass checking architecture, edge cases, and test coverage.",
     roles: "coder, verifier",
-    recommendedTools: "file, grep_search, git",
+    recommendedTools: "file, files, git",
     autoMatch: "code review, pull request, diff",
     instructions: `# Code Review Workflow
 
@@ -135,12 +135,12 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     description:
       "Reproduce failures, isolate root cause, and verify a minimal surgical fix.",
     roles: "researcher, coder",
-    recommendedTools: "grep_search, file, run_shell",
+    recommendedTools: "files, file, run_shell",
     autoMatch: "debug, bug, regression, crash",
     instructions: `# Debug Triage
 
 1. Reproduce the failure with the narrowest possible command via \`run_shell\`.
-2. Trace the failing call path using \`grep_search\` and \`file\`.
+2. Trace the failing call path using \`files\` (\`action: "grep"\`) and \`file\`.
 3. Apply the smallest surgical fix and re-run verification.`,
   },
   {
@@ -166,11 +166,11 @@ function createEmptyPlaybookDraft(domain = "custom"): PlaybookDraft {
     domain,
     description: "",
     roles: "conductor, researcher, coder, verifier",
-    recommendedTools: "grep_search, file, run_shell",
+    recommendedTools: "files, file, run_shell",
     autoMatch: "",
     instructions: `# Workflow
 
-1. Inspect the relevant files using \`grep_search\` and \`file\` (\`action: "read"\`).
+1. Inspect the relevant files using \`files\` (\`action: "grep"\`) and \`file\` (\`action: "read"\`).
 2. Apply minimal, surgical edits using \`file\` (\`action: "edit"\`).
 3. Verify tests and linters with \`run_shell\`.`,
   };
@@ -1673,7 +1673,7 @@ export function SkillsView({
                             recommendedTools: e.target.value,
                           }))
                         }
-                        placeholder="grep_search, file, run_shell"
+                        placeholder="files, file, run_shell"
                         className={monoInputClass}
                       />,
                       "playbook-draft-tools",

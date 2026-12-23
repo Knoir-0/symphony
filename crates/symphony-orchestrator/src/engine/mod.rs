@@ -247,7 +247,7 @@ pub trait WorkspaceExecPort: Send + Sync {
         })
     }
 
-    /// Executes a named built-in agent tool (`grep_search`, `read_file`, `edit_file`, `run_shell`,
+    /// Executes a named built-in agent tool (`files`, `file`, `run_shell`, `git`, etc.)
     /// `git`, `web_search`, `fetch_url`, etc.) inside the workspace.
     fn execute_tool(
         &self,
@@ -356,7 +356,7 @@ pub(super) const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
 pub(super) const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
 pub(super) const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
 pub(super) const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
-pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &["file", "files", "git", "grep_search"];
+pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &["file", "files", "git"];
 pub(super) const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["file"];
 
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.

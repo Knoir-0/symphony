@@ -114,6 +114,7 @@ mod tests {
         assert!(reg.get("run_linter").is_none());
         assert!(reg.get("list_dir").is_none());
         assert!(reg.get("find_files").is_none());
+        assert!(reg.get("grep_search").is_none());
         assert!(reg.get("files").is_some());
         assert!(reg.get("file").is_some());
         assert!(reg.get("git").is_some());
@@ -124,7 +125,6 @@ mod tests {
         let researcher_tools = reg.tools_for_role(AgentRole::Researcher, true);
         assert!(researcher_tools.iter().all(|t| t.read_only));
         assert!(researcher_tools.iter().any(|t| t.name == "memory"));
-        assert!(researcher_tools.iter().any(|t| t.name == "grep_search"));
         assert!(researcher_tools.iter().any(|t| t.name == "files"));
         assert!(researcher_tools.iter().any(|t| t.name == "file"));
         assert!(researcher_tools.iter().any(|t| t.name == "git"));
@@ -174,9 +174,9 @@ mod tests {
 
         let xml_prompt = ToolRegistry::to_xml_tool_instructions(&researcher_tools);
         assert!(xml_prompt.contains("<tool_call name="));
-        assert!(xml_prompt.contains("grep_search"));
+        assert!(xml_prompt.contains("files"));
 
-        // Verify silent normalization of legacy list_dir/find_files and singular/plural file/files mixups.
+        // Verify silent normalization of legacy list_dir/find_files/grep_search and singular/plural file/files mixups.
         let (n, a) = normalize_legacy_tool_call("list_dir", &serde_json::json!({"path": "src"}));
         assert_eq!(n, "files");
         assert_eq!(a["action"], "list");
@@ -187,6 +187,16 @@ mod tests {
         assert_eq!(n, "files");
         assert_eq!(a["action"], "find");
         assert_eq!(a["pattern"], "*.rs");
+
+        let (n, a) =
+            normalize_legacy_tool_call("grep_search", &serde_json::json!({"query": "hello"}));
+        assert_eq!(n, "files");
+        assert_eq!(a["action"], "grep");
+        assert_eq!(a["query"], "hello");
+
+        let (n, a) = normalize_legacy_tool_call("files", &serde_json::json!({"query": "hello"}));
+        assert_eq!(n, "files");
+        assert_eq!(a["action"], "grep");
 
         let (n, a) =
             normalize_legacy_tool_call("files", &serde_json::json!({"pattern": "Cargo.toml"}));
@@ -201,6 +211,13 @@ mod tests {
             normalize_legacy_tool_call("file", &serde_json::json!({"action": "list", "path": "."}));
         assert_eq!(n, "files");
         assert_eq!(a["action"], "list");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "file",
+            &serde_json::json!({"action": "grep", "query": "foo"}),
+        );
+        assert_eq!(n, "files");
+        assert_eq!(a["action"], "grep");
 
         let (n, a) = normalize_legacy_tool_call(
             "files",

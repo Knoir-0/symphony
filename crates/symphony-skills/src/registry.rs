@@ -223,7 +223,6 @@ impl ToolRegistry {
                 const ALWAYS_KEEP: &[&str] = &[
                     "files",
                     "file",
-                    "grep_search",
                     "run_shell",
                     "load_skill",
                     "memory",
@@ -269,10 +268,11 @@ impl ToolRegistry {
     }
 }
 
-/// Normalizes legacy split tool calls (`list_dir`, `find_files`, `read_file`, `write_file`,
-/// `edit_file`, `delete_file`, `move_file`, `git_read`) and common singular/plural `file`/`files`
-/// mixups into canonical `files` / `file` / `git` invocations so smaller local models don't burn
-/// turns on name mismatches while still passing through the exact same scoped permission checks.
+/// Normalizes legacy split tool calls (`list_dir`, `find_files`, `grep_search`, `grep`,
+/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`) and common
+/// singular/plural `file`/`files` mixups into canonical `files` / `file` / `git` invocations so
+/// smaller local models don't burn turns on name mismatches while still passing through the exact
+/// same scoped permission checks.
 pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String, Value) {
     let with_action = |canonical: &str, action: &str| -> (String, Value) {
         let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -284,6 +284,7 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
     match tool_name {
         "list_dir" => with_action("files", "list"),
         "find_files" => with_action("files", "find"),
+        "grep_search" | "grep" => with_action("files", "grep"),
         "read_file" => with_action("file", "read"),
         "write_file" => with_action("file", "write"),
         "edit_file" => with_action("file", "edit"),
@@ -291,7 +292,7 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "move_file" => with_action("file", "move"),
         "git_read" => ("git".to_string(), arguments.clone()),
         "file" => match arguments.get("action").and_then(Value::as_str) {
-            Some("list" | "find") => ("files".to_string(), arguments.clone()),
+            Some("list" | "find" | "grep") => ("files".to_string(), arguments.clone()),
             _ => ("file".to_string(), arguments.clone()),
         },
         "files" => match arguments.get("action").and_then(Value::as_str) {
@@ -301,6 +302,12 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
             Some(_) => ("files".to_string(), arguments.clone()),
             None => {
                 let inferred = if arguments
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    "grep"
+                } else if arguments
                     .get("pattern")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty())
@@ -329,7 +336,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "files".into(),
-            description: "List workspace directory contents ('list') or find tracked/source files matching a glob or substring pattern ('find', e.g. '*.rs', 'auth').".into(),
+            description: "Read-only workspace discovery and search: 'list' a directory tree, 'find' files matching a glob/substring pattern (e.g. '*.rs', 'auth'), or 'grep' for text/regex across files returning file:line matches.".into(),
             category: ToolCategory::Filesystem,
             parameters_schema: json!({
                 "type": "object",
@@ -337,13 +344,18 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "find"],
-                        "description": "Read-only file discovery operation: 'list' a directory tree or 'find' files by pattern."
+                        "enum": ["list", "find", "grep"],
+                        "description": "Read-only file discovery/search operation: 'list' a directory, 'find' files by path pattern, or 'grep' file contents."
                     },
-                    "path": { "type": "string", "description": "For 'list': relative directory path (default '.')." },
+                    "path": { "type": "string", "description": "For 'list': relative directory path (default '.'). For 'grep': optional relative file or directory to scope the search." },
                     "max_depth": { "type": "integer", "description": "For 'list': directory recursion depth (1-5, default 2)." },
                     "pattern": { "type": "string", "description": "For 'find': glob or substring pattern to match relative file paths." },
-                    "max_results": { "type": "integer", "description": "For 'find': maximum number of paths to return (1-300, default 80)." }
+                    "max_results": { "type": "integer", "description": "For 'find': maximum number of paths to return (1-300, default 80)." },
+                    "query": { "type": "string", "description": "For 'grep': search regex or literal string." },
+                    "file_glob": { "type": "string", "description": "For 'grep': optional filename glob filter (e.g. '*.rs', '*.tsx')." },
+                    "context_lines": { "type": "integer", "description": "For 'grep': optional lines of surrounding context (0-5, default 0)." },
+                    "case_sensitive": { "type": "boolean", "description": "For 'grep': case-sensitive search (default false)." },
+                    "max_matches": { "type": "integer", "description": "For 'grep': max matches to return globally (1-200, default 50)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -385,29 +397,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                         }
                     },
                     "dest_path": { "type": "string", "description": "For 'move': destination relative file path inside the workspace." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: true,
-            enabled: true,
-            mcp_server: None,
-        },
-        ToolDefinition {
-            name: "grep_search".into(),
-            description: "Search for a text or regex pattern across the codebase and return matching file:line results.".into(),
-            category: ToolCategory::Search,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string", "description": "Search pattern or literal string." },
-                    "path": { "type": "string", "description": "Optional relative file or directory to scope the search." },
-                    "file_glob": { "type": "string", "description": "Optional filename glob filter (e.g. '*.rs', '*.tsx')." },
-                    "context_lines": { "type": "integer", "description": "Optional lines of surrounding context (0-5, default 0)." },
-                    "case_sensitive": { "type": "boolean", "description": "Case-sensitive search (default false)." },
-                    "max_matches": { "type": "integer", "description": "Max matches to return globally (default 50)." }
                 }
             }),
             allowed_roles: all_roles(),
@@ -580,7 +569,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "symphony_status".into(),
-            description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh'), current workspace config/branch/worktree ('workspace'), or autonomous coding goals & task DAG status ('goals').".into(),
+            description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh') or current workspace config/branch/worktree ('workspace').".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -588,14 +577,11 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "scope": {
                         "type": "string",
-                        "enum": ["mesh", "workspace", "goals"],
+                        "enum": ["mesh", "workspace"],
                         "description": "Which Symphony runtime surface to inspect."
                     },
                     "include_offline": { "type": "boolean", "description": "For 'mesh': include paired offline devices (default true)." },
-                    "include_all_workspaces": { "type": "boolean", "description": "For 'workspace': list other registered workspaces (default true)." },
-                    "goal_id": { "type": "string", "description": "For 'goals': optional coding goal UUID to inspect in detail." },
-                    "all_workspaces": { "type": "boolean", "description": "For 'goals': include goals across all workspaces (default false)." },
-                    "limit": { "type": "integer", "description": "For 'goals': max goals to list when goal_id is omitted (1-30, default 10)." }
+                    "include_all_workspaces": { "type": "boolean", "description": "For 'workspace': list other registered workspaces (default true)." }
                 }
             }),
             allowed_roles: all_roles(),

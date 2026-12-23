@@ -175,17 +175,17 @@ fn format_ledger_entry(tc: &Value, tool_output: Option<&str>) -> String {
             let path = meta.path.as_deref().unwrap_or(".");
             format!("- files(list) `{path}` -> {outcome}")
         }
-        ("grep_search", _) => {
+        ("files", Some("grep")) | ("grep_search", _) => {
             let q = meta
                 .query
                 .as_deref()
                 .map(|s| clip_inline(s, 32))
                 .unwrap_or_default();
             match meta.path.as_deref() {
-                Some(p) if !q.is_empty() => format!("- {} `{q}` in `{p}` -> {outcome}", meta.name),
-                Some(p) => format!("- {} `{p}` -> {outcome}", meta.name),
-                None if !q.is_empty() => format!("- {} `{q}` -> {outcome}", meta.name),
-                None => format!("- {} -> {outcome}", meta.name),
+                Some(p) if !q.is_empty() => format!("- files(grep) `{q}` in `{p}` -> {outcome}"),
+                Some(p) => format!("- files(grep) `{p}` -> {outcome}"),
+                None if !q.is_empty() => format!("- files(grep) `{q}` -> {outcome}"),
+                None => format!("- files(grep) -> {outcome}"),
             }
         }
         _ => match meta.path.as_deref() {

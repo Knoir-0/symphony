@@ -2255,7 +2255,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                 match step {
                     0 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
-                        // Batch all 3 Tier-1 read-only context scopes concurrently.
+                        // Batch both Tier-1 read-only context scopes concurrently.
                         tool_calls: vec![
                             ToolCallRequest {
                                 id: "c1".into(),
@@ -2265,12 +2265,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
                             },
                             ToolCallRequest {
                                 id: "c2".into(),
-                                name: "symphony_status".into(),
-                                arguments: json!({ "scope": "goals", "goal_id": goal_id.to_string() }),
-                                thought_signature: None,
-                            },
-                            ToolCallRequest {
-                                id: "c3".into(),
                                 name: "symphony_status".into(),
                                 arguments: json!({ "scope": "workspace", "include_all_workspaces": true }),
                                 thought_signature: None,
@@ -2350,7 +2344,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     .await
     .unwrap();
 
-    assert_eq!(res.tool_calls_executed, 3);
+    assert_eq!(res.tool_calls_executed, 2);
     assert!(res
         .final_content
         .contains("All orchestration checks complete"));
@@ -2360,8 +2354,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     assert!(all_outputs.contains("qwen2.5-coder-32b"));
     assert!(all_outputs.contains("Pixel 9"));
     assert!(all_outputs.contains("OFFLINE"));
-    assert!(all_outputs.contains("Add Auth Middleware"));
-    assert!(all_outputs.contains("Implement auth layer"));
     assert!(all_outputs.contains(&other_ws.name));
 }
 
@@ -7901,7 +7893,7 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
     assert!(tools.iter().any(|t| t == "files"));
     assert!(!tools.iter().any(|t| t == "list_dir"));
     assert!(!tools.iter().any(|t| t == "find_files"));
-    assert!(tools.iter().any(|t| t == "grep_search"));
+    assert!(!tools.iter().any(|t| t == "grep_search"));
     assert!(!tools.iter().any(|t| t == "run_shell"));
     assert!(!tools.iter().any(|t| t == "git"));
     assert!(!tools.iter().any(|t| t == "manage_goal"));

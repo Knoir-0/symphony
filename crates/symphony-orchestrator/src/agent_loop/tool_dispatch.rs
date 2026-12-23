@@ -639,12 +639,14 @@ pub(super) fn evaluate_tool_call(
                 .unwrap_or("list")
             {
                 "list" => FileAction::List,
-                "find" => FileAction::Search,
+                "find" | "grep" => FileAction::Search,
                 other => {
                     return PolicyEvaluation {
                         decision: PermissionDecision::Deny,
                         matched_rule_id: None,
-                        reason: format!("unsupported files action '{other}'; use list or find"),
+                        reason: format!(
+                            "unsupported files action '{other}'; use list, find, or grep"
+                        ),
                         suggested_rule: None,
                     };
                 }
@@ -655,17 +657,6 @@ pub(super) fn evaluate_tool_call(
                 .unwrap_or(".")
                 .to_string();
             policy.evaluate(&ToolInvocation::File { action, path })
-        }
-        "grep_search" => {
-            let path = canon_args
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".")
-                .to_string();
-            policy.evaluate(&ToolInvocation::File {
-                action: FileAction::Search,
-                path,
-            })
         }
         "git" => {
             let action_str = canon_args
@@ -787,13 +778,12 @@ pub(super) async fn execute_symphony_status(
             };
             execute_get_mesh_status(Arc::clone(port), args).await
         }
-        "goals" => execute_get_goal_status(store, config, delegation_port.map(Arc::as_ref), args),
         "workspace" => {
             execute_get_workspace_context(store, config, delegation_port.map(Arc::as_ref), args)
         }
         other => ToolExecutionOutput::err(
             "symphony_status",
-            format!("unsupported symphony_status scope '{other}'; use mesh, workspace, or goals"),
+            format!("unsupported symphony_status scope '{other}'; use mesh or workspace"),
             0,
         ),
     };
@@ -1198,225 +1188,6 @@ pub(super) async fn execute_get_mesh_status(
     }
 }
 
-/// Executes the `get_goal_status` tool by inspecting coding goals in SQLite and enriching with
-/// live active delegations from `SubagentDelegationPort` when available.
-pub(super) fn execute_get_goal_status(
-    store: &SymphonyStore,
-    config: &AgentLoopConfig,
-    delegation_port: Option<&dyn SubagentDelegationPort>,
-    arguments: &Value,
-) -> ToolExecutionOutput {
-    let started = Instant::now();
-    let active_delegations = delegation_port
-        .map(SubagentDelegationPort::active_delegations)
-        .unwrap_or_default();
-
-    if let Some(raw_id) = arguments
-        .get("goal_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let Ok(goal_id) = Uuid::parse_str(raw_id) else {
-            return ToolExecutionOutput::err(
-                "get_goal_status",
-                format!("invalid 'goal_id' UUID: '{raw_id}'"),
-                started.elapsed().as_millis() as u64,
-            );
-        };
-        return match store.get_goal_bundle(goal_id) {
-            Ok(Some(bundle)) => {
-                let g = &bundle.goal;
-                let mut out = format!(
-                    "Coding Goal: {} (`{}`)\nStatus: {:?}\nWorkspace: {}\nBranch: {}\nWorktree: {}\nConductor: {}\nUpdated: {}\n",
-                    g.title,
-                    g.id,
-                    g.status,
-                    bundle
-                        .workspace
-                        .as_ref()
-                        .map(|w| format!("{} (`{}`)", w.name, w.id))
-                        .or_else(|| g.workspace_id.map(|id| id.to_string()))
-                        .unwrap_or_else(|| "none".into()),
-                    g.branch_name.as_deref().unwrap_or("none"),
-                    g.worktree_path.as_deref().unwrap_or("none"),
-                    g.conductor_node_id
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| "unassigned".into()),
-                    g.updated_at.to_rfc3339(),
-                );
-
-                if !bundle.tasks.is_empty() {
-                    out.push_str(&format!("\nTask DAG ({} task(s)):\n", bundle.tasks.len()));
-                    for t in &bundle.tasks {
-                        let worker = t
-                            .assigned_node_id
-                            .as_ref()
-                            .map(|id| format!(" | worker={id}"))
-                            .unwrap_or_default();
-                        let retries = if t.retry_count > 0 {
-                            format!(" | retries={}", t.retry_count)
-                        } else {
-                            String::new()
-                        };
-                        out.push_str(&format!(
-                            "- [{:?}] {:?}: {} (`{}`){}{}\n",
-                            t.status, t.role, t.title, t.id, worker, retries
-                        ));
-                    }
-                }
-
-                let goal_delegations: Vec<&ActiveDelegationView> = active_delegations
-                    .iter()
-                    .filter(|d| d.goal_id == goal_id)
-                    .collect();
-                if !goal_delegations.is_empty() {
-                    out.push_str("\nActive Delegations:\n");
-                    for del in goal_delegations {
-                        out.push_str(&format!(
-                            "- {} ({:?}) on {} ({}) | handoffs={}\n",
-                            del.task_title,
-                            del.role,
-                            del.worker_display_name,
-                            if del.is_remote_worker {
-                                "remote"
-                            } else {
-                                "local"
-                            },
-                            del.yield_handoffs
-                        ));
-                    }
-                }
-
-                if !bundle.artifacts.is_empty() {
-                    out.push_str("\nRecent Artifacts:\n");
-                    for art in bundle.artifacts.iter().rev().take(4) {
-                        let preview: String = art.content_preview.chars().take(320).collect();
-                        out.push_str(&format!(
-                            "- [{:?}] {}: {}\n",
-                            art.kind,
-                            art.title,
-                            preview.replace('\n', " ")
-                        ));
-                    }
-                }
-
-                let recent_notes: Vec<_> = bundle
-                    .messages
-                    .iter()
-                    .filter(|m| {
-                        matches!(
-                            m.sender_role,
-                            symphony_core::domain::MessageRole::System
-                                | symphony_core::domain::MessageRole::Conductor
-                        )
-                    })
-                    .rev()
-                    .take(4)
-                    .collect();
-                if !recent_notes.is_empty() {
-                    out.push_str("\nRecent Conductor/System Messages:\n");
-                    for msg in recent_notes.into_iter().rev() {
-                        let preview: String = msg.content.chars().take(280).collect();
-                        out.push_str(&format!(
-                            "- [{:?}] {}\n",
-                            msg.sender_role,
-                            preview.replace('\n', " ")
-                        ));
-                    }
-                }
-
-                ToolExecutionOutput::ok(
-                    "get_goal_status",
-                    out,
-                    started.elapsed().as_millis() as u64,
-                )
-            }
-            Ok(None) => ToolExecutionOutput::err(
-                "get_goal_status",
-                format!("coding goal '{goal_id}' not found"),
-                started.elapsed().as_millis() as u64,
-            ),
-            Err(e) => ToolExecutionOutput::err(
-                "get_goal_status",
-                e.to_string(),
-                started.elapsed().as_millis() as u64,
-            ),
-        };
-    }
-
-    let all_workspaces = arguments
-        .get("all_workspaces")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let limit = arguments
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(10)
-        .clamp(1, 30) as usize;
-
-    match store.list_coding_goals() {
-        Ok(goals) => {
-            let filtered: Vec<_> = goals
-                .into_iter()
-                .filter(|g| all_workspaces || g.workspace_id == Some(config.workspace.id))
-                .take(limit)
-                .collect();
-
-            if filtered.is_empty() {
-                let scope = if all_workspaces {
-                    "any workspace".to_string()
-                } else {
-                    format!("workspace `{}`", config.workspace.name)
-                };
-                return ToolExecutionOutput::ok(
-                    "get_goal_status",
-                    format!("No autonomous coding goals found for {scope}."),
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-
-            let mut out = format!(
-                "Autonomous Coding Goals ({} shown{}):\n",
-                filtered.len(),
-                if all_workspaces {
-                    " across all workspaces"
-                } else {
-                    " for current workspace"
-                }
-            );
-            for g in filtered {
-                let branch = g.branch_name.as_deref().unwrap_or("none");
-                let del_count = active_delegations
-                    .iter()
-                    .filter(|d| d.goal_id == g.id)
-                    .count();
-                let active_note = if del_count > 0 {
-                    format!(" | active_delegations={del_count}")
-                } else {
-                    String::new()
-                };
-                out.push_str(&format!(
-                    "- [{:?}] {} (`{}`) | branch={} | updated={}{}\n",
-                    g.status,
-                    g.title,
-                    g.id,
-                    branch,
-                    g.updated_at.to_rfc3339(),
-                    active_note
-                ));
-            }
-            ToolExecutionOutput::ok("get_goal_status", out, started.elapsed().as_millis() as u64)
-        }
-        Err(e) => ToolExecutionOutput::err(
-            "get_goal_status",
-            e.to_string(),
-            started.elapsed().as_millis() as u64,
-        ),
-    }
-}
-
 /// Executes the `get_workspace_context` tool, surfacing current workspace configuration,
 /// `code_exec` host locality, active worktree path, and other registered workspaces.
 pub(super) fn execute_get_workspace_context(
@@ -1760,16 +1531,16 @@ pub(super) async fn execute_delegate_subtasks(
         // across chunks in a batch.
         let sys_prompt = match (role, allow_writes) {
             (AgentRole::Coder, true) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`, `grep_search`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
             ),
             (AgentRole::Coder, false) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`, `grep_search`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
+                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
                 workspace.name
             ),
             _ => format!(
-                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`, `grep_search`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
+                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 workspace.name
             ),
         };

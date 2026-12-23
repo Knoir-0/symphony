@@ -577,7 +577,7 @@ where
 
     if is_android_hosted && !config.read_only {
         enriched_system.push_str(
-            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `grep_search`, `file`), but shell commands (`run_shell`), git, and MCP tools are unavailable.",
+            "\n\nMobile-Hosted Workspace Scope: This workspace is an Android scoped folder (SAF). You can inspect and edit files inside this folder (`files`, `file`), but shell commands (`run_shell`), git, and MCP tools are unavailable.",
         );
     }
 

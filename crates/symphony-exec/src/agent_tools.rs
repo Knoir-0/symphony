@@ -81,10 +81,10 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Dispatches a named built-in agent tool (`files`, `file`, `grep_search`, `run_shell`,
-/// `git`, `web_search`, `fetch_url`, plus legacy aliases `list_dir`, `find_files`,
-/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`)
-/// strictly confined to `worktree_root` on an authorized `code_exec` host.
+/// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `git`, `web_search`,
+/// `fetch_url`, plus legacy aliases `list_dir`, `find_files`, `grep_search`, `grep`, `read_file`,
+/// `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`) strictly confined to
+/// `worktree_root` on an authorized `code_exec` host.
 pub async fn execute_exec_tool(
     host_manifest: &CapabilityManifest,
     workspace_root: &Path,
@@ -136,12 +136,13 @@ pub async fn execute_exec_tool(
         _ => {}
     }
 
-    // Normalize legacy split tool names (`list_dir`, `find_files`, `read_file`, `edit_file`,
-    // `write_file`, `delete_file`, `move_file`, `git_read`) and `file`/`files` singular-plural
-    // mixups into canonical `files` / `file` / `git` calls.
+    // Normalize legacy split tool names (`list_dir`, `find_files`, `grep_search`, `grep`,
+    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, `git_read`) and
+    // `file`/`files` singular-plural mixups into canonical `files` / `file` / `git` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
         "list_dir" => with_default_action("files", "list", arguments),
         "find_files" => with_default_action("files", "find", arguments),
+        "grep_search" | "grep" => with_default_action("files", "grep", arguments),
         "read_file" => with_default_action("file", "read", arguments),
         "write_file" => with_default_action("file", "write", arguments),
         "edit_file" => with_default_action("file", "edit", arguments),
@@ -149,7 +150,7 @@ pub async fn execute_exec_tool(
         "move_file" => with_default_action("file", "move", arguments),
         "git_read" => ("git".to_string(), arguments.clone()),
         "file" => match arguments.get("action").and_then(Value::as_str) {
-            Some("list" | "find") => ("files".to_string(), arguments.clone()),
+            Some("list" | "find" | "grep") => ("files".to_string(), arguments.clone()),
             _ => ("file".to_string(), arguments.clone()),
         },
         "files" => match arguments.get("action").and_then(Value::as_str) {
@@ -158,7 +159,9 @@ pub async fn execute_exec_tool(
             }
             Some(_) => ("files".to_string(), arguments.clone()),
             None => {
-                let inferred = if opt_str(arguments, "pattern").is_some() {
+                let inferred = if opt_str(arguments, "query").is_some() {
+                    "grep"
+                } else if opt_str(arguments, "pattern").is_some() {
                     "find"
                 } else {
                     "list"
@@ -202,8 +205,34 @@ pub async fn execute_exec_tool(
                         .clamp(1, 300);
                     tool_find_files(&canon_wt, pattern, max_results).map(|s| (s, vec![]))
                 }
+                "grep" => {
+                    let query = req_str(canon_args, "query")?;
+                    let path_filter = opt_str(canon_args, "path");
+                    let file_glob = opt_str(canon_args, "file_glob");
+                    let context_lines = opt_usize(canon_args, "context_lines")
+                        .unwrap_or(0)
+                        .clamp(0, 5);
+                    let case_sensitive = canon_args
+                        .get("case_sensitive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let max_matches = opt_usize(canon_args, "max_matches")
+                        .unwrap_or(50)
+                        .clamp(1, 200);
+                    tool_grep_search(
+                        &canon_wt,
+                        query,
+                        path_filter,
+                        file_glob,
+                        context_lines,
+                        case_sensitive,
+                        max_matches,
+                    )
+                    .await
+                    .map(|s| (s, vec![]))
+                }
                 other => Err(SymphonyError::Validation(format!(
-                    "unsupported files action '{other}'; use list or find"
+                    "unsupported files action '{other}'; use list, find, or grep"
                 ))),
             }
         }
@@ -274,32 +303,6 @@ pub async fn execute_exec_tool(
                     "unsupported file action '{other}'; use read, write, edit, delete, or move"
                 ))),
             }
-        }
-        "grep_search" => {
-            let query = req_str(canon_args, "query")?;
-            let path_filter = opt_str(canon_args, "path");
-            let file_glob = opt_str(canon_args, "file_glob");
-            let context_lines = opt_usize(canon_args, "context_lines")
-                .unwrap_or(0)
-                .clamp(0, 5);
-            let case_sensitive = canon_args
-                .get("case_sensitive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let max_matches = opt_usize(canon_args, "max_matches")
-                .unwrap_or(50)
-                .clamp(1, 200);
-            tool_grep_search(
-                &canon_wt,
-                query,
-                path_filter,
-                file_glob,
-                context_lines,
-                case_sensitive,
-                max_matches,
-            )
-            .await
-            .map(|s| (s, vec![]))
         }
         "run_shell" => {
             let command = req_str(canon_args, "command")?;
@@ -813,8 +816,39 @@ async fn execute_saf_tool(
                     })?
                     .map(|s| (s, vec![]))
                 }
+                "grep" => {
+                    let query = req_str(canon_args, "query")?.to_string();
+                    let path_filter = opt_str(canon_args, "path").map(str::to_string);
+                    let file_glob = opt_str(canon_args, "file_glob").map(str::to_string);
+                    let context_lines = opt_usize(canon_args, "context_lines")
+                        .unwrap_or(0)
+                        .clamp(0, 5);
+                    let case_sensitive = canon_args
+                        .get("case_sensitive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let max_matches = opt_usize(canon_args, "max_matches")
+                        .unwrap_or(50)
+                        .clamp(1, 200);
+                    tokio::task::spawn_blocking(move || {
+                        provider.grep_search(
+                            &uri,
+                            &query,
+                            path_filter.as_deref(),
+                            file_glob.as_deref(),
+                            context_lines,
+                            case_sensitive,
+                            max_matches,
+                        )
+                    })
+                    .await
+                    .map_err(|e| {
+                        SymphonyError::Validation(format!("SAF grep_search join failed: {e}"))
+                    })?
+                    .map(|s| (s, vec![]))
+                }
                 other => Err(SymphonyError::Validation(format!(
-                    "unsupported files action '{other}'; use list or find"
+                    "unsupported files action '{other}'; use list, find, or grep"
                 ))),
             }
         }
@@ -1003,35 +1037,6 @@ async fn execute_saf_tool(
                     "unsupported file action '{other}'; use read, write, edit, delete, or move"
                 ))),
             }
-        }
-        "grep_search" => {
-            let query = req_str(canon_args, "query")?.to_string();
-            let path_filter = opt_str(canon_args, "path").map(str::to_string);
-            let file_glob = opt_str(canon_args, "file_glob").map(str::to_string);
-            let context_lines = opt_usize(canon_args, "context_lines")
-                .unwrap_or(0)
-                .clamp(0, 5);
-            let case_sensitive = canon_args
-                .get("case_sensitive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let max_matches = opt_usize(canon_args, "max_matches")
-                .unwrap_or(50)
-                .clamp(1, 200);
-            tokio::task::spawn_blocking(move || {
-                provider.grep_search(
-                    &uri,
-                    &query,
-                    path_filter.as_deref(),
-                    file_glob.as_deref(),
-                    context_lines,
-                    case_sensitive,
-                    max_matches,
-                )
-            })
-            .await
-            .map_err(|e| SymphonyError::Validation(format!("SAF grep_search join failed: {e}")))?
-            .map(|s| (s, vec![]))
         }
         "git" => {
             return Ok(ToolExecutionOutput::err(
@@ -1725,6 +1730,17 @@ mod tests {
             .await
             .unwrap();
         assert!(grep.success && grep.output.contains("src/lib.rs:2:"));
+
+        let grep_canon = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "Hello"}),
+        )
+        .await
+        .unwrap();
+        assert!(grep_canon.success && grep_canon.output.contains("src/lib.rs:2:"));
 
         let edited = execute_exec_tool(
             &m,

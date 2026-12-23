@@ -569,26 +569,26 @@ pub(super) fn summarize_subagent_tool_args(tool_name: &str, args: &serde_json::V
             .and_then(|v| v.as_str())
             .unwrap_or("status")
             .to_string(),
-        "grep_search" => {
-            let q = canon_args
-                .get("query")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            match canon_args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                Some(p) => format!("\"{q}\" in {p}"),
-                None => format!("\"{q}\""),
-            }
-        }
         "files" => match canon_args.get("action").and_then(|v| v.as_str()) {
             Some("find") => canon_args
                 .get("pattern")
                 .and_then(|v| v.as_str())
                 .unwrap_or("*")
                 .to_string(),
+            Some("grep") => {
+                let q = canon_args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                match canon_args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(p) => format!("\"{q}\" in {p}"),
+                    None => format!("\"{q}\""),
+                }
+            }
             _ => canon_args
                 .get("path")
                 .and_then(|v| v.as_str())

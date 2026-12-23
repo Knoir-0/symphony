@@ -26,8 +26,7 @@ pub(super) fn is_concurrent_safe_tool(tool_name: &str, arguments: &Value) -> boo
     let (canon_name, canon_args) =
         symphony_skills::normalize_legacy_tool_call(tool_name, arguments);
     match canon_name.as_str() {
-        "files" | "grep_search" | "web_search" | "fetch_url" | "symphony_status"
-        | "delegate_subtasks" => true,
+        "files" | "web_search" | "fetch_url" | "symphony_status" | "delegate_subtasks" => true,
         "file" => matches!(
             canon_args.get("action").and_then(Value::as_str),
             Some("read")
