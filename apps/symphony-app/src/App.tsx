@@ -9,7 +9,6 @@ import {
 } from "react";
 import {
   Clock,
-  Cloud,
   Cpu,
   HardDriveDownload,
   Menu,
@@ -98,7 +97,6 @@ import {
   replayLiveStreamEvents,
 } from "./orchestrateTimeline";
 import { ModelsView } from "./components/ModelsView";
-import { ProvidersView } from "./components/ProvidersView";
 import { AutomateView } from "./components/AutomateView";
 import { NetworkView } from "./components/NetworkView";
 import { SkillsView } from "./components/SkillsView";
@@ -133,7 +131,6 @@ type NavSection =
   | "orchestrate"
   | "automate"
   | "models"
-  | "providers"
   | "skills"
   | "sharing"
   | "network"
@@ -215,6 +212,9 @@ function loadSidebarWidth(): number {
 
 export default function App() {
   const [section, setSection] = useState<NavSection>("orchestrate");
+  const [modelsInitialFocus, setModelsInitialFocus] = useState<
+    "local" | "external"
+  >("local");
   const [settingsSubView, setSettingsSubView] = useState<"root" | "error-log">(
     "root",
   );
@@ -2518,30 +2518,41 @@ export default function App() {
   const isFullBleedStudio =
     isOrchestrate ||
     section === "automate" ||
+    section === "models" ||
     section === "permissions" ||
     section === "skills";
   const hasMobileNavActivity =
     isServingRemoteCompute ||
     hasActiveDownloads ||
     automationsSummary.running > 0;
+  const enabledExternalProvidersCount = externalProviders.filter(
+    (p) => p.enabled,
+  ).length;
+  const modelsNavBadge = hasActiveDownloads
+    ? "DL"
+    : inventory.installed.length > 0 && enabledExternalProvidersCount > 0
+      ? `${inventory.installed.length}+${enabledExternalProvidersCount}`
+      : inventory.installed.length > 0
+        ? String(inventory.installed.length)
+        : enabledExternalProvidersCount > 0
+          ? String(enabledExternalProvidersCount)
+          : undefined;
   const mobileSectionTitle =
     section === "automate"
       ? "Automate"
       : section === "models"
         ? "Models"
-        : section === "providers"
-          ? "Providers"
-          : section === "skills"
-            ? "Intelligence"
-            : section === "sharing"
-              ? "Sharing"
-              : section === "network"
-                ? "Network"
-                : section === "permissions"
-                  ? "Permissions"
-                  : settingsSubView === "error-log"
-                    ? "Error Log"
-                    : "Settings";
+        : section === "skills"
+          ? "Intelligence"
+          : section === "sharing"
+            ? "Sharing"
+            : section === "network"
+              ? "Network"
+              : section === "permissions"
+                ? "Permissions"
+                : settingsSubView === "error-log"
+                  ? "Error Log"
+                  : "Settings";
   const mobileSectionSubtitle = electedConductor
     ? `Conductor: ${electedConductor.display_name}`
     : `${status.online_peers_count} LAN peer(s) · mTLS 1.3`;
@@ -2643,30 +2654,15 @@ export default function App() {
             />
             <NavButton
               active={section === "models"}
-              onClick={() => setSection("models")}
+              onClick={() => {
+                setModelsInitialFocus("local");
+                setSection("models");
+              }}
               icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
               label="Models"
               collapsed={sidebarCollapsed}
               badgePulse={hasActiveDownloads}
-              badge={
-                hasActiveDownloads
-                  ? "DL"
-                  : inventory.installed.length > 0
-                    ? String(inventory.installed.length)
-                    : undefined
-              }
-            />
-            <NavButton
-              active={section === "providers"}
-              onClick={() => setSection("providers")}
-              icon={<Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              label="Providers"
-              collapsed={sidebarCollapsed}
-              badge={
-                externalProviders.filter((p) => p.enabled).length > 0
-                  ? String(externalProviders.filter((p) => p.enabled).length)
-                  : undefined
-              }
+              badge={modelsNavBadge}
             />
             <NavButton
               active={section === "sharing"}
@@ -3050,8 +3046,6 @@ export default function App() {
                 </span>
               </div>
               <h2 className="text-lg md:text-2xl font-semibold tracking-tight">
-                {section === "models" && "Models"}
-                {section === "providers" && "Providers"}
                 {section === "sharing" && "Sharing"}
                 {section === "network" && "Network"}
                 {section === "settings" &&
@@ -3060,7 +3054,7 @@ export default function App() {
             </div>
 
             <div className="hidden md:flex items-center gap-2.5">
-              {sup.state === "ready" && section !== "models" && (
+              {sup.state === "ready" && (
                 <button
                   type="button"
                   onClick={handleUnloadModel}
@@ -3175,7 +3169,15 @@ export default function App() {
             chatErrorByGoal={chatErrorByGoal}
             composerControlsRef={composerControlsRef}
             promptTextareaRef={promptTextareaRef}
-            onSetSection={setSection}
+            onSetSection={(next) => {
+              if (next === "providers") {
+                setModelsInitialFocus("external");
+                setSection("models");
+              } else {
+                if (next === "models") setModelsInitialFocus("local");
+                setSection(next);
+              }
+            }}
             onSetProjectAddMode={setProjectAddMode}
             onSetCloneRepoUrl={setCloneRepoUrl}
             onSetCloneDestDir={setCloneDestDir}
@@ -3305,13 +3307,7 @@ export default function App() {
             onSetSection={(next) => setSection(next)}
             onSkillsCountChange={setSkillsCount}
           />
-        ) : (
-          <div
-            key={section}
-            className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
-          >
-            {/* 2. MODELS VIEW (Quiet Card Stack) */}
-        {section === "models" && (
+        ) : section === "models" ? (
           <ModelsView
             inventory={inventory}
             sup={sup}
@@ -3335,12 +3331,6 @@ export default function App() {
             onImportLocal={handleImportLocal}
             onPickAndImportLocal={handlePickAndImportLocal}
             onOpenChat={() => setSection("orchestrate")}
-          />
-        )}
-
-        {/* 2b. PROVIDERS VIEW (Quiet Card Stack + Centered Modal) */}
-        {section === "providers" && (
-          <ProvidersView
             providers={externalProviders}
             policy={externalProviderPolicy}
             busyProviderId={busyProviderId}
@@ -3352,9 +3342,18 @@ export default function App() {
             onTestAllProviders={handleTestAllExternalProviders}
             onTestDraft={handleTestExternalProviderDraft}
             onUpdatePolicy={handleUpdateExternalProviderPolicy}
+            initialFocus={modelsInitialFocus}
+            isDeviceComputing={isDeviceComputing}
+            isServingRemoteCompute={isServingRemoteCompute}
+            hasMobileNavActivity={hasMobileNavActivity}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            onSetSection={(next) => setSection(next)}
           />
-        )}
-
+        ) : (
+          <div
+            key={section}
+            className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 pb-6 safe-bottom md:px-7 md:py-6"
+          >
         {/* 3. NETWORK VIEW (Quiet Card Stack) */}
         {section === "network" && (
           <NetworkView
@@ -3510,28 +3509,14 @@ export default function App() {
                 />
                 <NavButton
                   active={section === "models"}
-                  onClick={() => navigateFromMobileDrawer("models")}
+                  onClick={() => {
+                    setModelsInitialFocus("local");
+                    navigateFromMobileDrawer("models");
+                  }}
                   icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   label="Models"
                   badgePulse={hasActiveDownloads}
-                  badge={
-                    hasActiveDownloads
-                      ? "DL"
-                      : inventory.installed.length > 0
-                        ? String(inventory.installed.length)
-                        : undefined
-                  }
-                />
-                <NavButton
-                  active={section === "providers"}
-                  onClick={() => navigateFromMobileDrawer("providers")}
-                  icon={<Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Providers"
-                  badge={
-                    externalProviders.filter((p) => p.enabled).length > 0
-                      ? String(externalProviders.filter((p) => p.enabled).length)
-                      : undefined
-                  }
+                  badge={modelsNavBadge}
                 />
                 <NavButton
                   active={section === "sharing"}

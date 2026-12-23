@@ -59,6 +59,7 @@ import { useToast } from "./ui/Toast";
 import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { Switch } from "./ui/Switch";
 import { MarkdownContent } from "./MarkdownContent";
 import {
   AutomationTreePanel,
@@ -2348,25 +2349,13 @@ export function AutomateView({
                     Paused automations can still be triggered manually.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={draft.enabled}
-                  onClick={() =>
-                    setDraft((prev) => ({ ...prev, enabled: !prev.enabled }))
+                <Switch
+                  checked={draft.enabled}
+                  label="Arm schedule immediately"
+                  onChange={(next) =>
+                    setDraft((prev) => ({ ...prev, enabled: next }))
                   }
-                  className={`relative inline-flex h-5 w-9 items-center rounded-full border transition shrink-0 ${
-                    draft.enabled
-                      ? "bg-violet-500 border-violet-400"
-                      : "bg-zinc-800 border-zinc-700"
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                      draft.enabled ? "translate-x-4" : "translate-x-0.5"
-                    }`}
-                  />
-                </button>
+                />
               </div>
 
               {/* Footer Actions */}

@@ -15,6 +15,7 @@ import type {
   RegisteredWorkspace,
 } from "../../types";
 import { StatusDot, type SemanticTone } from "../ui/Badge";
+import { Switch } from "../ui/Switch";
 
 export type AutomateFilter = "all" | "active" | "paused" | "running";
 
@@ -213,27 +214,15 @@ export function AutomationTreePanel({
           className="flex items-center gap-1.5 shrink-0"
           onClick={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            role="switch"
-            aria-checked={auto.enabled}
-            aria-label={
+          <Switch
+            size="sm"
+            checked={auto.enabled}
+            label={
               auto.enabled ? `Pause ${auto.name}` : `Enable ${auto.name}`
             }
             disabled={busyKey === `toggle:${auto.id}`}
-            onClick={() => onToggleAutomation(auto)}
-            className={`relative inline-flex h-4.5 w-8 items-center rounded-full border transition ${
-              auto.enabled
-                ? "bg-violet-500 border-violet-400"
-                : "bg-zinc-800 border-zinc-700"
-            } disabled:opacity-50`}
-          >
-            <span
-              className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
-                auto.enabled ? "translate-x-4" : "translate-x-0.5"
-              }`}
-            />
-          </button>
+            onChange={() => onToggleAutomation(auto)}
+          />
           {isMobile && (
             <ChevronRight
               className="h-3.5 w-3.5 text-zinc-600 shrink-0"

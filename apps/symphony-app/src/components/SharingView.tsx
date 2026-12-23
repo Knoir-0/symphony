@@ -17,6 +17,7 @@ import type {
 import { MetaTag, StatusDot } from "./ui/Badge";
 import { CopyableField } from "./ui/CopyableField";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { Switch } from "./ui/Switch";
 
 export type SharingMode = "on" | "idle" | "off";
 
@@ -576,7 +577,7 @@ export function SharingView({
                   Pause sharing automatically whenever running on battery
                 </div>
               </div>
-              <InlineToggle
+              <Switch
                 checked={idlePolicy.require_ac_power}
                 onChange={(next) =>
                   void onPatchIdlePolicy({ require_ac_power: next })
@@ -619,7 +620,7 @@ export function SharingView({
                   {scheduleSummary}
                 </div>
               </div>
-              <InlineToggle
+              <Switch
                 checked={scheduleEnabled}
                 onChange={(next) =>
                   void onPatchIdlePolicy({
@@ -786,7 +787,7 @@ export function SharingView({
               </div>
             </div>
 
-            <InlineToggle
+            <Switch
               checked={status.autostart_enabled}
               disabled={isServiceBusy}
               onChange={() => void onToggleAutostart()}
@@ -1000,40 +1001,6 @@ export function SharingView({
         </div>
       </div>
     </section>
-  );
-}
-
-function InlineToggle({
-  checked,
-  disabled = false,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
-        checked
-          ? "bg-violet-500 border-violet-400"
-          : "bg-zinc-800 border-zinc-700"
-      }`}
-    >
-      <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
-          checked ? "translate-x-5" : "translate-x-0.5"
-        }`}
-      />
-    </button>
   );
 }
 

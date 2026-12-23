@@ -66,7 +66,7 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 | Level | Classes | Usage |
 | --- | --- | --- |
-| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level view header (`Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings`, `Error Log`) |
+| Page Title | `text-lg md:text-2xl font-semibold tracking-tight` | Top-level Quiet Card Stack shell header (`Sharing`, `Network`, `Settings`, `Error Log`) |
 | Hero / Pairing Display | `text-base md:text-lg font-semibold tracking-tight` (`text-2xl font-mono font-bold tracking-widest` for 6-digit PIN) | Hero status headlines, 6-digit pairing PIN |
 | Section / Card Heading | `text-sm font-semibold` (or `text-xs font-semibold` in compact card headers) | Card titles, drawer headers, loaded model name |
 | Conversational Body | `text-sm leading-relaxed` | User chat bubbles, assistant `MarkdownContent` prose, composer textarea |
@@ -91,22 +91,26 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
 
 - **Desktop (`md:` ≥ 768px)**:
   - Horizontal flex shell with a persistent collapsible left `<aside>` (`md:w-68 p-4` expanded, `md:w-16 p-2.5` collapsed, animated via `transition-[width] duration-200`, persisted in `localStorage["symphony.sidebarCollapsed"]`).
-  - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
-  - Main content pane scrolls independently (`md:max-h-screen md:overflow-y-auto md:p-7`) for standard views, or locks to the viewport (`h-[100dvh] overflow-hidden`) for `Orchestrate`.
+  - Contains the Symphony brand lockup, a flat 8-item primary navigation list (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Sharing`, `Network`, `Permissions`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` renders as a sub-view inside `Settings`.
+  - Main content pane either locks to the viewport for **Full-Bleed Studios** (`isFullBleedStudio`: `Orchestrate`, `Automate`, `Intelligence`, `Models`, `Permissions`) or renders the shared shell header above an independently scrolling `max-w-3xl` container for **Quiet Card Stacks** (`Sharing`, `Network`, `Settings`, `ErrorLogView`).
 - **Mobile (`< md`)**:
-  - Unified single-row sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a left `☰` navigation drawer button (showing a pulsing violet activity dot when serving, downloading, or running automations), the current view or thread title + status subtitle, and only contextual right actions (active compute pill when running, plus `+ New` on `Orchestrate`).
+  - Unified single-row sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a left `☰` navigation drawer button (showing a pulsing violet activity dot when serving, downloading, or running automations), the current view or thread title + status subtitle, and only contextual right actions (active compute pill when running, plus `+ New` / `+ Provider` on studios).
   - Full-height content with **no bottom tab bar** (`safe-bottom` applied to scrollable view containers and the flush `Orchestrate` composer).
-  - Global slide-over navigation drawer (`w-[84%] max-w-[310px]`, `Escape` and backdrop dismiss) mirroring the exact desktop 7-item order (`Orchestrate`, `Automate`, `Models`, `Intelligence`, `Sharing`, `Network`, `Settings`) in a scrollable list plus the pinned live Engine/Mesh/LLM/Compute status card at the bottom. On `Orchestrate`, tapping the thread title opens the Projects & Threads drawer.
+  - Global slide-over navigation drawer (`w-[84%] max-w-[310px]`, `Escape` and backdrop dismiss) mirroring the exact desktop 8-item order (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Sharing`, `Network`, `Permissions`, `Settings`) in a scrollable list plus the pinned live Engine/Mesh/LLM/Compute status card at the bottom. On `Orchestrate`, tapping the thread title opens the Projects & Threads drawer; other studios use a mobile list → detail drill-down.
 
 ### View Layout Archetypes
 
-1. **Edge-to-Edge Split Studio (`OrchestrateView`)**:
-   - Full-height canvas (`h-[100dvh]`) with a collapsible desktop project rail (`lg:w-64`, `bg-zinc-900/35`), unified breadcrumb header, centered message stream (`max-w-3xl mx-auto`), optional HTML artifact preview split pane (`CanvasFocusPane` + `HtmlPreviewFrame`), and adaptive bottom composer (flush on mobile, floating card on desktop). Supporting sub-components live under `src/components/orchestrate/` (`RuntimePopover`, `AddProjectForms`, `PersistedAttachmentChip`).
-2. **Quiet Card Stack (`Models`, `Network`, `Sharing`, `Settings`, `ErrorLogView`)**:
-   - Vertical stack of `rounded-2xl` cards constrained for comfortable scanning (`max-w-3xl` in Models/Network/Settings/ErrorLog; `max-w-4xl` with a `md:grid-cols-2` settings card grid in Sharing).
+Every top-level view in Symphony belongs to one of two formalized archetypes:
+
+1. **Full-Bleed Studio (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Permissions`)**:
+   - **Purpose:** Operational, interactive, or multi-item asset/policy workspaces.
+   - **Desktop (`lg+`):** Viewport-locked (`isFullBleedStudio`) edge-to-edge split layout with a collapsible, pointer- & keyboard-resizable left rail (`bg-zinc-900/35` + `role="separator"` handle), a compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` studio top bar (rail toggle, breadcrumbs, contextual actions), and a `max-w-3xl mx-auto` centered detail/workspace pane (plus optional split `CanvasFocusPane` in `Orchestrate`).
+   - **Mobile (`< lg`):** Full-screen rail/list view drilling into a detail view with a back arrow header (`ArrowLeft`), and slide-over drawers / `rounded-t-3xl` mobile bottom sheets for create/edit forms.
+   - Supporting sub-components live under `src/components/orchestrate/`, `src/components/automate/`, `src/components/memory/`, and `src/components/models/`.
+2. **Quiet Card Stack (`Sharing`, `Network`, `Settings`, `ErrorLogView`)**:
+   - **Purpose:** Node status, mesh configuration, and application preferences.
+   - **Layout:** Shares the application shell's desktop header (`md:px-7 md:pt-7 md:pb-5`) and mobile header, scrolling a centered `max-w-3xl space-y-4` vertical stack of `rounded-2xl` cards.
    - Follows a consistent top-to-bottom rhythm: Hero Status Card → Active/Action Panel → Grouped Entity List Card → Secondary/Advanced Collapsible Card.
-3. **Adaptive Master-Detail (`SkillsView`, `AutomateView`)**:
-   - Full-width layout with segmented tabs or search/filter controls and a `lg:grid-cols-12` split pane on desktop that collapses into a list → detail drill-down flow on mobile (with slide-over drawers / mobile bottom sheets for create/edit forms).
 
 ### Custom Utility Classes (`apps/symphony-app/src/index.css`)
 
@@ -149,6 +153,7 @@ Core recurring patterns are centralized under `src/components/ui/`:
 - **`CopyableField.tsx`**: Standardized key-value copy rows (`CopyableField`) and action buttons (`CopyButton`) using `<Check>` (`text-emerald-400`) confirmation feedback.
 - **`InlineConfirm.tsx`**: Two-step inline destructive confirmation (`bar` or `inline` variants) used across `ModelsView`, `NetworkView`, and `SkillsView` (with compact inline confirmations in `OrchestrateView` for deleting chats and projects).
 - **`SegmentedControl.tsx`**: Unified **Tinted Violet Pill** segmented control (`rounded-xl border-zinc-800 bg-zinc-950` track; active `bg-violet-500/25 text-violet-200 border-violet-400/35 font-semibold`), supporting `md` and `sm` sizes, icons, count badges, and responsive full-width mobile grids.
+- **`Switch.tsx`**: Unified accessible toggle switch (`role="switch"`, `size="md"` `h-5 w-9` or `size="sm"` `h-4.5 w-8`, `bg-violet-500 border-violet-400` checked / `bg-zinc-800 border-zinc-700` unchecked) used across both studios and card stacks (`Models`, `Sharing`, `Automate`, `Intelligence`).
 
 ### Grouped Quiet Cards
 Used across `Models`, `Network`, and `Sharing` to group related rows under a single calm border:
@@ -183,14 +188,14 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
 
 ### Form & Selection Controls
 - **Text / URL Inputs, Selects & Textareas**: `rounded-lg bg-zinc-950` (or `bg-zinc-900` inside `bg-zinc-950` inset wells) with `border-zinc-700`, `px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500`, and uniform violet focus rings (`focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30`).
-- **Toggle Switch (`InlineToggle` in `SharingView`)**: `role="switch"`, `h-5.5 w-10 rounded-full`, `bg-violet-500 border-violet-400` when checked, `bg-zinc-800 border-zinc-700` when unchecked, white `h-4 w-4` thumb.
+- **Toggle Switch (`Switch` in `src/components/ui/Switch.tsx`)**: `role="switch"`, `h-5 w-9` (`md`) or `h-4.5 w-8` (`sm`), `bg-violet-500 border-violet-400` when checked, `bg-zinc-800 border-zinc-700` when unchecked, white rounded-full thumb.
 - **Numeric Stepper (`Stepper` in `SharingView`)**: `rounded-xl border-zinc-800 bg-zinc-950` housing `−` / `tabular-nums` mono value / `+` controls.
 - **Segmented Controls (`SegmentedControl`)**: Recessed track (`rounded-xl border border-zinc-800 bg-zinc-950 p-1 gap-1`) with **Tinted Violet Pill** active state (`bg-violet-500/25 text-violet-200 border-violet-400/35 font-semibold`) across `SkillsView`, `ModelsView`, `SharingView`, and `OrchestrateView`.
 - **Radio Cards**: Grid of `role="radio"` buttons (`SettingsView` theme selector, `SharingView` On/Idle/Off selector, `NetworkView` pairing actions) with top-right indicator dot.
 
 ### Overlays, Popovers & Sheets
 - **Desktop Popovers (`OrchestrateView`)**: Positioned `absolute bottom-full mb-2 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900 shadow-2xl p-1.5 z-30`; closed on outside click or `Escape`.
-- **Responsive Drawer / Bottom Sheet (`SkillsView`, `AutomateView`, `OrchestrateView`)**: Full-screen backdrop `fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]`, `bg-zinc-900` surface, mobile bottom sheets with `rounded-t-3xl`, `max-h-[85dvh]` / `max-h-[88dvh]`, centered `w-10 h-1` grab handle, and bordered square `<X>` close button (`h-8 w-8 rounded-lg border-zinc-800 bg-zinc-950/70`). Desktop drawers dock right (`md:max-w-md` / `md:max-w-lg`); mobile project drawer docks left (`w-[84%] max-w-[320px]`).
+- **Responsive Drawer / Bottom Sheet (`ModelsView`, `SkillsView`, `AutomateView`, `PermissionsView`, `OrchestrateView`)**: Full-screen backdrop `fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]`, `bg-zinc-900` surface, mobile bottom sheets with `rounded-t-3xl`, `max-h-[85dvh]` / `max-h-[88dvh]`, centered `w-10 h-1` grab handle, and bordered square `<X>` close button (`h-8 w-8 rounded-lg border-zinc-800 bg-zinc-950/70`). Desktop drawers dock right (`md:max-w-md` / `md:max-w-lg`, `md:rounded-none`); mobile project drawer docks left (`w-[84%] max-w-[320px]`). Avoid centered modal dialogs for create/edit forms.
 
 ### Conversational & Agentic Components
 - **User Message**: Right-aligned `max-w-[85%] rounded-2xl rounded-br-md bg-violet-600 text-white px-4 py-3 text-sm shadow-sm`.

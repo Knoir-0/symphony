@@ -52,6 +52,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { MetaTag, StatusDot, StatusPill, type SemanticTone } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { Switch } from "./ui/Switch";
 import { useToast } from "./ui/Toast";
 
 type SkillsTab = "playbooks" | "tools" | "mcp";
@@ -190,29 +191,13 @@ function PlaybookSwitch({
   onChange: () => void;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
+    <Switch
+      checked={checked}
       disabled={disabled}
-      onClick={onChange}
-      className={`relative inline-flex ${
-        compact ? "h-4.5 w-8" : "h-5 w-9"
-      } shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
-        checked
-          ? "bg-violet-500 border-violet-400"
-          : "bg-zinc-800 border-zinc-700"
-      }`}
-    >
-      <span
-        className={`inline-block ${
-          compact ? "h-3 w-3" : "h-3.5 w-3.5"
-        } rounded-full bg-white transition-transform ${
-          checked ? "translate-x-4" : "translate-x-0.5"
-        }`}
-      />
-    </button>
+      label={label}
+      size={compact ? "sm" : "md"}
+      onChange={onChange}
+    />
   );
 }
 
