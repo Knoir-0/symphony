@@ -8,11 +8,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  ChevronFirst,
   ChevronRight,
   Clock,
   Cpu,
   HardDriveDownload,
-  PanelLeftClose,
   Radio,
   Settings,
   ShieldCheck,
@@ -2698,7 +2698,7 @@ export default function App() {
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
               >
-                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+                <ChevronFirst className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           )}

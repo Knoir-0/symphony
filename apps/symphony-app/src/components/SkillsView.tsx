@@ -12,11 +12,11 @@ import {
   ArrowLeft,
   BookOpen,
   ChevronDown,
+  ChevronFirst,
+  ChevronLast,
   ChevronRight,
   Info,
   Loader2,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
   Plug,
   Plus,
@@ -1477,9 +1477,9 @@ export function SkillsView({
                 className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
               >
                 {railOpen ? (
-                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
-                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronLast className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
 

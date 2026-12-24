@@ -13,10 +13,10 @@ import {
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
+  ChevronFirst,
+  ChevronLast,
   FolderGit2,
   Loader2,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
   Play,
   Plus,
@@ -1358,12 +1358,12 @@ export function AutomateView({
                     }
                   >
                     {railOpen ? (
-                      <PanelLeftClose
+                      <ChevronFirst
                         className="h-3.5 w-3.5"
                         aria-hidden="true"
                       />
                     ) : (
-                      <PanelLeftOpen
+                      <ChevronLast
                         className="h-3.5 w-3.5"
                         aria-hidden="true"
                       />

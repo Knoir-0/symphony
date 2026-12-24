@@ -20,6 +20,8 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronFirst,
+  ChevronLast,
   Clock,
   Copy,
   Download,
@@ -29,8 +31,6 @@ import {
   FolderOpen,
   Loader2,
   MessageSquarePlus,
-  PanelLeftClose,
-  PanelLeftOpen,
   Paperclip,
   Pencil,
   Play,
@@ -1772,12 +1772,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     }
                   >
                     {orchestrateRailOpen ? (
-                      <PanelLeftClose
+                      <ChevronFirst
                         className="h-3.5 w-3.5"
                         aria-hidden="true"
                       />
                     ) : (
-                      <PanelLeftOpen
+                      <ChevronLast
                         className="h-3.5 w-3.5"
                         aria-hidden="true"
                       />
@@ -1924,9 +1924,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 }
               >
                 {orchestrateRailOpen ? (
-                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
-                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronLast className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
 
