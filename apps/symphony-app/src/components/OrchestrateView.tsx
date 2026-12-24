@@ -101,6 +101,11 @@ import {
 } from "./MarkdownContent";
 import { CanvasFocusPane } from "./CanvasFocusPane";
 import {
+  BACK_PRIORITY,
+  useBackHandler,
+  useIsCompactViewport,
+} from "../hooks/useBackHandler";
+import {
   extractHtmlPreviewsFromMarkdown,
   type HtmlPreviewItem,
 } from "./HtmlPreviewFrame";
@@ -1268,6 +1273,30 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       setCopiedTurnId((prev) => (prev === turnId ? null : prev));
     }, 1800);
   }, []);
+
+  const isCompactViewport = useIsCompactViewport();
+
+  useBackHandler(
+    mobileRuntimeSheetOpen || modePopoverOpen || thinkingPopoverOpen,
+    () => {
+      setMobileRuntimeSheetOpen(false);
+      setModePopoverOpen(false);
+      setThinkingPopoverOpen(false);
+    },
+    BACK_PRIORITY.OVERLAY,
+  );
+
+  useBackHandler(
+    Boolean(activeMemoryProject),
+    () => handleCloseMemoryPane(isCompactViewport),
+    BACK_PRIORITY.SUBVIEW,
+  );
+
+  useBackHandler(
+    isCompactViewport && !mobileProjectsOpen && !activeMemoryProject,
+    () => onSetMobileProjectsOpen(true),
+    BACK_PRIORITY.DETAIL,
+  );
 
   useEffect(() => {
     if (!mobileRuntimeSheetOpen && !modePopoverOpen && !thinkingPopoverOpen) {

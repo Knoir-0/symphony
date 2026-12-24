@@ -8,6 +8,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  BACK_PRIORITY,
+  useBackHandler,
+  useIsCompactViewport,
+} from "../hooks/useBackHandler";
+import {
   AlertCircle,
   ArrowLeft,
   ArrowUpRight,
@@ -626,6 +631,28 @@ export function AutomateView({
       window.clearInterval(poll);
     };
   }, [refreshAutomations, refreshRuns, selectedId]);
+
+  const isCompactViewport = useIsCompactViewport();
+
+  useBackHandler(
+    isEditing,
+    () => {
+      if (busyKey === "save") return true;
+      const wasCreate = editorMode === "create";
+      setEditorMode("view");
+      setEditingId(null);
+      if (wasCreate && isCompactViewport) {
+        setMobileDetailOpen(false);
+      }
+    },
+    BACK_PRIORITY.SUBVIEW,
+  );
+
+  useBackHandler(
+    isCompactViewport && mobileDetailOpen && !isEditing,
+    () => setMobileDetailOpen(false),
+    BACK_PRIORITY.DETAIL,
+  );
 
   // Escape exits inline edit/create mode
   useEffect(() => {

@@ -8,6 +8,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  BACK_PRIORITY,
+  useBackHandler,
+  useIsCompactViewport,
+} from "../hooks/useBackHandler";
+import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
@@ -212,6 +217,13 @@ export function PermissionsView({
     startWidth: number;
   } | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isCompactViewport = useIsCompactViewport();
+
+  useBackHandler(
+    isCompactViewport && mobileDetailOpen,
+    () => setMobileDetailOpen(false),
+    BACK_PRIORITY.DETAIL,
+  );
 
   // Selected scope: "global" or a workspace ID
   const [selectedScopeId, setSelectedScopeId] = useState<string>(() =>

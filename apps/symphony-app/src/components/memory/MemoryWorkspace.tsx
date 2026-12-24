@@ -28,6 +28,11 @@ import {
   subscribeWorkspaceMemoryEvents,
   upsertWorkspaceMemory,
 } from "../../api";
+import {
+  BACK_PRIORITY,
+  useBackHandler,
+  useIsCompactViewport,
+} from "../../hooks/useBackHandler";
 import type { WorkspaceMemory } from "../../types";
 import { MarkdownContent } from "../MarkdownContent";
 import { InlineConfirm } from "../ui/InlineConfirm";
@@ -575,6 +580,20 @@ export const MemoryWorkspace = forwardRef<
 
   // Breakpoint for master-detail split: md in modal (wider container), lg in standalone view
   const showDetailOnMobile = mobileDetailOpen && Boolean(selectedId);
+  const isCompactMemory = useIsCompactViewport(isModal ? 767 : 1023);
+
+  useBackHandler(
+    showDetailOnMobile && isCompactMemory,
+    () => {
+      attemptAction(() => {
+        if (selectedId === NEW_NOTE_ID) {
+          applySelectionToDraft(memories[0]?.id ?? null, memories);
+        }
+        setMobileDetailOpen(false);
+      });
+    },
+    BACK_PRIORITY.SUBVIEW + 5,
+  );
 
   return (
     <div

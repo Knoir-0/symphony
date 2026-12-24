@@ -8,13 +8,16 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicReference
 
@@ -22,10 +25,43 @@ class MainActivity : TauriActivity() {
     companion object {
         private const val TAG = "SymphonyMainActivity"
         private const val REQ_POST_NOTIFICATIONS = 4701
+        private const val BACK_BRIDGE_NAME = "SymphonyAndroidBack"
     }
 
     private val pendingModelPick = AtomicReference<CompletableFuture<String>?>(null)
     private val pendingFolderPick = AtomicReference<CompletableFuture<String>?>(null)
+    private var webViewRef: WeakReference<WebView>? = null
+
+    private val backPressedCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val webView = webViewRef?.get()
+            if (webView == null) {
+                dispatchSystemBack()
+                return
+            }
+            webView.evaluateJavascript(
+                "(function(){ return typeof window.__symphonyHandleBack === 'function' && window.__symphonyHandleBack() === true; })()"
+            ) { result ->
+                if (result != "true") {
+                    dispatchSystemBack()
+                }
+            }
+        }
+    }
+
+    private inner class AndroidBackBridge {
+        @JavascriptInterface
+        fun setCanGoBack(enabled: Boolean) {
+            runOnUiThread {
+                backPressedCallback.isEnabled = enabled
+            }
+        }
+    }
+
+    private fun dispatchSystemBack() {
+        backPressedCallback.isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+    }
 
     private val openModelDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -42,6 +78,7 @@ class MainActivity : TauriActivity() {
         SymphonyNativeBridge.attachActivity(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         requestNotificationPermissionIfNeeded()
         startMeshForegroundService()
@@ -54,6 +91,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        webViewRef = null
         pendingModelPick.getAndSet(null)?.complete("")
         pendingFolderPick.getAndSet(null)?.complete("")
         SymphonyNativeBridge.detachActivity(this)
@@ -62,6 +100,8 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
+        webViewRef = WeakReference(webView)
+        webView.addJavascriptInterface(AndroidBackBridge(), BACK_BRIDGE_NAME)
         webView.settings.setSupportZoom(false)
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false
