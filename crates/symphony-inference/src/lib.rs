@@ -43,13 +43,13 @@ pub use profiler::{
     tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
-    build_chat_title_messages, effective_cache_ram_mib_for_context, effective_context_for_hardware,
-    effective_context_for_hardware_with_quant, effective_launch_tuning,
-    effective_launch_tuning_with_options, estimate_kv_cache_mib, fallback_chat_title_from_prompt,
-    is_default_chat_title, is_lean_kv_architecture, sanitize_chat_title, ChatTurnResponse,
-    GoalTurnGuard, LocalInferenceRuntime, ModelsInventorySnapshot, PreemptibleCompletionOutcome,
-    PreemptibleToolCompletionOutcome, CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE,
-    DEFAULT_SYSTEM_PROMPT,
+    android_max_context_for_ram, build_chat_title_messages, effective_cache_ram_mib_for_context,
+    effective_context_for_hardware, effective_context_for_hardware_with_quant,
+    effective_launch_tuning, effective_launch_tuning_with_options, estimate_kv_cache_mib,
+    fallback_chat_title_from_prompt, is_default_chat_title, is_lean_kv_architecture,
+    sanitize_chat_title, ChatTurnResponse, GoalTurnGuard, LocalInferenceRuntime,
+    ModelsInventorySnapshot, PreemptibleCompletionOutcome, PreemptibleToolCompletionOutcome,
+    CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE, DEFAULT_SYSTEM_PROMPT,
 };
 pub use supervisor::{
     ChatCompletionOptions, ChatCompletionOutput, ChatMessageInput, LlamaLaunchTuning,
@@ -638,7 +638,12 @@ CPU revision\t: 1
         );
         assert!(cache_256k < cache_64k);
 
-        // 16 GB Android phone with an 8K Gemma 4 E2B model auto-scales up to 16K.
+        // Android RAM ceilings scale by tier: 8 GB -> 16K, 12 GB -> 32K, 16+ GB -> 64K.
+        assert_eq!(android_max_context_for_ram(8_192, 3_276), 16_384);
+        assert_eq!(android_max_context_for_ram(12_288, 5_529), 32_768);
+        assert_eq!(android_max_context_for_ram(16_384, 11_264), 65_536);
+
+        // 16 GB Android flagship with generous usable RAM and an 8K Gemma 4 E2B model auto-scales to 64K.
         let android_16gb = HardwareProfile {
             os: OsFamily::Android,
             arch: CpuArch::Arm64,
@@ -647,7 +652,7 @@ CPU revision\t: 1
             cpu_cores: 8,
             gpu_name: "LiteRT-LM".into(),
             total_ram_mb: 16_384,
-            usable_mem_mb: 4_096,
+            usable_mem_mb: size_android_usable_mem_mb(16_384),
             discrete_vram_mb: None,
             recommended_backend: InferenceBackend::Npu,
             recommended_tier: ModelTier::Small,
@@ -676,10 +681,26 @@ CPU revision\t: 1
                 None,
                 KvCacheQuant::Balanced
             ),
-            Some(16_384)
+            Some(65_536)
         );
 
-        // 8 GB Android phone stays at model default (None).
+        // 12 GB Android phone auto-scales Gemma 4 E2B up to 32K.
+        let android_12gb = HardwareProfile {
+            total_ram_mb: 12_288,
+            usable_mem_mb: size_android_usable_mem_mb(12_288),
+            ..android_16gb.clone()
+        };
+        assert_eq!(
+            effective_context_for_hardware_with_quant(
+                &android_12gb,
+                &gemma_e2b_android,
+                None,
+                KvCacheQuant::Balanced
+            ),
+            Some(32_768)
+        );
+
+        // Tight-headroom 8 GB Android phone stays at model default (None).
         let android_8gb = HardwareProfile {
             total_ram_mb: 8_192,
             usable_mem_mb: 2_867,
@@ -1774,7 +1795,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sha256: "22".repeat(32),
             quantization: "LiteRT-LM".into(),
             param_billions: 2,
-            recommended_context: 32_768, // clamped to 16384 on 12 GB+ Android
+            recommended_context: 65_536, // clamped to 32768 on 12 GB Android
             source_url: None,
             bench_tok_per_sec: None,
             mmproj_path: None,
@@ -1789,7 +1810,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             .expect("load LiteRT-LM model");
         assert_eq!(loaded.state, SupervisorState::Ready);
         assert_eq!(loaded.backend, InferenceBackend::Npu);
-        assert_eq!(loaded.context_length, Some(16_384));
+        assert_eq!(loaded.context_length, Some(32_768));
 
         let mut pieces = Vec::new();
         let out = engine
@@ -2757,6 +2778,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             last_threads: AtomicU32,
             last_max_tokens: AtomicU32,
             next_tps_tenths: AtomicU32,
+            reported_ctx: AtomicU32,
         }
         impl EmbeddedLlamaDriver for RecordingDriver {
             fn backend_kind(&self) -> InferenceBackend {
@@ -2783,6 +2805,10 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             fn abort_active_decode(&self) {}
             fn is_loaded(&self) -> bool {
                 self.loaded.load(Ordering::SeqCst)
+            }
+            fn loaded_context_length(&self) -> Option<u32> {
+                let c = self.reported_ctx.load(Ordering::SeqCst);
+                (c > 0).then_some(c)
             }
             fn generate_streaming(
                 &self,
@@ -2811,6 +2837,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             last_threads: AtomicU32::new(0),
             last_max_tokens: AtomicU32::new(0),
             next_tps_tenths: AtomicU32::new(90), // 9.0 tok/s
+            reported_ctx: AtomicU32::new(0),
         });
         let hw = HardwareProfile {
             os: OsFamily::Android,
@@ -2834,7 +2861,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sha256: "ef".repeat(32),
             quantization: "UD-Q4_K_XL".into(),
             param_billions: 4,
-            recommended_context: 32_768, // clamped to 8,192 on Android
+            recommended_context: 32_768, // clamped to 16,384 on 8 GB Android
             source_url: None,
             bench_tok_per_sec: None,
             mmproj_path: None,
@@ -2844,7 +2871,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             installed_at: chrono::Utc::now(),
         };
         let loaded = engine.load_model(&model, None).await.unwrap();
-        assert_eq!(loaded.context_length, Some(8_192));
+        assert_eq!(loaded.context_length, Some(16_384));
         assert_eq!(
             driver.last_threads.load(Ordering::SeqCst),
             4,
@@ -2856,7 +2883,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             content: "scan bugs".into(),
         }];
 
-        // Default max_tokens scales to 4,096 for an 8,192-token Android context.
+        // Default max_tokens scales to 8,192 for a 16,384-token Android context.
         engine
             .stream_chat_completion_cancellable_with_thinking(
                 &msgs,
@@ -2869,7 +2896,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             )
             .await
             .unwrap();
-        assert_eq!(driver.last_max_tokens.load(Ordering::SeqCst), 4_096);
+        assert_eq!(driver.last_max_tokens.load(Ordering::SeqCst), 8_192);
         assert!((engine.status().last_tok_per_sec.unwrap() - 9.0).abs() < 0.01);
 
         // Explicit caller max_tokens is honored, and a single 0.5 tok/s dip is smoothed via EMA.
@@ -2893,6 +2920,13 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             "expected EMA-smoothed tok/s {expected_smoothed}, got {:?}",
             engine.status().last_tok_per_sec
         );
+
+        // When the native driver steps down context length (e.g. NPU compiled KV limit),
+        // SupervisorStatus reconciles to the actual resolved context length.
+        engine.unload_model().await.unwrap();
+        driver.reported_ctx.store(8_192, Ordering::SeqCst);
+        let stepped = engine.load_model(&model, Some(16_384)).await.unwrap();
+        assert_eq!(stepped.context_length, Some(8_192));
     }
 
     #[tokio::test]

@@ -298,11 +298,26 @@ pub fn effective_context_for_hardware(
     )
 }
 
+/// Maximum safe context window (in tokens) for Android devices based on total and usable RAM.
+///
+/// - `< 12 GB` RAM: up to `16K` (`16_384`)
+/// - `12 GB` tier (`>= 12_000 MB` total, `>= 3_500 MB` usable): up to `32K` (`32_768`)
+/// - `16+ GB` flagship/tablet tier (`>= 15_000 MB` total, `>= 6_000 MB` usable): up to `64K` (`65_536`)
+pub fn android_max_context_for_ram(total_ram_mb: u64, usable_mem_mb: u64) -> u32 {
+    if total_ram_mb >= 15_000 && usable_mem_mb >= 6_000 {
+        65_536
+    } else if total_ram_mb >= 12_000 && usable_mem_mb >= 3_500 {
+        32_768
+    } else {
+        16_384
+    }
+}
+
 /// Computes the effective `--ctx-size` for a model on the local host:
 /// - Honors explicit `context_override` directly.
 /// - Caps downward on `LinuxArm64` (`8K`) and `<= 4 GiB` discrete GPUs (`8K–16K`) to prevent OOM.
-/// - Scales upward automatically on high-RAM desktop hosts (up to `128K`–`256K`) and `12+ GB`
-///   Android phones (`16K`) when usable memory leaves comfortable KV-cache headroom.
+/// - Scales upward automatically on high-RAM desktop hosts (up to `128K`–`256K`) and Android
+///   devices (up to `16K`–`64K` based on RAM tier) when usable memory leaves comfortable KV-cache headroom.
 pub fn effective_context_for_hardware_with_quant(
     hardware: &HardwareProfile,
     model: &InstalledModel,
@@ -321,11 +336,25 @@ pub fn effective_context_for_hardware_with_quant(
         return Some(model.recommended_context.min(8_192));
     }
     if hardware.platform == PlatformTarget::Android {
-        if hardware.total_ram_mb >= 12_000
-            && model.recommended_context >= 8_192
-            && model_mb.saturating_add(1_536) <= hardware.usable_mem_mb
-        {
-            return Some(16_384);
+        if model.recommended_context < 8_192 {
+            return None;
+        }
+        let max_ctx = android_max_context_for_ram(hardware.total_ram_mb, hardware.usable_mem_mb);
+        let headroom_mb = hardware
+            .usable_mem_mb
+            .saturating_sub(model_mb)
+            .saturating_sub(1_024);
+        if headroom_mb < 512 {
+            return None;
+        }
+        let kv_budget_mb = (headroom_mb.saturating_mul(55)) / 100;
+        for &tier in &[65_536u32, 32_768, 16_384] {
+            if tier <= max_ctx
+                && tier > model.recommended_context
+                && estimate_kv_cache_mib(model, tier, kv_quant) <= kv_budget_mb
+            {
+                return Some(tier);
+            }
         }
         return None;
     }
@@ -1160,11 +1189,7 @@ impl LocalInferenceRuntime {
         )
         .unwrap_or(model.recommended_context);
         let max_ctx = if self.hardware.platform == PlatformTarget::Android {
-            if self.hardware.total_ram_mb >= 12_000 && self.hardware.usable_mem_mb >= 3_500 {
-                16_384
-            } else {
-                8_192
-            }
+            android_max_context_for_ram(self.hardware.total_ram_mb, self.hardware.usable_mem_mb)
         } else {
             262_144
         };
@@ -1285,11 +1310,7 @@ impl LocalInferenceRuntime {
     fn sanitize_context_override(&self, context_length: Option<u32>) -> Option<u32> {
         context_length.filter(|&c| c > 0).map(|c| {
             let max_ctx = if self.hardware.platform == PlatformTarget::Android {
-                if self.hardware.total_ram_mb >= 12_000 && self.hardware.usable_mem_mb >= 3_500 {
-                    16_384
-                } else {
-                    8_192
-                }
+                android_max_context_for_ram(self.hardware.total_ram_mb, self.hardware.usable_mem_mb)
             } else {
                 262_144
             };

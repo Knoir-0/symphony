@@ -56,6 +56,9 @@ object LiteRtLmEngine {
     private var loadedModelPath: String? = null
 
     @Volatile
+    private var loadedMaxTokens: Int = 0
+
+    @Volatile
     private var activeBackendTag: String = "npu:LiteRT-LM (NPU/GPU/CPU)"
 
     private data class CachedConversation(
@@ -85,6 +88,9 @@ object LiteRtLmEngine {
     fun isModelLoaded(): Boolean = engine != null && loadedModelPath != null
 
     @JvmStatic
+    fun loadedContextLength(): Int = if (isModelLoaded()) loadedMaxTokens else 0
+
+    @JvmStatic
     fun setLiveMinTokenIntervalMs(intervalMs: Long) {
         liveMinTokenIntervalMs.set(intervalMs.coerceAtLeast(0L))
     }
@@ -111,40 +117,58 @@ object LiteRtLmEngine {
         }
 
         synchronized(engineLock) {
-            if (loadedModelPath == modelPath && engine != null) {
+            val requestedMaxTokens = contextLength.coerceIn(512, 65536)
+            if (loadedModelPath == modelPath && engine != null && loadedMaxTokens == requestedMaxTokens) {
                 return ""
             }
             closeEngineLocked()
             abortRequested.set(false)
 
-            val maxTokens = contextLength.coerceIn(512, 32768)
             val threads = cpuThreads.coerceIn(1, 8)
             val candidates = buildBackendCandidates(threads)
+            val tokenCandidates = buildList {
+                add(requestedMaxTokens)
+                for (tier in listOf(32768, 16384, 8192, 4096)) {
+                    if (tier < requestedMaxTokens) {
+                        add(tier)
+                    }
+                }
+            }
             val errors = mutableListOf<String>()
 
             for ((backend, tag) in candidates) {
-                var candidateEngine: Engine? = null
-                try {
-                    val config = EngineConfig(
-                        modelPath = modelPath,
-                        backend = backend,
-                        maxNumTokens = maxTokens,
-                        cacheDir = cacheDirPath,
-                    )
-                    candidateEngine = Engine(config)
-                    candidateEngine.initialize()
-                    engine = candidateEngine
-                    loadedModelPath = modelPath
-                    activeBackendTag = tag
-                    Log.i(TAG, "Loaded LiteRT-LM model $modelPath on $tag (maxTokens=$maxTokens)")
-                    return ""
-                } catch (err: Throwable) {
-                    val msg = "${backend.name}: ${err.message ?: err.javaClass.simpleName}"
-                    Log.w(TAG, "LiteRT-LM backend attempt failed ($msg)")
-                    errors.add(msg)
+                for (maxTokens in tokenCandidates) {
+                    var candidateEngine: Engine? = null
                     try {
-                        candidateEngine?.close()
-                    } catch (_: Throwable) {
+                        val config = EngineConfig(
+                            modelPath = modelPath,
+                            backend = backend,
+                            maxNumTokens = maxTokens,
+                            cacheDir = cacheDirPath,
+                        )
+                        candidateEngine = Engine(config)
+                        candidateEngine.initialize()
+                        engine = candidateEngine
+                        loadedModelPath = modelPath
+                        loadedMaxTokens = maxTokens
+                        activeBackendTag = tag
+                        if (maxTokens < requestedMaxTokens) {
+                            Log.i(
+                                TAG,
+                                "Loaded LiteRT-LM model $modelPath on $tag (stepped down maxTokens=$maxTokens from requested=$requestedMaxTokens)",
+                            )
+                        } else {
+                            Log.i(TAG, "Loaded LiteRT-LM model $modelPath on $tag (maxTokens=$maxTokens)")
+                        }
+                        return ""
+                    } catch (err: Throwable) {
+                        val msg = "${backend.name}@$maxTokens: ${err.message ?: err.javaClass.simpleName}"
+                        Log.w(TAG, "LiteRT-LM backend attempt failed ($msg)")
+                        errors.add(msg)
+                        try {
+                            candidateEngine?.close()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }
@@ -573,6 +597,7 @@ object LiteRtLmEngine {
         val current = engine
         engine = null
         loadedModelPath = null
+        loadedMaxTokens = 0
         if (current != null) {
             try {
                 current.close()

@@ -913,6 +913,17 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
             .unwrap_or(false)
     }
 
+    fn loaded_context_length(&self) -> Option<u32> {
+        let (vm, cls_ref) = Self::litert_handles().ok()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let val = env
+            .call_static_method(cls, "loadedContextLength", "()I", &[])
+            .and_then(|v| v.i())
+            .ok()?;
+        (val > 0).then_some(val as u32)
+    }
+
     fn generate_streaming(
         &self,
         prompt: &str,

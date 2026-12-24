@@ -177,14 +177,18 @@ export function LocalRuntimePane({
   const modelEffectiveContexts = inventory.model_effective_contexts ?? {};
   const currentKvQuant: KvCacheQuant = inventory.kv_cache_quant ?? "balanced";
   const isUpdatingSettings = isModelBusy === "__settings__";
-  const androidSupports16k =
+  const androidSupports32k =
     hw.total_ram_mb >= 12_000 && hw.usable_mem_mb >= 3_500;
+  const androidSupports64k =
+    hw.total_ram_mb >= 15_000 && hw.usable_mem_mb >= 6_000;
   const ctxOptions = isAndroid
     ? [
         { value: "auto", label: "Auto" },
         { value: "4096", label: "4K" },
         { value: "8192", label: "8K" },
-        ...(androidSupports16k ? [{ value: "16384", label: "16K" }] : []),
+        { value: "16384", label: "16K" },
+        ...(androidSupports32k ? [{ value: "32768", label: "32K" }] : []),
+        ...(androidSupports64k ? [{ value: "65536", label: "64K" }] : []),
       ]
     : [
         { value: "auto", label: "Auto" },

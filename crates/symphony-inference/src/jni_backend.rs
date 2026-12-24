@@ -69,6 +69,12 @@ pub trait EmbeddedLlamaDriver: Send + Sync {
     /// removes pacing) so thermal throttling can engage or relax before hitting a hard yield.
     fn set_live_min_token_interval(&self, _interval: Option<Duration>) {}
     fn is_loaded(&self) -> bool;
+    /// Returns the actual context window (in tokens) active in the native driver after load,
+    /// allowing drivers that step down `maxNumTokens` (e.g. LiteRT-LM NPU compiled KV limits)
+    /// to report the true resolved context length.
+    fn loaded_context_length(&self) -> Option<u32> {
+        None
+    }
     /// Formats `messages` using the loaded GGUF's embedded chat template when supported by the
     /// native driver. Returns `None` to fall back to [`format_prompt_for_model`].
     fn format_chat_messages(
@@ -580,11 +586,7 @@ impl InProcessLlamaEngine {
         let _load_guard = self.load_lock.lock().await;
 
         let max_ctx = if self.platform == PlatformTarget::Android {
-            if self.total_ram_mb >= 12_000 && self.usable_mem_mb >= 3_500 {
-                16_384
-            } else {
-                8_192
-            }
+            crate::runtime::android_max_context_for_ram(self.total_ram_mb, self.usable_mem_mb)
         } else {
             32_768
         };
@@ -656,9 +658,15 @@ impl InProcessLlamaEngine {
         }
 
         let active_backend = self.driver.backend_kind();
+        let resolved_ctx_len = self
+            .driver
+            .loaded_context_length()
+            .filter(|&c| c > 0)
+            .unwrap_or(ctx_len);
         self.mutate_status(|s| {
             s.state = SupervisorState::Ready;
             s.backend = active_backend;
+            s.context_length = Some(resolved_ctx_len);
             s.last_tok_per_sec = model.bench_tok_per_sec.or(s.last_tok_per_sec);
             s.last_error = None;
         });

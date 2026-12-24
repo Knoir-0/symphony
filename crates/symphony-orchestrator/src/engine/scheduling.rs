@@ -92,9 +92,9 @@ fn remote_candidate_fits_prompt(
 const SINGLE_SHOT_RESEARCHER_SYSTEM_PROMPT: &str = "You are a Symphony Researcher subagent. All required source excerpts are attached directly in the user message; answer in a single concise response without requesting external tools. For every bug, defect, or code claim you report, quote the exact verbatim source line(s) you observed. Never speculate beyond the attached lines. If no genuine defects are found, briefly state the specific checks you verified rather than guessing.";
 
 fn is_small_edge_candidate(candidate: &ElectionCandidate) -> bool {
-    candidate.platform == symphony_core::domain::PlatformTarget::Android
-        || (candidate.manifest.compute.context_length > 0
-            && candidate.manifest.compute.context_length <= 12_288)
+    let ctx = candidate.manifest.compute.context_length;
+    (candidate.platform == symphony_core::domain::PlatformTarget::Android && ctx == 0)
+        || (ctx > 0 && ctx <= 12_288)
         || (candidate.manifest.compute.bench_tok_per_sec > 0.0
             && candidate.manifest.compute.bench_tok_per_sec < 15.0)
 }
