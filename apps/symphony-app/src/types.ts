@@ -429,6 +429,7 @@ export interface ModelsInventorySnapshot {
   supervisor: SupervisorStatus;
   llama_server: ResolvedLlamaBinary | null;
   context_length_override?: number | null;
+  model_context_overrides?: Record<string, number>;
   kv_cache_quant?: KvCacheQuant;
 }
 

@@ -110,6 +110,10 @@ export interface ModelsViewProps {
     contextLengthOverride: number | null,
     kvCacheQuant: KvCacheQuant,
   ) => void;
+  onSetModelContextOverride: (
+    modelId: string,
+    contextLength: number | null,
+  ) => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
   onCustomCatalogDownload: (entryId: string) => void;
@@ -166,6 +170,7 @@ export function ModelsView({
   onLoadModel,
   onUnloadModel,
   onUpdateInferenceSettings,
+  onSetModelContextOverride,
   onDeleteModel,
   onCatalogDownload,
   onCustomCatalogDownload,
@@ -1146,6 +1151,7 @@ export function ModelsView({
               onLoadModel={onLoadModel}
               onUnloadModel={onUnloadModel}
               onUpdateInferenceSettings={onUpdateInferenceSettings}
+              onSetModelContextOverride={onSetModelContextOverride}
               onDeleteModel={onDeleteModel}
               onCatalogDownload={onCatalogDownload}
               onCancelDownload={onCancelDownload}

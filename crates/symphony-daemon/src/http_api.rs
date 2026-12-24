@@ -277,6 +277,13 @@ pub struct UpdateInferenceSettingsRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct SetModelContextRequest {
+    pub model_id: String,
+    #[serde(default)]
+    pub context_length: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AbortResponse {
     pub aborted: bool,
 }
@@ -465,6 +472,7 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/models/settings",
             post(handle_update_inference_settings),
         )
+        .route("/v1/models/context", post(handle_set_model_context))
         .route(
             "/v1/providers",
             get(handle_list_external_providers).post(handle_upsert_external_provider),
@@ -1095,6 +1103,18 @@ async fn handle_update_inference_settings(
     let sup = st
         .runtime
         .update_inference_settings(req.context_length_override, req.kv_cache_quant)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(sup))
+}
+
+async fn handle_set_model_context(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SetModelContextRequest>,
+) -> ApiResult<SupervisorStatus> {
+    let sup = st
+        .runtime
+        .set_model_context_override(&req.model_id, req.context_length)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(sup))

@@ -180,3 +180,16 @@ pub async fn update_inference_settings(
         .await
         .map_err(|e| log_cmd_err("symphony_app::models", e))
 }
+
+#[tauri::command]
+pub async fn set_model_context_override(
+    model_id: String,
+    context_length: Option<u32>,
+    state: State<'_, AppCoreState>,
+) -> Result<SupervisorStatus, String> {
+    state
+        .embedded_runtime
+        .set_model_context_override(&model_id, context_length)
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
+}

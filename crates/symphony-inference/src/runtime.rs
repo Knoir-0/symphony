@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -487,6 +487,9 @@ pub struct ModelsInventorySnapshot {
     /// Persisted user context-window override (`None` = hardware-aware Auto).
     #[serde(default)]
     pub context_length_override: Option<u32>,
+    /// Persisted per-model context-window overrides (`model_id -> tokens`).
+    #[serde(default)]
+    pub model_context_overrides: BTreeMap<String, u32>,
     /// Persisted KV-cache quantization profile (`balanced` or `compact`).
     #[serde(default)]
     pub kv_cache_quant: KvCacheQuant,
@@ -942,10 +945,16 @@ impl LocalInferenceRuntime {
         let downloads = self.downloader.list_downloads();
         let supervisor = self.supervisor.status().await;
         let llama_server = self.resolve_llama_binary();
-        let (context_length_override, kv_cache_quant) = self
+        let (context_length_override, model_context_overrides, kv_cache_quant) = self
             .node_config()
-            .map(|c| (c.context_length_override, c.kv_cache_quant))
-            .unwrap_or((None, KvCacheQuant::Balanced));
+            .map(|c| {
+                (
+                    c.context_length_override,
+                    c.model_context_overrides,
+                    c.kv_cache_quant,
+                )
+            })
+            .unwrap_or((None, BTreeMap::new(), KvCacheQuant::Balanced));
 
         Ok(ModelsInventorySnapshot {
             hardware: self.hardware.clone(),
@@ -956,6 +965,7 @@ impl LocalInferenceRuntime {
             supervisor,
             llama_server,
             context_length_override,
+            model_context_overrides,
             kv_cache_quant,
         })
     }
@@ -1125,11 +1135,17 @@ impl LocalInferenceRuntime {
             }
         })?;
 
-        let (cfg_ctx_override, kv_quant) = self
+        let (model_ctx_override, cfg_ctx_override, kv_quant) = self
             .node_config()
-            .map(|c| (c.context_length_override, c.kv_cache_quant))
-            .unwrap_or((None, KvCacheQuant::Balanced));
-        let requested_ctx = context_override.or(cfg_ctx_override);
+            .map(|c| {
+                (
+                    c.model_context_overrides.get(&model.model_id).copied(),
+                    c.context_length_override,
+                    c.kv_cache_quant,
+                )
+            })
+            .unwrap_or((None, None, KvCacheQuant::Balanced));
+        let requested_ctx = context_override.or(model_ctx_override).or(cfg_ctx_override);
         let effective_ctx = effective_context_for_hardware_with_quant(
             &self.hardware,
             &model,
@@ -1187,14 +1203,19 @@ impl LocalInferenceRuntime {
         self.supervisor.unload_model().await
     }
 
-    /// Persists local inference context-window and KV-cache quantization preferences, reloading
-    /// any currently loaded local model so the updated settings take effect immediately.
-    pub async fn update_inference_settings(
-        &self,
-        context_length_override: Option<u32>,
-        kv_cache_quant: KvCacheQuant,
-    ) -> Result<SupervisorStatus> {
-        let sanitized_ctx = context_length_override.filter(|&c| c > 0).map(|c| {
+    /// Returns `true` when a local chat turn, model startup, or raw generation stream is active.
+    pub fn is_inference_busy(&self) -> bool {
+        let has_active_goal_turn = self
+            .goal_cancels
+            .lock()
+            .map(|g| !g.is_empty())
+            .unwrap_or(false);
+        let is_starting = self.supervisor.status_snapshot_sync().state == SupervisorState::Starting;
+        has_active_goal_turn || is_starting || self.supervisor.is_generation_in_flight()
+    }
+
+    fn sanitize_context_override(&self, context_length: Option<u32>) -> Option<u32> {
+        context_length.filter(|&c| c > 0).map(|c| {
             let max_ctx = if self.hardware.platform == PlatformTarget::Android {
                 if self.hardware.total_ram_mb >= 12_000 && self.hardware.usable_mem_mb >= 3_500 {
                     16_384
@@ -1205,7 +1226,17 @@ impl LocalInferenceRuntime {
                 262_144
             };
             c.clamp(2_048, max_ctx)
-        });
+        })
+    }
+
+    /// Persists local inference context-window and KV-cache quantization preferences.
+    /// Reloads the active local model only when idle so in-flight generations are never aborted.
+    pub async fn update_inference_settings(
+        &self,
+        context_length_override: Option<u32>,
+        kv_cache_quant: KvCacheQuant,
+    ) -> Result<SupervisorStatus> {
+        let sanitized_ctx = self.sanitize_context_override(context_length_override);
 
         self.update_node_config(|cfg| {
             cfg.context_length_override = sanitized_ctx;
@@ -1213,10 +1244,43 @@ impl LocalInferenceRuntime {
         })?;
 
         let current = self.supervisor.status().await;
-        if current.state == SupervisorState::Ready {
+        if current.state == SupervisorState::Ready && !self.is_inference_busy() {
             if let Some(model_id) = current.loaded_model_id.as_deref() {
                 return self.load_model(model_id, None).await;
             }
+        }
+        Ok(current)
+    }
+
+    /// Persists or clears a per-model context-window override without loading or swapping models.
+    /// If `model_id` is already the active loaded model and inference is idle, reloads it cleanly.
+    pub async fn set_model_context_override(
+        &self,
+        model_id: &str,
+        context_length: Option<u32>,
+    ) -> Result<SupervisorStatus> {
+        let trimmed = model_id.trim();
+        if trimmed.is_empty() {
+            return Err(SymphonyError::Validation(
+                "model_id must not be empty".into(),
+            ));
+        }
+        let sanitized_ctx = self.sanitize_context_override(context_length);
+
+        self.update_node_config(|cfg| {
+            if let Some(ctx) = sanitized_ctx {
+                cfg.model_context_overrides.insert(trimmed.to_string(), ctx);
+            } else {
+                cfg.model_context_overrides.remove(trimmed);
+            }
+        })?;
+
+        let current = self.supervisor.status().await;
+        if current.state == SupervisorState::Ready
+            && current.loaded_model_id.as_deref() == Some(trimmed)
+            && !self.is_inference_busy()
+        {
+            return self.load_model(trimmed, None).await;
         }
         Ok(current)
     }

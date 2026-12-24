@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
@@ -174,6 +175,10 @@ pub struct NodeConfig {
     /// `None` enables hardware-aware automatic context sizing.
     #[serde(default)]
     pub context_length_override: Option<u32>,
+    /// Optional per-model context window overrides (`model_id -> tokens`).
+    /// Takes precedence over `context_length_override` when loading a matching model.
+    #[serde(default)]
+    pub model_context_overrides: BTreeMap<String, u32>,
     /// KV-cache quantization profile for local `llama-server` inference (`Balanced` vs `Compact`).
     #[serde(default)]
     pub kv_cache_quant: KvCacheQuant,
@@ -206,6 +211,7 @@ impl NodeConfig {
             llama_server_source: LlamaServerSource::default(),
             preferred_model_id: None,
             context_length_override: None,
+            model_context_overrides: BTreeMap::new(),
             kv_cache_quant: KvCacheQuant::default(),
             static_peers: Vec::new(),
             allow_web_tools: false,

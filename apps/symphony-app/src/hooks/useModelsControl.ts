@@ -5,6 +5,7 @@ import {
   importLocalGguf,
   loadLocalModel,
   pickLocalModelFile,
+  setModelContextOverride,
   startCatalogDownload,
   startCustomCatalogDownload,
   startCustomDownload,
@@ -67,6 +68,22 @@ export function useModelsControl({
     setIsModelBusy("__settings__");
     try {
       await updateInferenceSettings(contextLengthOverride, kvCacheQuant);
+      await refreshAll();
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setIsModelBusy(null);
+    }
+  }
+
+  async function handleSetModelContextOverride(
+    modelId: string,
+    contextLength: number | null,
+  ) {
+    setBannerError(null);
+    setIsModelBusy(`__ctx__:${modelId}`);
+    try {
+      await setModelContextOverride(modelId, contextLength);
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
@@ -200,6 +217,7 @@ export function useModelsControl({
     handleLoadModel,
     handleUnloadModel,
     handleUpdateInferenceSettings,
+    handleSetModelContextOverride,
     handleCatalogDownload,
     handleCustomCatalogDownload,
     handleDeleteCustomCatalogEntry,

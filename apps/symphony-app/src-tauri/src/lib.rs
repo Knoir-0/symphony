@@ -472,6 +472,7 @@ pub fn run() {
             commands::models::load_local_model,
             commands::models::unload_local_model,
             commands::models::update_inference_settings,
+            commands::models::set_model_context_override,
             commands::providers::list_external_providers,
             commands::providers::upsert_external_provider,
             commands::providers::delete_external_provider,

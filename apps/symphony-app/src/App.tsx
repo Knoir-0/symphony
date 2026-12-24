@@ -1043,6 +1043,7 @@ export default function App() {
     handleLoadModel,
     handleUnloadModel,
     handleUpdateInferenceSettings,
+    handleSetModelContextOverride,
     handleCatalogDownload,
     handleCustomCatalogDownload,
     handleDeleteCustomCatalogEntry,
@@ -3223,6 +3224,9 @@ export default function App() {
             onUnloadModel={() => void handleUnloadModel()}
             onUpdateInferenceSettings={(ctx, kv) =>
               void handleUpdateInferenceSettings(ctx, kv)
+            }
+            onSetModelContextOverride={(mid, ctx) =>
+              void handleSetModelContextOverride(mid, ctx)
             }
             onDeleteModel={(mid) => void handleDeleteModel(mid)}
             onCatalogDownload={(mid) => void handleCatalogDownload(mid)}

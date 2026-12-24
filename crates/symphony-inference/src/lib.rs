@@ -696,6 +696,53 @@ CPU revision\t: 1
     }
 
     #[tokio::test]
+    async fn per_model_context_override_saves_without_loading_or_interrupting_busy_turns() {
+        use symphony_core::config::{NodeConfig, SymphonyPaths};
+        use symphony_core::domain::{KvCacheQuant, PlatformTarget};
+        use symphony_core::SymphonyStore;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SymphonyPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let store = SymphonyStore::open(&paths.db_path).unwrap();
+        let cfg = NodeConfig::default_for_local_host("Test Mac", PlatformTarget::Macos);
+        let runtime = LocalInferenceRuntime::new(paths.clone(), store, cfg).unwrap();
+
+        // Editing a standby model persists its override without loading it.
+        let sup = runtime
+            .set_model_context_override("qwen3.5-9b-ud-q4_k_xl", Some(131_072))
+            .await
+            .unwrap();
+        assert_eq!(sup.state, SupervisorState::Stopped);
+        let inv = runtime.models_inventory().await.unwrap();
+        assert_eq!(
+            inv.model_context_overrides.get("qwen3.5-9b-ud-q4_k_xl"),
+            Some(&131_072)
+        );
+
+        // Clearing the override removes the entry cleanly.
+        runtime
+            .set_model_context_override("qwen3.5-9b-ud-q4_k_xl", None)
+            .await
+            .unwrap();
+        let inv2 = runtime.models_inventory().await.unwrap();
+        assert!(!inv2
+            .model_context_overrides
+            .contains_key("qwen3.5-9b-ud-q4_k_xl"));
+
+        // While a goal turn is active, `is_inference_busy()` is true and settings save cleanly.
+        let (_tok, _guard) = runtime.begin_goal_turn(uuid::Uuid::new_v4());
+        assert!(runtime.is_inference_busy());
+        runtime
+            .update_inference_settings(Some(65_536), KvCacheQuant::Compact)
+            .await
+            .unwrap();
+        let inv3 = runtime.models_inventory().await.unwrap();
+        assert_eq!(inv3.context_length_override, Some(65_536));
+        assert_eq!(inv3.kv_cache_quant, KvCacheQuant::Compact);
+    }
+
+    #[tokio::test]
     async fn resumable_range_downloader_verifies_sha256_and_auto_resolves_lfs_etag() {
         let payload: Arc<Vec<u8>> = Arc::new(
             (0..256_000u32)

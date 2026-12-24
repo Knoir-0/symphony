@@ -10,6 +10,7 @@ import {
   Play,
   Plus,
   Power,
+  RefreshCw,
   TerminalSquare,
   Trash2,
   Wifi,
@@ -42,6 +43,10 @@ export interface LocalRuntimePaneProps {
     contextLengthOverride: number | null,
     kvCacheQuant: KvCacheQuant,
   ) => void;
+  onSetModelContextOverride: (
+    modelId: string,
+    contextLength: number | null,
+  ) => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
   onCancelDownload: (modelId: string) => void;
@@ -60,6 +65,7 @@ export function LocalRuntimePane({
   onLoadModel,
   onUnloadModel,
   onUpdateInferenceSettings,
+  onSetModelContextOverride,
   onDeleteModel,
   onCatalogDownload,
   onCancelDownload,
@@ -167,6 +173,7 @@ export function LocalRuntimePane({
     );
 
   const currentCtxOverride = inventory.context_length_override ?? null;
+  const modelCtxOverrides = inventory.model_context_overrides ?? {};
   const currentKvQuant: KvCacheQuant = inventory.kv_cache_quant ?? "balanced";
   const isUpdatingSettings = isModelBusy === "__settings__";
   const androidSupports16k =
@@ -185,6 +192,10 @@ export function LocalRuntimePane({
         { value: "131072", label: "128K" },
         { value: "262144", label: "256K" },
       ];
+  const perModelCtxOptions = [
+    { value: "default", label: "Default" },
+    ...ctxOptions.filter((o) => o.value !== "auto"),
+  ];
   const selectedCtxValue =
     currentCtxOverride != null ? String(currentCtxOverride) : "auto";
   const isMacDefaultMetalLimit =
@@ -229,7 +240,7 @@ export function LocalRuntimePane({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
-              Context Window
+              Default Context Window
               {isUpdatingSettings && (
                 <Loader2
                   className="h-3 w-3 animate-spin text-violet-400"
@@ -241,7 +252,9 @@ export function LocalRuntimePane({
               {currentCtxOverride == null
                 ? "Auto scales with available memory headroom"
                 : `Pinned to ${Math.round(currentCtxOverride / 1024)}K tokens`}
-              {sup.state === "ready" ? " · Reloads active model on change" : ""}
+              {sup.state === "ready"
+                ? " · Applies on idle reload (never interrupts active generation)"
+                : ""}
             </div>
           </div>
 
@@ -324,7 +337,10 @@ export function LocalRuntimePane({
     const fromLan = m.source_url?.startsWith("symphony-lan://");
     const isConfirmingDelete = confirmDeleteModelId === m.model_id;
     const isDeleting = isModelBusy === `__delete__:${m.model_id}`;
+    const isSavingCtx = isModelBusy === `__ctx__:${m.model_id}`;
     const isExpanded = Boolean(expandedModelIds[m.model_id]);
+    const pinnedCtx = modelCtxOverrides[m.model_id] ?? null;
+    const modelCtxValue = pinnedCtx != null ? String(pinnedCtx) : "default";
 
     return (
       <>
@@ -344,6 +360,43 @@ export function LocalRuntimePane({
 
         {isExpanded && (
           <div className="px-4 sm:px-5 pb-4 pt-3 border-t border-zinc-800/60 bg-zinc-950/35 space-y-3 text-xs">
+            <div className="rounded-xl bg-zinc-900/70 border border-zinc-800/80 p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  Context Window
+                  {isSavingCtx && (
+                    <Loader2
+                      className="h-3 w-3 animate-spin text-violet-400"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                <div className="text-[0.6875rem] text-zinc-400">
+                  {pinnedCtx != null
+                    ? `Pinned to ${Math.round(pinnedCtx / 1024)}K for this model`
+                    : currentCtxOverride != null
+                      ? `Inherits runtime default (${Math.round(currentCtxOverride / 1024)}K)`
+                      : `Inherits runtime Auto (catalog ${Math.round(m.recommended_context / 1024)}K)`}
+                  {!isLoaded
+                    ? " · Saves without loading"
+                    : " · Deferred if generating"}
+                </div>
+              </div>
+              <SegmentedControl
+                size="sm"
+                mono
+                ariaLabel={`Context window for ${m.display_name}`}
+                options={perModelCtxOptions}
+                value={modelCtxValue}
+                onChange={(val) => {
+                  if (isSavingCtx) return;
+                  const nextCtx = val === "default" ? null : Number(val);
+                  if (nextCtx === pinnedCtx) return;
+                  onSetModelContextOverride(m.model_id, nextCtx);
+                }}
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <CopyableField
                 label="SHA-256"
@@ -416,6 +469,16 @@ export function LocalRuntimePane({
     (sup.context_length ?? activeInstalledModel?.recommended_context ?? 0) /
       1024,
   );
+  const activeConfiguredCtx =
+    activeInstalledModel != null
+      ? (modelCtxOverrides[activeInstalledModel.model_id] ?? currentCtxOverride)
+      : currentCtxOverride;
+  const activePendingCtxReload =
+    activeInstalledModel != null &&
+    sup.state === "ready" &&
+    activeConfiguredCtx != null &&
+    sup.context_length != null &&
+    activeConfiguredCtx !== sup.context_length;
   const activeExpanded =
     activeInstalledModel != null &&
     Boolean(expandedModelIds[activeInstalledModel.model_id]);
@@ -483,6 +546,22 @@ export function LocalRuntimePane({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activePendingCtxReload && activeInstalledModel && (
+                  <button
+                    type="button"
+                    disabled={isModelBusy === activeInstalledModel.model_id}
+                    onClick={() => onLoadModel(activeInstalledModel.model_id)}
+                    title={`Reload to apply ${Math.round(activeConfiguredCtx! / 1024)}K context window`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-amber-200 text-xs font-medium transition"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isModelBusy === activeInstalledModel.model_id ? "animate-spin" : ""}`}
+                      aria-hidden="true"
+                    />
+                    Reload ({Math.round(activeConfiguredCtx! / 1024)}K)
+                  </button>
+                )}
+
                 {activeInstalledModel && canAddVision(activeInstalledModel) && (
                   <button
                     type="button"
@@ -855,7 +934,9 @@ export function LocalRuntimePane({
                       <div className="text-[0.6875rem] text-zinc-400 font-mono">
                         <span className="sm:hidden">{m.quantization} · </span>
                         {m.param_billions}B · {formatBytes(m.size_bytes)} ·{" "}
-                        {Math.round(m.recommended_context / 1024)}k ctx
+                        {modelCtxOverrides[m.model_id] != null
+                          ? `${Math.round(modelCtxOverrides[m.model_id] / 1024)}k ctx (pinned)`
+                          : `${Math.round(m.recommended_context / 1024)}k ctx`}
                         {m.bench_tok_per_sec
                           ? ` · ${m.bench_tok_per_sec.toFixed(1)} tok/s`
                           : ""}

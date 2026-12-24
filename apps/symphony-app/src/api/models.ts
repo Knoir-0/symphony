@@ -90,3 +90,13 @@ export async function updateInferenceSettings(
   });
 }
 
+export async function setModelContextOverride(
+  modelId: string,
+  contextLength: number | null,
+): Promise<SupervisorStatus> {
+  return invoke<SupervisorStatus>("set_model_context_override", {
+    modelId,
+    contextLength,
+  });
+}
+
