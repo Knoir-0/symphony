@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  ChevronRight,
   Clock,
   Cpu,
   HardDriveDownload,
@@ -17,7 +18,6 @@ import {
   ShieldCheck,
   Sparkles,
   TerminalSquare,
-  X,
 } from "lucide-react";
 import {
   abortChatGeneration,
@@ -99,9 +99,13 @@ import { MeshView } from "./components/MeshView";
 import { SkillsView } from "./components/SkillsView";
 import { PermissionsView } from "./components/PermissionsView";
 import { SettingsView } from "./components/SettingsView";
-import { resolveSharingMode } from "./components/SharingView";
+import {
+  resolveSharingMode,
+  type SharingMode,
+} from "./components/SharingView";
 import { Banner } from "./components/ui/Banner";
 import { StatusDot } from "./components/ui/Badge";
+import { SegmentedControl } from "./components/ui/SegmentedControl";
 import { useToast } from "./components/ui/Toast";
 import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
@@ -237,10 +241,13 @@ export default function App() {
     startX: number;
     startWidth: number;
   } | null>(null);
-  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return window.innerWidth < 768;
+  });
   const isMobileNavViewport = useMediaQuery("(max-width: 767px)");
 
-  useAndroidBackExitOverride(mobileNavOpen);
+  useAndroidBackExitOverride(isMobileNavViewport && mobileNavOpen);
   useAndroidBackHandler(
     isMobileNavViewport && !mobileNavOpen,
     () => {
@@ -369,17 +376,6 @@ export default function App() {
     },
     [persistSidebarWidth, sidebarCollapsed, sidebarWidth],
   );
-
-  useEffect(() => {
-    if (!mobileNavOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMobileNavOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileNavOpen]);
 
   useEffect(() => {
     try {
@@ -2591,6 +2587,73 @@ export default function App() {
     setMobileNavOpen(false);
   };
 
+  const quickSharingOptions = useMemo(
+    () => [
+      {
+        value: "on" as const,
+        label: "On",
+        icon: <StatusDot tone="emerald" size="sm" />,
+        title: "Always share compute with mesh",
+      },
+      {
+        value: "idle" as const,
+        label: "Idle",
+        icon: <StatusDot tone="violet" size="sm" />,
+        title: isAndroidHost
+          ? "Share when screen is off and idle"
+          : "Share when idle",
+      },
+      {
+        value: "off" as const,
+        label: "Off",
+        icon: <StatusDot tone="neutral" size="sm" />,
+        title: "Pause compute sharing",
+      },
+    ],
+    [isAndroidHost],
+  );
+
+  const handleQuickSharingMode = useCallback(
+    (next: SharingMode) => {
+      if (next === "on") {
+        void handlePatchIdlePolicy({
+          share_enabled: true,
+          share_while_active: true,
+          screen_guard: false,
+          paused_until_epoch_secs: null,
+        });
+      } else if (next === "idle") {
+        void handlePatchIdlePolicy({
+          share_enabled: true,
+          share_while_active: false,
+          screen_guard: true,
+          paused_until_epoch_secs: null,
+        });
+      } else {
+        void handlePatchIdlePolicy({
+          share_enabled: false,
+          paused_until_epoch_secs: null,
+        });
+      }
+    },
+    [handlePatchIdlePolicy],
+  );
+
+  const handleCycleSharingMode = useCallback(() => {
+    const order: SharingMode[] = ["on", "idle", "off"];
+    const next = order[(order.indexOf(sharingMode) + 1) % order.length];
+    handleQuickSharingMode(next);
+  }, [sharingMode, handleQuickSharingMode]);
+
+  const sharingModeSummary =
+    sharingMode === "on"
+      ? "Always on"
+      : sharingMode === "idle"
+        ? isAndroidHost
+          ? "Screen off"
+          : "When idle"
+        : "Paused";
+
   return (
     <div
       className={`h-[100dvh] overflow-hidden flex flex-col md:flex-row bg-zinc-950 text-zinc-100 ${
@@ -2726,6 +2789,27 @@ export default function App() {
           <div className="hidden md:flex flex-col items-center gap-2 mt-6">
             <button
               type="button"
+              onClick={handleCycleSharingMode}
+              className="h-10 w-10 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 flex flex-col items-center justify-center gap-0.5 transition"
+              title={`Share Compute: ${sharingMode.toUpperCase()} (${sharingModeSummary}) · Click to cycle`}
+              aria-label={`Share Compute: ${sharingMode}. Click to cycle sharing mode`}
+            >
+              <StatusDot
+                tone={
+                  sharingMode === "on"
+                    ? "emerald"
+                    : sharingMode === "idle"
+                      ? "violet"
+                      : "neutral"
+                }
+                size="sm"
+              />
+              <span className="text-[0.5625rem] font-mono leading-none uppercase text-zinc-300">
+                {sharingMode}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSidebarCollapsed(false)}
               className={`h-10 w-10 rounded-xl border flex items-center justify-center transition ${
                 isServingRemoteCompute
@@ -2766,203 +2850,243 @@ export default function App() {
             </button>
           </div>
         ) : sidebarWidth < SIDEBAR_COMPACT_STATUS_THRESHOLD ? (
-          <div
-            className={`hidden md:block mt-6 rounded-xl border p-2.5 text-xs space-y-1.5 transition ${
-              isServingRemoteCompute
-                ? "border-violet-500/45 bg-violet-500/10"
-                : isComputingLocally
-                  ? "border-emerald-500/40 bg-emerald-500/10"
-                  : "border-zinc-800 bg-zinc-900/80"
-            }`}
-            title={[
-              `Compute: ${
+          <div className="hidden md:block mt-6 space-y-2.5">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-1.5 px-0.5 text-[0.6875rem]">
+                <span className="text-zinc-400 font-medium truncate">Share</span>
+                <span className="font-mono text-zinc-400 truncate">
+                  {sharingModeSummary}
+                </span>
+              </div>
+              <SegmentedControl
+                options={quickSharingOptions}
+                value={sharingMode}
+                onChange={handleQuickSharingMode}
+                size="sm"
+                fullWidth
+                ariaLabel="Compute sharing mode"
+              />
+            </div>
+            <div
+              className={`rounded-xl border p-2.5 text-xs space-y-1.5 transition-colors ${
                 isServingRemoteCompute
-                  ? "Serving peer"
+                  ? "border-violet-500/45 bg-violet-500/10"
                   : isComputingLocally
-                    ? "Active local"
-                    : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-                        status.lifecycle_state === "MODEL_WARM"
-                      ? "Ready to share"
-                      : "Idle"
-              }`,
-              `Engine: Active · :${status.daemon_port}`,
-              `mTLS Mesh: :${status.mesh_port} · ${status.online_peers_count} online`,
-              `Local LLM: ${
-                sup.state === "ready"
-                  ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
-                  : sup.state.toUpperCase()
-              }`,
-              `Keystore: ${
-                status.secret_backend === "android_keystore"
-                  ? "Android Keystore"
-                  : status.secret_backend === "os_keychain"
-                    ? "OS Keychain"
-                    : "0600 Vault"
-              }`,
-              ...(activeTps != null
-                ? [`Throughput: ${activeTps.toFixed(1)} tok/s`]
-                : []),
-            ].join("\n")}
-          >
-            <div className="flex items-center justify-between gap-1.5 min-w-0">
-              {isServingRemoteCompute ? (
-                <>
-                  <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-violet-200 whitespace-nowrap truncate">
-                    <StatusDot tone="violet" pulse />
-                    <span className="truncate">Serving peer</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleTriggerFastYield()}
-                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium shrink-0 transition"
-                    title="Stop serving remote compute on this device"
-                  >
-                    Stop
-                  </button>
-                </>
-              ) : isComputingLocally ? (
-                <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-emerald-200 whitespace-nowrap truncate">
-                  <StatusDot tone="emerald" pulse />
-                  <span className="truncate">Active local</span>
-                </span>
-              ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-                status.lifecycle_state === "MODEL_WARM" ? (
-                <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-emerald-300 whitespace-nowrap truncate">
-                  <StatusDot tone="emerald" />
-                  <span className="truncate">Ready to share</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-zinc-400 whitespace-nowrap truncate">
-                  <StatusDot tone="emerald" />
-                  <span className="truncate">Idle</span>
-                </span>
-              )}
-            </div>
-
-            <div className="font-mono text-[0.6875rem] text-zinc-400 truncate">
-              :{status.daemon_port} · {status.online_peers_count}{" "}
-              {status.online_peers_count === 1 ? "peer" : "peers"}
-            </div>
-
-            <div className="flex items-center justify-between gap-1.5 min-w-0 text-[0.6875rem]">
-              <span
-                className={`truncate font-medium ${
+                    ? "border-emerald-500/40 bg-emerald-500/10"
+                    : "border-zinc-800 bg-zinc-900/80"
+              }`}
+              title={[
+                `Compute: ${
+                  isServingRemoteCompute
+                    ? "Serving peer"
+                    : isComputingLocally
+                      ? "Active local"
+                      : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                          status.lifecycle_state === "MODEL_WARM"
+                        ? "Ready to share"
+                        : "Idle"
+                }`,
+                `Engine: Active · :${status.daemon_port}`,
+                `mTLS Mesh: :${status.mesh_port} · ${status.online_peers_count} online`,
+                `Local LLM: ${
                   sup.state === "ready"
-                    ? "text-violet-200"
-                    : sup.state === "starting"
-                      ? "text-amber-200"
-                      : sup.state === "error"
-                        ? "text-rose-200"
-                        : "text-zinc-500"
-                }`}
-              >
-                {sup.state === "ready"
-                  ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
-                  : sup.state.toUpperCase()}
-              </span>
-              {activeTps != null && (
-                <span className="font-mono text-emerald-300 whitespace-nowrap shrink-0">
-                  {activeTps.toFixed(1)} t/s
+                    ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                    : sup.state.toUpperCase()
+                }`,
+                `Keystore: ${
+                  status.secret_backend === "android_keystore"
+                    ? "Android Keystore"
+                    : status.secret_backend === "os_keychain"
+                      ? "OS Keychain"
+                      : "0600 Vault"
+                }`,
+                ...(activeTps != null
+                  ? [`Throughput: ${activeTps.toFixed(1)} tok/s`]
+                  : []),
+              ].join("\n")}
+            >
+              <div className="flex items-center justify-between gap-1.5 min-w-0 min-h-5">
+                {isServingRemoteCompute ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-violet-200 whitespace-nowrap truncate">
+                      <StatusDot tone="violet" pulse />
+                      <span className="truncate">Serving peer</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerFastYield()}
+                      className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium shrink-0 transition"
+                      title="Stop serving remote compute on this device"
+                    >
+                      Stop
+                    </button>
+                  </>
+                ) : isComputingLocally ? (
+                  <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-emerald-200 whitespace-nowrap truncate">
+                    <StatusDot tone="emerald" pulse />
+                    <span className="truncate">Active local</span>
+                  </span>
+                ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                  status.lifecycle_state === "MODEL_WARM" ? (
+                  <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-emerald-300 whitespace-nowrap truncate">
+                    <StatusDot tone="emerald" />
+                    <span className="truncate">Ready to share</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-zinc-400 whitespace-nowrap truncate">
+                    <StatusDot tone="neutral" />
+                    <span className="truncate">Idle</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+                :{status.daemon_port} · {status.online_peers_count}{" "}
+                {status.online_peers_count === 1 ? "peer" : "peers"}
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5 min-w-0 text-[0.6875rem]">
+                <span
+                  className={`truncate font-medium ${
+                    sup.state === "ready"
+                      ? "text-violet-200"
+                      : sup.state === "starting"
+                        ? "text-amber-200"
+                        : sup.state === "error"
+                          ? "text-rose-200"
+                          : "text-zinc-500"
+                  }`}
+                >
+                  {sup.state === "ready"
+                    ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                    : sup.state.toUpperCase()}
                 </span>
-              )}
+                {activeTps != null && (
+                  <span className="font-mono text-emerald-300 whitespace-nowrap shrink-0">
+                    {activeTps.toFixed(1)} t/s
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         ) : (
-          <div
-            className={`hidden md:block mt-6 rounded-xl border p-3.5 text-xs space-y-2.5 transition ${
-              isServingRemoteCompute
-                ? "border-violet-500/45 bg-violet-500/10"
-                : isComputingLocally
-                  ? "border-emerald-500/40 bg-emerald-500/10"
-                  : "border-zinc-800 bg-zinc-900/80"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
-              <span className="text-zinc-400 whitespace-nowrap shrink-0">Compute</span>
-              {isServingRemoteCompute ? (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium whitespace-nowrap">
-                    <StatusDot tone="violet" pulse />
-                    Serving peer
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleTriggerFastYield()}
-                    className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium whitespace-nowrap shrink-0 transition"
-                    title="Stop serving remote compute on this device"
-                  >
-                    Stop
-                  </button>
-                </div>
-              ) : isComputingLocally ? (
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
-                  <StatusDot tone="emerald" pulse />
-                  Active local
-                </span>
-              ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-                status.lifecycle_state === "MODEL_WARM" ? (
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
-                  <StatusDot tone="emerald" />
-                  Ready to share
-                </span>
-              ) : (
-                <span className="text-zinc-500 font-medium whitespace-nowrap">Idle</span>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400 whitespace-nowrap shrink-0">Engine</span>
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium whitespace-nowrap">
-                <StatusDot tone="emerald" />
-                Active · :{status.daemon_port}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400 whitespace-nowrap shrink-0">mTLS Mesh</span>
-              <span className="font-mono text-violet-200 truncate">
-                :{status.mesh_port} · {status.online_peers_count} online
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400 whitespace-nowrap shrink-0">Local LLM</span>
-              <span
-                className={`px-2 py-0.5 rounded-full font-medium truncate max-w-[140px] ${
-                  sup.state === "ready"
-                    ? "bg-violet-500/20 text-violet-200"
-                    : sup.state === "starting"
-                      ? "bg-amber-500/20 text-amber-200"
-                      : sup.state === "error"
-                        ? "bg-rose-500/20 text-rose-200"
-                        : "bg-zinc-800 text-zinc-400"
-                }`}
-              >
-                {sup.state === "ready"
-                  ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
-                  : sup.state.toUpperCase()}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400 whitespace-nowrap shrink-0">Keystore</span>
-              <span className="font-mono text-zinc-300 truncate">
-                {status.secret_backend === "android_keystore"
-                  ? "Android Keystore"
-                  : status.secret_backend === "os_keychain"
-                    ? "OS Keychain"
-                    : "0600 Vault"}
-              </span>
-            </div>
-
-            {activeTps != null && (
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
-                <span className="text-zinc-400 whitespace-nowrap shrink-0">Throughput</span>
-                <span className="font-mono text-emerald-300 whitespace-nowrap">
-                  {activeTps.toFixed(1)} tok/s
+          <div className="hidden md:block mt-6 space-y-2.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[0.6875rem]">
+                <span className="text-zinc-400 font-medium">Share Compute</span>
+                <span className="font-mono text-zinc-400 truncate">
+                  {sharingModeSummary}
                 </span>
               </div>
-            )}
+              <SegmentedControl
+                options={quickSharingOptions}
+                value={sharingMode}
+                onChange={handleQuickSharingMode}
+                size="sm"
+                fullWidth
+                ariaLabel="Compute sharing mode"
+              />
+            </div>
+
+            <div
+              className={`rounded-xl border p-3.5 text-xs space-y-2.5 transition-colors ${
+                isServingRemoteCompute
+                  ? "border-violet-500/45 bg-violet-500/10"
+                  : isComputingLocally
+                    ? "border-emerald-500/40 bg-emerald-500/10"
+                    : "border-zinc-800 bg-zinc-900/80"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 min-h-6 pb-2 border-b border-zinc-800/80">
+                <span className="text-zinc-400 whitespace-nowrap shrink-0">Compute</span>
+                {isServingRemoteCompute ? (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium whitespace-nowrap">
+                      <StatusDot tone="violet" pulse />
+                      Serving peer
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerFastYield()}
+                      className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium whitespace-nowrap shrink-0 transition"
+                      title="Stop serving remote compute on this device"
+                    >
+                      Stop
+                    </button>
+                  </div>
+                ) : isComputingLocally ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
+                    <StatusDot tone="emerald" pulse />
+                    Active local
+                  </span>
+                ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                  status.lifecycle_state === "MODEL_WARM" ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
+                    <StatusDot tone="emerald" />
+                    Ready to share
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/60 text-zinc-400 font-medium whitespace-nowrap">
+                    <StatusDot tone="neutral" />
+                    Idle
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-6">
+                <span className="text-zinc-400 whitespace-nowrap shrink-0">Engine</span>
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-emerald-500/15 text-emerald-300 font-medium whitespace-nowrap">
+                  <StatusDot tone="emerald" />
+                  Active · :{status.daemon_port}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-5">
+                <span className="text-zinc-400 whitespace-nowrap shrink-0">mTLS Mesh</span>
+                <span className="font-mono text-violet-200 truncate">
+                  :{status.mesh_port} · {status.online_peers_count} online
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-6">
+                <span className="text-zinc-400 whitespace-nowrap shrink-0">Local LLM</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border border-transparent font-medium truncate max-w-[140px] ${
+                    sup.state === "ready"
+                      ? "bg-violet-500/20 text-violet-200"
+                      : sup.state === "starting"
+                        ? "bg-amber-500/20 text-amber-200"
+                        : sup.state === "error"
+                          ? "bg-rose-500/20 text-rose-200"
+                          : "bg-zinc-800 text-zinc-400"
+                  }`}
+                >
+                  {sup.state === "ready"
+                    ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                    : sup.state.toUpperCase()}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-5">
+                <span className="text-zinc-400 whitespace-nowrap shrink-0">Keystore</span>
+                <span className="font-mono text-zinc-300 truncate">
+                  {status.secret_backend === "android_keystore"
+                    ? "Android Keystore"
+                    : status.secret_backend === "os_keychain"
+                      ? "OS Keychain"
+                      : "0600 Vault"}
+                </span>
+              </div>
+
+              {activeTps != null && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+                  <span className="text-zinc-400 whitespace-nowrap shrink-0">Throughput</span>
+                  <span className="font-mono text-emerald-300 whitespace-nowrap">
+                    {activeTps.toFixed(1)} tok/s
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </aside>
@@ -2998,7 +3122,11 @@ export default function App() {
       </div>
 
       {/* Main Content (all 7 top-level views use the full-bleed Quiet Studio frame) */}
-      <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+      <main
+        className={`${
+          mobileNavOpen ? "hidden md:flex" : "flex"
+        } flex-1 flex-col min-w-0 min-h-0 overflow-hidden`}
+      >
         {isOrchestrate ? (
           <>
             {activeChatError && (
@@ -3358,205 +3486,239 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Slide-Over Navigation Drawer (Mirrors Desktop Sidebar Order) */}
+      {/* Mobile Full-Screen Root Menu View (Cold-Start Landing on < md) */}
       {mobileNavOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex"
-          onClick={() => setMobileNavOpen(false)}
+        <section
+          aria-label="Symphony menu"
+          className="md:hidden flex-1 min-h-0 flex flex-col justify-between bg-zinc-950"
         >
-          <aside
-            aria-label="Mobile navigation"
-            className="w-[84%] max-w-[310px] h-full bg-zinc-950 border-r border-zinc-800 shadow-2xl flex flex-col justify-between safe-top safe-bottom px-3.5 pb-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-col min-h-0 flex-1">
-              {/* Brand Header */}
-              <div className="flex items-center justify-between gap-2 pb-3.5 mb-2 border-b border-zinc-800/80">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                    <Radio className="h-4 w-4" aria-hidden="true" />
+          <div className="flex flex-col min-h-0 flex-1">
+            {/* Brand Header */}
+            <header className="safe-top pb-3 px-4 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                  <Radio className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
+                    Symphony
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
-                      Symphony
-                    </div>
-                    <div className="text-[0.6875rem] text-violet-300 truncate">
-                      {mobileSectionSubtitle}
-                    </div>
+                  <div className="text-[0.6875rem] text-violet-300 truncate">
+                    {mobileSectionSubtitle}
                   </div>
                 </div>
+              </div>
+              {isDeviceComputing && (
                 <button
                   type="button"
-                  onClick={() => setMobileNavOpen(false)}
-                  aria-label="Close navigation menu"
-                  className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
+                  onClick={() =>
+                    navigateFromMobileDrawer(
+                      isServingRemoteCompute ? "mesh" : "orchestrate",
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
+                    isServingRemoteCompute
+                      ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
+                      : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                  }`}
                 >
-                  <X className="h-4 w-4" aria-hidden="true" />
+                  <StatusDot
+                    tone={isServingRemoteCompute ? "violet" : "emerald"}
+                    pulse
+                  />
+                  {isServingRemoteCompute ? "Serving" : "Computing"}
                 </button>
-              </div>
+              )}
+            </header>
 
-              {/* Scrollable Primary Navigation (Exact Desktop Order) */}
-              <nav className="flex-1 overflow-y-auto no-scrollbar flex flex-col gap-1 py-1">
-                <NavButton
-                  active={section === "orchestrate"}
-                  onClick={() => navigateFromMobileDrawer("orchestrate")}
-                  icon={<TerminalSquare className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Orchestrate"
-                />
-                <NavButton
-                  active={section === "automate"}
-                  onClick={() => navigateFromMobileDrawer("automate")}
-                  icon={<Clock className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Automate"
-                  badgePulse={automationsSummary.running > 0}
-                  badge={
-                    automationsSummary.running > 0
-                      ? `${automationsSummary.running} RUN`
-                      : automationsSummary.active > 0
-                        ? String(automationsSummary.active)
-                        : undefined
-                  }
-                />
-                <NavButton
-                  active={section === "skills"}
-                  onClick={() => navigateFromMobileDrawer("skills")}
-                  icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Intelligence"
-                  badge={
-                    skillsCount != null && skillsCount > 0
-                      ? String(skillsCount)
+            {/* Scrollable Primary Navigation (Exact Desktop Order, Rail-Style Drill-In) */}
+            <nav className="flex-1 overflow-y-auto no-scrollbar flex flex-col gap-1 px-3 py-2.5">
+              <NavButton
+                active={section === "orchestrate"}
+                onClick={() => navigateFromMobileDrawer("orchestrate")}
+                icon={<TerminalSquare className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Orchestrate"
+                showChevron
+              />
+              <NavButton
+                active={section === "automate"}
+                onClick={() => navigateFromMobileDrawer("automate")}
+                icon={<Clock className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Automate"
+                badgePulse={automationsSummary.running > 0}
+                badge={
+                  automationsSummary.running > 0
+                    ? `${automationsSummary.running} RUN`
+                    : automationsSummary.active > 0
+                      ? String(automationsSummary.active)
                       : undefined
-                  }
-                />
-                <NavButton
-                  active={section === "models"}
-                  onClick={() => {
-                    setModelsInitialFocus("local");
-                    navigateFromMobileDrawer("models");
-                  }}
-                  icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Models"
-                  badgePulse={hasActiveDownloads}
-                  badge={modelsNavBadge}
-                />
-                <NavButton
-                  active={section === "mesh"}
-                  onClick={() => navigateFromMobileDrawer("mesh")}
-                  icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Mesh"
-                  badgePulse={isServingRemoteCompute}
-                  badge={meshNavBadge}
-                />
-                <NavButton
-                  active={section === "permissions"}
-                  onClick={() => navigateFromMobileDrawer("permissions")}
-                  icon={<ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Permissions"
-                  badge={
-                    permissionRulesCount != null && permissionRulesCount > 0
-                      ? String(permissionRulesCount)
-                      : undefined
-                  }
-                />
-                <NavButton
-                  active={section === "settings"}
-                  onClick={() => navigateFromMobileDrawer("settings")}
-                  icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                  label="Settings"
-                />
-              </nav>
+                }
+                showChevron
+              />
+              <NavButton
+                active={section === "skills"}
+                onClick={() => navigateFromMobileDrawer("skills")}
+                icon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Intelligence"
+                badge={
+                  skillsCount != null && skillsCount > 0
+                    ? String(skillsCount)
+                    : undefined
+                }
+                showChevron
+              />
+              <NavButton
+                active={section === "models"}
+                onClick={() => {
+                  setModelsInitialFocus("local");
+                  navigateFromMobileDrawer("models");
+                }}
+                icon={<HardDriveDownload className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Models"
+                badgePulse={hasActiveDownloads}
+                badge={modelsNavBadge}
+                showChevron
+              />
+              <NavButton
+                active={section === "mesh"}
+                onClick={() => navigateFromMobileDrawer("mesh")}
+                icon={<Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Mesh"
+                badgePulse={isServingRemoteCompute}
+                badge={meshNavBadge}
+                showChevron
+              />
+              <NavButton
+                active={section === "permissions"}
+                onClick={() => navigateFromMobileDrawer("permissions")}
+                icon={<ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Permissions"
+                badge={
+                  permissionRulesCount != null && permissionRulesCount > 0
+                    ? String(permissionRulesCount)
+                    : undefined
+                }
+                showChevron
+              />
+              <NavButton
+                active={section === "settings"}
+                onClick={() => navigateFromMobileDrawer("settings")}
+                icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                label="Settings"
+                showChevron
+              />
+            </nav>
+          </div>
+
+          {/* Bottom Pinned Quick Sharing Toggle + Runtime Status Card */}
+          <div className="shrink-0 px-3 pt-3 pb-3 safe-bottom border-t border-zinc-800/80 space-y-2.5 bg-zinc-950">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[0.6875rem]">
+                <span className="text-zinc-400 font-medium">Share Compute</span>
+                <span className="font-mono text-zinc-400 truncate">
+                  {sharingModeSummary}
+                </span>
+              </div>
+              <SegmentedControl
+                options={quickSharingOptions}
+                value={sharingMode}
+                onChange={handleQuickSharingMode}
+                size="sm"
+                fullWidth
+                ariaLabel="Compute sharing mode"
+              />
             </div>
 
-            {/* Bottom Pinned Runtime Status Card */}
-            <div className="shrink-0 pt-3 mt-2 border-t border-zinc-800/80">
-              <div
-                className={`rounded-xl border p-3 text-xs space-y-2 transition ${
-                  isServingRemoteCompute
-                    ? "border-violet-500/45 bg-violet-500/10"
-                    : isComputingLocally
-                      ? "border-emerald-500/40 bg-emerald-500/10"
-                      : "border-zinc-800 bg-zinc-900/80"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
-                  <span className="text-zinc-400">Compute</span>
-                  {isServingRemoteCompute ? (
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium">
-                        <StatusDot tone="violet" pulse />
-                        Serving peer
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleTriggerFastYield()}
-                        className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium transition"
-                        title="Stop serving remote compute on this device"
-                      >
-                        Stop
-                      </button>
-                    </div>
-                  ) : isComputingLocally ? (
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium">
-                      <StatusDot tone="emerald" pulse />
-                      Active local
+            <div
+              className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
+                isServingRemoteCompute
+                  ? "border-violet-500/45 bg-violet-500/10"
+                  : isComputingLocally
+                    ? "border-emerald-500/40 bg-emerald-500/10"
+                    : "border-zinc-800 bg-zinc-900/80"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 min-h-6 pb-2 border-b border-zinc-800/80">
+                <span className="text-zinc-400">Compute</span>
+                {isServingRemoteCompute ? (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium whitespace-nowrap">
+                      <StatusDot tone="violet" pulse />
+                      Serving peer
                     </span>
-                  ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-                    status.lifecycle_state === "MODEL_WARM" ? (
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800/90 text-emerald-300 font-medium">
-                      <StatusDot tone="emerald" />
-                      Ready to share
-                    </span>
-                  ) : (
-                    <span className="text-zinc-500 font-medium">Idle</span>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">Engine</span>
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
-                    <StatusDot tone="emerald" />
-                    Active · :{status.daemon_port}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">mTLS Mesh</span>
-                  <span className="font-mono text-violet-200 truncate">
-                    :{status.mesh_port} · {status.online_peers_count} online
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">Local LLM</span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-medium truncate max-w-[140px] ${
-                      sup.state === "ready"
-                        ? "bg-violet-500/20 text-violet-200"
-                        : sup.state === "starting"
-                          ? "bg-amber-500/20 text-amber-200"
-                          : sup.state === "error"
-                            ? "bg-rose-500/20 text-rose-200"
-                            : "bg-zinc-800 text-zinc-400"
-                    }`}
-                  >
-                    {sup.state === "ready"
-                      ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
-                      : sup.state.toUpperCase()}
-                  </span>
-                </div>
-
-                {activeTps != null && (
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
-                    <span className="text-zinc-400">Throughput</span>
-                    <span className="font-mono text-emerald-300">
-                      {activeTps.toFixed(1)} tok/s
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerFastYield()}
+                      className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium transition"
+                      title="Stop serving remote compute on this device"
+                    >
+                      Stop
+                    </button>
                   </div>
+                ) : isComputingLocally ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
+                    <StatusDot tone="emerald" pulse />
+                    Active local
+                  </span>
+                ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                  status.lifecycle_state === "MODEL_WARM" ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
+                    <StatusDot tone="emerald" />
+                    Ready to share
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/60 text-zinc-400 font-medium whitespace-nowrap">
+                    <StatusDot tone="neutral" />
+                    Idle
+                  </span>
                 )}
               </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-6">
+                <span className="text-zinc-400">Engine</span>
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-emerald-500/15 text-emerald-300 font-medium whitespace-nowrap">
+                  <StatusDot tone="emerald" />
+                  Active · :{status.daemon_port}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-5">
+                <span className="text-zinc-400">mTLS Mesh</span>
+                <span className="font-mono text-violet-200 truncate">
+                  :{status.mesh_port} · {status.online_peers_count} online
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 min-h-6">
+                <span className="text-zinc-400">Local LLM</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border border-transparent font-medium truncate max-w-[140px] ${
+                    sup.state === "ready"
+                      ? "bg-violet-500/20 text-violet-200"
+                      : sup.state === "starting"
+                        ? "bg-amber-500/20 text-amber-200"
+                        : sup.state === "error"
+                          ? "bg-rose-500/20 text-rose-200"
+                          : "bg-zinc-800 text-zinc-400"
+                  }`}
+                >
+                  {sup.state === "ready"
+                    ? sup.loaded_model_name || sup.loaded_model_id || "Ready"
+                    : sup.state.toUpperCase()}
+                </span>
+              </div>
+
+              {activeTps != null && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+                  <span className="text-zinc-400">Throughput</span>
+                  <span className="font-mono text-emerald-300">
+                    {activeTps.toFixed(1)} tok/s
+                  </span>
+                </div>
+              )}
             </div>
-          </aside>
-        </div>
+          </div>
+        </section>
       )}
     </div>
   );
@@ -3570,6 +3732,7 @@ function NavButton({
   badge,
   collapsed = false,
   badgePulse = false,
+  showChevron = false,
 }: {
   active: boolean;
   onClick: () => void;
@@ -3578,6 +3741,7 @@ function NavButton({
   badge?: string;
   collapsed?: boolean;
   badgePulse?: boolean;
+  showChevron?: boolean;
 }) {
   return (
     <button
@@ -3620,15 +3784,25 @@ function NavButton({
             {icon}
             <span className="truncate">{label}</span>
           </span>
-          {badge && (
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono ${
-                active
-                  ? "bg-violet-500/25 text-violet-200"
-                  : "bg-zinc-800 text-zinc-300"
-              } ${badgePulse ? "animate-pulse" : ""}`}
-            >
-              {badge}
+          {(badge || showChevron) && (
+            <span className="flex items-center gap-1.5 shrink-0">
+              {badge && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono ${
+                    active
+                      ? "bg-violet-500/25 text-violet-200"
+                      : "bg-zinc-800 text-zinc-300"
+                  } ${badgePulse ? "animate-pulse" : ""}`}
+                >
+                  {badge}
+                </span>
+              )}
+              {showChevron && (
+                <ChevronRight
+                  className="h-3.5 w-3.5 text-zinc-500"
+                  aria-hidden="true"
+                />
+              )}
             </span>
           )}
         </>

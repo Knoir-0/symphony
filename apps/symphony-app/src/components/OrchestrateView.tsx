@@ -28,7 +28,6 @@ import {
   FolderGit2,
   FolderOpen,
   Loader2,
-  Menu,
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -1632,10 +1631,10 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <button
                   type="button"
                   onClick={() => onOpenMobileNav?.()}
-                  aria-label="Open navigation menu"
+                  aria-label="Back to menu"
                   className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
                 >
-                  <Menu className="h-4 w-4" aria-hidden="true" />
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                   {hasMobileNavActivity && (
                     <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                   )}
