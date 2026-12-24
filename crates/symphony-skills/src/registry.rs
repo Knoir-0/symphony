@@ -533,7 +533,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memory".into(),
-            description: "Save, recall, or delete persistent workspace memory notes in SQLite (shared across all chats and scheduled runs in this project).".into(),
+            description: "Manage persistent workspace memory entries in SQLite (shared across all chats and scheduled runs in this project). Use action 'recall' (by exact 'key' or keyword 'query'), 'append' (add to an existing entry or create if missing), 'edit' (surgical target/replacement or atomic edits array on an existing entry), 'save' (create a new entry, or pass overwrite=true to replace an existing entry), or 'delete'.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
@@ -541,13 +541,28 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["save", "recall", "delete"],
+                        "enum": ["recall", "save", "append", "edit", "delete"],
                         "description": "Memory operation to perform."
                     },
-                    "key": { "type": "string", "description": "Short unique memory key (required for 'save' and 'delete')." },
-                    "content": { "type": "string", "description": "Concise technical note to remember (required for 'save')." },
-                    "query": { "type": "string", "description": "Optional keyword filter for 'recall'." },
-                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save'." }
+                    "key": { "type": "string", "description": "Short unique memory key (required for 'save', 'append', 'edit', 'delete'; optional exact lookup for 'recall')." },
+                    "content": { "type": "string", "description": "Note text (required for 'save' and 'append')." },
+                    "overwrite": { "type": "boolean", "description": "For 'save': set true only when intentionally replacing an entire existing entry (default false; prefer 'append' or 'edit' to avoid losing prior notes)." },
+                    "target": { "type": "string", "description": "For 'edit': exact existing text to replace." },
+                    "replacement": { "type": "string", "description": "For 'edit': replacement text." },
+                    "edits": {
+                        "type": "array",
+                        "description": "For 'edit': optional atomic list of {target, replacement} pairs.",
+                        "items": {
+                            "type": "object",
+                            "required": ["target", "replacement"],
+                            "properties": {
+                                "target": { "type": "string" },
+                                "replacement": { "type": "string" }
+                            }
+                        }
+                    },
+                    "query": { "type": "string", "description": "Optional keyword filter for 'recall' when 'key' is not specified." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save', 'append' (merged with existing tags), or 'edit' (replaces tags only if provided)." }
                 }
             }),
             allowed_roles: all_roles(),

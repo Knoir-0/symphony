@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::domain::{McpServerRecord, ToolInvocationRecord, WorkspaceMemory};
@@ -127,6 +127,33 @@ impl SymphonyStore {
             ],
         )?;
         Ok(mem)
+    }
+
+    pub fn get_workspace_memory_by_key(
+        &self,
+        workspace_id: Uuid,
+        key: &str,
+    ) -> Result<Option<WorkspaceMemory>> {
+        let guard = self.lock()?;
+        let mut stmt = guard.prepare(
+            "SELECT id, workspace_id, key, content, tags_json, updated_at
+             FROM workspace_memories
+             WHERE workspace_id = ?1 AND key = ?2",
+        )?;
+        let row = stmt
+            .query_row(params![workspace_id.to_string(), key.trim()], |row| {
+                let tags_s: String = row.get(4)?;
+                Ok(WorkspaceMemory {
+                    id: parse_uuid(&row.get::<_, String>(0)?),
+                    workspace_id: parse_uuid(&row.get::<_, String>(1)?),
+                    key: row.get(2)?,
+                    content: row.get(3)?,
+                    tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                    updated_at: parse_dt(&row.get::<_, String>(5)?),
+                })
+            })
+            .optional()?;
+        Ok(row)
     }
 
     pub fn list_workspace_memories(
@@ -283,6 +310,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(store.list_workspace_memories(ws.id, None).unwrap().len(), 2);
+        let fetched = store
+            .get_workspace_memory_by_key(ws.id, "k1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.content, "v1-updated");
+        assert!(store
+            .get_workspace_memory_by_key(ws.id, "missing")
+            .unwrap()
+            .is_none());
         let filtered = store
             .list_workspace_memories(ws.id, Some("updated"))
             .unwrap();

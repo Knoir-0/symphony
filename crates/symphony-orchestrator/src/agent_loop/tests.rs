@@ -8068,3 +8068,192 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
         Some("README says hello kv cache.")
     );
 }
+
+#[test]
+fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
+    use super::tool_dispatch::execute_memory_tool;
+    use std::time::Instant;
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("mem-guard-ws", "/tmp/mem-guard-ws", "main")
+        .unwrap();
+
+    // 1. Initial save succeeds
+    let out = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "save",
+            "key": "easter-eggs",
+            "content": "Secret #1: cat",
+            "tags": ["easter-egg", "launcher"]
+        }),
+        Instant::now(),
+    );
+    assert!(out.success, "initial save should succeed: {}", out.output);
+
+    // 2. Second save on same key without overwrite=true is rejected and preserves content
+    let blocked = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "save",
+            "key": "easter-eggs",
+            "content": "Secret #2: dog"
+        }),
+        Instant::now(),
+    );
+    assert!(!blocked.success, "save without overwrite=true must fail");
+    assert!(blocked.output.contains("already exists"));
+    assert!(blocked.output.contains("action='append'"));
+    assert_eq!(
+        store
+            .get_workspace_memory_by_key(ws.id, "easter-eggs")
+            .unwrap()
+            .unwrap()
+            .content,
+        "Secret #1: cat"
+    );
+
+    // 3. Append adds to existing entry and merges tags without duplicates
+    let appended = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "append",
+            "key": "easter-eggs",
+            "content": "Secret #2: dog",
+            "tags": ["launcher", "dog"]
+        }),
+        Instant::now(),
+    );
+    assert!(
+        appended.success,
+        "append should succeed: {}",
+        appended.output
+    );
+    let mem = store
+        .get_workspace_memory_by_key(ws.id, "easter-eggs")
+        .unwrap()
+        .unwrap();
+    assert_eq!(mem.content, "Secret #1: cat\n\nSecret #2: dog");
+    assert_eq!(mem.tags, vec!["easter-egg", "launcher", "dog"]);
+
+    // 4. Append on missing key creates a new entry
+    let created = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "append",
+            "key": "bug-report",
+            "content": "== OPEN ==\nBUG-1: foo\n\n== CLOSED ==\n(none)",
+            "tags": ["bugs"]
+        }),
+        Instant::now(),
+    );
+    assert!(created.success, "append on missing key should create it");
+
+    // 5. Recall by exact key returns only that entry
+    let recalled = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "recall",
+            "key": "easter-eggs"
+        }),
+        Instant::now(),
+    );
+    assert!(recalled.success);
+    assert!(recalled.output.contains("Secret #1: cat"));
+    assert!(!recalled.output.contains("BUG-1"));
+
+    // 6. Edit supports atomic batch edits and preserves tags when omitted
+    let edited = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "edit",
+            "key": "bug-report",
+            "edits": [
+                { "target": "BUG-1: foo", "replacement": "(none)" },
+                { "target": "== CLOSED ==\n(none)", "replacement": "== CLOSED ==\nBUG-1: fixed" }
+            ]
+        }),
+        Instant::now(),
+    );
+    assert!(
+        edited.success,
+        "batch edit should succeed: {}",
+        edited.output
+    );
+    let bug_mem = store
+        .get_workspace_memory_by_key(ws.id, "bug-report")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bug_mem.content,
+        "== OPEN ==\n(none)\n\n== CLOSED ==\nBUG-1: fixed"
+    );
+    assert_eq!(bug_mem.tags, vec!["bugs"]);
+
+    // 7. Failed batch edit is atomic (first edit does not persist when second fails)
+    let bad_edit = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "edit",
+            "key": "bug-report",
+            "edits": [
+                { "target": "BUG-1: fixed", "replacement": "BUG-1: changed" },
+                { "target": "DOES NOT EXIST", "replacement": "nope" }
+            ]
+        }),
+        Instant::now(),
+    );
+    assert!(!bad_edit.success);
+    assert_eq!(
+        store
+            .get_workspace_memory_by_key(ws.id, "bug-report")
+            .unwrap()
+            .unwrap()
+            .content,
+        "== OPEN ==\n(none)\n\n== CLOSED ==\nBUG-1: fixed"
+    );
+
+    // 8. Save with overwrite=true explicitly replaces the entry
+    let replaced = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "save",
+            "key": "easter-eggs",
+            "content": "Consolidated secrets list",
+            "overwrite": true,
+            "tags": ["easter-egg"]
+        }),
+        Instant::now(),
+    );
+    assert!(replaced.success, "explicit overwrite should succeed");
+    assert!(replaced.output.contains("Replaced workspace memory"));
+    let updated = store
+        .get_workspace_memory_by_key(ws.id, "easter-eggs")
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.content, "Consolidated secrets list");
+    assert_eq!(updated.tags, vec!["easter-egg"]);
+
+    // 9. Compaction placeholders are rejected
+    let placeholder = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({
+            "action": "append",
+            "key": "easter-eggs",
+            "content": "[compacted: earlier notes]"
+        }),
+        Instant::now(),
+    );
+    assert!(!placeholder.success);
+    assert!(placeholder.output.contains("compaction placeholder"));
+}
