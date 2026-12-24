@@ -48,6 +48,9 @@ pub struct CatalogModelView {
     pub is_installed: bool,
     #[serde(default)]
     pub lan_peers: Vec<String>,
+    /// Host-computed effective context window (in tokens) when loaded on this device.
+    #[serde(default)]
+    pub effective_context: Option<u32>,
 }
 
 /// Enriched mesh-synced custom catalog entry with host-specific compatibility and LAN state.

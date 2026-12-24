@@ -450,12 +450,15 @@ pub fn effective_launch_tuning_with_options(
     };
 
     // Only stream Per-Layer Embeddings / Engram tables lazily from SSD via CPU when the full
-    // un-offloaded model does not comfortably fit in usable memory with ~2 GiB KV/runtime headroom.
+    // un-offloaded model plus active KV cache does not comfortably fit in usable memory with
+    // ~2 GiB compute/runtime headroom.
     let full_size_bytes = crate::catalog::find_catalog_entry(&model.model_id)
         .map(|entry| entry.size_bytes)
         .unwrap_or(model.size_bytes);
     let full_model_mb = full_size_bytes / (1024 * 1024);
-    let ssd_ple_offload = full_model_mb.saturating_add(2_048) > hardware.usable_mem_mb;
+    let kv_mb = estimate_kv_cache_mib(model, ctx_tokens, kv_quant);
+    let ssd_ple_offload =
+        full_model_mb.saturating_add(kv_mb).saturating_add(2_048) > hardware.usable_mem_mb;
 
     // On <= 8 GiB discrete GPUs, keep mmproj in host RAM so the 640 MB–2 GB vision projector
     // does not crowd LLM layers out of VRAM.
@@ -490,6 +493,9 @@ pub struct ModelsInventorySnapshot {
     /// Persisted per-model context-window overrides (`model_id -> tokens`).
     #[serde(default)]
     pub model_context_overrides: BTreeMap<String, u32>,
+    /// Host-computed effective context windows (`model_id -> tokens`) for each installed model.
+    #[serde(default)]
+    pub model_effective_contexts: BTreeMap<String, u32>,
     /// Persisted KV-cache quantization profile (`balanced` or `compact`).
     #[serde(default)]
     pub kv_cache_quant: KvCacheQuant,
@@ -901,17 +907,55 @@ impl LocalInferenceRuntime {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let (context_length_override, model_context_overrides, kv_cache_quant) = self
+            .node_config()
+            .map(|c| {
+                (
+                    c.context_length_override,
+                    c.model_context_overrides,
+                    c.kv_cache_quant,
+                )
+            })
+            .unwrap_or((None, BTreeMap::new(), KvCacheQuant::Balanced));
+
+        let model_effective_contexts: BTreeMap<String, u32> = installed
+            .iter()
+            .map(|m| (m.model_id.clone(), self.resolve_effective_context(m)))
+            .collect();
+
         let catalog = curated_gguf_catalog()
             .into_iter()
             .map(|entry| {
                 let fit_badge = entry.evaluate_fit(self.hardware.usable_mem_mb);
                 let is_installed = installed_ids.contains(entry.model_id.as_str());
                 let lan_peers = self.downloader.peers_having_sha256(&entry.sha256);
+                let synthetic = InstalledModel {
+                    model_id: entry.model_id.clone(),
+                    display_name: entry.display_name.clone(),
+                    file_path: entry
+                        .primary_filename
+                        .clone()
+                        .unwrap_or_else(|| entry.model_id.clone()),
+                    size_bytes: entry.size_bytes,
+                    sha256: entry.sha256.clone(),
+                    quantization: entry.quantization.clone(),
+                    param_billions: entry.param_billions,
+                    recommended_context: entry.recommended_context,
+                    source_url: Some(entry.download_url.clone()),
+                    bench_tok_per_sec: None,
+                    mmproj_path: None,
+                    supports_vision: entry.supports_vision,
+                    supports_audio: entry.supports_audio,
+                    thinking_levels: entry.thinking_levels.clone(),
+                    installed_at: Utc::now(),
+                };
+                let effective_context = Some(self.resolve_effective_context(&synthetic));
                 CatalogModelView {
                     entry,
                     fit_badge,
                     is_installed,
                     lan_peers,
+                    effective_context,
                 }
             })
             .collect();
@@ -945,16 +989,6 @@ impl LocalInferenceRuntime {
         let downloads = self.downloader.list_downloads();
         let supervisor = self.supervisor.status().await;
         let llama_server = self.resolve_llama_binary();
-        let (context_length_override, model_context_overrides, kv_cache_quant) = self
-            .node_config()
-            .map(|c| {
-                (
-                    c.context_length_override,
-                    c.model_context_overrides,
-                    c.kv_cache_quant,
-                )
-            })
-            .unwrap_or((None, BTreeMap::new(), KvCacheQuant::Balanced));
 
         Ok(ModelsInventorySnapshot {
             hardware: self.hardware.clone(),
@@ -966,6 +1000,7 @@ impl LocalInferenceRuntime {
             llama_server,
             context_length_override,
             model_context_overrides,
+            model_effective_contexts,
             kv_cache_quant,
         })
     }
@@ -1101,6 +1136,39 @@ impl LocalInferenceRuntime {
             }
         }
         Ok(true)
+    }
+
+    /// Resolves the effective context window (in tokens) that `model` will boot with on this host,
+    /// honoring per-model override -> global runtime override -> hardware-aware Auto + platform clamp.
+    pub fn resolve_effective_context(&self, model: &InstalledModel) -> u32 {
+        let (model_ctx_override, cfg_ctx_override, kv_quant) = self
+            .node_config()
+            .map(|c| {
+                (
+                    c.model_context_overrides.get(&model.model_id).copied(),
+                    c.context_length_override,
+                    c.kv_cache_quant,
+                )
+            })
+            .unwrap_or((None, None, KvCacheQuant::Balanced));
+        let requested_ctx = model_ctx_override.or(cfg_ctx_override);
+        let raw = effective_context_for_hardware_with_quant(
+            &self.hardware,
+            model,
+            requested_ctx,
+            kv_quant,
+        )
+        .unwrap_or(model.recommended_context);
+        let max_ctx = if self.hardware.platform == PlatformTarget::Android {
+            if self.hardware.total_ram_mb >= 12_000 && self.hardware.usable_mem_mb >= 3_500 {
+                16_384
+            } else {
+                8_192
+            }
+        } else {
+            262_144
+        };
+        raw.clamp(2_048, max_ctx)
     }
 
     pub async fn load_model(

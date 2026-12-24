@@ -100,7 +100,13 @@ export function LocalCatalogPane({
           </div>
         ) : (
           filteredCatalog.map(
-            ({ entry, fit_badge, is_installed, lan_peers }) => {
+            ({
+              entry,
+              fit_badge,
+              is_installed,
+              lan_peers,
+              effective_context,
+            }) => {
               const hasLanPeer = lan_peers && lan_peers.length > 0;
               const isDownloading = activeDownloadIds.has(entry.model_id);
 
@@ -148,7 +154,10 @@ export function LocalCatalogPane({
                     <div className="text-[0.6875rem] text-zinc-400 font-mono truncate">
                       <span className="sm:hidden">{entry.quantization} · </span>
                       {entry.param_billions}B · {formatBytes(entry.size_bytes)} ·{" "}
-                      {Math.round(entry.recommended_context / 1024)}k ctx · SHA{" "}
+                      {Math.round(
+                        (effective_context ?? entry.recommended_context) / 1024,
+                      )}
+                      k ctx · SHA{" "}
                       {entry.sha256.slice(0, 10)}…
                     </div>
                   </div>

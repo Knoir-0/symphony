@@ -351,6 +351,7 @@ export interface CatalogModelView {
   fit_badge: HardwareFitBadge;
   is_installed: boolean;
   lan_peers: string[];
+  effective_context?: number | null;
 }
 
 export type CustomModelFormat = "gguf" | "lite_rt";
@@ -430,6 +431,7 @@ export interface ModelsInventorySnapshot {
   llama_server: ResolvedLlamaBinary | null;
   context_length_override?: number | null;
   model_context_overrides?: Record<string, number>;
+  model_effective_contexts?: Record<string, number>;
   kv_cache_quant?: KvCacheQuant;
 }
 

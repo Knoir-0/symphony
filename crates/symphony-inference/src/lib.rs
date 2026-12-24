@@ -740,6 +740,67 @@ CPU revision\t: 1
         let inv3 = runtime.models_inventory().await.unwrap();
         assert_eq!(inv3.context_length_override, Some(65_536));
         assert_eq!(inv3.kv_cache_quant, KvCacheQuant::Compact);
+        // Curated catalog views populate host-computed effective_context.
+        assert!(inv3
+            .catalog
+            .iter()
+            .all(|v| v.effective_context.is_some_and(|c| c >= 2_048)));
+
+        // KV-aware PLE offload: Qwen 4 UD-Q4_K_XL (34.6 GiB full) on a 40 GiB Metal limit
+        // keeps SSD Engram offload enabled at 128K so KV cache has safe headroom, and disables
+        // it on a 64 GiB usable Metal limit where full weights + 128K KV fit comfortably.
+        let mac_40g = HardwareProfile {
+            os: symphony_core::domain::OsFamily::Macos,
+            arch: symphony_core::domain::CpuArch::Arm64,
+            platform: PlatformTarget::Macos,
+            cpu_brand: "Apple M4 Pro".into(),
+            cpu_cores: 14,
+            gpu_name: "Apple M4 Pro Unified GPU (Metal)".into(),
+            total_ram_mb: 49_152,
+            usable_mem_mb: 40_960,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Metal,
+            recommended_tier: symphony_core::domain::ModelTier::Large,
+        };
+        let qwen4_q4 = InstalledModel {
+            model_id: "qwen4-35b-a3b-ud-q4_k_xl".into(),
+            display_name: "Qwen 4 35B-A3B".into(),
+            file_path: "/tmp/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf".into(),
+            size_bytes: 24_719_106_144 + 11_520_258_240,
+            sha256: "33".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 35,
+            recommended_context: 65_536,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+        let tuning_40g_128k = effective_launch_tuning_with_options(
+            &mac_40g,
+            InferenceBackend::Metal,
+            &qwen4_q4,
+            131_072,
+            KvCacheQuant::Balanced,
+        );
+        assert!(tuning_40g_128k.ssd_ple_offload);
+
+        let mac_64g_usable = HardwareProfile {
+            total_ram_mb: 98_304,
+            usable_mem_mb: 65_536,
+            ..mac_40g
+        };
+        let tuning_64g_128k = effective_launch_tuning_with_options(
+            &mac_64g_usable,
+            InferenceBackend::Metal,
+            &qwen4_q4,
+            131_072,
+            KvCacheQuant::Balanced,
+        );
+        assert!(!tuning_64g_128k.ssd_ple_offload);
     }
 
     #[tokio::test]

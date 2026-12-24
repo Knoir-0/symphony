@@ -174,6 +174,7 @@ export function LocalRuntimePane({
 
   const currentCtxOverride = inventory.context_length_override ?? null;
   const modelCtxOverrides = inventory.model_context_overrides ?? {};
+  const modelEffectiveContexts = inventory.model_effective_contexts ?? {};
   const currentKvQuant: KvCacheQuant = inventory.kv_cache_quant ?? "balanced";
   const isUpdatingSettings = isModelBusy === "__settings__";
   const androidSupports16k =
@@ -376,7 +377,7 @@ export function LocalRuntimePane({
                     ? `Pinned to ${Math.round(pinnedCtx / 1024)}K for this model`
                     : currentCtxOverride != null
                       ? `Inherits runtime default (${Math.round(currentCtxOverride / 1024)}K)`
-                      : `Inherits runtime Auto (catalog ${Math.round(m.recommended_context / 1024)}K)`}
+                      : `Inherits runtime Auto (${Math.round((modelEffectiveContexts[m.model_id] ?? m.recommended_context) / 1024)}K on this device)`}
                   {!isLoaded
                     ? " · Saves without loading"
                     : " · Deferred if generating"}
@@ -936,7 +937,7 @@ export function LocalRuntimePane({
                         {m.param_billions}B · {formatBytes(m.size_bytes)} ·{" "}
                         {modelCtxOverrides[m.model_id] != null
                           ? `${Math.round(modelCtxOverrides[m.model_id] / 1024)}k ctx (pinned)`
-                          : `${Math.round(m.recommended_context / 1024)}k ctx`}
+                          : `${Math.round((modelEffectiveContexts[m.model_id] ?? m.recommended_context) / 1024)}k ctx`}
                         {m.bench_tok_per_sec
                           ? ` · ${m.bench_tok_per_sec.toFixed(1)} tok/s`
                           : ""}
