@@ -211,6 +211,11 @@ pub struct AgentLoopResult {
     pub tool_calls_executed: usize,
     pub loaded_skills: Vec<String>,
     pub modified_files: Vec<String>,
+    /// Canonical post-loop non-system conversation transcript (`messages[1..]` plus the final
+    /// `<think>`-stripped assistant reply) so subsequent user turns in the same active thread can
+    /// replay the exact Turn-N prefix (including `<turn_context>` and tool turns) for KV-cache reuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcript: Vec<AgentChatMessage>,
 }
 
 /// Abstraction over a single LLM inference turn (implemented by local `LocalInferenceRuntime`
@@ -2239,6 +2244,10 @@ where
         job_manager.abort_all_and_record(abort_reason, config, store, &mut on_event);
     }
 
+    // Capture the final assistant turn before UI-only `questions` block extraction so the
+    // canonical transcript matches the exact tokens cached by the inference backend.
+    let raw_final_for_transcript = final_content.clone();
+
     if permission_policy.interactive
         && config.task_id.is_none()
         && !cancel_token.is_cancelled()
@@ -2254,6 +2263,31 @@ where
         }
     }
 
+    let mut transcript = if messages.len() > 1 {
+        messages[1..].to_vec()
+    } else {
+        Vec::new()
+    };
+    if !cancel_token.is_cancelled() {
+        if let Some(clean_final) = strip_think_blocks_for_history(&raw_final_for_transcript) {
+            if let Some(last) = transcript
+                .last_mut()
+                .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
+            {
+                if let Some(ref mut existing) = last.content {
+                    if !existing.is_empty() {
+                        existing.push_str("\n\n");
+                    }
+                    existing.push_str(&clean_final);
+                } else {
+                    last.content = Some(clean_final);
+                }
+            } else {
+                transcript.push(AgentChatMessage::assistant(clean_final));
+            }
+        }
+    }
+
     Ok(AgentLoopResult {
         final_content,
         turns_used,
@@ -2263,5 +2297,6 @@ where
         tool_calls_executed,
         loaded_skills,
         modified_files,
+        transcript,
     })
 }

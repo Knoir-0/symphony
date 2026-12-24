@@ -300,6 +300,21 @@ pub(crate) struct AbortedGoalRecord {
     pub(crate) saw_turn_finished: bool,
 }
 
+/// Bounded in-memory cache of canonical non-system `AgentChatMessage` transcripts per `goal_id`
+/// so follow-up user turns in an active thread replay the exact prior prompt prefix (including
+/// `<turn_context>` and tool call/result turns) instead of busting the KV cache at `messages[1]`.
+const MAX_CACHED_AGENT_TRANSCRIPTS: usize = 32;
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedAgentTranscript {
+    pub(crate) last_persisted_msg_count: usize,
+    pub(crate) last_persisted_msg_id: Option<Uuid>,
+    pub(crate) read_only: bool,
+    pub(crate) include_media: bool,
+    pub(crate) last_used_at: Instant,
+    pub(crate) messages: Vec<symphony_inference::AgentChatMessage>,
+}
+
 pub struct MeshInner {
     pub(crate) runtime: LocalInferenceRuntime,
     pub(crate) cred_store: MeshCredentialStore,
@@ -319,6 +334,7 @@ pub struct MeshInner {
     >,
     pub(crate) sse_owned_goals: Mutex<BTreeSet<Uuid>>,
     pub(crate) recently_aborted_goals: Mutex<BTreeMap<Uuid, AbortedGoalRecord>>,
+    pub(crate) cached_agent_transcripts: Mutex<BTreeMap<Uuid, CachedAgentTranscript>>,
     pub(crate) active_chat_streams: RwLock<BTreeMap<Uuid, ActiveChatStreamSnapshot>>,
     pub(crate) remote_active_automation_runs:
         RwLock<BTreeMap<NodeId, Vec<ActiveAutomationRunSnapshot>>>,
@@ -354,6 +370,71 @@ impl MeshInner {
             .read()
             .map(|a| *a)
             .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], DEFAULT_MESH_PORT)))
+    }
+
+    pub(crate) fn get_cached_agent_transcript(
+        &self,
+        goal_id: Uuid,
+        persisted_msg_count: usize,
+        last_persisted_msg_id: Option<Uuid>,
+        read_only: bool,
+        include_media: bool,
+    ) -> Option<Vec<symphony_inference::AgentChatMessage>> {
+        let mut guard = self.cached_agent_transcripts.lock().ok()?;
+        let entry = guard.get_mut(&goal_id)?;
+        if entry.last_persisted_msg_count == persisted_msg_count
+            && entry.last_persisted_msg_id == last_persisted_msg_id
+            && entry.read_only == read_only
+            && entry.include_media == include_media
+            && !entry.messages.is_empty()
+        {
+            entry.last_used_at = Instant::now();
+            Some(entry.messages.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn put_cached_agent_transcript(
+        &self,
+        goal_id: Uuid,
+        persisted_msg_count: usize,
+        last_persisted_msg_id: Option<Uuid>,
+        read_only: bool,
+        include_media: bool,
+        messages: Vec<symphony_inference::AgentChatMessage>,
+    ) {
+        if messages.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.cached_agent_transcripts.lock() {
+            if !guard.contains_key(&goal_id) && guard.len() >= MAX_CACHED_AGENT_TRANSCRIPTS {
+                if let Some(oldest_id) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_used_at)
+                    .map(|(k, _)| *k)
+                {
+                    guard.remove(&oldest_id);
+                }
+            }
+            guard.insert(
+                goal_id,
+                CachedAgentTranscript {
+                    last_persisted_msg_count: persisted_msg_count,
+                    last_persisted_msg_id,
+                    read_only,
+                    include_media,
+                    last_used_at: Instant::now(),
+                    messages,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn invalidate_cached_agent_transcript(&self, goal_id: Uuid) {
+        if let Ok(mut guard) = self.cached_agent_transcripts.lock() {
+            guard.remove(&goal_id);
+        }
     }
 
     pub(crate) fn mesh_port(&self) -> u16 {
@@ -631,6 +712,7 @@ impl MeshManager {
             pending_approval_waiters: Mutex::new(BTreeMap::new()),
             sse_owned_goals: Mutex::new(BTreeSet::new()),
             recently_aborted_goals: Mutex::new(BTreeMap::new()),
+            cached_agent_transcripts: Mutex::new(BTreeMap::new()),
             active_chat_streams: RwLock::new(BTreeMap::new()),
             remote_active_automation_runs: RwLock::new(BTreeMap::new()),
             live_chat_tx,

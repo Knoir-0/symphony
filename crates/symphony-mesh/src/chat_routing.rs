@@ -419,6 +419,7 @@ impl MeshManager {
                 agent_messages: Vec::new(),
                 tools: Vec::new(),
                 goal_id: None,
+                cache_prompt: Some(false),
             })
             .send()
             .await
@@ -814,6 +815,7 @@ impl MeshManager {
                     agent_messages: Vec::new(),
                     tools: Vec::new(),
                     goal_id: Some(goal_id),
+                    cache_prompt: None,
                 })
                 .send() => r,
         };

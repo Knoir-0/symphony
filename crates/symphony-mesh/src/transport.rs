@@ -146,6 +146,10 @@ pub struct RemoteChatRequest {
     /// Optional chat goal ID so `POST /mesh/v1/chat/abort` can cancel this specific stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_id: Option<Uuid>,
+    /// Optional `cache_prompt` override for the peer's inference backend (e.g. `Some(false)` for
+    /// one-shot title summaries so they don't evict an active conversation's KV cache).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_prompt: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -900,7 +904,8 @@ async fn handle_remote_chat(
                     ChatCompletionOptions::new()
                         .with_model_hint(req.model_id)
                         .with_temperature(req.temperature)
-                        .with_thinking(req.thinking_level),
+                        .with_thinking(req.thinking_level)
+                        .with_cache_prompt_opt(req.cache_prompt),
                     |_| {},
                 )
                 .await
@@ -936,7 +941,8 @@ async fn handle_remote_chat(
                 ChatCompletionOptions::new()
                     .with_model_hint(req.model_id)
                     .with_temperature(req.temperature)
-                    .with_thinking(req.thinking_level),
+                    .with_thinking(req.thinking_level)
+                    .with_cache_prompt_opt(req.cache_prompt),
                 |_| {},
             )
             .await
@@ -1002,6 +1008,7 @@ async fn handle_remote_chat(
                         .with_model_hint(req.model_id)
                         .with_temperature(req.temperature)
                         .with_thinking(req.thinking_level)
+                        .with_cache_prompt_opt(req.cache_prompt)
                         .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteChatSseEvent::Delta {
@@ -1049,6 +1056,7 @@ async fn handle_remote_chat(
                         .with_model_hint(req.model_id)
                         .with_temperature(req.temperature)
                         .with_thinking(req.thinking_level)
+                        .with_cache_prompt_opt(req.cache_prompt)
                         .with_cancel(Some(worker_client_cancel)),
                     move |delta| {
                         let _ = tx_delta.send(RemoteChatSseEvent::Delta {
@@ -1580,6 +1588,7 @@ async fn handle_mesh_delete_goal(
         .store()
         .delete_goal(goal_id)
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+    inner.invalidate_cached_agent_transcript(goal_id);
     Ok(Json(BundleSyncAck { synced: true }))
 }
 

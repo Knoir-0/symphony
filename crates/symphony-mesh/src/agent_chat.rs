@@ -627,6 +627,7 @@ impl RoutedChatLlmAdapter {
                     agent_messages: messages,
                     tools: openai_tools,
                     goal_id: Some(self.goal_id),
+                    cache_prompt: None,
                 })
                 .send() => r,
         };
@@ -930,43 +931,60 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         LiveTurnGuard::start(mesh.inner.clone(), goal_id, cfg.node_id.to_string(), true);
     mesh.broadcast_goal_bundle(goal_id).await;
 
-    let history_raw = runtime.store().list_messages_for_goal(goal_id)?;
-    let mut history: Vec<AgentChatMessage> = Vec::new();
-    for m in history_raw.into_iter().filter(|m| m.id != user_msg.id) {
-        match m.sender_role {
-            MessageRole::User => {
-                let mc = build_message_content_with_attachments(
-                    runtime.paths(),
-                    &m.content,
-                    &m.attachments,
-                    include_media,
-                )?;
-                history.push(AgentChatMessage::user_with_content(mc));
-            }
-            MessageRole::Conductor | MessageRole::Worker => {
-                if let Some(last) = history.last_mut().filter(|msg| msg.role == "assistant") {
-                    if let Some(existing) = last.content.as_mut() {
-                        if !existing.is_empty() && !m.content.is_empty() {
-                            existing.push_str("\n\n");
-                        }
-                        existing.push_str(&m.content);
-                    } else {
-                        last.content = Some(m.content);
-                    }
-                } else {
-                    history.push(AgentChatMessage::assistant(m.content));
+    let history_raw: Vec<_> = runtime
+        .store()
+        .list_messages_for_goal(goal_id)?
+        .into_iter()
+        .filter(|m| m.id != user_msg.id)
+        .collect();
+    let mut history: Vec<AgentChatMessage> = if let Some(cached) =
+        mesh.inner.get_cached_agent_transcript(
+            goal_id,
+            history_raw.len(),
+            history_raw.last().map(|m| m.id),
+            read_only,
+            include_media,
+        ) {
+        cached
+    } else {
+        let mut rebuilt: Vec<AgentChatMessage> = Vec::new();
+        for m in history_raw {
+            match m.sender_role {
+                MessageRole::User => {
+                    let mc = build_message_content_with_attachments(
+                        runtime.paths(),
+                        &m.content,
+                        &m.attachments,
+                        include_media,
+                    )?;
+                    rebuilt.push(AgentChatMessage::user_with_content(mc));
                 }
-            }
-            MessageRole::System => {
-                let trimmed_sys = m.content.trim();
-                if !trimmed_sys.is_empty() {
-                    history.push(AgentChatMessage::user(format!(
-                        "[System Notice] {trimmed_sys}"
-                    )));
+                MessageRole::Conductor | MessageRole::Worker => {
+                    if let Some(last) = rebuilt.last_mut().filter(|msg| msg.role == "assistant") {
+                        if let Some(existing) = last.content.as_mut() {
+                            if !existing.is_empty() && !m.content.is_empty() {
+                                existing.push_str("\n\n");
+                            }
+                            existing.push_str(&m.content);
+                        } else {
+                            last.content = Some(m.content);
+                        }
+                    } else {
+                        rebuilt.push(AgentChatMessage::assistant(m.content));
+                    }
+                }
+                MessageRole::System => {
+                    let trimmed_sys = m.content.trim();
+                    if !trimmed_sys.is_empty() {
+                        rebuilt.push(AgentChatMessage::user(format!(
+                            "[System Notice] {trimmed_sys}"
+                        )));
+                    }
                 }
             }
         }
-    }
+        rebuilt
+    };
 
     let current_user_mc = build_message_content_with_attachments(
         runtime.paths(),
@@ -1330,6 +1348,19 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         Some(responder_node_id),
         &res.final_content,
     )?;
+
+    if !res.transcript.is_empty() {
+        if let Ok(persisted_after) = runtime.store().list_messages_for_goal(goal_id) {
+            mesh.inner.put_cached_agent_transcript(
+                goal_id,
+                persisted_after.len(),
+                persisted_after.last().map(|m| m.id),
+                read_only,
+                include_media,
+                res.transcript,
+            );
+        }
+    }
 
     mesh.broadcast_goal_bundle(goal_id).await;
     live_turn_guard.finish(None);

@@ -1778,3 +1778,99 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 
     node.shutdown();
 }
+
+#[test]
+fn remote_chat_request_cache_prompt_serde_roundtrip_and_backcompat() {
+    // Older peers omit `cache_prompt`; deserialization must default to `None`.
+    let legacy_json = serde_json::json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "model_id": null,
+        "temperature": 0.2,
+        "stream": false
+    });
+    let parsed: crate::transport::RemoteChatRequest =
+        serde_json::from_value(legacy_json).expect("legacy RemoteChatRequest should deserialize");
+    assert_eq!(parsed.cache_prompt, None);
+
+    // Explicitly disabling prompt caching (e.g. remote title summary) round-trips cleanly.
+    let req = crate::transport::RemoteChatRequest {
+        messages: vec![symphony_inference::ChatMessageInput::text(
+            "user",
+            "Summarize",
+        )],
+        model_id: None,
+        temperature: Some(0.2),
+        stream: false,
+        thinking_level: None,
+        agent_messages: Vec::new(),
+        tools: Vec::new(),
+        goal_id: None,
+        cache_prompt: Some(false),
+    };
+    let serialized = serde_json::to_value(&req).unwrap();
+    assert_eq!(serialized["cache_prompt"], serde_json::json!(false));
+    let roundtrip: crate::transport::RemoteChatRequest =
+        serde_json::from_value(serialized).unwrap();
+    assert_eq!(roundtrip.cache_prompt, Some(false));
+}
+
+#[tokio::test]
+async fn cached_agent_transcript_reuses_exact_history_and_invalidates_on_mismatch_or_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = spawn_test_mesh_node(
+        &dir.path().join("cache-node"),
+        "Cache Node",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+
+    let goal_id = Uuid::new_v4();
+    let last_msg_id = Uuid::new_v4();
+    let transcript = vec![
+        symphony_inference::AgentChatMessage::user("<turn_context>mem</turn_context>\n\nHi"),
+        symphony_inference::AgentChatMessage::assistant("Hello!"),
+    ];
+
+    node.inner.put_cached_agent_transcript(
+        goal_id,
+        2,
+        Some(last_msg_id),
+        false,
+        false,
+        transcript.clone(),
+    );
+
+    // Exact match returns the cached transcript.
+    let hit = node
+        .inner
+        .get_cached_agent_transcript(goal_id, 2, Some(last_msg_id), false, false);
+    assert_eq!(hit.as_ref().map(|v| v.len()), Some(2));
+    assert_eq!(
+        hit.as_ref().and_then(|v| v[0].content.as_deref()),
+        Some("<turn_context>mem</turn_context>\n\nHi")
+    );
+
+    // Mode switch, media flag change, or out-of-band synced message misses cleanly.
+    assert!(node
+        .inner
+        .get_cached_agent_transcript(goal_id, 2, Some(last_msg_id), true, false)
+        .is_none());
+    assert!(node
+        .inner
+        .get_cached_agent_transcript(goal_id, 2, Some(last_msg_id), false, true)
+        .is_none());
+    assert!(node
+        .inner
+        .get_cached_agent_transcript(goal_id, 3, Some(Uuid::new_v4()), false, false)
+        .is_none());
+
+    // Explicit invalidation (e.g. goal deletion) clears the entry.
+    node.inner.invalidate_cached_agent_transcript(goal_id);
+    assert!(node
+        .inner
+        .get_cached_agent_transcript(goal_id, 2, Some(last_msg_id), false, false)
+        .is_none());
+
+    node.shutdown();
+}

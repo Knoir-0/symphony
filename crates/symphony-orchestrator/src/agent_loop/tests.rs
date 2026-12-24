@@ -7903,3 +7903,168 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
     let sys = captured_system.lock().unwrap();
     assert!(sys.contains("Mobile-Hosted Workspace Scope"));
 }
+
+#[tokio::test]
+async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turns() {
+    struct SequenceCaptureLlm {
+        seen: Arc<std::sync::Mutex<Vec<Vec<AgentChatMessage>>>>,
+        responses: Arc<std::sync::Mutex<std::collections::VecDeque<ToolChatCompletionOutput>>>,
+    }
+
+    impl AgentLlmPort for SequenceCaptureLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            self.seen.lock().unwrap().push(messages);
+            let next = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("expected scripted response");
+            Box::pin(async move { Ok(next) })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("README.md"), "hello kv cache\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("KVTest", tmp.path().to_string_lossy().into_owned(), "main")
+        .unwrap();
+    store
+        .upsert_workspace_memory(ws.id, "conventions", "Keep prefixes stable.", Vec::new())
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "KV Test", "Read README", None)
+        .unwrap();
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let responses = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+        vec![
+            // User Turn 1, Step 1: invoke a read-only tool
+            ToolChatCompletionOutput {
+                content: "<think>Let me inspect README.md.</think>".into(),
+                tool_calls: vec![ToolCallRequest {
+                    id: "call_1".into(),
+                    name: "file".into(),
+                    arguments: json!({ "action": "read", "path": "README.md" }),
+                    thought_signature: None,
+                }],
+                tokens_generated: 12,
+                tok_per_sec: 20.0,
+                model_id: "mock-8b".into(),
+                ..Default::default()
+            },
+            // User Turn 1, Step 2: final reply with a <think> block
+            ToolChatCompletionOutput {
+                content: "<think>All set.</think>README says hello kv cache.".into(),
+                tool_calls: vec![],
+                tokens_generated: 10,
+                tok_per_sec: 20.0,
+                model_id: "mock-8b".into(),
+                ..Default::default()
+            },
+            // User Turn 2, Step 1: follow-up reply
+            ToolChatCompletionOutput {
+                content: "Confirmed.".into(),
+                tool_calls: vec![],
+                tokens_generated: 4,
+                tok_per_sec: 20.0,
+                model_id: "mock-8b".into(),
+                ..Default::default()
+            },
+        ],
+    )));
+
+    let llm = SequenceCaptureLlm {
+        seen: Arc::clone(&seen),
+        responses: Arc::clone(&responses),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::default();
+    let config = AgentLoopConfig {
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: ws.root_path.clone(),
+        role: AgentRole::Coder,
+        read_only: false,
+        max_turns: Some(4),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        context_length: Some(32_768),
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    let res1 = run_agent_loop(
+        &config,
+        "Base system prompt",
+        "Read README.md",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(!res1.transcript.is_empty());
+
+    let res2 = run_agent_loop(
+        &config,
+        "Base system prompt",
+        "And confirm?",
+        res1.transcript.clone(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.final_content, "Confirmed.");
+
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    // Turn 1 Step 2 sent [system, <turn_context>+user1, assistant(tool_call), tool(result)]
+    let turn1_step2 = &calls[1];
+    // Turn 2 Step 1 must start with the EXACT same prefix (byte-for-byte), followed by
+    // the clean Turn-1 assistant reply and the new Turn-2 user message.
+    let turn2_step1 = &calls[2];
+    assert!(turn2_step1.len() == turn1_step2.len() + 2);
+    assert_eq!(
+        serde_json::to_value(&turn2_step1[..turn1_step2.len()]).unwrap(),
+        serde_json::to_value(turn1_step2).unwrap(),
+        "Turn 2 must preserve the exact Turn 1 KV-cache prefix (including <turn_context> and tool turns)"
+    );
+    assert_eq!(
+        turn2_step1[turn1_step2.len()].content.as_deref(),
+        Some("README says hello kv cache.")
+    );
+}

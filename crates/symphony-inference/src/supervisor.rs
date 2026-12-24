@@ -171,6 +171,11 @@ impl ChatCompletionOptions {
         self
     }
 
+    pub fn with_cache_prompt_opt(mut self, cache_prompt: Option<bool>) -> Self {
+        self.cache_prompt = cache_prompt;
+        self
+    }
+
     pub fn with_cancel(mut self, cancel_token: Option<CancellationToken>) -> Self {
         self.cancel_token = cancel_token;
         self

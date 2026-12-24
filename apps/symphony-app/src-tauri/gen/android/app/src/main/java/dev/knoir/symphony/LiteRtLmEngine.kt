@@ -232,7 +232,7 @@ object LiteRtLmEngine {
                         lastUserPrompt = null
                     }
                     historyMessages.add(Message.model(content))
-                    historyPairs.add("model" to content)
+                    historyPairs.add("model" to normalizeModelTurnForCache(content))
                 }
                 else -> {
                     if (lastUserPrompt != null) {
@@ -374,7 +374,7 @@ object LiteRtLmEngine {
             if (canKeepWarm && convToHandle != null) {
                 val nextTurns = historyPairs + listOf(
                     "user" to finalPrompt,
-                    "model" to assistantReply.toString(),
+                    "model" to normalizeModelTurnForCache(assistantReply.toString()),
                 )
                 var closeOrphan = false
                 synchronized(engineLock) {
@@ -589,6 +589,71 @@ object LiteRtLmEngine {
             sb.append(String.format(Locale.US, "%02x", b))
         }
         return sb.toString()
+    }
+
+    /**
+     * Strips `<think>...</think>` and `<|channel>thought...<channel|>` reasoning blocks
+     * (matching Rust's `strip_think_blocks_for_history`) so warm `Conversation` cache keys still
+     * match when `agent_loop` strips reasoning tokens before sending the next turn.
+     */
+    private fun normalizeModelTurnForCache(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val lower = raw.lowercase(Locale.US)
+        val tagPairs = arrayOf(
+            "<think>" to "</think>",
+            "<|channel>thought" to "<channel|>",
+        )
+        val visible = StringBuilder(raw.length)
+        var cursor = 0
+
+        var earliestOpen = -1
+        for ((openTag, _) in tagPairs) {
+            val pos = lower.indexOf(openTag)
+            if (pos >= 0 && (earliestOpen < 0 || pos < earliestOpen)) {
+                earliestOpen = pos
+            }
+        }
+        var earliestClose = -1
+        var earliestCloseLen = 0
+        for ((_, closeTag) in tagPairs) {
+            val pos = lower.indexOf(closeTag)
+            if (pos >= 0 && (earliestClose < 0 || pos < earliestClose)) {
+                earliestClose = pos
+                earliestCloseLen = closeTag.length
+            }
+        }
+        if (earliestClose >= 0 && (earliestOpen < 0 || earliestClose < earliestOpen)) {
+            cursor = earliestClose + earliestCloseLen
+        }
+
+        var unclosed = false
+        while (cursor < raw.length) {
+            var nextStart = -1
+            var nextOpenLen = 0
+            var nextCloseTag = ""
+            for ((openTag, closeTag) in tagPairs) {
+                val pos = lower.indexOf(openTag, cursor)
+                if (pos >= 0 && (nextStart < 0 || pos < nextStart)) {
+                    nextStart = pos
+                    nextOpenLen = openTag.length
+                    nextCloseTag = closeTag
+                }
+            }
+            if (nextStart < 0) break
+            visible.append(raw, cursor, nextStart)
+            val afterOpen = nextStart + nextOpenLen
+            val closePos = lower.indexOf(nextCloseTag, afterOpen)
+            if (closePos >= 0) {
+                cursor = closePos + nextCloseTag.length
+            } else {
+                unclosed = true
+                break
+            }
+        }
+        if (!unclosed && cursor < raw.length) {
+            visible.append(raw, cursor, raw.length)
+        }
+        return visible.toString().trim()
     }
 
     private fun extractText(message: Message): String {

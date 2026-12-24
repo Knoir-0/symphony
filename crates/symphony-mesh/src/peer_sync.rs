@@ -290,6 +290,7 @@ impl MeshInner {
         let remote_deleted_set: BTreeSet<Uuid> = remote_deleted_goal_ids.into_iter().collect();
         for deleted_id in &remote_deleted_set {
             let _ = self.runtime.store().delete_goal(*deleted_id);
+            self.invalidate_cached_agent_transcript(*deleted_id);
         }
 
         let local_deleted_set: BTreeSet<Uuid> = self
