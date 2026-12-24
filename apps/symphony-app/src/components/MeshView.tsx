@@ -480,6 +480,13 @@ export function MeshView({
           ? "amber"
           : "violet";
 
+  const localSharingTone: "emerald" | "violet" | "neutral" =
+    localSharingMode === "on"
+      ? "emerald"
+      : localSharingMode === "idle"
+        ? "violet"
+        : "neutral";
+
   const localModeShort =
     localSharingMode === "on"
       ? "Always On"
@@ -1396,7 +1403,7 @@ export function MeshView({
               searchQuery={railSearch}
               localIsSharing={localIsSharing}
               localModeShort={localModeShort}
-              localStateTone={localStateTone}
+              localStateTone={localSharingTone}
               isMeshBusy={isMeshBusy}
               onSetRailFilter={setRailFilter}
               onSetSearchQuery={setRailSearch}
@@ -1479,7 +1486,7 @@ export function MeshView({
             searchQuery={railSearch}
             localIsSharing={localIsSharing}
             localModeShort={localModeShort}
-            localStateTone={localStateTone}
+            localStateTone={localSharingTone}
             isMeshBusy={isMeshBusy}
             onSetRailFilter={setRailFilter}
             onSetSearchQuery={setRailSearch}
