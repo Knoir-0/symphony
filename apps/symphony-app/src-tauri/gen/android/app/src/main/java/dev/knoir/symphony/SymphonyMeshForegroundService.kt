@@ -181,6 +181,7 @@ class SymphonyMeshForegroundService : Service() {
         serviceRunning = true
         when (intent?.action) {
             ACTION_SYNC_POLICY -> {
+                val wasComputing = isComputing
                 shareEnabled = intent.getBooleanExtra(EXTRA_SHARE_ENABLED, shareEnabled)
                 isComputing = intent.getBooleanExtra(EXTRA_IS_COMPUTING, isComputing)
                 maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
@@ -194,18 +195,21 @@ class SymphonyMeshForegroundService : Service() {
                 persistPolicy()
                 if (!shareEnabled) {
                     isComputing = false
-                    SymphonyNativeBridge.notifyShareToggleFromNotification(false)
-                    LiteRtLmEngine.emergencyAbortAndUnload()
+                    val shouldEvict = SymphonyNativeBridge.notifyShareToggleFromNotification(false)
+                    if (shouldEvict || wasComputing) {
+                        LiteRtLmEngine.emergencyAbortAndUnload()
+                    }
                 }
             }
             ACTION_TOGGLE_SHARE -> {
+                val wasComputing = isComputing
                 shareEnabled = !shareEnabled
                 if (!shareEnabled) {
                     isComputing = false
                 }
                 persistPolicy()
-                SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
-                if (!shareEnabled) {
+                val shouldEvict = SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
+                if (!shareEnabled && (shouldEvict || wasComputing)) {
                     LiteRtLmEngine.emergencyAbortAndUnload()
                 }
             }
@@ -337,14 +341,15 @@ class SymphonyMeshForegroundService : Service() {
             return
         }
 
-        // 1. Notify Rust FIRST while WakeLock/WifiLock are still held and BEFORE unloading C++
-        //    weights so `IdlePreemptionEngine` synchronously cancels the active PreemptionHandle
-        //    and flushes a graceful `YieldEvent` back to the Conductor.
-        publishBridgeSnapshot(freeMemMb)
+        // 1. Notify Rust FIRST while WakeLock/WifiLock are still held and BEFORE unloading
+        //    weights so `IdlePreemptionEngine` synchronously cancels any active idle-shared
+        //    PreemptionHandle and flushes a graceful `YieldEvent` back to the Conductor.
+        val rustRequestedEvict = publishBridgeSnapshot(freeMemMb)
 
-        // 2. Enforce `<500ms` mobile RAM reclamation as a hard safety net now that Rust has
-        //    recorded preemption on the active lease.
-        if (emergencyWake || !shouldHold) {
+        // 2. Enforce `<500ms` mobile RAM reclamation ONLY when Rust confirms an idle-shared
+        //    subtask or background-warmed model is being preempted (or under OS critical memory
+        //    pressure), never evicting a user's active foreground on-device chat.
+        if (rustRequestedEvict || memoryPressure) {
             if (LiteRtLmEngine.isModelLoaded()) {
                 LiteRtLmEngine.emergencyAbortAndUnload()
             }
@@ -364,7 +369,7 @@ class SymphonyMeshForegroundService : Service() {
         }
     }
 
-    private fun publishBridgeSnapshot(cachedFreeMemMb: Long? = null) {
+    private fun publishBridgeSnapshot(cachedFreeMemMb: Long? = null): Boolean {
         val freeMemMb = cachedFreeMemMb ?: run {
             val mi = ActivityManager.MemoryInfo()
             activityManager.getMemoryInfo(mi)
@@ -407,7 +412,7 @@ class SymphonyMeshForegroundService : Service() {
             put("jni_llama_backend", LiteRtLmEngine.probeBackendTag())
             put("updated_at_epoch_ms", System.currentTimeMillis())
         }
-        SymphonyNativeBridge.pushTelemetryJson(payload.toString())
+        return SymphonyNativeBridge.pushTelemetryJson(payload.toString())
     }
 
     private fun ensureNotificationChannel() {

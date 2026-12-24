@@ -579,15 +579,7 @@ impl ModelLifecycleController for RuntimeLifecycleBridge {
     }
 
     fn has_active_local_inference(&self) -> bool {
-        let has_active_goal_turn = self
-            .runtime
-            .goal_cancels
-            .lock()
-            .map(|g| !g.is_empty())
-            .unwrap_or(false);
-        let is_starting =
-            self.runtime.supervisor.status_snapshot_sync().state == SupervisorState::Starting;
-        has_active_goal_turn || is_starting || self.runtime.supervisor.is_generation_in_flight()
+        self.runtime.has_active_local_inference()
     }
 
     fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
@@ -1261,6 +1253,24 @@ impl LocalInferenceRuntime {
         } else {
             false
         }
+    }
+
+    /// Returns `true` while a local user-initiated chat/Orchestrate turn or model load is active
+    /// on this node, so idle-sharing guardrails do not evict or cancel foreground on-device chat.
+    pub fn has_active_local_inference(&self) -> bool {
+        let has_active_goal_turn = self
+            .goal_cancels
+            .lock()
+            .map(|g| !g.is_empty())
+            .unwrap_or(false);
+        let is_starting = self.supervisor.status_snapshot_sync().state == SupervisorState::Starting;
+        has_active_goal_turn || is_starting || self.supervisor.is_generation_in_flight()
+    }
+
+    /// Aborts only the active supervisor/embedded decode stream without cancelling unrelated
+    /// local user `goal_cancels` tokens (used when preempting an idle-shared worker subtask).
+    pub fn abort_supervisor_generation(&self) -> bool {
+        self.supervisor.abort_active_generation()
     }
 
     pub fn abort_generation(&self) -> bool {

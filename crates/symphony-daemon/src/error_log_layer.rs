@@ -48,12 +48,16 @@ fn is_suppressed_noisy_event(effective_target: &str, message: &str) -> bool {
     if effective_target == "mdns_sd" || effective_target.starts_with("mdns_sd::") {
         // `mdns-sd` emits `log::error!` for every unroutable/virtual interface (`utun*`,
         // `awdl0`, `llw0`, `lo0`, IPv6 link-local) when multicast send/bind fails with
-        // `No route to host` or similar OS errors. Symphony logs its own mDNS startup/register
-        // warnings in `symphony_mesh::discovery`.
+        // `No route to host` or similar OS errors, as well as benign `EINTR` (`os error 4`)
+        // wakeups on `select`/`epoll_wait` when Android ART GC signals fire. Symphony logs its
+        // own mDNS startup/register warnings in `symphony_mesh::discovery`.
+        let lower = message.to_ascii_lowercase();
         if message.starts_with("Failed to send to ")
             || message.starts_with("bind a socket to ")
             || message.contains("No route to host")
             || message.contains("Skipped.")
+            || (lower.starts_with("failed to select from sockets:")
+                && (lower.contains("interrupted system call") || lower.contains("os error 4")))
         {
             return true;
         }
@@ -199,6 +203,7 @@ mod tests {
         let subscriber = Registry::default().with(ErrorLogTracingLayer);
         let dispatch = Dispatch::new(subscriber);
         let mdns_tag = format!("mdns-noise-{}", uuid::Uuid::new_v4());
+        let mdns_eintr_tag = format!("mdns-eintr-{}", uuid::Uuid::new_v4());
         let real_tag = format!("real-log-err-{}", uuid::Uuid::new_v4());
 
         tracing::dispatcher::with_default(&dispatch, || {
@@ -216,6 +221,16 @@ mod tests {
                 target: "log",
                 Level::ERROR,
                 {
+                    "log.target" = "mdns_sd::service_daemon",
+                    "log.file" = "/registry/mdns-sd/src/service_daemon.rs",
+                    "log.line" = 612u64
+                },
+                "Failed to select from sockets: Interrupted system call (os error 4) ({mdns_eintr_tag})"
+            );
+            tracing::event!(
+                target: "log",
+                Level::ERROR,
+                {
                     "log.target" = "some_other_crate::net",
                     "log.file" = "/registry/some_other_crate/src/net.rs",
                     "log.line" = 42u64
@@ -228,6 +243,10 @@ mod tests {
         assert!(
             !entries.iter().any(|e| e.message.contains(&mdns_tag)),
             "expected mdns_sd multicast send noise to be suppressed"
+        );
+        assert!(
+            !entries.iter().any(|e| e.message.contains(&mdns_eintr_tag)),
+            "expected mdns_sd EINTR select noise to be suppressed"
         );
         let real = entries
             .iter()

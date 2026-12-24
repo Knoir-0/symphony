@@ -14,10 +14,9 @@ use jni::{JNIEnv, JavaVM};
 use serde::Deserialize;
 use symphony_core::config::set_platform_data_root;
 use symphony_core::crypto::{register_platform_secret_store, SecretStore};
-#[cfg(target_os = "android")]
-use symphony_core::domain::NodeLifecycleState;
 use symphony_core::domain::{
-    IdlePolicyConfig, InferenceBackend, InstalledModel, ThinkingLevel, YieldReason,
+    IdlePolicyConfig, InferenceBackend, InstalledModel, NodeLifecycleState, ThinkingLevel,
+    YieldReason,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{register_saf_workspace_provider, SafWorkspaceProvider};
@@ -1153,13 +1152,13 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     telemetry_json: JString<'_>,
-) {
+) -> jboolean {
     let Ok(raw) = env.get_string(&telemetry_json) else {
-        return;
+        return 0;
     };
     let json_str: String = raw.into();
     let Ok(parsed) = serde_json::from_str::<AndroidForegroundServiceState>(&json_str) else {
-        return;
+        return 0;
     };
 
     let policy = runtime_hook_cell()
@@ -1181,7 +1180,8 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         .map(|p| p.min_battery_pct_when_unplugged)
         .unwrap_or(80);
 
-    let emergency_reason = if parsed.memory_pressure {
+    let memory_pressure = parsed.memory_pressure;
+    let emergency_reason = if memory_pressure {
         Some(YieldReason::MemoryPressure)
     } else if parsed.battery_temp_c > max_battery_temp_c || parsed.os_thermal_status >= 3 {
         Some(YieldReason::ThermalSpike)
@@ -1205,22 +1205,33 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
         }
     }
 
+    let mut should_evict_weights = memory_pressure;
     if let Some(reason) = emergency_reason {
         if let Ok(guard) = runtime_hook_cell().read() {
             if let Some(ref rt) = *guard {
-                // 1. Synchronously mark the active PreemptionHandle cancelled BEFORE aborting
-                //    decode so `execute_preemptible_subtask` emits `Yielded` instead of racing
-                //    `finish_computing` and returning truncated `Completed` or `Error`.
-                let _ = rt.mark_active_subtask_preempted_sync();
-                let rt_clone = rt.clone();
-                tauri::async_runtime::spawn(async move {
-                    let engine = rt_clone.ensure_idle_engine();
-                    let _ = engine.trigger_immediate_yield(reason).await;
-                });
-                let _ = rt.abort_generation();
+                // 1. Synchronously mark any active idle-shared PreemptionHandle cancelled BEFORE
+                //    aborting decode so `execute_preemptible_subtask` emits `Yielded` instead of
+                //    racing `finish_computing`. Only abort when an idle-shared subtask is actually
+                //    active so foreground on-device chat is never cancelled by idle guardrails.
+                let preempted_subtask = rt.mark_active_subtask_preempted_sync();
+                if preempted_subtask {
+                    should_evict_weights = true;
+                    let rt_clone = rt.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let engine = rt_clone.ensure_idle_engine();
+                        let _ = engine.trigger_immediate_yield(reason).await;
+                    });
+                    let _ = rt.abort_supervisor_generation();
+                } else if rt.idle_status().state == NodeLifecycleState::ModelWarm
+                    && !rt.has_active_local_inference()
+                {
+                    should_evict_weights = true;
+                }
             }
         }
     }
+
+    jboolean::from(should_evict_weights)
 }
 
 #[no_mangle]
@@ -1228,13 +1239,46 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetSha
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
     enabled: jboolean,
-) {
+) -> jboolean {
     let share_on = enabled != 0;
+    let mut should_evict_weights = false;
     if let Ok(guard) = runtime_hook_cell().read() {
         if let Some(ref rt) = *guard {
             let _ = rt.set_share_enabled(share_on);
             if !share_on {
-                rt.mark_active_subtask_preempted_sync();
+                let preempted_subtask = rt.mark_active_subtask_preempted_sync();
+                if preempted_subtask {
+                    should_evict_weights = true;
+                    let rt_clone = rt.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let engine = rt_clone.ensure_idle_engine();
+                        let _ = engine
+                            .trigger_immediate_yield(YieldReason::ManualPause)
+                            .await;
+                    });
+                    let _ = rt.abort_supervisor_generation();
+                } else if rt.idle_status().state == NodeLifecycleState::ModelWarm
+                    && !rt.has_active_local_inference()
+                {
+                    should_evict_weights = true;
+                }
+            }
+        }
+    }
+    jboolean::from(should_evict_weights)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTriggerEmergencyYield(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jboolean {
+    let mut should_evict_weights = false;
+    if let Ok(guard) = runtime_hook_cell().read() {
+        if let Some(ref rt) = *guard {
+            let preempted_subtask = rt.mark_active_subtask_preempted_sync();
+            if preempted_subtask {
+                should_evict_weights = true;
                 let rt_clone = rt.clone();
                 tauri::async_runtime::spawn(async move {
                     let engine = rt_clone.ensure_idle_engine();
@@ -1242,28 +1286,13 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetSha
                         .trigger_immediate_yield(YieldReason::ManualPause)
                         .await;
                 });
-                let _ = rt.abort_generation();
+                let _ = rt.abort_supervisor_generation();
+            } else if rt.idle_status().state == NodeLifecycleState::ModelWarm
+                && !rt.has_active_local_inference()
+            {
+                should_evict_weights = true;
             }
         }
     }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTriggerEmergencyYield(
-    _env: JNIEnv<'_>,
-    _class: JClass<'_>,
-) {
-    if let Ok(guard) = runtime_hook_cell().read() {
-        if let Some(ref rt) = *guard {
-            rt.mark_active_subtask_preempted_sync();
-            let rt_clone = rt.clone();
-            tauri::async_runtime::spawn(async move {
-                let engine = rt_clone.ensure_idle_engine();
-                let _ = engine
-                    .trigger_immediate_yield(YieldReason::ManualPause)
-                    .await;
-            });
-            let _ = rt.abort_generation();
-        }
-    }
+    jboolean::from(should_evict_weights)
 }

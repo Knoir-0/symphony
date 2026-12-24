@@ -32,13 +32,13 @@ object SymphonyNativeBridge {
     )
 
     @JvmStatic
-    private external fun nativePushTelemetryJson(telemetryJson: String)
+    private external fun nativePushTelemetryJson(telemetryJson: String): Boolean
 
     @JvmStatic
-    private external fun nativeSetShareEnabledFromNotification(enabled: Boolean)
+    private external fun nativeSetShareEnabledFromNotification(enabled: Boolean): Boolean
 
     @JvmStatic
-    private external fun nativeTriggerEmergencyYield()
+    private external fun nativeTriggerEmergencyYield(): Boolean
 
     @JvmStatic
     external fun nativeOnLiteRtToken(callbackHandle: Long, tokenDelta: String)
@@ -61,33 +61,40 @@ object SymphonyNativeBridge {
         }
     }
 
-    fun pushTelemetryJson(json: String) {
-        if (!rustAttached) return
-        try {
+    fun pushTelemetryJson(json: String): Boolean {
+        if (!rustAttached) return false
+        return try {
             nativePushTelemetryJson(json)
         } catch (err: Throwable) {
             Log.w(TAG, "pushTelemetryJson failed: ${err.message}")
+            false
         }
     }
 
-    fun notifyShareToggleFromNotification(enabled: Boolean) {
-        if (!rustAttached) return
-        try {
+    fun notifyShareToggleFromNotification(enabled: Boolean): Boolean {
+        if (!rustAttached) return false
+        return try {
             nativeSetShareEnabledFromNotification(enabled)
         } catch (err: Throwable) {
             Log.w(TAG, "notifyShareToggleFromNotification failed: ${err.message}")
+            false
         }
     }
 
     fun notifyEmergencyYield() {
-        if (rustAttached) {
+        val shouldEvict = if (rustAttached) {
             try {
                 nativeTriggerEmergencyYield()
             } catch (err: Throwable) {
                 Log.w(TAG, "notifyEmergencyYield failed: ${err.message}")
+                true
             }
+        } else {
+            true
         }
-        LiteRtLmEngine.emergencyAbortAndUnload()
+        if (shouldEvict) {
+            LiteRtLmEngine.emergencyAbortAndUnload()
+        }
     }
 
     @JvmStatic
