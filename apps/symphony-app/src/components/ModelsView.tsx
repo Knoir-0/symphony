@@ -1038,11 +1038,11 @@ export function ModelsView({
                 type="button"
                 onClick={onOpenMobileNav}
                 aria-label="Back to menu"
-                className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0 transition"
+                className="md:hidden relative h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
               >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                 {hasMobileNavActivity && (
-                  <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+                  <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                 )}
               </button>
             )}
@@ -1088,9 +1088,9 @@ export function ModelsView({
                   ? "Cancel editing"
                   : "Back to Models list"
               }
-              className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0 transition"
+              className="h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
             >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <ArrowLeft className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="min-w-0">
               <div className="text-sm font-semibold text-zinc-100 truncate leading-tight">
@@ -1283,7 +1283,7 @@ export function ModelsView({
               type="submit"
               form="provider-editor-form"
               disabled={isSavingProvider}
-              className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+              className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
             >
               {isSavingProvider && (
                 <Loader2

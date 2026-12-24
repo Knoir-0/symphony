@@ -221,7 +221,7 @@ function ToastCard({
           type="button"
           onClick={() => onDismiss(item.id)}
           aria-label={`Dismiss ${item.variant} notification`}
-          className="h-6 w-6 rounded-md shrink-0 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+          className="touch-target h-8 w-8 -mr-1 -mt-0.5 rounded-full shrink-0 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -380,7 +380,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         <div
           role="region"
           aria-label="Notifications"
-          className="pointer-events-none fixed z-[60] top-[calc(max(0.75rem,env(safe-area-inset-top))+3.5rem)] inset-x-3 flex flex-col items-center gap-2 md:inset-x-auto md:top-4 md:right-4 md:w-[360px] md:max-w-[calc(100vw-2rem)] md:items-stretch"
+          className="pointer-events-none fixed z-[60] top-[calc(max(0.75rem,env(safe-area-inset-top),var(--android-inset-top,0px))+3.5rem)] inset-x-3 flex flex-col items-center gap-2 md:inset-x-auto md:top-4 md:right-4 md:w-[360px] md:max-w-[calc(100vw-2rem)] md:items-stretch"
         >
           {toasts.map((item) => (
             <ToastCard key={item.id} item={item} onDismiss={dismiss} />

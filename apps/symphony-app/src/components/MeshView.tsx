@@ -717,7 +717,7 @@ export function MeshView({
               <button
                 type="button"
                 onClick={() => onRouteChatToPeer(peer.node_id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-9 px-3.5 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition shrink-0"
               >
                 <TerminalSquare className="h-3.5 w-3.5" aria-hidden="true" />
                 Route Chat
@@ -1042,7 +1042,7 @@ export function MeshView({
             type="button"
             disabled={isMeshBusy}
             onClick={onGeneratePairing}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
           >
             {isMeshBusy ? (
               <Loader2
@@ -1315,7 +1315,7 @@ export function MeshView({
             <button
               type="submit"
               disabled={isMeshBusy}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
             >
               {isMeshBusy ? (
                 <Loader2
@@ -1354,7 +1354,7 @@ export function MeshView({
             <button
               type="submit"
               disabled={isMeshBusy}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
             >
               {isMeshBusy ? (
                 <Loader2
@@ -1447,11 +1447,11 @@ export function MeshView({
                 type="button"
                 onClick={() => onOpenMobileNav?.()}
                 aria-label="Back to menu"
-                className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                className="md:hidden relative h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
               >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                 {hasMobileNavActivity && (
-                  <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+                  <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                 )}
               </button>
               <div className="min-w-0 flex-1">
@@ -1505,9 +1505,9 @@ export function MeshView({
               type="button"
               onClick={() => setMobileDetailOpen(false)}
               aria-label="Back to mesh devices"
-              className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0 transition"
+              className="h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
             >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <ArrowLeft className="h-5 w-5" aria-hidden="true" />
             </button>
 
             <div className="min-w-0">

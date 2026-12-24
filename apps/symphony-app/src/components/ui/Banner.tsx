@@ -61,7 +61,7 @@ export function Banner({
           type="button"
           onClick={onDismiss}
           aria-label={`Dismiss ${variant} message`}
-          className={`p-1 -m-0.5 rounded-md shrink-0 transition ${styles.dismiss}`}
+          className={`touch-target h-8 w-8 -mr-1 -my-1 rounded-full flex items-center justify-center shrink-0 transition ${styles.dismiss}`}
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>

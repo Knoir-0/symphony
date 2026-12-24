@@ -27,7 +27,7 @@ export function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex ${trackSize} shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
+      className={`touch-target relative inline-flex ${trackSize} shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
         checked
           ? "bg-violet-500 border-violet-400"
           : "bg-zinc-800 border-zinc-700"

@@ -32,14 +32,14 @@ export function SegmentedControl<T extends string>({
   className = "",
 }: SegmentedControlProps<T>) {
   const trackClasses = fullWidth
-    ? `grid w-full rounded-xl border border-zinc-800 bg-zinc-950 ${
+    ? `grid w-full rounded-full border border-zinc-800 bg-zinc-950 ${
         size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
       }`
     : fullWidthMobile
-      ? `grid lg:inline-flex rounded-xl border border-zinc-800 bg-zinc-950 ${
+      ? `grid lg:inline-flex rounded-full border border-zinc-800 bg-zinc-950 ${
           size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
         }`
-      : `inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-950 ${
+      : `inline-flex items-center rounded-full border border-zinc-800 bg-zinc-950 ${
           size === "sm" ? "p-0.5 gap-0.5" : "p-1 gap-1"
         }`;
 
@@ -67,8 +67,8 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             className={`inline-flex items-center justify-center gap-1.5 transition min-w-0 ${
               size === "sm"
-                ? "px-2 py-0.5 rounded-lg text-[0.6875rem]"
-                : "px-2.5 py-1 rounded-lg text-xs"
+                ? "min-h-9 px-3 py-1.5 rounded-full text-[0.6875rem]"
+                : "min-h-10 px-3.5 py-2 rounded-full text-xs"
             } ${mono ? "font-mono" : ""} ${
               active
                 ? "bg-violet-500/25 text-violet-200 border border-violet-400/35 font-semibold"

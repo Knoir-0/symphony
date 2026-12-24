@@ -371,6 +371,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   } = props;
 
   const [mobileRuntimeSheetOpen, setMobileRuntimeSheetOpen] = useState(false);
+  const [runtimeSheetDragY, setRuntimeSheetDragY] = useState(0);
+  const runtimeSheetDragRef = useRef<{
+    pointerId: number;
+    startY: number;
+  } | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1632,11 +1637,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   type="button"
                   onClick={() => onOpenMobileNav?.()}
                   aria-label="Back to menu"
-                  className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                  className="md:hidden relative h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                 >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                   {hasMobileNavActivity && (
-                    <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+                    <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                   )}
                 </button>
                 <div className="min-w-0 flex-1">
@@ -1659,7 +1664,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         isServingRemoteCompute ? "mesh" : "orchestrate",
                       )
                     }
-                    className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
+                    className={`touch-target md:hidden inline-flex items-center gap-1.5 min-h-9 px-2.5 py-1.5 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
                       isServingRemoteCompute
                         ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                         : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
@@ -1678,7 +1683,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     onCreateSession(activeProject?.id ?? null);
                     onSetMobileProjectsOpen(false);
                   }}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
                   title="New chat"
                 >
                   <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1707,9 +1712,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   type="button"
                   onClick={() => handleCloseMemoryPane(true)}
                   aria-label="Back to projects"
-                  className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                  className="h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                 >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <div className="flex-1 min-w-0 px-0.5">
@@ -1740,7 +1745,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     setActiveMemoryProjectId(null);
                     onCreateSession(activeMemoryProject.id);
                   }}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
                   title={`New chat in ${activeMemoryProject.name}`}
                 >
                   <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1808,7 +1813,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <button
                     type="button"
                     onClick={() => handleCloseMemoryPane(false)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 hover:bg-zinc-800 text-xs font-medium text-zinc-200 transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 hover:bg-zinc-800 text-xs font-medium text-zinc-200 transition"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                     Back to thread
@@ -1837,9 +1842,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               type="button"
               onClick={() => onSetMobileProjectsOpen(true)}
               aria-label="Back to projects"
-              className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+              className="h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
             >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <ArrowLeft className="h-5 w-5" aria-hidden="true" />
             </button>
 
             <div className="flex-1 min-w-0 px-0.5">
@@ -1875,7 +1880,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       isServingRemoteCompute ? "mesh" : "orchestrate",
                     )
                   }
-                  className={`md:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
+                  className={`touch-target md:hidden inline-flex items-center gap-1.5 min-h-9 px-2.5 py-1.5 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
                     isServingRemoteCompute
                       ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                       : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
@@ -1891,7 +1896,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <button
                 type="button"
                 onClick={() => onCreateSession(activeProject?.id ?? null)}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
                 title="New chat"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2051,7 +2056,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         type="button"
                         disabled={isProjectBusy}
                         onClick={onSelectProjectFolder}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                        className="inline-flex items-center gap-2 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                       >
                         <FolderOpen className="h-4 w-4" aria-hidden="true" />
                         Select Folder
@@ -2170,13 +2175,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           );
                         })}
                         {turnMarkdownText.length > 0 && (
-                          <div className="flex items-center gap-2 pt-0.5 text-[0.6875rem] text-zinc-500 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                          <div className="flex items-center gap-2 pt-0.5 text-[0.6875rem] text-zinc-500 opacity-85 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-within:opacity-100 transition-opacity">
                             <button
                               type="button"
                               onClick={() =>
                                 handleCopyAssistantTurn(entry.id, turnMarkdownText)
                               }
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-zinc-900 hover:text-zinc-200 transition"
+                              className="touch-target inline-flex items-center gap-1 px-2.5 py-1 rounded-full hover:bg-zinc-900 hover:text-zinc-200 transition"
                               title="Copy response"
                             >
                               {copiedTurnId === entry.id ? (
@@ -2371,9 +2376,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               : "Send queued prompt now"
                           }
                           onClick={() => onSendQueuedPromptNow(item.id)}
-                          className="inline-flex items-center gap-1 p-1 sm:px-1.5 sm:py-0.5 rounded-md text-[0.6875rem] font-medium text-violet-300 hover:text-violet-200 hover:bg-violet-500/15 transition shrink-0"
+                          className="touch-target inline-flex items-center justify-center gap-1 h-8 w-8 sm:w-auto sm:px-2.5 rounded-full text-[0.6875rem] font-medium text-violet-300 hover:text-violet-200 hover:bg-violet-500/15 transition shrink-0"
                         >
-                          <Send className="h-3 w-3" aria-hidden="true" />
+                          <Send className="h-3.5 w-3.5" aria-hidden="true" />
                           <span className="hidden sm:inline">Send now</span>
                         </button>
                         <button
@@ -2381,18 +2386,18 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           title="Move back to composer to edit"
                           aria-label="Edit queued prompt"
                           onClick={() => onEditQueuedPrompt(item.id)}
-                          className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition shrink-0"
+                          className="touch-target h-8 w-8 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition shrink-0"
                         >
-                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           title="Remove from queue"
                           aria-label="Remove queued prompt"
                           onClick={() => onRemoveQueuedPrompt(item.id)}
-                          className="p-0.5 rounded text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
+                          className="touch-target h-8 w-8 rounded-full flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
                         >
-                          <X className="h-3 w-3" aria-hidden="true" />
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     ))}
@@ -2458,9 +2463,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             type="button"
                             onClick={() => onRemoveAttachment(att.localId)}
                             aria-label={`Remove ${att.filename}`}
-                            className="p-0.5 rounded-md text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
+                            className="touch-target h-7 w-7 rounded-full flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition shrink-0"
                           >
-                            <X className="h-3 w-3" aria-hidden="true" />
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       ))}
@@ -2539,14 +2544,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       return;
                     }
                   }
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                     e.preventDefault();
                     handleSubmitComposer();
                   }
                 }}
                 placeholder={
                   isGenerating
-                    ? "Queue a follow-up prompt (Enter to queue)…"
+                    ? "Queue a follow-up prompt…"
                     : composeMode === "agent" && activeProject
                       ? `Ask Agent in ${activeProject.name}…`
                       : composeMode === "plan" && activeProject
@@ -2585,7 +2590,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <button
                     type="button"
                     onClick={() => setMobileRuntimeSheetOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800/80 bg-zinc-950/80 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-4.75rem)]"
+                    className="inline-flex items-center gap-1.5 min-h-10 px-3 py-2 rounded-full border border-zinc-800/80 bg-zinc-950/80 text-xs text-zinc-200 min-w-0 max-w-[calc(100%-5.75rem)]"
                   >
                     {projects.length > 0 && (
                       <>
@@ -2619,14 +2624,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 )}
 
                 {isGenerating ? (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     {promptInput.trim() && (
                       <button
                         type="button"
                         onClick={onSendPrompt}
                         aria-label="Queue follow-up message"
                         title="Queue follow-up message"
-                        className="h-8 px-2.5 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium inline-flex items-center gap-1 shrink-0 transition"
+                        className="h-10 px-3 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition"
                       >
                         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         Queue
@@ -2636,13 +2641,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       type="button"
                       onClick={onStopGeneration}
                       aria-label="Stop generation"
-                      className="h-8 w-8 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
+                      className="h-10 w-10 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shrink-0 transition"
                     >
-                      <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Square className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
@@ -2652,7 +2657,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           ? "Attach text, code, or image files"
                           : "Attach text or code files"
                       }
-                      className="h-8 w-8 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
+                      className="h-10 w-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                     >
                       <Paperclip className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -2661,7 +2666,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       disabled={!canSendCurrentDraft}
                       onClick={handleSubmitComposer}
                       aria-label="Send message"
-                      className="h-8 w-8 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition"
+                      className="h-10 w-10 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition"
                     >
                       <ArrowUp className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -2896,14 +2901,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   {isGenerating ? (
                     <>
                       {promptInput.trim() && (
                         <button
                           type="button"
                           onClick={onSendPrompt}
-                          className="h-8 inline-flex items-center gap-1.5 px-3 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
+                          className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
                         >
                           <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                           Queue
@@ -2914,13 +2919,13 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         onClick={onStopGeneration}
                         aria-label="Stop generation"
                         title="Stop generation"
-                        className="h-8 w-8 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center transition"
+                        className="h-10 w-10 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center transition"
                       >
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Square className="h-4 w-4" aria-hidden="true" />
                       </button>
                     </>
                   ) : (
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
@@ -2932,7 +2937,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               ? "Attach text, code, or image files (or drag & drop / paste)"
                               : "Attach text or code files (or drag & drop)"
                         }
-                        className="h-8 w-8 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 flex items-center justify-center transition"
+                        className="h-10 w-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 flex items-center justify-center transition"
                       >
                         <Paperclip className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -2941,8 +2946,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         disabled={!canSendCurrentDraft}
                         onClick={handleSubmitComposer}
                         aria-label="Send message"
-                        title="Send message (Enter)"
-                        className="h-8 w-8 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center transition"
+                        title="Send message (⌘/Ctrl+Enter)"
+                        className="h-10 w-10 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center transition"
                       >
                         <ArrowUp className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -2967,10 +2972,54 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           onClick={() => setMobileRuntimeSheetOpen(false)}
         >
           <div
+            style={
+              runtimeSheetDragY > 0
+                ? {
+                    transform: `translateY(${runtimeSheetDragY}px)`,
+                    transition: runtimeSheetDragRef.current
+                      ? "none"
+                      : "transform 160ms ease",
+                  }
+                : undefined
+            }
             className="rounded-t-3xl border-t border-zinc-800 bg-zinc-900 px-4 pt-3 pb-6 safe-bottom shadow-2xl space-y-4 max-h-[85dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
+            <div
+              className="touch-none -mx-4 -mt-3 px-4 pt-3 pb-1 cursor-grab active:cursor-grabbing"
+              onPointerDown={(e) => {
+                runtimeSheetDragRef.current = {
+                  pointerId: e.pointerId,
+                  startY: e.clientY,
+                };
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore if pointer capture is unavailable.
+                }
+              }}
+              onPointerMove={(e) => {
+                const drag = runtimeSheetDragRef.current;
+                if (!drag || drag.pointerId !== e.pointerId) return;
+                setRuntimeSheetDragY(Math.max(0, e.clientY - drag.startY));
+              }}
+              onPointerUp={(e) => {
+                const drag = runtimeSheetDragRef.current;
+                if (!drag || drag.pointerId !== e.pointerId) return;
+                const delta = Math.max(0, e.clientY - drag.startY);
+                runtimeSheetDragRef.current = null;
+                setRuntimeSheetDragY(0);
+                if (delta >= 72) {
+                  setMobileRuntimeSheetOpen(false);
+                }
+              }}
+              onPointerCancel={() => {
+                runtimeSheetDragRef.current = null;
+                setRuntimeSheetDragY(0);
+              }}
+            >
+              <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
+            </div>
 
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold text-zinc-100">
@@ -2980,7 +3029,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 type="button"
                 onClick={() => setMobileRuntimeSheetOpen(false)}
                 aria-label="Close runtime and routing sheet"
-                className="h-8 w-8 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
+                className="h-10 w-10 rounded-full border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center shrink-0 transition"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -2991,7 +3040,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400">
                   Execution Mode
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-3 gap-2">
                   {MODE_OPTIONS.map((m) => (
                     <button
                       key={m.id}
@@ -3002,7 +3051,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           ? "Edit folder files (no shell, git, or MCP)"
                           : m.description
                       }
-                      className={`py-2 rounded-xl border text-xs font-medium transition ${
+                      className={`min-h-11 py-2.5 rounded-full border text-xs font-medium transition ${
                         composeMode === m.id
                           ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
                           : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
@@ -3033,7 +3082,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   )}
                 </div>
                 <div
-                  className={`grid gap-1 ${
+                  className={`grid gap-2 ${
                     thinkingCaps.options.length <= 3
                       ? "grid-cols-3"
                       : thinkingCaps.options.length === 4
@@ -3048,7 +3097,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       key={lvl.id}
                       type="button"
                       onClick={() => onSetThinkingLevel(lvl.id)}
-                      className={`py-2 rounded-xl border text-xs font-medium transition ${
+                      className={`min-h-11 py-2.5 rounded-full border text-xs font-medium transition ${
                         thinkingLevel === lvl.id
                           ? "bg-violet-500/25 border-violet-400/35 text-violet-200 font-semibold"
                           : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
@@ -3215,7 +3264,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       onLoadModel(selectedLocalModel.model_id);
                       setMobileRuntimeSheetOpen(false);
                     }}
-                    className="w-full mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                    className="w-full mt-1 inline-flex items-center justify-center gap-1.5 min-h-11 px-4 py-2.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                   >
                     {isModelBusy === selectedLocalModel.model_id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

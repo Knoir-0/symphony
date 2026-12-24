@@ -154,10 +154,11 @@ export function ApprovalQueueCard({
             type="button"
             disabled={isWorking}
             onClick={() => void handleAction("denied")}
+            aria-label="Deny this action"
             title="Deny this action"
-            className="p-1 rounded-lg text-zinc-400 hover:text-rose-300 hover:bg-zinc-800 transition-colors disabled:opacity-50"
+            className="touch-target h-8 w-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-rose-300 hover:bg-zinc-800 transition-colors disabled:opacity-50"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -201,7 +202,7 @@ export function ApprovalQueueCard({
           type="button"
           disabled={isWorking}
           onClick={() => void handleAction("denied")}
-          className="order-3 sm:order-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors disabled:opacity-50"
+          className="order-3 sm:order-1 inline-flex items-center justify-center gap-1.5 min-h-10 rounded-full border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 px-4 py-2 text-xs font-medium text-rose-300 transition-colors disabled:opacity-50"
         >
           <X className="h-3.5 w-3.5" />
           Deny
@@ -212,7 +213,7 @@ export function ApprovalQueueCard({
             type="button"
             disabled={isWorking}
             onClick={() => void handleAction("approved_once")}
-            className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50"
+            className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-10 rounded-full bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-50"
           >
             <Check className="h-3.5 w-3.5" />
             Allow once
@@ -221,7 +222,7 @@ export function ApprovalQueueCard({
             type="button"
             disabled={isWorking}
             onClick={() => void handleAction("approved_session")}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 min-h-10 rounded-full border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-4 py-2 text-xs font-medium text-zinc-100 transition-colors disabled:opacity-50"
           >
             Session
           </button>
@@ -231,7 +232,7 @@ export function ApprovalQueueCard({
               disabled={isWorking}
               onClick={() => void handleAction("approved_workspace")}
               title={`Save workspace rule: ${suggestedText}`}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-1.5 text-xs font-medium text-violet-200 transition-colors disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 min-h-10 rounded-full border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 px-4 py-2 text-xs font-medium text-violet-200 transition-colors disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
               Workspace

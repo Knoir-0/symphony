@@ -1390,11 +1390,11 @@ export function SkillsView({
                   type="button"
                   onClick={() => onOpenMobileNav?.()}
                   aria-label="Back to menu"
-                  className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                  className="md:hidden relative h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                 >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                   {hasMobileNavActivity && (
-                    <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+                    <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                   )}
                 </button>
                 <div className="min-w-0 flex-1">
@@ -1444,9 +1444,9 @@ export function SkillsView({
                 aria-label={
                   isEditing ? "Cancel editing" : "Back to intelligence list"
                 }
-                className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                className="h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
               >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
               <span
                 className={`${
@@ -1682,7 +1682,7 @@ export function SkillsView({
                               type="button"
                               disabled={busyKey === "save-skill"}
                               onClick={() => void handleSavePlaybookDraft()}
-                              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                             >
                               {busyKey === "save-skill" && (
                                 <Loader2
@@ -1703,7 +1703,7 @@ export function SkillsView({
                                 key="playbook-edit"
                                 type="button"
                                 onClick={() => openEditPlaybook(selectedSkill)}
-                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                               >
                                 <Pencil
                                   className="h-3.5 w-3.5"
@@ -2096,7 +2096,7 @@ export function SkillsView({
                             <button
                               type="submit"
                               disabled={busyKey === "save-custom-tool"}
-                              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                             >
                               {busyKey === "save-custom-tool" && (
                                 <Loader2
@@ -2451,7 +2451,7 @@ export function SkillsView({
                               type="button"
                               disabled={busyKey === "save-mcp"}
                               onClick={() => void handleSaveMcpDraft()}
-                              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                             >
                               {busyKey === "save-mcp" && (
                                 <Loader2
@@ -2483,7 +2483,7 @@ export function SkillsView({
                                 onClick={() =>
                                   void handleRefreshMcp(selectedMcp.config.name)
                                 }
-                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                               >
                                 <RefreshCw
                                   className={`h-3.5 w-3.5 ${
@@ -2500,7 +2500,7 @@ export function SkillsView({
                                 key="mcp-edit"
                                 type="button"
                                 onClick={() => openEditMcp(selectedMcp)}
-                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                               >
                                 <Pencil
                                   className="h-3.5 w-3.5"
@@ -2762,7 +2762,7 @@ export function SkillsView({
                   <button
                     type="button"
                     onClick={openCreateMcp}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition"
+                    className="inline-flex items-center gap-1.5 min-h-10 px-4 py-2 rounded-full text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     Connect MCP Server
@@ -2785,7 +2785,7 @@ export function SkillsView({
                 type="submit"
                 form={activeFormId}
                 disabled={activeSaveBusy}
-                className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
               >
                 {activeSaveBusy && (
                   <Loader2

@@ -218,6 +218,17 @@ export function resolveTheme(preference: ThemePreference): ResolvedTheme {
   return preference;
 }
 
+interface AndroidSystemUiBridge {
+  setLightSystemBars?: (isLight: boolean) => void;
+  requestInsetsSync?: () => void;
+}
+
+declare global {
+  interface Window {
+    __SYMPHONY_ANDROID_UI__?: AndroidSystemUiBridge;
+  }
+}
+
 export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme {
   const resolved = resolveTheme(preference);
   const root = document.documentElement;
@@ -225,6 +236,21 @@ export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme
   root.classList.toggle("light", resolved === "light");
   root.dataset.theme = resolved;
   root.dataset.themePreference = preference;
+
+  if (typeof document !== "undefined") {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", resolved === "light" ? "#d3d3d9" : "#09090b");
+    }
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.__SYMPHONY_ANDROID_UI__?.setLightSystemBars?.(resolved === "light");
+      window.__SYMPHONY_ANDROID_UI__?.requestInsetsSync?.();
+    } catch {
+      // Ignore transient WebView bridge errors.
+    }
+  }
   return resolved;
 }
 

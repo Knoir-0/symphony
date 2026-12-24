@@ -15,8 +15,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicReference
 
@@ -29,6 +33,8 @@ class MainActivity : TauriActivity() {
     private val pendingModelPick = AtomicReference<CompletableFuture<String>?>(null)
     private val pendingFolderPick = AtomicReference<CompletableFuture<String>?>(null)
     private var appWebView: WebView? = null
+    @Volatile
+    private var lastInsetsJs: String? = null
 
     private val backPressedCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -56,6 +62,59 @@ class MainActivity : TauriActivity() {
                 backPressedCallback.isEnabled = canGoBack
             }
         }
+    }
+
+    private inner class AndroidSystemUiBridge {
+        @JavascriptInterface
+        fun setLightSystemBars(isLight: Boolean) {
+            runOnUiThread {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = isLight
+                controller.isAppearanceLightNavigationBars = isLight
+            }
+        }
+
+        @JavascriptInterface
+        fun requestInsetsSync() {
+            runOnUiThread {
+                val webView = appWebView ?: return@runOnUiThread
+                val cached = lastInsetsJs
+                if (cached != null) {
+                    webView.evaluateJavascript(cached, null)
+                }
+                ViewCompat.requestApplyInsets(webView)
+            }
+        }
+    }
+
+    private fun pushWindowInsetsToWebView(webView: WebView, insets: WindowInsetsCompat) {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val systemAndCutout = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        val topDp = systemAndCutout.top / density
+        val bottomDp = systemAndCutout.bottom / density
+        val leftDp = systemAndCutout.left / density
+        val rightDp = systemAndCutout.right / density
+        val imeExtraDp = ((ime.bottom - systemAndCutout.bottom).coerceAtLeast(0)) / density
+
+        val js = String.format(
+            Locale.US,
+            "(function(){var r=document.documentElement;if(!r)return;" +
+                "r.style.setProperty('--android-inset-top','%.2fpx');" +
+                "r.style.setProperty('--android-inset-bottom','%.2fpx');" +
+                "r.style.setProperty('--android-inset-left','%.2fpx');" +
+                "r.style.setProperty('--android-inset-right','%.2fpx');" +
+                "r.style.setProperty('--android-ime-bottom','%.2fpx');})()",
+            topDp,
+            bottomDp,
+            leftDp,
+            rightDp,
+            imeExtraDp,
+        )
+        lastInsetsJs = js
+        webView.evaluateJavascript(js, null)
     }
 
     private val openModelDocumentLauncher =
@@ -97,9 +156,16 @@ class MainActivity : TauriActivity() {
         super.onWebViewCreate(webView)
         appWebView = webView
         webView.addJavascriptInterface(AndroidBackBridge(), "__SYMPHONY_ANDROID_BACK__")
+        webView.addJavascriptInterface(AndroidSystemUiBridge(), "__SYMPHONY_ANDROID_UI__")
         webView.settings.setSupportZoom(false)
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false
+
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, windowInsets ->
+            pushWindowInsetsToWebView(webView, windowInsets)
+            ViewCompat.onApplyWindowInsets(view, windowInsets)
+        }
+        ViewCompat.requestApplyInsets(webView)
     }
 
     /**

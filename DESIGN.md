@@ -95,9 +95,9 @@ Symphony uses Tailwind v4's native system sans-serif and monospace font stacks w
   - Contains the Symphony brand lockup, a flat 7-item primary navigation list (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings` — **Calm Tinted Rail**: active item uses a `3px` left `bg-violet-500` accent bar + `bg-violet-500/15 text-violet-200` tint with no divider between items), and the bottom live Engine/Mesh/LLM status widget. `ErrorLogView` and `LicensesView` render directly inside the `Settings` Quiet Studio detail pane.
   - Main content pane uses a unified **Rail-Backed Quiet Studio** frame across all 7 top-level views: a compact `h-12 px-4 border-b border-zinc-800/70 bg-zinc-950` desktop top bar above a collapsible, resizable left rail + independently scrolling detail pane (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings`).
 - **Mobile (`< md`)**:
-  - Unified single-row sticky top header (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a left `☰` navigation drawer button (showing a pulsing violet activity dot when serving, downloading, or running automations), the current view or thread title + status subtitle, and only contextual right actions (active compute pill when running, plus `+ New` / `+ Provider` on studios).
-  - Full-height content with **no bottom tab bar** (`safe-bottom` applied to scrollable view containers and the flush `Orchestrate` composer).
-  - Global slide-over navigation drawer (`w-[84%] max-w-[310px]`, `Escape` and backdrop dismiss) mirroring the exact desktop 7-item order (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings`) in a scrollable list plus the pinned live Engine/Mesh/LLM/Compute status card at the bottom. On `Orchestrate`, tapping the thread title opens the Projects & Threads drawer; other studios use a mobile list → detail drill-down.
+  - Full-screen root menu landing view mirroring the exact desktop 7-item order (`Orchestrate`, `Automate`, `Intelligence`, `Models`, `Mesh`, `Permissions`, `Settings`, `min-h-11` rows) plus the pinned Share Compute selector and live Engine/Mesh/LLM/Compute status card (with a full-height 1:1 right-aligned stop-square button while serving peers).
+  - Unified single-row sticky top headers (`safe-top`, `bg-zinc-950/95 backdrop-blur`) with a native borderless circular `h-11 w-11 -ml-1.5 rounded-full` (`44×44px`) left `<ArrowLeft className="h-5 w-5" />` back button (showing a pulsing violet activity dot on top-level views when serving, downloading, or running automations), the current view or thread title + status subtitle, and contextual right actions.
+  - Full-height content with **no bottom tab bar** (`safe-bottom` + `safe-x` + Android IME inset avoidance via `.ime-bottom` applied to the shell and scrollable view containers). Android hardware/gesture Back is handled via `useAndroidBackHandler` (and exits cleanly when on the root menu).
 
 ### Quiet Studio Layout Architecture
 
@@ -112,8 +112,9 @@ Every top-level view in Symphony (`Orchestrate`, `Automate`, `Intelligence`, `Mo
 
 ### Custom Utility Classes (`apps/symphony-app/src/index.css`)
 
-- `.safe-top`: `padding-top: max(0.75rem, env(safe-area-inset-top))`
-- `.safe-bottom`: `padding-bottom: max(0.5rem, env(safe-area-inset-bottom))`
+- `.safe-top` / `.safe-bottom` / `.safe-left` / `.safe-right` / `.safe-x`: Combine `env(safe-area-inset-*)` with Android `WindowInsetsCompat`-bridged `--android-inset-*` CSS variables.
+- `.ime-bottom`: Applies `--android-ime-bottom` so the root shell shrinks cleanly above the Android soft keyboard (`adjustResize`).
+- `.touch-target`: Expands an element’s hit box to at least `44×44px` via an invisible centered `::after` pseudo-element, keeping compact visual controls (like `Switch` and inline icon buttons) touch-friendly across platforms.
 - `.no-scrollbar`: Hides scrollbars on horizontal chip rails across WebKit, Firefox, and Edge.
 
 ---
@@ -126,10 +127,10 @@ Every top-level view in Symphony (`Orchestrate`, `Automate`, `Intelligence`, `Mo
 | --- | --- |
 | `rounded-t-3xl` | Mobile bottom sheets (`OrchestrateView` runtime sheet) |
 | `rounded-2xl` | Top-level cards, hero panels, grouped card stacks, chat message bubbles (`rounded-br-md` on user bubble), composer container, desktop split container, mobile top-rounded drawers |
-| `rounded-xl` | Nested sub-cards, collapsible health/runtime bars, segmented control tracks, radio selection cards, `ToolCallsPanel`, code blocks, icon lockup boxes (`h-8 w-8` / `h-9 w-9`), prominent buttons |
-| `rounded-lg` | Standard buttons, form inputs/selects/textareas, sidebar nav items, stat tiles, stepper buttons, popover menu items |
+| `rounded-xl` | Nested sub-cards, collapsible health/runtime bars, radio selection cards, `ToolCallsPanel`, code blocks, icon lockup boxes (`h-8 w-8` / `h-9 w-9`) |
+| `rounded-lg` | Form inputs/selects/textareas, sidebar nav items, stat tiles, popover menu items, full-width tappable rows (`CopyableField`) |
 | `rounded-md` | Compact metadata tags (`LAN Cached`, `Root CA`, role tags, inline code), nav count badges |
-| `rounded-full` | Status pills, filter chips, toggle switch tracks/thumbs, progress bars, status indicator dots |
+| `rounded-full` | Standalone action buttons, circular icon buttons (back arrows, dismiss/close `<X>`, composer actions), `SegmentedControl` tracks & active tabs, status pills, filter chips, toggle switch tracks/thumbs, progress bars, status indicator dots |
 
 ### Shadows
 
@@ -174,12 +175,12 @@ Top card of `Models`, `Network`, and `Sharing`:
 
 | Variant | Classes |
 | --- | --- |
-| **Primary** | `bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition` (also `rounded-xl` in Orchestrate/Pairing) |
-| **Secondary (Filled)** | `bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium px-3 py-1.5 rounded-lg transition` |
-| **Secondary (Outlined)** | `border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium px-2.5 py-1 rounded-lg transition` |
-| **Destructive (Solid)** | `bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium px-2.5 py-1 rounded-lg transition` |
-| **Destructive (Tinted)** | `border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium px-2.5 py-1 rounded-lg transition` |
-| **Ghost / Subtle** | `text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 text-xs px-2 py-1 rounded-lg transition` |
+| **Primary** | `bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium min-h-10 px-4 py-2 rounded-full transition` |
+| **Secondary (Filled)** | `bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium min-h-10 px-4 py-2 rounded-full transition` |
+| **Secondary (Outlined)** | `border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition` |
+| **Destructive (Solid)** | `bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium min-h-10 px-4 py-2 rounded-full transition` |
+| **Destructive (Tinted)** | `border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition` |
+| **Ghost / Subtle** | `text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 text-xs px-3 py-1.5 rounded-full transition` |
 
 ### Inline Destructive Confirmation
 Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Models`, `Network`, and `SkillsView`, instead toggling an inline confirmation state (`Confirm Delete` / `Confirm Revoke` / `Confirm` + `Cancel`) directly in context.
@@ -206,7 +207,7 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
   - `json` (`JsonTreeBlock`: collapsible `Tree`/`Raw` inspector)
   - `math` / `latex` / `tex` (`MathBlock`: lazy offline KaTeX display rendering with `Rendered`/`TeX` toggle)
 - **Thinking & Tool Execution (`ThinkingBlock`, `ToolCallsPanel`)**: Inline collapsible pills (`border-zinc-800/90 bg-zinc-900/55`, switching to violet while running/streaming or amber on failure) that expand into inset `rounded-xl border-zinc-800/80 bg-zinc-950/65` detail panels with expandable tool arguments/output and live `SubagentBatchFeed` progress.
-- **Quiet Capsule Composer & Queued Prompts Rail**: Floating `rounded-[22px]` borderless-interior capsule (`bg-zinc-900/90 border-zinc-800/90`) with pill mode/runtime chips, a dedicated `Brain` Thinking toggle/popover (automatically hidden when the active model has no thinking or only a single non-auto option), circular `Paperclip` / `ArrowUp` (or `Square` stop) buttons, and a docked queued-prompts rail (`rounded-t-xl border-b-0 bg-zinc-950/85`) anchored directly above the capsule.
+- **Quiet Capsule Composer & Queued Prompts Rail**: Floating `rounded-[22px]` borderless-interior capsule (`bg-zinc-900/90 border-zinc-800/90`) with pill mode/runtime chips, a dedicated `Brain` Thinking toggle/popover (automatically hidden when the active model has no thinking or only a single non-auto option), circular `h-10 w-10` `Paperclip` / `ArrowUp` (or `Square` stop) buttons, and a docked queued-prompts rail (`rounded-t-xl border-b-0 bg-zinc-950/85`) anchored directly above the capsule. Pressing `Enter` inserts a newline; sending uses the Send button or `⌘/Ctrl+Enter` (while `Enter` still selects an open slash command).
 - **HTML & Diagram Preview (`CanvasFocusPane` + `HtmlPreviewFrame`)**: Interactive split pane in `OrchestrateView` with `Preview`/`Code` toggle, desktop/mobile viewport switch, reload/copy controls, and sandboxed iframe rendering.
 
 ---
@@ -229,6 +230,10 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
 
 ## 8. Accessibility & Interaction Baseline
 
+- All interactive controls target **`≥40–44px`** hit areas (directly via `h-10`/`h-11`/`min-h-11` or via `.touch-target` on compact visual controls such as `Switch`, dismiss `<X>`, and inline icon actions) with **`≥8px`** (`gap-2`) separation between adjacent destructive or primary actions.
+- Hover-only affordances (e.g., message footer Copy actions) must gate on `@media (hover: hover)` rather than viewport-width breakpoints (`sm:`) so touch tablets, foldables, and landscape phones retain full access.
+- Mobile bottom sheets (`rounded-t-3xl`) support touch swipe-down dismissal on the grab handle in addition to backdrop tap, `Escape`, and Android Back.
+- Global WebView ergonomics (`index.css`): `overscroll-behavior: none`, `-webkit-tap-highlight-color: transparent`, `touch-action: manipulation` on interactive controls, subtle `:active` press feedback, and Android status/navigation bar icon contrast synced to Symphony’s resolved Dark/Light theme via `__SYMPHONY_ANDROID_UI__`.
 - All non-submit buttons explicitly set `type="button"`.
 - Icon-only buttons and custom switches provide `aria-label` (and `title` for desktop hover tooltips).
 - Global keyboard focus-visible rings (`outline: 2px solid color-mix(in oklab, var(--color-violet-500) 75%, transparent)`) are defined in `apps/symphony-app/src/index.css` for all buttons, links, switches, radio cards, and tabs.

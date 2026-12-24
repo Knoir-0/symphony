@@ -545,7 +545,7 @@ export function SharingView({
                   disabled={
                     !trimmedDraft || isServiceBusy || savingDisplayName
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
+                  className="inline-flex items-center gap-1.5 min-h-9 px-3.5 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
                 >
                   Save
                 </button>
@@ -819,7 +819,7 @@ export function SharingView({
                         aria-pressed={active}
                         title={opt.name}
                         onClick={() => handleToggleScheduleDay(opt.day)}
-                        className={`h-8 w-8 rounded-full border text-xs font-semibold transition flex items-center justify-center ${
+                        className={`h-10 w-10 rounded-full border text-xs font-semibold transition flex items-center justify-center ${
                           active
                             ? "border-violet-400/60 bg-violet-500/20 text-violet-100 ring-1 ring-violet-400/25"
                             : "border-zinc-800 bg-zinc-900/70 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300"
@@ -882,7 +882,7 @@ export function SharingView({
                   type="button"
                   disabled={isServiceBusy}
                   onClick={() => void onToggleAndroidFgs()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                  className="inline-flex items-center gap-1.5 min-h-9 px-3.5 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                 >
                   <Activity className="h-3.5 w-3.5" aria-hidden="true" />
                   {status.android_runtime?.service_running

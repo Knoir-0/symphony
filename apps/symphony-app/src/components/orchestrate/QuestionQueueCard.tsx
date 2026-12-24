@@ -298,7 +298,7 @@ export function QuestionQueueCard({
               type="button"
               disabled={busy}
               onClick={() => setActiveIndex((idx) => Math.max(0, idx - 1))}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-50"
+              className="inline-flex items-center gap-1 min-h-10 px-3.5 py-2 rounded-full text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-50"
             >
               <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
               Previous
@@ -317,7 +317,7 @@ export function QuestionQueueCard({
               onClick={() =>
                 setActiveIndex((idx) => Math.min(idx + 1, questions.length - 1))
               }
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 transition disabled:opacity-40"
+              className="inline-flex items-center gap-1 min-h-10 px-4 py-2 rounded-full text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 transition disabled:opacity-40"
             >
               Next
               <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -328,7 +328,7 @@ export function QuestionQueueCard({
               type="button"
               disabled={busy || !allAnswered}
               onClick={handleAdvanceOrSubmit}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 min-h-10 px-4 py-2 rounded-full text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition disabled:opacity-40"
             >
               <Send className="h-3 w-3" aria-hidden="true" />
               {busy ? "Submitting..." : "Submit & Continue"}

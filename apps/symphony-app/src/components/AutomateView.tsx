@@ -1125,11 +1125,11 @@ export function AutomateView({
                 type="button"
                 onClick={() => onOpenMobileNav?.()}
                 aria-label="Back to menu"
-                className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                className="md:hidden relative h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
               >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                 {hasMobileNavActivity && (
-                  <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+                  <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                 )}
               </button>
               <div className="min-w-0 flex-1">
@@ -1146,7 +1146,7 @@ export function AutomateView({
               <button
                 type="button"
                 onClick={() => openCreateMode()}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>New</span>
@@ -1269,11 +1269,11 @@ export function AutomateView({
                     type="button"
                     onClick={() => onOpenMobileNav?.()}
                     aria-label="Back to menu"
-                    className="md:hidden relative h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                    className="md:hidden relative h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                   >
-                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                     {hasMobileNavActivity && (
-                      <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
+                      <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-violet-400 animate-pulse" />
                     )}
                   </button>
                   <div className="min-w-0 flex-1">
@@ -1321,9 +1321,9 @@ export function AutomateView({
                     aria-label={
                       isEditing ? "Cancel editing" : "Back to automations"
                     }
-                    className="h-9 w-9 rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-200 hover:text-zinc-50 flex items-center justify-center shrink-0 transition"
+                    className="h-11 w-11 -ml-1.5 rounded-full text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800/60 active:bg-zinc-800/80 flex items-center justify-center shrink-0 transition"
                   >
-                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                   </button>
                   <span className="text-sm font-semibold text-zinc-100 truncate">
                     {editorMode === "create"
@@ -1552,7 +1552,7 @@ export function AutomateView({
                               type="button"
                               disabled={busyKey === "save"}
                               onClick={() => void handleSaveDraft()}
-                              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                             >
                               {busyKey === "save" && (
                                 <Loader2
@@ -1586,7 +1586,7 @@ export function AutomateView({
                                   onClick={() =>
                                     void handleCancelRun(selectedAutomation)
                                   }
-                                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium transition"
                                 >
                                   {busyKey ===
                                   `cancel:${selectedAutomation.id}` ? (
@@ -1618,7 +1618,7 @@ export function AutomateView({
                                   onClick={() =>
                                     void handleRunNow(selectedAutomation)
                                   }
-                                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                                 >
                                   {busyKey ===
                                   `run:${selectedAutomation.id}` ? (
@@ -1640,7 +1640,7 @@ export function AutomateView({
                                 key="action-edit"
                                 type="button"
                                 onClick={() => openEditMode(selectedAutomation)}
-                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                               >
                                 <Pencil
                                   className="h-3.5 w-3.5"
@@ -2193,7 +2193,7 @@ export function AutomateView({
                   type="submit"
                   form="automation-editor-form"
                   disabled={busyKey === "save"}
-                  className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                  className="flex-[1.6] inline-flex items-center justify-center gap-1.5 h-10 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
                 >
                   {busyKey === "save" && (
                     <Loader2

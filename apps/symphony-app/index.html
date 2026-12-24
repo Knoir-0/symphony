@@ -6,6 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <meta name="theme-color" content="#09090b" />
     <title>Symphony</title>
     <link rel="icon" type="image/png" href="/icon.png" />
     <script>
@@ -25,6 +26,16 @@
           root.classList.toggle("light", resolved === "light");
           root.dataset.theme = resolved;
           root.dataset.themePreference = pref;
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) {
+            themeMeta.setAttribute("content", resolved === "light" ? "#d3d3d9" : "#09090b");
+          }
+          if (window.__SYMPHONY_ANDROID_UI__) {
+            try {
+              window.__SYMPHONY_ANDROID_UI__.setLightSystemBars(resolved === "light");
+              window.__SYMPHONY_ANDROID_UI__.requestInsetsSync();
+            } catch (e) {}
+          }
           var accent = localStorage.getItem("symphony.accent");
           if (
             accent === "mono" ||

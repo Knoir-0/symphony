@@ -223,7 +223,7 @@ function HtmlCodeBlock({
                   ? "Preview becomes available once streaming finishes"
                   : "Render interactive preview"
               }
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+              className={`touch-target inline-flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-md text-[0.6875rem] font-medium transition ${
                 activeMode === "preview"
                   ? "bg-violet-500/25 text-violet-200 border border-violet-400/35"
                   : "text-zinc-400 hover:text-zinc-100 border border-transparent disabled:opacity-45 disabled:cursor-not-allowed"
@@ -238,7 +238,7 @@ function HtmlCodeBlock({
               aria-selected={activeMode === "code"}
               onClick={() => setUserMode("code")}
               title="View raw source"
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+              className={`touch-target inline-flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-md text-[0.6875rem] font-medium transition ${
                 activeMode === "code"
                   ? "bg-zinc-800 text-zinc-100"
                   : "text-zinc-400 hover:text-zinc-100"
@@ -253,7 +253,7 @@ function HtmlCodeBlock({
             <button
               type="button"
               onClick={() => onExpandPreview({ code, language })}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
+              className="touch-target inline-flex items-center gap-1 min-h-8 px-2 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
               title="Expand to Canvas Focus"
             >
               <Maximize2 className="h-3 w-3" aria-hidden="true" />
@@ -265,7 +265,7 @@ function HtmlCodeBlock({
             <button
               type="button"
               onClick={() => setResetCounter((c) => c + 1)}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+              className="touch-target inline-flex items-center justify-center gap-1 min-h-8 min-w-8 px-2 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
               title="Reset interactive preview"
               aria-label="Reset interactive preview"
             >
@@ -276,7 +276,7 @@ function HtmlCodeBlock({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+            className="touch-target inline-flex items-center gap-1 min-h-8 px-2 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
             title="Copy code"
           >
             {copied ? (

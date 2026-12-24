@@ -232,24 +232,30 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                 setConfirmDeleteSessionId(null);
                 onDeleteSession(sess.id);
               }}
-              className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[0.625rem] font-medium transition"
+              className="px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[0.625rem] font-medium transition"
             >
               Delete
             </button>
             <button
               type="button"
               onClick={() => setConfirmDeleteSessionId(null)}
-              className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[0.625rem] transition"
+              className="px-2 py-1 rounded-full text-zinc-400 hover:text-zinc-200 text-[0.625rem] transition"
             >
               Cancel
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-1 shrink-0">
+          <div
+            className={`relative flex items-center gap-1 shrink-0 ${
+              isMobile ? "min-h-8" : "h-6"
+            }`}
+          >
             {relTime && (
               <span
-                className={`text-[0.625rem] font-mono text-zinc-500 ${
-                  isMobile ? "" : "group-hover:hidden"
+                className={`text-[0.625rem] font-mono text-zinc-500 transition-opacity ${
+                  isMobile
+                    ? ""
+                    : "group-hover:opacity-0 group-focus-within:opacity-0"
                 }`}
               >
                 {relTime}
@@ -263,13 +269,13 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
               }}
               className={`${
                 isMobile
-                  ? "text-zinc-500 p-1"
-                  : "hidden group-hover:inline-flex focus-visible:inline-flex text-zinc-500 p-0.5"
-              } hover:text-rose-400 transition rounded shrink-0`}
+                  ? "touch-target h-8 w-8 inline-flex items-center justify-center text-zinc-500"
+                  : "absolute right-0 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center text-zinc-500 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+              } hover:text-rose-400 hover:bg-zinc-800/80 transition rounded-full shrink-0`}
               aria-label={`Delete chat ${sess.title}`}
               title="Delete chat"
             >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             {isMobile && (
               <ChevronRight
@@ -400,7 +406,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                     type="button"
                     disabled={isProjectBusy}
                     onClick={onSelectProjectFolder}
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                    className="w-full inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                   >
                     {isProjectBusy ? (
                       <Loader2
@@ -433,7 +439,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                     type="button"
                     disabled={isProjectBusy}
                     onClick={onSelectProjectFolder}
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                    className="w-full inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                   >
                     {isProjectBusy ? (
                       <Loader2
@@ -655,14 +661,14 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                                   setConfirmRemoveProjectId(null);
                                   onRemoveProject(proj);
                                 }}
-                                className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[0.625rem] font-medium transition"
+                                className="px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[0.625rem] font-medium transition"
                               >
                                 Remove
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmRemoveProjectId(null)}
-                                className="px-1 py-0.5 rounded-md text-zinc-400 hover:text-zinc-200 text-[0.625rem] transition"
+                                className="px-2 py-1 rounded-full text-zinc-400 hover:text-zinc-200 text-[0.625rem] transition"
                               >
                                 Cancel
                               </button>
@@ -681,14 +687,14 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                                   }}
                                   className={`${
                                     isMobile
-                                      ? "text-zinc-500 p-1"
-                                      : "hidden group-hover:inline-flex focus-visible:inline-flex text-zinc-500 p-0.5"
-                                  } hover:text-rose-400 transition rounded shrink-0`}
+                                      ? "touch-target h-8 w-8 inline-flex items-center justify-center text-zinc-500"
+                                      : "h-6 w-6 inline-flex items-center justify-center text-zinc-500 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                                  } hover:text-rose-400 hover:bg-zinc-800/80 transition rounded-full shrink-0`}
                                   aria-label={`Remove project ${proj.name}`}
                                   title={`Remove project ${proj.name}`}
                                 >
                                   <Trash2
-                                    className="h-3 w-3"
+                                    className="h-3.5 w-3.5"
                                     aria-hidden="true"
                                   />
                                 </button>
@@ -702,8 +708,8 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                                 aria-label={`New chat in ${proj.name}`}
                                 title={`New chat in ${proj.name}`}
                                 className={`${
-                                  isMobile ? "h-7 w-7" : "h-5 w-5"
-                                } rounded-lg hover:bg-violet-500/20 text-zinc-400 hover:text-violet-300 flex items-center justify-center transition shrink-0`}
+                                  isMobile ? "touch-target h-8 w-8" : "h-6 w-6"
+                                } rounded-full hover:bg-violet-500/20 text-zinc-400 hover:text-violet-300 flex items-center justify-center transition shrink-0`}
                               >
                                 <Plus
                                   className="h-3.5 w-3.5"

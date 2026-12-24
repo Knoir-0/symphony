@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   TerminalSquare,
 } from "lucide-react";
 import {
@@ -2656,7 +2657,7 @@ export default function App() {
 
   return (
     <div
-      className={`h-[100dvh] overflow-hidden flex flex-col md:flex-row bg-zinc-950 text-zinc-100 ${
+      className={`h-[100dvh] ime-bottom safe-x overflow-hidden flex flex-col md:flex-row bg-zinc-950 text-zinc-100 ${
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
@@ -2989,7 +2990,7 @@ export default function App() {
             </div>
 
             <div
-              className={`rounded-xl border p-3.5 text-xs space-y-2.5 transition-colors ${
+              className={`rounded-xl border overflow-hidden text-xs transition-colors ${
                 isServingRemoteCompute
                   ? "border-violet-500/45 bg-violet-500/10"
                   : isComputingLocally
@@ -2997,41 +2998,46 @@ export default function App() {
                     : "border-zinc-800 bg-zinc-900/80"
               }`}
             >
-              <div className="flex items-center justify-between gap-2 min-h-6 pb-2 border-b border-zinc-800/80">
-                <span className="text-zinc-400 whitespace-nowrap shrink-0">Compute</span>
-                {isServingRemoteCompute ? (
-                  <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-stretch border-b border-zinc-800/80">
+                <div className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-11">
+                  <span className="text-zinc-400 whitespace-nowrap shrink-0">Compute</span>
+                  {isServingRemoteCompute ? (
                     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium whitespace-nowrap">
                       <StatusDot tone="violet" pulse />
                       Serving peer
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleTriggerFastYield()}
-                      className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium whitespace-nowrap shrink-0 transition"
-                      title="Stop serving remote compute on this device"
-                    >
-                      Stop
-                    </button>
-                  </div>
-                ) : isComputingLocally ? (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
-                    <StatusDot tone="emerald" pulse />
-                    Active local
-                  </span>
-                ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-                  status.lifecycle_state === "MODEL_WARM" ? (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
-                    <StatusDot tone="emerald" />
-                    Ready to share
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/60 text-zinc-400 font-medium whitespace-nowrap">
-                    <StatusDot tone="neutral" />
-                    Idle
-                  </span>
+                  ) : isComputingLocally ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
+                      <StatusDot tone="emerald" pulse />
+                      Active local
+                    </span>
+                  ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                    status.lifecycle_state === "MODEL_WARM" ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
+                      <StatusDot tone="emerald" />
+                      Ready to share
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/60 text-zinc-400 font-medium whitespace-nowrap">
+                      <StatusDot tone="neutral" />
+                      Idle
+                    </span>
+                  )}
+                </div>
+                {isServingRemoteCompute && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerFastYield()}
+                    aria-label="Stop serving remote compute"
+                    title="Stop serving remote compute on this device"
+                    className="aspect-square min-h-11 shrink-0 border-l border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 flex items-center justify-center transition"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  </button>
                 )}
               </div>
+
+              <div className="p-3.5 space-y-2.5">
 
               <div className="flex items-center justify-between gap-2 min-h-6">
                 <span className="text-zinc-400 whitespace-nowrap shrink-0">Engine</span>
@@ -3086,6 +3092,7 @@ export default function App() {
                   </span>
                 </div>
               )}
+              </div>
             </div>
           </div>
         )}
@@ -3516,7 +3523,7 @@ export default function App() {
                       isServingRemoteCompute ? "mesh" : "orchestrate",
                     )
                   }
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
+                  className={`touch-target inline-flex items-center gap-1.5 min-h-9 px-2.5 py-1.5 rounded-full border text-[0.6875rem] font-medium shrink-0 transition ${
                     isServingRemoteCompute
                       ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                       : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
@@ -3630,7 +3637,7 @@ export default function App() {
             </div>
 
             <div
-              className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
+              className={`rounded-xl border overflow-hidden text-xs transition-colors ${
                 isServingRemoteCompute
                   ? "border-violet-500/45 bg-violet-500/10"
                   : isComputingLocally
@@ -3638,41 +3645,46 @@ export default function App() {
                     : "border-zinc-800 bg-zinc-900/80"
               }`}
             >
-              <div className="flex items-center justify-between gap-2 min-h-6 pb-2 border-b border-zinc-800/80">
-                <span className="text-zinc-400">Compute</span>
-                {isServingRemoteCompute ? (
-                  <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-stretch border-b border-zinc-800/80">
+                <div className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2.5 min-h-11">
+                  <span className="text-zinc-400">Compute</span>
+                  {isServingRemoteCompute ? (
                     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 font-medium whitespace-nowrap">
                       <StatusDot tone="violet" pulse />
                       Serving peer
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleTriggerFastYield()}
-                      className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium transition"
-                      title="Stop serving remote compute on this device"
-                    >
-                      Stop
-                    </button>
-                  </div>
-                ) : isComputingLocally ? (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
-                    <StatusDot tone="emerald" pulse />
-                    Active local
-                  </span>
-                ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
-                  status.lifecycle_state === "MODEL_WARM" ? (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
-                    <StatusDot tone="emerald" />
-                    Ready to share
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/60 text-zinc-400 font-medium whitespace-nowrap">
-                    <StatusDot tone="neutral" />
-                    Idle
-                  </span>
+                  ) : isComputingLocally ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-medium whitespace-nowrap">
+                      <StatusDot tone="emerald" pulse />
+                      Active local
+                    </span>
+                  ) : status.lifecycle_state === "IDLE_ELIGIBLE" ||
+                    status.lifecycle_state === "MODEL_WARM" ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/90 text-emerald-300 font-medium whitespace-nowrap">
+                      <StatusDot tone="emerald" />
+                      Ready to share
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-transparent bg-zinc-800/60 text-zinc-400 font-medium whitespace-nowrap">
+                      <StatusDot tone="neutral" />
+                      Idle
+                    </span>
+                  )}
+                </div>
+                {isServingRemoteCompute && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerFastYield()}
+                    aria-label="Stop serving remote compute"
+                    title="Stop serving remote compute on this device"
+                    className="aspect-square min-h-11 shrink-0 border-l border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 flex items-center justify-center transition"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  </button>
                 )}
               </div>
+
+              <div className="p-3 space-y-2">
 
               <div className="flex items-center justify-between gap-2 min-h-6">
                 <span className="text-zinc-400">Engine</span>
@@ -3716,6 +3728,7 @@ export default function App() {
                   </span>
                 </div>
               )}
+              </div>
             </div>
           </div>
         </section>
@@ -3751,8 +3764,8 @@ function NavButton({
       aria-label={badge ? `${label} (${badge})` : label}
       className={`relative flex items-center rounded-lg text-sm font-medium transition ${
         collapsed
-          ? "justify-center px-0 py-2.5 w-full"
-          : "justify-between gap-2 px-3 py-2"
+          ? "justify-center px-0 py-2.5 min-h-11 w-full"
+          : "justify-between gap-2 px-3 py-2.5 min-h-11"
       } ${
         active
           ? "bg-violet-500/15 text-violet-200"
