@@ -4,38 +4,33 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M4.9,19.1C1,15.2 1,8.8 4.9,4.9"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.439,6.48 L3.898,5.638 L5.356,6.48 L5.356,8.334 L5.064,8.515 L4.773,8.705 L4.481,8.901 L4.189,9.095 L3.898,9.257 L3.606,9.428 L3.314,9.61 L3.022,9.802 L2.731,10.002 L2.439,10.209 Z" />
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M7.8,16.2c-2.3,-2.3 -2.3,-6.1 0,-8.5"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.439,13.791 L2.731,13.578 L3.022,13.362 L3.314,13.144 L3.606,12.926 L3.898,12.71 L4.189,12.498 L4.481,12.293 L4.773,12.097 L5.064,11.912 L5.356,11.741 L5.356,17.52 L3.898,18.362 L2.439,17.52 Z" />
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M12,10a2,2 0,1 0,0 4a2,2 0,1 0,0 -4z"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.49,4.141 L7.949,3.299 L9.407,4.141 L9.407,8.536 L9.116,8.354 L8.824,8.181 L8.532,8.019 L8.24,7.869 L7.949,7.731 L7.657,7.605 L7.365,7.492 L7.22,7.44 L7.074,7.492 L6.782,7.605 L6.49,7.731 Z" />
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M16.2,7.8c2.3,2.3 2.3,6.1 0,8.5"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.49,11.259 L6.782,11.196 L7.074,11.164 L7.22,11.16 L7.365,11.164 L7.657,11.196 L7.949,11.259 L8.24,11.349 L8.532,11.465 L8.824,11.602 L9.116,11.759 L9.407,11.932 L9.407,19.859 L7.949,20.701 L6.49,19.859 Z" />
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M19.1,4.9C23,8.8 23,15.1 19.1,19"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.542,1.802 L12,0.96 L13.458,1.802 L13.458,11.29 L13.167,11.074 L12.875,10.856 L12.583,10.638 L12.292,10.422 L12,10.209 L11.708,10.002 L11.417,9.802 L11.125,9.61 L10.833,9.428 L10.542,9.257 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.542,12.71 L10.833,12.926 L11.125,13.144 L11.417,13.362 L11.708,13.578 L12,13.791 L12.292,13.998 L12.583,14.198 L12.875,14.39 L13.167,14.572 L13.458,14.743 L13.458,22.198 L12,23.04 L10.542,22.198 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.593,4.141 L16.051,3.299 L17.51,4.141 L17.51,12.741 L17.218,12.804 L16.926,12.836 L16.78,12.84 L16.635,12.836 L16.343,12.804 L16.051,12.741 L15.76,12.651 L15.468,12.535 L15.176,12.398 L14.884,12.241 L14.593,12.068 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.593,15.464 L14.884,15.646 L15.176,15.819 L15.468,15.981 L15.76,16.131 L16.051,16.269 L16.343,16.395 L16.635,16.508 L16.78,16.56 L16.926,16.508 L17.218,16.395 L17.51,16.269 L17.51,19.859 L16.051,20.701 L14.593,19.859 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.644,6.48 L20.102,5.638 L21.561,6.48 L21.561,10.209 L21.269,10.422 L20.978,10.638 L20.686,10.856 L20.394,11.074 L20.102,11.29 L19.811,11.502 L19.519,11.707 L19.227,11.903 L18.936,12.088 L18.644,12.259 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.644,15.666 L18.936,15.485 L19.227,15.295 L19.519,15.099 L19.811,14.905 L20.102,14.743 L20.394,14.572 L20.686,14.39 L20.978,14.198 L21.269,13.998 L21.561,13.791 L21.561,17.52 L20.102,18.362 L18.644,17.52 Z" />
 </vector>

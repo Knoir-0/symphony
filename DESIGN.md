@@ -218,7 +218,7 @@ Symphony avoids modal `window.confirm()` dialogs for destructive actions in `Mod
   - `h-3 w-3` (`12px`): Inline badges, micro indicators, copy icons inside rows.
   - `h-3.5 w-3.5` (`14px`): Standard button icons, chevrons, form actions.
   - `h-4 w-4` (`16px`): Navigation icons, card header icons, drawer close buttons, empty-state icons inside `h-8`/`h-9` boxes.
-  - `h-5 w-5` (`20px`): Brand mark (`Radio`), large empty-state icons (`h-11 w-11` container).
+  - `h-5 w-5` (`20px`): Large empty-state icons (`h-11 w-11` container). Brand mark uses `<SymphonyMark />` (`src/components/ui/SymphonyMark.tsx`, 5-bar pointy-top hexagon with cut-thru single sine wave).
 - **Motion**:
   - `transition` on interactive hover/color/border states.
   - `transition-[width] duration-200` on desktop sidebar collapse.

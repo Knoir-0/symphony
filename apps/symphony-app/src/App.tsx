@@ -13,13 +13,13 @@ import {
   Clock,
   Cpu,
   HardDriveDownload,
-  Radio,
   Settings,
   ShieldCheck,
   Sparkles,
   Square,
   TerminalSquare,
 } from "lucide-react";
+import { SymphonyMark } from "./components/ui/SymphonyMark";
 import {
   abortChatGeneration,
   answerGoalQuestions,
@@ -2707,13 +2707,13 @@ export default function App() {
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
               >
-                <Radio className="h-4 w-4" aria-hidden="true" />
+                <SymphonyMark className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2 pl-3 pr-1 py-1 mb-4">
               <div className="flex items-center gap-2.5 min-w-0">
-                <Radio className="h-4 w-4 text-violet-400 shrink-0" aria-hidden="true" />
+                <SymphonyMark className="h-4 w-4 text-violet-400 shrink-0" aria-hidden="true" />
                 <h1 className="font-semibold tracking-tight text-sm text-zinc-100 truncate">
                   Symphony
                 </h1>
@@ -3533,7 +3533,7 @@ export default function App() {
             <header className="safe-top pb-3 px-4 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="h-8 w-8 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                  <Radio className="h-4 w-4" aria-hidden="true" />
+                  <SymphonyMark className="h-4 w-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-zinc-100 leading-tight truncate">
