@@ -38,8 +38,9 @@ pub use jni_backend::{
     FallbackEmbeddedLlamaDriver, InProcessLlamaEngine, IN_PROCESS_JNI_SENTINEL_PATH,
 };
 pub use profiler::{
-    parse_linux_cpu_brand_text, profile_local_hardware, size_linux_arm64_usable_mem_mb,
-    size_macos_usable_mem_mb, size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
+    parse_linux_cpu_brand_text, profile_local_hardware, size_android_usable_mem_mb,
+    size_linux_arm64_usable_mem_mb, size_macos_usable_mem_mb, size_nvidia_usable_vram_mb,
+    tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
     build_chat_title_messages, effective_cache_ram_mib_for_context, effective_context_for_hardware,
@@ -1917,6 +1918,53 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(id, "gemma-4-e2b-it");
         assert_eq!(quant, "LiteRT-LM");
         assert!(params > 0);
+    }
+
+    #[test]
+    fn android_ram_sizing_scales_from_phones_to_flagship_tablets() {
+        use symphony_core::domain::{HardwareFitBadge, ModelTier};
+
+        let catalog = catalog::curated_android_litert_catalog();
+        let fit = |model_id: &str, total_ram_mb: u64| {
+            let entry = catalog
+                .iter()
+                .find(|m| m.model_id == model_id)
+                .unwrap_or_else(|| panic!("missing {model_id}"));
+            entry.evaluate_fit(size_android_usable_mem_mb(total_ram_mb))
+        };
+
+        // 12 GB phone (e.g. Galaxy S25, ~11.4 GiB MemTotal): 4B/E4B fit, 9B+ stay TooLarge.
+        assert_eq!(fit("gemma-4-e4b-it-litert", 11_600), HardwareFitBadge::Fast);
+        assert_eq!(fit("qwen3.5-9b-litert", 11_600), HardwareFitBadge::TooLarge);
+        assert_eq!(
+            tier_for_usable_mem(size_android_usable_mem_mb(11_600)),
+            ModelTier::Small
+        );
+
+        // 16 GB tablet (~15.4 GiB MemTotal): 9B and 12B fit as Balanced, 26B/27B TooLarge.
+        assert_eq!(fit("qwen3.5-9b-litert", 15_400), HardwareFitBadge::Balanced);
+        assert_eq!(
+            fit("gemma-4-12b-it-litert", 15_400),
+            HardwareFitBadge::Balanced
+        );
+        assert_eq!(
+            fit("qwen3.8-27b-litert", 15_400),
+            HardwareFitBadge::TooLarge
+        );
+        assert_eq!(
+            tier_for_usable_mem(size_android_usable_mem_mb(15_400)),
+            ModelTier::Medium
+        );
+
+        // 24 GB flagship tablet (~23.3 GiB MemTotal): 27B and 26B-A4B fit as Balanced.
+        assert_eq!(
+            fit("qwen3.8-27b-litert", 23_300),
+            HardwareFitBadge::Balanced
+        );
+        assert_eq!(
+            fit("gemma-4-26b-a4b-it-litert", 23_300),
+            HardwareFitBadge::Balanced
+        );
     }
 
     #[tokio::test]

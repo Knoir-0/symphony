@@ -185,7 +185,7 @@ fn profile_linux(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
 
 fn profile_android(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
     let (total_ram_mb, _) = read_linux_meminfo_mb().unwrap_or((8_192, 3_072));
-    let usable_mem_mb = ((total_ram_mb * 35) / 100).clamp(1536, 4096);
+    let usable_mem_mb = size_android_usable_mem_mb(total_ram_mb);
     HardwareProfile {
         os: OsFamily::Android,
         arch,
@@ -197,7 +197,7 @@ fn profile_android(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
         usable_mem_mb,
         discrete_vram_mb: None,
         recommended_backend: InferenceBackend::Npu,
-        recommended_tier: ModelTier::Small,
+        recommended_tier: tier_for_usable_mem(usable_mem_mb),
     }
 }
 
@@ -276,6 +276,21 @@ pub fn size_linux_arm64_usable_mem_mb(total_ram_mb: u64, avail_ram_mb: u64) -> u
         .max(safe_ceiling)
         .min(total_ram_mb.saturating_sub(headroom_mb))
         .max(1_536)
+}
+
+/// Computes safe usable LiteRT-LM memory (MB) on Android devices,
+/// reserving OS / SystemUI / `lmkd` headroom without artificially capping
+/// 16 GB–24 GB+ flagship phones and tablets.
+pub fn size_android_usable_mem_mb(total_ram_mb: u64) -> u64 {
+    if total_ram_mb <= 8_192 {
+        ((total_ram_mb * 40) / 100).max(1_536)
+    } else if total_ram_mb <= 12_288 {
+        (total_ram_mb * 45) / 100
+    } else {
+        let pct_ceiling = (total_ram_mb * 74) / 100;
+        let os_reserved = total_ram_mb.saturating_sub(5_120);
+        pct_ceiling.min(os_reserved).max(5_530)
+    }
 }
 
 /// Parses `/proc/cpuinfo` across Linux `x86_64` and `arm64`.
