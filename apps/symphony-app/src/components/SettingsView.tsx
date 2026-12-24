@@ -47,6 +47,11 @@ import { CopyButton } from "./ui/CopyableField";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { Switch } from "./ui/Switch";
 import { useToast } from "./ui/Toast";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
 
 type SettingsSectionId =
   | "appearance"
@@ -324,6 +329,15 @@ export function SettingsView({
   const [selectedSection, setSelectedSection] =
     useState<SettingsSectionId>("appearance");
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && mobileDetailOpen,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
 
   const [confirmResetLayout, setConfirmResetLayout] = useState(false);
   const [storage, setStorage] = useState<StorageBreakdown | null>(null);

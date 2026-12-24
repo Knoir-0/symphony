@@ -61,6 +61,11 @@ import { SegmentedControl } from "./ui/SegmentedControl";
 import { Switch } from "./ui/Switch";
 import { useToast } from "./ui/Toast";
 import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
+import {
   formatDomainLabel,
   getToolPermissions,
   IntelligenceRailPanel,
@@ -354,6 +359,7 @@ export function SkillsView({
     startWidth: number;
   } | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -563,7 +569,23 @@ export function SkillsView({
     }
   }, [editorMode, setError]);
 
-  // Escape exits inline edit/create mode
+  // Escape / Android Back exits inline edit/create mode
+  useAndroidBackHandler(
+    isEditing,
+    () => {
+      cancelEditing();
+    },
+    BACK_PRIORITY.INLINE_EDITOR,
+  );
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && mobileDetailOpen && !isEditing,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
+
   useEffect(() => {
     if (!isEditing) return;
     function onKeyDown(e: KeyboardEvent) {

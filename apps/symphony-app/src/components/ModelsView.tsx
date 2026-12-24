@@ -46,6 +46,11 @@ import { LocalRuntimePane } from "./models/LocalRuntimePane";
 import { ProviderDetailPane } from "./models/ProviderDetailPane";
 import { ExternalPolicyPane } from "./models/ExternalPolicyPane";
 import { protocolLabel } from "./models/providerPresets";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
 
 const MODELS_RAIL_WIDTH_KEY = "symphony.modelsRailWidth";
 const MODELS_RAIL_OPEN_KEY = "symphony.modelsRailOpen";
@@ -211,6 +216,15 @@ export function ModelsView({
   } | null>(null);
 
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && mobileDetailOpen,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
   const [railSearch, setRailSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>("all");
   const [isSavingProvider, setIsSavingProvider] = useState(false);

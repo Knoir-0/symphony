@@ -31,6 +31,11 @@ import {
 import type { WorkspaceMemory } from "../../types";
 import { MarkdownContent } from "../MarkdownContent";
 import { InlineConfirm } from "../ui/InlineConfirm";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../../hooks/useAndroidBackHandler";
 
 const NEW_NOTE_ID = "__new__";
 
@@ -575,6 +580,25 @@ export const MemoryWorkspace = forwardRef<
 
   // Breakpoint for master-detail split: md in modal (wider container), lg in standalone view
   const showDetailOnMobile = mobileDetailOpen && Boolean(selectedId);
+  const isCompactMemoryViewport = useMediaQuery(
+    isModal ? "(max-width: 767px)" : "(max-width: 1023px)",
+  );
+
+  useAndroidBackHandler(
+    Boolean(confirmDelete || confirmClear || pendingAction || isDirty),
+    () => {
+      handleRequestClose();
+    },
+    BACK_PRIORITY.INLINE_EDITOR,
+  );
+
+  useAndroidBackHandler(
+    isCompactMemoryViewport && showDetailOnMobile,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.NESTED_DETAIL,
+  );
 
   return (
     <div

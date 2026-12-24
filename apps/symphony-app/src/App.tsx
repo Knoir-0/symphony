@@ -107,6 +107,12 @@ import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
 import {
+  BACK_PRIORITY,
+  useAndroidBackExitOverride,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "./hooks/useAndroidBackHandler";
+import {
   applyAccentToDocument,
   applyPaletteToDocument,
   applyReducedMotionToDocument,
@@ -232,6 +238,16 @@ export default function App() {
     startWidth: number;
   } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const isMobileNavViewport = useMediaQuery("(max-width: 767px)");
+
+  useAndroidBackExitOverride(mobileNavOpen);
+  useAndroidBackHandler(
+    isMobileNavViewport && !mobileNavOpen,
+    () => {
+      setMobileNavOpen(true);
+    },
+    BACK_PRIORITY.ROOT_FALLBACK,
+  );
 
   const persistSidebarWidth = useCallback((width: number) => {
     try {
@@ -1634,6 +1650,15 @@ export default function App() {
     hydrateActiveChatStreams,
     refreshGoalHistory,
   ]);
+
+  useAndroidBackHandler(
+    routePopoverOpen || modelPopoverOpen,
+    () => {
+      setRoutePopoverOpen(false);
+      setModelPopoverOpen(false);
+    },
+    BACK_PRIORITY.POPOVER,
+  );
 
   useEffect(() => {
     if (!routePopoverOpen && !modelPopoverOpen) return;

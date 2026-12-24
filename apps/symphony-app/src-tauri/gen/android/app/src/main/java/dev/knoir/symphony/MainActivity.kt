@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
@@ -26,6 +28,35 @@ class MainActivity : TauriActivity() {
 
     private val pendingModelPick = AtomicReference<CompletableFuture<String>?>(null)
     private val pendingFolderPick = AtomicReference<CompletableFuture<String>?>(null)
+    private var appWebView: WebView? = null
+
+    private val backPressedCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val webView = appWebView
+            if (webView == null) {
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                return
+            }
+            webView.evaluateJavascript(
+                "(function(){try{return !!(window.__symphonyHandleBack && window.__symphonyHandleBack());}catch(_){return false;}})()"
+            ) { result ->
+                if (result != "true") {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        }
+    }
+
+    private inner class AndroidBackBridge {
+        @JavascriptInterface
+        fun setCanGoBack(canGoBack: Boolean) {
+            runOnUiThread {
+                backPressedCallback.isEnabled = canGoBack
+            }
+        }
+    }
 
     private val openModelDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -42,6 +73,7 @@ class MainActivity : TauriActivity() {
         SymphonyNativeBridge.attachActivity(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         requestNotificationPermissionIfNeeded()
         startMeshForegroundService()
@@ -54,6 +86,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        appWebView = null
         pendingModelPick.getAndSet(null)?.complete("")
         pendingFolderPick.getAndSet(null)?.complete("")
         SymphonyNativeBridge.detachActivity(this)
@@ -62,6 +95,8 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
+        appWebView = webView
+        webView.addJavascriptInterface(AndroidBackBridge(), "__SYMPHONY_ANDROID_BACK__")
         webView.settings.setSupportZoom(false)
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false

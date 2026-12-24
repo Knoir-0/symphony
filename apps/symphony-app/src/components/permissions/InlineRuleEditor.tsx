@@ -12,6 +12,10 @@ import type {
 } from "../../types";
 import { formatPermissionMatcher } from "../orchestrate/ApprovalQueueCard";
 import { SegmentedControl } from "../ui/SegmentedControl";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+} from "../../hooks/useAndroidBackHandler";
 
 type RuleDomain = "shell" | "file" | "git" | "web" | "mcp";
 
@@ -144,7 +148,15 @@ export function InlineRuleEditor({
     mode === "edit" && initialRule ? (initialRule.description ?? "") : "",
   );
 
-  // Close inline editor on Escape
+  // Close inline editor on Escape or Android Back
+  useAndroidBackHandler(
+    true,
+    () => {
+      onCancel();
+    },
+    BACK_PRIORITY.INLINE_EDITOR,
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {

@@ -50,6 +50,11 @@ import { StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { useToast } from "./ui/Toast";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
 
 type DecisionFilter = "all" | PermissionDecision;
 type InlineRuleEditorState =
@@ -212,6 +217,15 @@ export function PermissionsView({
     startWidth: number;
   } | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && mobileDetailOpen,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
 
   // Selected scope: "global" or a workspace ID
   const [selectedScopeId, setSelectedScopeId] = useState<string>(() =>

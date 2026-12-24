@@ -78,6 +78,11 @@ import { ProjectTreePanel } from "./orchestrate/ProjectTreePanel";
 import { StatusDot, type SemanticTone } from "./ui/Badge";
 import { useToast } from "./ui/Toast";
 import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
+import {
   MAX_ATTACHMENTS_PER_TURN,
   MAX_MEDIA_ATTACHMENT_BYTES,
   MAX_TEXT_ATTACHMENT_BYTES,
@@ -1268,6 +1273,41 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       setCopiedTurnId((prev) => (prev === turnId ? null : prev));
     }, 1800);
   }, []);
+
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
+
+  useAndroidBackHandler(
+    modePopoverOpen || thinkingPopoverOpen,
+    () => {
+      setModePopoverOpen(false);
+      setThinkingPopoverOpen(false);
+    },
+    BACK_PRIORITY.POPOVER,
+  );
+
+  useAndroidBackHandler(
+    mobileRuntimeSheetOpen,
+    () => {
+      setMobileRuntimeSheetOpen(false);
+    },
+    BACK_PRIORITY.OVERLAY,
+  );
+
+  useAndroidBackHandler(
+    Boolean(activeMemoryProjectId),
+    () => {
+      handleCloseMemoryPane(isMobileStudioViewport);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && !mobileProjectsOpen && !activeMemoryProjectId,
+    () => {
+      onSetMobileProjectsOpen(true);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
 
   useEffect(() => {
     if (!mobileRuntimeSheetOpen && !modePopoverOpen && !thinkingPopoverOpen) {

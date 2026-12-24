@@ -44,6 +44,11 @@ import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { CopyButton, CopyableField } from "./ui/CopyableField";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
 
 type PairedPeerItem = FleetOverviewSnapshot["paired_peers"][number];
 
@@ -211,6 +216,15 @@ export function MeshView({
     startWidth: number;
   } | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && mobileDetailOpen,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
 
   const [selectedId, setSelectedId] = useState<MeshSelection>("local");
   const [railFilter, setRailFilter] = useState<MeshRailFilter>("all");

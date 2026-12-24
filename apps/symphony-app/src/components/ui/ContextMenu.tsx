@@ -18,6 +18,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { openDevtools } from "../../api/core";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+} from "../../hooks/useAndroidBackHandler";
 
 const NON_TEXT_INPUT_TYPES = new Set([
   "button",
@@ -390,6 +394,14 @@ export function ContextMenuProvider({
       y: Math.min(Math.max(menu.y, VIEWPORT_MARGIN), maxY),
     });
   }, [menu]);
+
+  useAndroidBackHandler(
+    Boolean(menu),
+    () => {
+      closeMenu();
+    },
+    BACK_PRIORITY.POPOVER,
+  );
 
   useEffect(() => {
     if (!menu) return;

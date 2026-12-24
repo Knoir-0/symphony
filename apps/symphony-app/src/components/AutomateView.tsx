@@ -53,6 +53,11 @@ import {
   TrustProfile,
   UpsertAutomationRequest,
 } from "../types";
+import {
+  BACK_PRIORITY,
+  useAndroidBackHandler,
+  useMediaQuery,
+} from "../hooks/useAndroidBackHandler";
 import { useToast } from "./ui/Toast";
 import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
@@ -414,6 +419,7 @@ export function AutomateView({
   const [searchQuery, setSearchQuery] = useState("");
   const [filter, setFilter] = useState<AutomateFilter>("all");
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
   const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -627,7 +633,24 @@ export function AutomateView({
     };
   }, [refreshAutomations, refreshRuns, selectedId]);
 
-  // Escape exits inline edit/create mode
+  // Escape / Android Back exits inline edit/create mode
+  useAndroidBackHandler(
+    isEditing && busyKey !== "save",
+    () => {
+      setEditorMode("view");
+      setEditingId(null);
+    },
+    BACK_PRIORITY.INLINE_EDITOR,
+  );
+
+  useAndroidBackHandler(
+    isMobileStudioViewport && mobileDetailOpen && !isEditing,
+    () => {
+      setMobileDetailOpen(false);
+    },
+    BACK_PRIORITY.MOBILE_DETAIL,
+  );
+
   useEffect(() => {
     if (!isEditing) return;
     const onKey = (e: KeyboardEvent) => {
