@@ -4,7 +4,9 @@ use std::sync::{OnceLock, RwLock};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{IdlePolicyConfig, LlamaServerSource, NodeCapability, NodeId, PlatformTarget};
+use crate::domain::{
+    IdlePolicyConfig, KvCacheQuant, LlamaServerSource, NodeCapability, NodeId, PlatformTarget,
+};
 use crate::error::{Result, SymphonyError};
 use crate::protocol::{DEFAULT_DAEMON_PORT, DEFAULT_MESH_PORT};
 
@@ -168,6 +170,13 @@ pub struct NodeConfig {
     pub llama_server_source: LlamaServerSource,
     #[serde(default)]
     pub preferred_model_id: Option<String>,
+    /// Optional explicit context window override (in tokens) for local inference.
+    /// `None` enables hardware-aware automatic context sizing.
+    #[serde(default)]
+    pub context_length_override: Option<u32>,
+    /// KV-cache quantization profile for local `llama-server` inference (`Balanced` vs `Compact`).
+    #[serde(default)]
+    pub kv_cache_quant: KvCacheQuant,
     pub static_peers: Vec<String>,
     /// Opt-in flag to expose outbound internet tool (`web`).
     /// Disabled by default to preserve strict local-only privacy.
@@ -196,6 +205,8 @@ impl NodeConfig {
             idle_policy: IdlePolicyConfig::default_for_platform(platform),
             llama_server_source: LlamaServerSource::default(),
             preferred_model_id: None,
+            context_length_override: None,
+            kv_cache_quant: KvCacheQuant::default(),
             static_peers: Vec::new(),
             allow_web_tools: false,
             allow_git_push: false,

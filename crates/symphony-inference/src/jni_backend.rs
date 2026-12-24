@@ -430,6 +430,7 @@ pub struct InProcessLlamaEngine {
     generation_lock: Arc<tokio::sync::Mutex<()>>,
     status_snapshot: Arc<Mutex<SupervisorStatus>>,
     active_cancel: Arc<Mutex<Option<CancellationToken>>>,
+    total_ram_mb: u64,
     usable_mem_mb: u64,
     cpu_cores: usize,
     platform: PlatformTarget,
@@ -444,6 +445,7 @@ impl InProcessLlamaEngine {
             generation_lock: Arc::new(tokio::sync::Mutex::new(())),
             status_snapshot: Arc::new(Mutex::new(SupervisorStatus::stopped(backend))),
             active_cancel: Arc::new(Mutex::new(None)),
+            total_ram_mb: hw.total_ram_mb,
             usable_mem_mb: hw.usable_mem_mb,
             cpu_cores: hw.cpu_cores,
             platform: hw.platform,
@@ -577,10 +579,24 @@ impl InProcessLlamaEngine {
 
         let _load_guard = self.load_lock.lock().await;
 
+        let max_ctx = if self.platform == PlatformTarget::Android {
+            if self.total_ram_mb >= 12_000 && self.usable_mem_mb >= 3_500 {
+                16_384
+            } else {
+                8_192
+            }
+        } else {
+            32_768
+        };
+        let ctx_len = context_override
+            .unwrap_or(model.recommended_context)
+            .clamp(2_048, max_ctx);
+
         {
             let curr = self.status();
             if curr.state == SupervisorState::Ready
                 && curr.loaded_model_id.as_deref() == Some(model.model_id.as_str())
+                && curr.context_length == Some(ctx_len)
                 && self.driver.is_loaded()
             {
                 return Ok(curr);
@@ -588,15 +604,6 @@ impl InProcessLlamaEngine {
         }
 
         let _ = self.unload_model().await;
-
-        let max_ctx = if self.platform == PlatformTarget::Android {
-            8_192
-        } else {
-            32_768
-        };
-        let ctx_len = context_override
-            .unwrap_or(model.recommended_context)
-            .clamp(2_048, max_ctx);
         let backend = self.driver.backend_kind();
         let gpu_layers = if backend == InferenceBackend::Vulkan {
             99

@@ -418,6 +418,8 @@ export interface DownloadProgress {
   updated_at: string;
 }
 
+export type KvCacheQuant = "balanced" | "compact";
+
 export interface ModelsInventorySnapshot {
   hardware: HardwareProfile;
   catalog: CatalogModelView[];
@@ -426,6 +428,8 @@ export interface ModelsInventorySnapshot {
   downloads: DownloadProgress[];
   supervisor: SupervisorStatus;
   llama_server: ResolvedLlamaBinary | null;
+  context_length_override?: number | null;
+  kv_cache_quant?: KvCacheQuant;
 }
 
 export interface CustomModelDownloadRequest {

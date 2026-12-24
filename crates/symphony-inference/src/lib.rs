@@ -42,8 +42,10 @@ pub use profiler::{
     size_macos_usable_mem_mb, size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
-    build_chat_title_messages, effective_context_for_hardware, effective_launch_tuning,
-    fallback_chat_title_from_prompt, is_default_chat_title, sanitize_chat_title, ChatTurnResponse,
+    build_chat_title_messages, effective_cache_ram_mib_for_context, effective_context_for_hardware,
+    effective_context_for_hardware_with_quant, effective_launch_tuning,
+    effective_launch_tuning_with_options, estimate_kv_cache_mib, fallback_chat_title_from_prompt,
+    is_default_chat_title, is_lean_kv_architecture, sanitize_chat_title, ChatTurnResponse,
     GoalTurnGuard, LocalInferenceRuntime, ModelsInventorySnapshot, PreemptibleCompletionOutcome,
     PreemptibleToolCompletionOutcome, CHAT_TITLE_SYSTEM_PROMPT, DEFAULT_CHAT_TITLE,
     DEFAULT_SYSTEM_PROMPT,
@@ -549,6 +551,146 @@ CPU revision\t: 1
         hw_8gb.usable_mem_mb = size_nvidia_usable_vram_mb(8_192);
         assert_eq!(
             effective_context_for_hardware(&hw_8gb, &compact_4b, None),
+            None
+        );
+    }
+
+    #[test]
+    fn effective_context_scales_up_on_high_ram_desktop_and_android_and_adapts_cache_ram() {
+        use symphony_core::domain::{CpuArch, KvCacheQuant, ModelTier, OsFamily, PlatformTarget};
+
+        let mac_64gb = HardwareProfile {
+            os: OsFamily::Macos,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Macos,
+            cpu_brand: "Apple M3 Max".into(),
+            cpu_cores: 16,
+            gpu_name: "Apple M3 Max Unified GPU (Metal)".into(),
+            total_ram_mb: 65_536,
+            usable_mem_mb: 49_152,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Metal,
+            recommended_tier: ModelTier::Large,
+        };
+
+        let gemma_26b = InstalledModel {
+            model_id: "gemma-4-26b-a4b-it-qat-ud-q4_k_xl".into(),
+            display_name: "Gemma 4 26B-A4B".into(),
+            file_path: "/tmp/gemma-4-26b.gguf".into(),
+            size_bytes: 14_249_047_104,
+            sha256: "11".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 26,
+            recommended_context: 65_536,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+
+        // 64 GB Mac running a 14 GB lean-KV model should auto-scale up to 256K.
+        assert_eq!(
+            effective_context_for_hardware_with_quant(
+                &mac_64gb,
+                &gemma_26b,
+                None,
+                KvCacheQuant::Balanced
+            ),
+            Some(262_144)
+        );
+        // Explicit override always wins.
+        assert_eq!(
+            effective_context_for_hardware_with_quant(
+                &mac_64gb,
+                &gemma_26b,
+                Some(131_072),
+                KvCacheQuant::Balanced
+            ),
+            Some(131_072)
+        );
+
+        // Compact KV quant reduces estimated KV footprint by ~35%.
+        let kv_balanced = estimate_kv_cache_mib(&gemma_26b, 131_072, KvCacheQuant::Balanced);
+        let kv_compact = estimate_kv_cache_mib(&gemma_26b, 131_072, KvCacheQuant::Compact);
+        assert!(kv_compact < kv_balanced);
+
+        // High-context `--cache-ram` shrinks when KV cache eats into host RAM headroom.
+        let mac_24gb = HardwareProfile {
+            total_ram_mb: 24_576,
+            usable_mem_mb: 18_432,
+            ..mac_64gb.clone()
+        };
+        let cache_64k = effective_cache_ram_mib_for_context(
+            &mac_24gb,
+            &gemma_26b,
+            65_536,
+            KvCacheQuant::Balanced,
+        );
+        let cache_256k = effective_cache_ram_mib_for_context(
+            &mac_24gb,
+            &gemma_26b,
+            262_144,
+            KvCacheQuant::Balanced,
+        );
+        assert!(cache_256k < cache_64k);
+
+        // 16 GB Android phone with an 8K Gemma 4 E2B model auto-scales up to 16K.
+        let android_16gb = HardwareProfile {
+            os: OsFamily::Android,
+            arch: CpuArch::Arm64,
+            platform: PlatformTarget::Android,
+            cpu_brand: "ARM64 Mobile SoC".into(),
+            cpu_cores: 8,
+            gpu_name: "LiteRT-LM".into(),
+            total_ram_mb: 16_384,
+            usable_mem_mb: 4_096,
+            discrete_vram_mb: None,
+            recommended_backend: InferenceBackend::Npu,
+            recommended_tier: ModelTier::Small,
+        };
+        let gemma_e2b_android = InstalledModel {
+            model_id: "gemma-4-e2b-it-litert".into(),
+            display_name: "Gemma 4 E2B".into(),
+            file_path: "/tmp/gemma-4-e2b.litertlm".into(),
+            size_bytes: 2_481_831_936,
+            sha256: "22".repeat(32),
+            quantization: "LiteRT-LM".into(),
+            param_billions: 2,
+            recommended_context: 8_192,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+        assert_eq!(
+            effective_context_for_hardware_with_quant(
+                &android_16gb,
+                &gemma_e2b_android,
+                None,
+                KvCacheQuant::Balanced
+            ),
+            Some(16_384)
+        );
+
+        // 8 GB Android phone stays at model default (None).
+        let android_8gb = HardwareProfile {
+            total_ram_mb: 8_192,
+            usable_mem_mb: 2_867,
+            ..android_16gb
+        };
+        assert_eq!(
+            effective_context_for_hardware_with_quant(
+                &android_8gb,
+                &gemma_e2b_android,
+                None,
+                KvCacheQuant::Balanced
+            ),
             None
         );
     }
@@ -1223,6 +1365,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
                 ssd_ple_offload: false,
                 no_mmproj_offload: true,
                 load_mmproj: true,
+                ..LlamaLaunchTuning::default()
             },
         )
         .await
@@ -1522,7 +1665,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sha256: "22".repeat(32),
             quantization: "LiteRT-LM".into(),
             param_billions: 2,
-            recommended_context: 16_384, // clamped to 8192 on Android
+            recommended_context: 32_768, // clamped to 16384 on 12 GB+ Android
             source_url: None,
             bench_tok_per_sec: None,
             mmproj_path: None,
@@ -1537,7 +1680,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             .expect("load LiteRT-LM model");
         assert_eq!(loaded.state, SupervisorState::Ready);
         assert_eq!(loaded.backend, InferenceBackend::Npu);
-        assert_eq!(loaded.context_length, Some(8_192));
+        assert_eq!(loaded.context_length, Some(16_384));
 
         let mut pieces = Vec::new();
         let out = engine

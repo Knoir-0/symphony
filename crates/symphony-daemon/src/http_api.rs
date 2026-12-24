@@ -269,6 +269,14 @@ pub struct LoadModelRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct UpdateInferenceSettingsRequest {
+    #[serde(default)]
+    pub context_length_override: Option<u32>,
+    #[serde(default)]
+    pub kv_cache_quant: symphony_core::domain::KvCacheQuant,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AbortResponse {
     pub aborted: bool,
 }
@@ -453,6 +461,10 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route("/v1/models/:model_id", delete(handle_delete_model))
         .route("/v1/models/load", post(handle_load_model))
         .route("/v1/models/unload", post(handle_unload_model))
+        .route(
+            "/v1/models/settings",
+            post(handle_update_inference_settings),
+        )
         .route(
             "/v1/providers",
             get(handle_list_external_providers).post(handle_upsert_external_provider),
@@ -1073,6 +1085,18 @@ async fn handle_unload_model(
         .unload_model()
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(sup))
+}
+
+async fn handle_update_inference_settings(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<UpdateInferenceSettingsRequest>,
+) -> ApiResult<SupervisorStatus> {
+    let sup = st
+        .runtime
+        .update_inference_settings(req.context_length_override, req.kv_cache_quant)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(sup))
 }
 

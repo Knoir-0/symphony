@@ -451,6 +451,7 @@ pub fn run() {
             commands::models::delete_installed_model,
             commands::models::load_local_model,
             commands::models::unload_local_model,
+            commands::models::update_inference_settings,
             commands::providers::list_external_providers,
             commands::providers::upsert_external_provider,
             commands::providers::delete_external_provider,

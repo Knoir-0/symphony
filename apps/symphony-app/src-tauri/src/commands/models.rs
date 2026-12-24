@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use symphony_core::domain::InstalledModel;
+use symphony_core::domain::{InstalledModel, KvCacheQuant};
 use symphony_inference::{
     CustomModelDownloadRequest, DownloadProgress, ModelsInventorySnapshot, SupervisorStatus,
 };
@@ -164,6 +164,19 @@ pub async fn unload_local_model(
     state
         .embedded_runtime
         .unload_model()
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
+}
+
+#[tauri::command]
+pub async fn update_inference_settings(
+    context_length_override: Option<u32>,
+    kv_cache_quant: KvCacheQuant,
+    state: State<'_, AppCoreState>,
+) -> Result<SupervisorStatus, String> {
+    state
+        .embedded_runtime
+        .update_inference_settings(context_length_override, kv_cache_quant)
         .await
         .map_err(|e| log_cmd_err("symphony_app::models", e))
 }

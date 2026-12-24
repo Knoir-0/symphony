@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{smooth_tok_per_sec, InferenceBackend, InstalledModel, ThinkingLevel};
+use symphony_core::domain::{
+    smooth_tok_per_sec, InferenceBackend, InstalledModel, KvCacheQuant, ThinkingLevel,
+};
 use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -105,6 +107,8 @@ pub struct LlamaLaunchTuning {
     /// keep `--cache-reuse 256` active; [`LlamaServerSupervisor`] transparently hot-reloads with
     /// `load_mmproj = true` on the first turn containing image/audio media.
     pub load_mmproj: bool,
+    /// KV-cache quantization profile (`Balanced`: `q8_0`/`q4_0`, `Compact`: `q4_0`/`q4_0`).
+    pub kv_cache_quant: KvCacheQuant,
 }
 
 impl Default for LlamaLaunchTuning {
@@ -115,6 +119,7 @@ impl Default for LlamaLaunchTuning {
             ssd_ple_offload: true,
             no_mmproj_offload: false,
             load_mmproj: false,
+            kv_cache_quant: KvCacheQuant::Balanced,
         }
     }
 }
@@ -573,14 +578,24 @@ impl LlamaServerSupervisor {
         // ready process as soon as the first finishes.
         let _load_guard = self.load_lock.lock().await;
 
+        let ctx_len = context_override
+            .unwrap_or(model.recommended_context)
+            .clamp(2_048, 262_144);
+
         // If the exact model is already loaded and healthy (or any model is ready for a
         // non-destructive warm-up / default ensure), reuse the warm process unless the caller
-        // explicitly requested `--mmproj` and the warm process was started text-only.
+        // explicitly requested `--mmproj`, a different context length, or a different KV-cache
+        // quantization profile.
         {
             let current = self.status().await;
-            let already_loaded_mmproj = {
+            let (already_loaded_mmproj, same_kv_quant) = {
                 let guard = self.proc_lock.lock().await;
-                guard.as_ref().is_some_and(|p| p.spec.mmproj_loaded)
+                (
+                    guard.as_ref().is_some_and(|p| p.spec.mmproj_loaded),
+                    guard
+                        .as_ref()
+                        .is_some_and(|p| p.spec.tuning.kv_cache_quant == tuning.kv_cache_quant),
+                )
             };
             let needs_mmproj_upgrade = tuning.load_mmproj
                 && !already_loaded_mmproj
@@ -589,10 +604,13 @@ impl LlamaServerSupervisor {
                     .as_deref()
                     .map(Path::new)
                     .is_some_and(Path::is_file);
+            let same_model_and_config = current.loaded_model_id.as_deref()
+                == Some(model.model_id.as_str())
+                && current.context_length == Some(ctx_len)
+                && same_kv_quant;
             if current.state == SupervisorState::Ready
                 && !needs_mmproj_upgrade
-                && (only_if_unloaded
-                    || current.loaded_model_id.as_deref() == Some(model.model_id.as_str()))
+                && (only_if_unloaded || same_model_and_config)
             {
                 return Ok(current);
             }
@@ -602,9 +620,6 @@ impl LlamaServerSupervisor {
 
         let port = allocate_loopback_port()?;
         let endpoint = format!("http://127.0.0.1:{port}");
-        let ctx_len = context_override
-            .unwrap_or(model.recommended_context)
-            .clamp(2048, 131_072);
         let gpu_layers = match backend {
             InferenceBackend::Metal
             | InferenceBackend::Cuda
@@ -658,9 +673,9 @@ impl LlamaServerSupervisor {
             .arg("--flash-attn")
             .arg("auto")
             .arg("--cache-type-k")
-            .arg("q8_0")
+            .arg(tuning.kv_cache_quant.cache_type_k())
             .arg("--cache-type-v")
-            .arg("q4_0")
+            .arg(tuning.kv_cache_quant.cache_type_v())
             .arg("--no-webui")
             .arg("--no-warmup")
             .arg("--jinja");

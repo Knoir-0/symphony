@@ -219,5 +219,7 @@ export const FALLBACK_INVENTORY: ModelsInventorySnapshot = {
   downloads: [],
   supervisor: FALLBACK_STATUS.supervisor,
   llama_server: null,
+  context_length_override: null,
+  kv_cache_quant: "balanced",
 };
 

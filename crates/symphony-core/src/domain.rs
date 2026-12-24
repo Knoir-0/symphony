@@ -382,6 +382,31 @@ impl Default for LlamaServerSource {
     }
 }
 
+/// KV-cache quantization profile for local `llama-server` inference.
+///
+/// - `Balanced`: `--cache-type-k q8_0 --cache-type-v q4_0` (default; high recall with lean V cache).
+/// - `Compact`: `--cache-type-k q4_0 --cache-type-v q4_0` (~35% less KV RAM for larger contexts).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvCacheQuant {
+    #[default]
+    Balanced,
+    Compact,
+}
+
+impl KvCacheQuant {
+    pub fn cache_type_k(self) -> &'static str {
+        match self {
+            Self::Balanced => "q8_0",
+            Self::Compact => "q4_0",
+        }
+    }
+
+    pub fn cache_type_v(self) -> &'static str {
+        "q4_0"
+    }
+}
+
 /// Node preemption & idle compute lifecycle states (PLAN.md §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

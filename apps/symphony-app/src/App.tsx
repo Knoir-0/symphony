@@ -1042,6 +1042,7 @@ export default function App() {
     setLocalGgufPath,
     handleLoadModel,
     handleUnloadModel,
+    handleUpdateInferenceSettings,
     handleCatalogDownload,
     handleCustomCatalogDownload,
     handleDeleteCustomCatalogEntry,
@@ -3220,6 +3221,9 @@ export default function App() {
             onCopyDeviceField={handleCopyDeviceField}
             onLoadModel={(mid) => void handleLoadModel(mid)}
             onUnloadModel={() => void handleUnloadModel()}
+            onUpdateInferenceSettings={(ctx, kv) =>
+              void handleUpdateInferenceSettings(ctx, kv)
+            }
             onDeleteModel={(mid) => void handleDeleteModel(mid)}
             onCatalogDownload={(mid) => void handleCatalogDownload(mid)}
             onCustomCatalogDownload={(eid) =>

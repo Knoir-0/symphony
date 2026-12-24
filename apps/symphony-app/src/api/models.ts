@@ -3,6 +3,7 @@ import type {
   CustomModelDownloadRequest,
   DownloadProgress,
   InstalledModel,
+  KvCacheQuant,
   ModelsInventorySnapshot,
   SupervisorStatus,
 } from "../types";
@@ -77,5 +78,15 @@ export async function loadLocalModel(
 
 export async function unloadLocalModel(): Promise<SupervisorStatus> {
   return invoke<SupervisorStatus>("unload_local_model");
+}
+
+export async function updateInferenceSettings(
+  contextLengthOverride: number | null,
+  kvCacheQuant: KvCacheQuant,
+): Promise<SupervisorStatus> {
+  return invoke<SupervisorStatus>("update_inference_settings", {
+    contextLengthOverride,
+    kvCacheQuant,
+  });
 }
 

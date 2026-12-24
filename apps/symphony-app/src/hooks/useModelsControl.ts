@@ -9,7 +9,9 @@ import {
   startCustomCatalogDownload,
   startCustomDownload,
   unloadLocalModel,
+  updateInferenceSettings,
 } from "../api";
+import type { KvCacheQuant } from "../types";
 
 export interface UseModelsControlParams {
   selectedModelId: string;
@@ -49,6 +51,22 @@ export function useModelsControl({
     setIsModelBusy("__unload__");
     try {
       await unloadLocalModel();
+      await refreshAll();
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setIsModelBusy(null);
+    }
+  }
+
+  async function handleUpdateInferenceSettings(
+    contextLengthOverride: number | null,
+    kvCacheQuant: KvCacheQuant,
+  ) {
+    setBannerError(null);
+    setIsModelBusy("__settings__");
+    try {
+      await updateInferenceSettings(contextLengthOverride, kvCacheQuant);
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
@@ -181,6 +199,7 @@ export function useModelsControl({
     setLocalGgufPath,
     handleLoadModel,
     handleUnloadModel,
+    handleUpdateInferenceSettings,
     handleCatalogDownload,
     handleCustomCatalogDownload,
     handleDeleteCustomCatalogEntry,

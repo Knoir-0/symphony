@@ -18,6 +18,7 @@ import {
 import { formatBytes } from "../../api";
 import type {
   InstalledModel,
+  KvCacheQuant,
   ModelsInventorySnapshot,
   SupervisorStatus,
 } from "../../types";
@@ -25,6 +26,8 @@ import { Banner } from "../ui/Banner";
 import { MetaTag, StatusDot, StatusPill } from "../ui/Badge";
 import { CopyableField } from "../ui/CopyableField";
 import { InlineConfirm } from "../ui/InlineConfirm";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { Switch } from "../ui/Switch";
 
 export interface LocalRuntimePaneProps {
   inventory: ModelsInventorySnapshot;
@@ -35,6 +38,10 @@ export interface LocalRuntimePaneProps {
   onCopyDeviceField: (field: string, value: string) => void;
   onLoadModel: (modelId: string) => void;
   onUnloadModel: () => void;
+  onUpdateInferenceSettings: (
+    contextLengthOverride: number | null,
+    kvCacheQuant: KvCacheQuant,
+  ) => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
   onCancelDownload: (modelId: string) => void;
@@ -52,6 +59,7 @@ export function LocalRuntimePane({
   onCopyDeviceField,
   onLoadModel,
   onUnloadModel,
+  onUpdateInferenceSettings,
   onDeleteModel,
   onCatalogDownload,
   onCancelDownload,
@@ -158,8 +166,34 @@ export function LocalRuntimePane({
       (c) => c.entry.model_id === m.model_id && Boolean(c.entry.mmproj),
     );
 
+  const currentCtxOverride = inventory.context_length_override ?? null;
+  const currentKvQuant: KvCacheQuant = inventory.kv_cache_quant ?? "balanced";
+  const isUpdatingSettings = isModelBusy === "__settings__";
+  const androidSupports16k =
+    hw.total_ram_mb >= 12_000 && hw.usable_mem_mb >= 3_500;
+  const ctxOptions = isAndroid
+    ? [
+        { value: "auto", label: "Auto" },
+        { value: "4096", label: "4K" },
+        { value: "8192", label: "8K" },
+        ...(androidSupports16k ? [{ value: "16384", label: "16K" }] : []),
+      ]
+    : [
+        { value: "auto", label: "Auto" },
+        { value: "32768", label: "32K" },
+        { value: "65536", label: "64K" },
+        { value: "131072", label: "128K" },
+        { value: "262144", label: "256K" },
+      ];
+  const selectedCtxValue =
+    currentCtxOverride != null ? String(currentCtxOverride) : "auto";
+  const isMacDefaultMetalLimit =
+    hw.platform === "macos" &&
+    hw.total_ram_mb >= 24_576 &&
+    hw.usable_mem_mb <= Math.round((hw.total_ram_mb * 76) / 100);
+
   const renderRuntimeDrawer = () => (
-    <div className="px-4 sm:px-5 pb-4 pt-3 border-t border-zinc-800/80 bg-zinc-950/45 space-y-2.5 text-xs">
+    <div className="px-4 sm:px-5 pb-4 pt-3 border-t border-zinc-800/80 bg-zinc-950/45 space-y-3 text-xs">
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-2">
           <div className="text-[0.6875rem] text-zinc-400">Accelerator</div>
@@ -188,6 +222,80 @@ export function LocalRuntimePane({
             {sup.endpoint ?? sup.state}
           </div>
         </div>
+      </div>
+
+      {/* Context Window & KV-Cache Controls */}
+      <div className="rounded-xl bg-zinc-900/70 border border-zinc-800/80 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+              Context Window
+              {isUpdatingSettings && (
+                <Loader2
+                  className="h-3 w-3 animate-spin text-violet-400"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+            <div className="text-[0.6875rem] text-zinc-400">
+              {currentCtxOverride == null
+                ? "Auto scales with available memory headroom"
+                : `Pinned to ${Math.round(currentCtxOverride / 1024)}K tokens`}
+              {sup.state === "ready" ? " · Reloads active model on change" : ""}
+            </div>
+          </div>
+
+          <SegmentedControl
+            size="sm"
+            mono
+            ariaLabel="Context window size"
+            options={ctxOptions}
+            value={selectedCtxValue}
+            onChange={(val) => {
+              if (isUpdatingSettings) return;
+              const nextCtx = val === "auto" ? null : Number(val);
+              if (nextCtx === currentCtxOverride) return;
+              onUpdateInferenceSettings(nextCtx, currentKvQuant);
+            }}
+          />
+        </div>
+
+        {!isAndroid && (
+          <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-zinc-800/70">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200">
+                Compact KV Cache (<span className="font-mono">q4_0</span>)
+              </div>
+              <div className="text-[0.6875rem] text-zinc-400">
+                Uses ~35% less KV-cache memory for larger contexts with a small
+                long-context recall tradeoff.
+              </div>
+            </div>
+            <Switch
+              size="sm"
+              label="Compact KV Cache (q4_0)"
+              checked={currentKvQuant === "compact"}
+              disabled={isUpdatingSettings}
+              onChange={(checked) => {
+                onUpdateInferenceSettings(
+                  currentCtxOverride,
+                  checked ? "compact" : "balanced",
+                );
+              }}
+            />
+          </div>
+        )}
+
+        {isMacDefaultMetalLimit && (
+          <div className="pt-2 border-t border-zinc-800/70 text-[0.6875rem] text-zinc-400">
+            macOS caps Metal wired memory at ~75% by default. Raising{" "}
+            <code className="font-mono text-zinc-300">
+              sudo sysctl iogpu.wired_limit_mb=
+              {Math.round((hw.total_ram_mb * 85) / 100)}
+            </code>{" "}
+            unlocks extra unified memory for 128K–256K contexts.
+          </div>
+        )}
       </div>
 
       {inventory.llama_server ? (

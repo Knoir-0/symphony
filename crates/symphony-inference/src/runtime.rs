@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
     AgentMessage, ChatAttachmentInput, CustomCatalogEntry, CustomModelFormat, Goal, GoalStatus,
-    IdlePolicyConfig, InstalledModel, MessageRole, PlatformTarget, ThinkingLevel,
+    IdlePolicyConfig, InstalledModel, KvCacheQuant, MessageRole, PlatformTarget, ThinkingLevel,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
@@ -232,29 +232,135 @@ pub fn fallback_chat_title_from_prompt(prompt: &str) -> Option<String> {
     }
 }
 
+/// Returns `true` for architectures with Sliding Window Attention or hybrid linear/GQA layers
+/// (Gemma 4, Qwen 3.5/3.8/4, Qwen3-Coder-Next, gpt-oss, Inkling) whose KV cache grows much more
+/// slowly with sequence length than pure full-attention transformers.
+pub fn is_lean_kv_architecture(model_id: &str, file_path: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    let fp = file_path.to_ascii_lowercase();
+    let hay = |needle: &str| id.contains(needle) || fp.contains(needle);
+    hay("gemma-4")
+        || hay("gemma4")
+        || hay("qwen3.5")
+        || hay("qwen3_5")
+        || hay("qwen3.8")
+        || hay("qwen3_8")
+        || hay("qwen4")
+        || hay("qwen-4")
+        || hay("qwen3-coder-next")
+        || hay("gpt-oss")
+        || hay("inkling")
+}
+
+/// Conservatively estimates KV-cache memory (in MiB) for `model` at `ctx_tokens` under `kv_quant`.
+pub fn estimate_kv_cache_mib(
+    model: &InstalledModel,
+    ctx_tokens: u32,
+    kv_quant: KvCacheQuant,
+) -> u64 {
+    let lean = is_lean_kv_architecture(&model.model_id, &model.file_path);
+    // Conservative KiB per token at Balanced (`q8_0` K / `q4_0` V).
+    let kib_per_tok: u64 = if lean {
+        match model.param_billions {
+            0..=4 => 16,
+            5..=14 => 28,
+            15..=36 => 48,
+            _ => 64,
+        }
+    } else {
+        match model.param_billions {
+            0..=4 => 32,
+            5..=14 => 64,
+            15..=36 => 96,
+            _ => 128,
+        }
+    };
+    let balanced_mib = ((ctx_tokens as u64).saturating_mul(kib_per_tok)) / 1_024;
+    let scaled = match kv_quant {
+        KvCacheQuant::Balanced => balanced_mib,
+        KvCacheQuant::Compact => (balanced_mib.saturating_mul(65)) / 100,
+    };
+    scaled.max(64)
+}
+
 /// Computes the effective `--ctx-size` for a model on the local host when no explicit override
-/// was supplied, capping context on `LinuxArm64` and `<= 4 GiB` discrete GPUs to prevent KV-cache OOMs.
+/// was supplied, using the default `Balanced` KV-cache quantization profile.
 pub fn effective_context_for_hardware(
     hardware: &HardwareProfile,
     model: &InstalledModel,
     context_override: Option<u32>,
 ) -> Option<u32> {
+    effective_context_for_hardware_with_quant(
+        hardware,
+        model,
+        context_override,
+        KvCacheQuant::Balanced,
+    )
+}
+
+/// Computes the effective `--ctx-size` for a model on the local host:
+/// - Honors explicit `context_override` directly.
+/// - Caps downward on `LinuxArm64` (`8K`) and `<= 4 GiB` discrete GPUs (`8K–16K`) to prevent OOM.
+/// - Scales upward automatically on high-RAM desktop hosts (up to `128K`–`256K`) and `12+ GB`
+///   Android phones (`16K`) when usable memory leaves comfortable KV-cache headroom.
+pub fn effective_context_for_hardware_with_quant(
+    hardware: &HardwareProfile,
+    model: &InstalledModel,
+    context_override: Option<u32>,
+    kv_quant: KvCacheQuant,
+) -> Option<u32> {
     if let Some(c) = context_override {
         return Some(c);
     }
+    let resident_bytes = crate::catalog::find_catalog_entry(&model.model_id)
+        .map(|entry| entry.effective_resident_bytes())
+        .unwrap_or(model.size_bytes);
+    let model_mb = resident_bytes / (1024 * 1024);
+
     if hardware.platform == PlatformTarget::LinuxArm64 {
         return Some(model.recommended_context.min(8_192));
+    }
+    if hardware.platform == PlatformTarget::Android {
+        if hardware.total_ram_mb >= 12_000
+            && model.recommended_context >= 8_192
+            && model_mb.saturating_add(1_536) <= hardware.usable_mem_mb
+        {
+            return Some(16_384);
+        }
+        return None;
     }
     if hardware
         .discrete_vram_mb
         .is_some_and(|vram_mb| vram_mb <= 4_096)
     {
-        let resident_bytes = crate::catalog::find_catalog_entry(&model.model_id)
-            .map(|entry| entry.effective_resident_bytes())
-            .unwrap_or(model.size_bytes);
-        let model_mb = resident_bytes / (1024 * 1024);
         let cap = if model_mb >= 2_048 { 8_192 } else { 16_384 };
         return Some(model.recommended_context.min(cap));
+    }
+
+    // Desktop Auto up-scaling when the host has generous memory headroom after model weights
+    // and a 2 GiB safety buffer for compute scratch / runtime overhead.
+    let headroom_mb = hardware
+        .usable_mem_mb
+        .saturating_sub(model_mb)
+        .saturating_sub(2_048);
+    if headroom_mb < 4_096 {
+        return None;
+    }
+
+    let kv_budget_mb = (headroom_mb.saturating_mul(60)) / 100;
+    let lean = is_lean_kv_architecture(&model.model_id, &model.file_path);
+    let candidates: &[u32] = if lean {
+        &[262_144, 131_072, 65_536]
+    } else {
+        &[131_072, 65_536]
+    };
+
+    for &tier in candidates {
+        if tier > model.recommended_context
+            && estimate_kv_cache_mib(model, tier, kv_quant) <= kv_budget_mb
+        {
+            return Some(tier);
+        }
     }
     None
 }
@@ -264,6 +370,23 @@ pub fn effective_context_for_hardware(
 /// Returns `0` on memory-constrained hosts (`LinuxArm64` or `< 2 GiB` headroom) to avoid swap
 /// thrashing, and caps at `4096 MiB` on high-RAM desktops.
 pub fn effective_cache_ram_mib(hardware: &HardwareProfile, model: &InstalledModel) -> u32 {
+    effective_cache_ram_mib_for_context(
+        hardware,
+        model,
+        model.recommended_context,
+        KvCacheQuant::Balanced,
+    )
+}
+
+/// Context-aware `--cache-ram` ceiling (in MiB) that accounts for the active KV-cache footprint
+/// so large context windows (`>= 128K`) do not compete with a multi-GiB prompt cache on unified
+/// memory hosts.
+pub fn effective_cache_ram_mib_for_context(
+    hardware: &HardwareProfile,
+    model: &InstalledModel,
+    ctx_tokens: u32,
+    kv_quant: KvCacheQuant,
+) -> u32 {
     if hardware.platform == PlatformTarget::LinuxArm64 {
         return 0;
     }
@@ -271,23 +394,50 @@ pub fn effective_cache_ram_mib(hardware: &HardwareProfile, model: &InstalledMode
         .map(|entry| entry.effective_resident_bytes())
         .unwrap_or(model.size_bytes);
     let model_mb = resident_bytes / (1024 * 1024);
+    let extra_kv_mb = if ctx_tokens > 65_536 {
+        estimate_kv_cache_mib(model, ctx_tokens, kv_quant)
+    } else {
+        0
+    };
     let headroom_mb = hardware
         .total_ram_mb
         .saturating_sub(model_mb)
-        .saturating_sub(4_096);
+        .saturating_sub(4_096)
+        .saturating_sub(extra_kv_mb);
     if headroom_mb < 2_048 {
         return 0;
     }
     ((headroom_mb / 4).clamp(512, 4_096)) as u32
 }
 
-/// Computes hardware-aware `llama-server` launch flags for `model` on `hardware`.
+/// Computes hardware-aware `llama-server` launch flags for `model` on `hardware` using default
+/// context length and `Balanced` KV-cache quantization.
 pub fn effective_launch_tuning(
     hardware: &HardwareProfile,
     backend: symphony_core::domain::InferenceBackend,
     model: &InstalledModel,
 ) -> LlamaLaunchTuning {
-    let cache_ram_mib = Some(effective_cache_ram_mib(hardware, model));
+    effective_launch_tuning_with_options(
+        hardware,
+        backend,
+        model,
+        model.recommended_context,
+        KvCacheQuant::Balanced,
+    )
+}
+
+/// Computes hardware-aware `llama-server` launch flags for `model` on `hardware` with an explicit
+/// resolved context length and KV-cache quantization profile.
+pub fn effective_launch_tuning_with_options(
+    hardware: &HardwareProfile,
+    backend: symphony_core::domain::InferenceBackend,
+    model: &InstalledModel,
+    ctx_tokens: u32,
+    kv_quant: KvCacheQuant,
+) -> LlamaLaunchTuning {
+    let cache_ram_mib = Some(effective_cache_ram_mib_for_context(
+        hardware, model, ctx_tokens, kv_quant,
+    ));
     let ubatch_size = if backend == symphony_core::domain::InferenceBackend::CpuNeon {
         None
     } else if hardware
@@ -319,6 +469,7 @@ pub fn effective_launch_tuning(
         ssd_ple_offload,
         no_mmproj_offload,
         load_mmproj: false,
+        kv_cache_quant: kv_quant,
     }
 }
 
@@ -333,6 +484,12 @@ pub struct ModelsInventorySnapshot {
     pub downloads: Vec<DownloadProgress>,
     pub supervisor: SupervisorStatus,
     pub llama_server: Option<ResolvedLlamaBinary>,
+    /// Persisted user context-window override (`None` = hardware-aware Auto).
+    #[serde(default)]
+    pub context_length_override: Option<u32>,
+    /// Persisted KV-cache quantization profile (`balanced` or `compact`).
+    #[serde(default)]
+    pub kv_cache_quant: KvCacheQuant,
 }
 
 /// Result of a persisted local chat turn.
@@ -793,6 +950,10 @@ impl LocalInferenceRuntime {
         let downloads = self.downloader.list_downloads();
         let supervisor = self.supervisor.status().await;
         let llama_server = self.resolve_llama_binary();
+        let (context_length_override, kv_cache_quant) = self
+            .node_config()
+            .map(|c| (c.context_length_override, c.kv_cache_quant))
+            .unwrap_or((None, KvCacheQuant::Balanced));
 
         Ok(ModelsInventorySnapshot {
             hardware: self.hardware.clone(),
@@ -802,6 +963,8 @@ impl LocalInferenceRuntime {
             downloads,
             supervisor,
             llama_server,
+            context_length_override,
+            kv_cache_quant,
         })
     }
 
@@ -970,10 +1133,25 @@ impl LocalInferenceRuntime {
             }
         })?;
 
-        let effective_ctx =
-            effective_context_for_hardware(&self.hardware, &model, context_override);
-        let launch_tuning =
-            effective_launch_tuning(&self.hardware, llama_bin.recommended_backend, &model);
+        let (cfg_ctx_override, kv_quant) = self
+            .node_config()
+            .map(|c| (c.context_length_override, c.kv_cache_quant))
+            .unwrap_or((None, KvCacheQuant::Balanced));
+        let requested_ctx = context_override.or(cfg_ctx_override);
+        let effective_ctx = effective_context_for_hardware_with_quant(
+            &self.hardware,
+            &model,
+            requested_ctx,
+            kv_quant,
+        );
+        let resolved_ctx = effective_ctx.unwrap_or(model.recommended_context);
+        let launch_tuning = effective_launch_tuning_with_options(
+            &self.hardware,
+            llama_bin.recommended_backend,
+            &model,
+            resolved_ctx,
+            kv_quant,
+        );
 
         let status = if only_if_unloaded {
             self.supervisor
@@ -1015,6 +1193,40 @@ impl LocalInferenceRuntime {
 
     pub async fn unload_model(&self) -> Result<SupervisorStatus> {
         self.supervisor.unload_model().await
+    }
+
+    /// Persists local inference context-window and KV-cache quantization preferences, reloading
+    /// any currently loaded local model so the updated settings take effect immediately.
+    pub async fn update_inference_settings(
+        &self,
+        context_length_override: Option<u32>,
+        kv_cache_quant: KvCacheQuant,
+    ) -> Result<SupervisorStatus> {
+        let sanitized_ctx = context_length_override.filter(|&c| c > 0).map(|c| {
+            let max_ctx = if self.hardware.platform == PlatformTarget::Android {
+                if self.hardware.total_ram_mb >= 12_000 && self.hardware.usable_mem_mb >= 3_500 {
+                    16_384
+                } else {
+                    8_192
+                }
+            } else {
+                262_144
+            };
+            c.clamp(2_048, max_ctx)
+        });
+
+        self.update_node_config(|cfg| {
+            cfg.context_length_override = sanitized_ctx;
+            cfg.kv_cache_quant = kv_cache_quant;
+        })?;
+
+        let current = self.supervisor.status().await;
+        if current.state == SupervisorState::Ready {
+            if let Some(model_id) = current.loaded_model_id.as_deref() {
+                return self.load_model(model_id, None).await;
+            }
+        }
+        Ok(current)
     }
 
     /// Registers a per-goal cancellation token for an in-flight chat or agent turn.

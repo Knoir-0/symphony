@@ -30,6 +30,7 @@ import type {
   ExternalProviderPolicy,
   ExternalProviderProtocol,
   ExternalProviderTestResult,
+  KvCacheQuant,
   ModelsInventorySnapshot,
   SupervisorStatus,
   UpsertExternalProviderRequest,
@@ -105,6 +106,10 @@ export interface ModelsViewProps {
   onCopyDeviceField: (field: string, value: string) => void;
   onLoadModel: (modelId: string) => void;
   onUnloadModel: () => void;
+  onUpdateInferenceSettings: (
+    contextLengthOverride: number | null,
+    kvCacheQuant: KvCacheQuant,
+  ) => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
   onCustomCatalogDownload: (entryId: string) => void;
@@ -160,6 +165,7 @@ export function ModelsView({
   onCopyDeviceField,
   onLoadModel,
   onUnloadModel,
+  onUpdateInferenceSettings,
   onDeleteModel,
   onCatalogDownload,
   onCustomCatalogDownload,
@@ -1139,6 +1145,7 @@ export function ModelsView({
               onCopyDeviceField={onCopyDeviceField}
               onLoadModel={onLoadModel}
               onUnloadModel={onUnloadModel}
+              onUpdateInferenceSettings={onUpdateInferenceSettings}
               onDeleteModel={onDeleteModel}
               onCatalogDownload={onCatalogDownload}
               onCancelDownload={onCancelDownload}
