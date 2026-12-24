@@ -183,7 +183,7 @@ export function LocalCatalogPane({
                       <button
                         type="button"
                         onClick={() => onCatalogDownload(entry.model_id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition"
                       >
                         <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
                         Pull from LAN
@@ -192,7 +192,7 @@ export function LocalCatalogPane({
                       <button
                         type="button"
                         onClick={() => onCatalogDownload(entry.model_id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-violet-600 text-zinc-100 text-xs font-medium transition"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-800 hover:bg-violet-600 text-zinc-100 text-xs font-medium transition"
                       >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />
                         Download

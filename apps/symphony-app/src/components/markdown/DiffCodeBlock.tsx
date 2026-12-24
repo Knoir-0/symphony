@@ -132,7 +132,7 @@ export function DiffCodeBlock({
             <button
               type="button"
               onClick={() => setShowLineNumbers((v) => !v)}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[0.625rem] font-sans transition ${
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[0.625rem] font-sans transition ${
                 showLineNumbers
                   ? "border-violet-400/35 bg-violet-500/15 text-violet-200"
                   : "border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70"

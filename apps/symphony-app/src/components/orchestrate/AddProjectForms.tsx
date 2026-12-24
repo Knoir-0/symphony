@@ -56,7 +56,7 @@ export function AddProjectForms({
       <button
         type="submit"
         disabled={isProjectBusy || !manualFolderPath.trim()}
-        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
       >
         {isProjectBusy ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

@@ -244,7 +244,7 @@ export function EnhancedCodeBlock({
             <button
               type="button"
               onClick={() => setUserExpanded((prev) => !(prev ?? false))}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 text-[0.6875rem] transition"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 text-[0.6875rem] transition"
             >
               {isCollapsed ? (
                 <>

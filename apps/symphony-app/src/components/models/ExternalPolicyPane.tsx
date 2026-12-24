@@ -97,7 +97,7 @@ export function ExternalPolicyPane({
                 type="button"
                 disabled={isTestingAll}
                 onClick={() => void onTestAllProviders()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${isTestingAll ? "animate-spin" : ""}`}

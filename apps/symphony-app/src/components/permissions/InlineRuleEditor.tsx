@@ -269,14 +269,14 @@ export function InlineRuleEditor({
             type="button"
             onClick={onCancel}
             disabled={saving}
-            className="rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-300 transition disabled:opacity-50"
+            className="rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-300 transition disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving || !builtMatcher}
-            className="rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1 text-xs font-semibold text-white transition disabled:opacity-50"
+            className="rounded-full bg-violet-600 hover:bg-violet-500 px-3 py-1 text-xs font-semibold text-white transition disabled:opacity-50"
           >
             {saving
               ? "Saving…"
@@ -343,7 +343,7 @@ export function InlineRuleEditor({
                 key={d}
                 type="button"
                 onClick={() => setDecision(d)}
-                className={`rounded-lg border px-2 py-1.5 text-xs font-medium capitalize transition-colors ${
+                className={`rounded-full border px-2 py-1.5 text-xs font-medium capitalize transition-colors ${
                   decision === d
                     ? DECISION_BADGE_STYLES[d]
                     : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -419,7 +419,7 @@ export function InlineRuleEditor({
                 key={preset}
                 type="button"
                 onClick={() => setShellPattern(preset)}
-                className="rounded-md border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[0.625rem] text-zinc-400 hover:text-zinc-200 transition"
+                className="rounded-full border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-0.5 font-mono text-[0.625rem] text-zinc-400 hover:text-zinc-200 transition"
               >
                 {preset}
               </button>
@@ -440,7 +440,7 @@ export function InlineRuleEditor({
                   key={act}
                   type="button"
                   onClick={() => toggleChip(fileActions, act, setFileActions)}
-                  className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
+                  className={`rounded-full border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
                     fileActions.includes(act)
                       ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                       : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -478,7 +478,7 @@ export function InlineRuleEditor({
                   key={act}
                   type="button"
                   onClick={() => toggleChip(gitActions, act, setGitActions)}
-                  className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
+                  className={`rounded-full border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
                     gitActions.includes(act)
                       ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                       : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -512,7 +512,7 @@ export function InlineRuleEditor({
                 key={act}
                 type="button"
                 onClick={() => toggleChip(webActions, act, setWebActions)}
-                className={`rounded-md border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
+                className={`rounded-full border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
                   webActions.includes(act)
                     ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
                     : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"

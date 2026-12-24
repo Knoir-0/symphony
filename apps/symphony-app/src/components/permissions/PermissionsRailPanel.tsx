@@ -365,7 +365,7 @@ export function PermissionsRailPanel({
           type="button"
           onClick={() => onCreateRule(selectedScopeId)}
           className={`w-full inline-flex items-center justify-center gap-1.5 ${
-            isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+            isMobile ? "px-2.5 py-2 rounded-full" : "px-2 py-1.5 rounded-full"
           } border text-xs transition ${
             isCreatingRule
               ? "bg-violet-600 border-violet-500 text-white font-medium"
@@ -389,7 +389,7 @@ export function PermissionsRailPanel({
             type="button"
             onClick={onRefresh}
             disabled={loading}
-            className="inline-flex items-center justify-center h-6 w-6 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition shrink-0 disabled:opacity-50"
+            className="inline-flex items-center justify-center h-6 w-6 rounded-full text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition shrink-0 disabled:opacity-50"
             title="Refresh permission rules"
             aria-label="Refresh permission rules"
           >

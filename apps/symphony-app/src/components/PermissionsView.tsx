@@ -792,7 +792,7 @@ export function PermissionsView({
                 onClick={() => setRailOpen((prev) => !prev)}
                 title={railOpen ? "Hide scopes rail" : "Show scopes rail"}
                 aria-label={railOpen ? "Hide scopes rail" : "Show scopes rail"}
-                className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+                className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
               >
                 {railOpen ? (
                   <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1044,7 +1044,7 @@ export function PermissionsView({
                         type="button"
                         disabled={savingProfile}
                         onClick={() => void handleResetWorkspaceProfile()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950/70 hover:bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 transition disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-950/70 hover:bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 transition disabled:opacity-50"
                       >
                         <RotateCcw className="h-3 w-3" aria-hidden="true" />
                         Reset to Global
@@ -1086,7 +1086,7 @@ export function PermissionsView({
                   <button
                     type="button"
                     onClick={() => openCreateRuleInline()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
                       ruleEditor?.mode === "create"
                         ? "bg-violet-500/20 border border-violet-400/40 text-violet-200"
                         : "bg-violet-600 hover:bg-violet-500 text-white"
@@ -1194,7 +1194,7 @@ export function PermissionsView({
                                 onClick={() => openEditRuleInline(rule)}
                                 title="Edit rule"
                                 aria-label="Edit rule"
-                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 hover:border-zinc-700 px-2 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition-colors"
+                                className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 hover:border-zinc-700 px-2 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition-colors"
                               >
                                 <Pencil
                                   className="h-3 w-3"
@@ -1207,7 +1207,7 @@ export function PermissionsView({
                                 onClick={() => setConfirmDeleteId(rule.id)}
                                 title="Delete rule"
                                 aria-label="Delete rule"
-                                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition-colors"
+                                className="p-1.5 rounded-full text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition-colors"
                               >
                                 <Trash2
                                   className="h-3.5 w-3.5"

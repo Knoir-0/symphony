@@ -2676,7 +2676,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed(false)}
-                className="p-2 rounded-lg text-violet-400 hover:text-violet-300 hover:bg-zinc-800/60 transition"
+                className="p-2 rounded-full text-violet-400 hover:text-violet-300 hover:bg-zinc-800/60 transition"
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
               >
@@ -2694,7 +2694,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed(true)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition shrink-0"
+                className="p-1.5 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition shrink-0"
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
               >
@@ -2791,7 +2791,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleCycleSharingMode}
-              className="h-10 w-10 rounded-xl border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 flex flex-col items-center justify-center gap-0.5 transition"
+              className="h-10 w-10 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 flex flex-col items-center justify-center gap-0.5 transition"
               title={`Share Compute: ${sharingMode.toUpperCase()} (${sharingModeSummary}) · Click to cycle`}
               aria-label={`Share Compute: ${sharingMode}. Click to cycle sharing mode`}
             >
@@ -2812,7 +2812,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarCollapsed(false)}
-              className={`h-10 w-10 rounded-xl border flex items-center justify-center transition ${
+              className={`h-10 w-10 rounded-full border flex items-center justify-center transition ${
                 isServingRemoteCompute
                   ? "border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25"
                   : isComputingLocally
@@ -2916,7 +2916,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void handleTriggerFastYield()}
-                      className="px-1.5 py-0.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium shrink-0 transition"
+                      className="px-1.5 py-0.5 rounded-full border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[0.625rem] font-medium shrink-0 transition"
                       title="Stop serving remote compute on this device"
                     >
                       Stop

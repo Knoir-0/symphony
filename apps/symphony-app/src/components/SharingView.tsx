@@ -524,7 +524,7 @@ export function SharingView({
                   type="button"
                   onClick={() => void handleAutoDetectDisplayName()}
                   disabled={isServiceBusy || savingDisplayName}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition shrink-0"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium transition shrink-0"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${savingDisplayName ? "animate-spin" : ""}`}
@@ -536,7 +536,7 @@ export function SharingView({
                   type="button"
                   onClick={handleCancelRename}
                   disabled={savingDisplayName}
-                  className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-400 hover:text-zinc-200 text-xs font-medium transition shrink-0"
+                  className="px-2.5 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-400 hover:text-zinc-200 text-xs font-medium transition shrink-0"
                 >
                   Cancel
                 </button>
@@ -560,7 +560,7 @@ export function SharingView({
                   onClick={handleStartRename}
                   disabled={isServiceBusy}
                   title="Rename this device across Mesh, Orchestrate, and Automate"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-transparent hover:border-zinc-800 hover:bg-zinc-800/70 text-[0.6875rem] font-medium text-zinc-400 hover:text-zinc-100 transition shrink-0 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-800/70 text-[0.6875rem] font-medium text-zinc-400 hover:text-zinc-100 transition shrink-0 disabled:opacity-50"
                 >
                   <Pencil className="h-3 w-3" aria-hidden="true" />
                   Rename
@@ -595,7 +595,7 @@ export function SharingView({
                 <button
                   type="button"
                   onClick={() => void onTriggerFastYield()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-medium transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-medium transition"
                 >
                   <Square className="h-3 w-3" aria-hidden="true" />
                   Stop Task
@@ -894,7 +894,7 @@ export function SharingView({
                   <button
                     type="button"
                     onClick={() => void onRequestDozeExemption()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-medium transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-medium transition"
                   >
                     <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                     Exempt Doze

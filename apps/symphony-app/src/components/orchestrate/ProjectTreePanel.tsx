@@ -462,7 +462,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                         ? onSyncFleet()
                         : onOpenNetworkSection()
                     }
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
                   >
                     {fleet.paired_peers.length > 0 ? (
                       <>
@@ -491,7 +491,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
             <button
               type="button"
               onClick={() => setSearchQuery("")}
-              className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-xs text-zinc-300 hover:text-zinc-100 transition"
+              className="px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900 text-xs text-zinc-300 hover:text-zinc-100 transition"
             >
               Clear filter
             </button>
@@ -835,7 +835,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
             disabled={isProjectBusy}
             onClick={onSelectProjectFolder}
             className={`w-full inline-flex items-center justify-center gap-1.5 ${
-              isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+              isMobile ? "px-2.5 py-2 rounded-full" : "px-2 py-1.5 rounded-full"
             } border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50`}
             title="Select folder from this device"
           >
@@ -851,7 +851,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
             disabled={isProjectBusy}
             onClick={onSelectProjectFolder}
             className={`w-full inline-flex items-center justify-center gap-1.5 ${
-              isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+              isMobile ? "px-2.5 py-2 rounded-full" : "px-2 py-1.5 rounded-full"
             } border border-zinc-800 bg-zinc-900/70 hover:border-violet-500/50 hover:text-zinc-100 text-xs text-zinc-300 transition disabled:opacity-50`}
             title="Select a read-only folder on this device (Chat & Plan)"
           >

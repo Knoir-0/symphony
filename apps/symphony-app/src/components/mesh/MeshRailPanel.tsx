@@ -525,7 +525,7 @@ export function MeshRailPanel({
             type="button"
             onClick={() => onSelectItem("host", isMobile)}
             className={`inline-flex items-center justify-center gap-1.5 ${
-              isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+              isMobile ? "px-2.5 py-2 rounded-full" : "px-2 py-1.5 rounded-full"
             } border text-xs transition min-w-0 ${
               hostSelected
                 ? "bg-violet-600 border-violet-500 text-white font-medium"
@@ -546,7 +546,7 @@ export function MeshRailPanel({
             type="button"
             onClick={() => onSelectItem("join", isMobile)}
             className={`inline-flex items-center justify-center gap-1.5 ${
-              isMobile ? "px-2.5 py-2 rounded-xl" : "px-2 py-1.5 rounded-lg"
+              isMobile ? "px-2.5 py-2 rounded-full" : "px-2 py-1.5 rounded-full"
             } border text-xs transition min-w-0 ${
               joinSelected
                 ? "bg-violet-600 border-violet-500 text-white font-medium"
@@ -587,7 +587,7 @@ export function MeshRailPanel({
             type="button"
             disabled={isMeshBusy}
             onClick={onSyncFleet}
-            className="inline-flex items-center justify-center h-6 w-6 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition shrink-0 disabled:opacity-50"
+            className="inline-flex items-center justify-center h-6 w-6 rounded-full text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition shrink-0 disabled:opacity-50"
             title="Probe peers over mTLS 1.3 and refresh LAN discovery"
             aria-label="Refresh mesh peers"
           >

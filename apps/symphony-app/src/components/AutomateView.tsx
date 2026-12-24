@@ -1345,7 +1345,7 @@ export function AutomateView({
                   <button
                     type="button"
                     onClick={toggleRailOpen}
-                    className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+                    className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                     title={
                       railOpen
                         ? "Collapse automations rail"
@@ -1398,7 +1398,7 @@ export function AutomateView({
                   <button
                     type="button"
                     onClick={() => openCreateMode()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     New
@@ -1543,7 +1543,7 @@ export function AutomateView({
                               key="action-cancel"
                               type="button"
                               onClick={cancelEditing}
-                              className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                              className="h-9 px-3.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                             >
                               Cancel
                             </button>
@@ -1659,7 +1659,7 @@ export function AutomateView({
                                       : selectedAutomation.id,
                                   )
                                 }
-                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-full border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
                                 title="Delete automation"
                                 aria-label="Delete automation"
                               >
@@ -2025,7 +2025,7 @@ export function AutomateView({
                                 onClick={() =>
                                   void handleRunNow(selectedAutomation)
                                 }
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 text-xs font-medium transition"
                               >
                                 <Play
                                   className="h-3 w-3 fill-current"
@@ -2116,7 +2116,7 @@ export function AutomateView({
                                               [run.id]: !prev[run.id],
                                             }))
                                           }
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
                                         >
                                           <ChevronDown
                                             className={`h-3.5 w-3.5 transition-transform ${
@@ -2136,7 +2136,7 @@ export function AutomateView({
                                               selectedAutomation.workspace_id,
                                             )
                                           }
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[0.6875rem] font-medium transition"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/45 hover:bg-violet-500/15 text-zinc-200 hover:text-violet-200 text-[0.6875rem] font-medium transition"
                                         >
                                           Open in Orchestrate
                                           <ArrowUpRight
@@ -2185,7 +2185,7 @@ export function AutomateView({
                 <button
                   type="button"
                   onClick={cancelEditing}
-                  className="flex-1 h-10 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                  className="flex-1 h-10 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                 >
                   Cancel
                 </button>

@@ -208,7 +208,7 @@ function HtmlCodeBlock({
 
         <div className="flex items-center gap-1.5">
           <div
-            className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
+            className="inline-flex items-center rounded-full border border-zinc-800 bg-zinc-950/90 p-0.5"
             role="tablist"
             aria-label="HTML block view mode"
           >
@@ -223,7 +223,7 @@ function HtmlCodeBlock({
                   ? "Preview becomes available once streaming finishes"
                   : "Render interactive preview"
               }
-              className={`touch-target inline-flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-md text-[0.6875rem] font-medium transition ${
+              className={`touch-target inline-flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-full text-[0.6875rem] font-medium transition ${
                 activeMode === "preview"
                   ? "bg-violet-500/25 text-violet-200 border border-violet-400/35"
                   : "text-zinc-400 hover:text-zinc-100 border border-transparent disabled:opacity-45 disabled:cursor-not-allowed"
@@ -238,7 +238,7 @@ function HtmlCodeBlock({
               aria-selected={activeMode === "code"}
               onClick={() => setUserMode("code")}
               title="View raw source"
-              className={`touch-target inline-flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-md text-[0.6875rem] font-medium transition ${
+              className={`touch-target inline-flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-full text-[0.6875rem] font-medium transition ${
                 activeMode === "code"
                   ? "bg-zinc-800 text-zinc-100"
                   : "text-zinc-400 hover:text-zinc-100"
@@ -253,7 +253,7 @@ function HtmlCodeBlock({
             <button
               type="button"
               onClick={() => onExpandPreview({ code, language })}
-              className="touch-target inline-flex items-center gap-1 min-h-8 px-2 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
+              className="touch-target inline-flex items-center gap-1 min-h-8 px-2 py-1 rounded-full text-zinc-300 hover:text-white hover:bg-violet-600/80 transition"
               title="Expand to Canvas Focus"
             >
               <Maximize2 className="h-3 w-3" aria-hidden="true" />
@@ -265,7 +265,7 @@ function HtmlCodeBlock({
             <button
               type="button"
               onClick={() => setResetCounter((c) => c + 1)}
-              className="touch-target inline-flex items-center justify-center gap-1 min-h-8 min-w-8 px-2 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+              className="touch-target inline-flex items-center justify-center gap-1 min-h-8 min-w-8 px-2 py-1 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
               title="Reset interactive preview"
               aria-label="Reset interactive preview"
             >
@@ -276,7 +276,7 @@ function HtmlCodeBlock({
           <button
             type="button"
             onClick={handleCopy}
-            className="touch-target inline-flex items-center gap-1 min-h-8 px-2 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+            className="touch-target inline-flex items-center gap-1 min-h-8 px-2 py-1 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
             title="Copy code"
           >
             {copied ? (
@@ -678,7 +678,7 @@ function ThinkingBlock({
       <button
         type="button"
         onClick={() => setUserExpanded(!isOpen)}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[0.6875rem] font-medium transition ${
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium transition ${
           isStreaming
             ? "border-violet-400/35 bg-violet-500/10 text-violet-200"
             : "border-zinc-800/90 bg-zinc-900/55 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"

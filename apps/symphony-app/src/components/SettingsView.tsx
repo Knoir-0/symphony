@@ -1041,7 +1041,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => setConfirmResetLayout(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition shrink-0"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Reset Layout
@@ -1176,7 +1176,7 @@ export function SettingsView({
               type="button"
               onClick={() => void loadStorage()}
               disabled={storageLoading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition shrink-0"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${storageLoading ? "animate-spin" : ""}`}
@@ -1547,7 +1547,7 @@ export function SettingsView({
               onClick={() => setRailOpen((prev) => !prev)}
               aria-label={railOpen ? "Hide settings rail" : "Show settings rail"}
               title={railOpen ? "Hide settings rail" : "Show settings rail"}
-              className="h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+              className="h-7 w-7 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
             >
               {railOpen ? (
                 <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />

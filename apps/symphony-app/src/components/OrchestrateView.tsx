@@ -1759,7 +1759,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   <button
                     type="button"
                     onClick={onToggleRail}
-                    className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+                    className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                     title={
                       orchestrateRailOpen
                         ? "Collapse threads rail"
@@ -1911,7 +1911,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               <button
                 type="button"
                 onClick={onToggleRail}
-                className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+                className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                 title={
                   orchestrateRailOpen
                     ? "Collapse threads rail"
@@ -1979,7 +1979,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 <button
                   type="button"
                   onClick={() => onCreateSession(activeProject?.id ?? null)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   New

@@ -49,7 +49,7 @@ export function CodeCopyButton({
     <button
       type="button"
       onClick={handleCopy}
-      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 transition"
       title={`Copy ${label.toLowerCase()}`}
     >
       {copied ? (

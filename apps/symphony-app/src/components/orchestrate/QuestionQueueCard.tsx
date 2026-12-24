@@ -170,7 +170,7 @@ export function QuestionQueueCard({
                     aria-selected={active}
                     onClick={() => setActiveIndex(idx)}
                     disabled={busy}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-mono transition border ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-mono transition border ${
                       active
                         ? "bg-violet-500/20 border-violet-400/45 text-violet-200 font-semibold"
                         : answered
@@ -192,7 +192,7 @@ export function QuestionQueueCard({
             onClick={() => void onDismiss()}
             disabled={busy}
             title="Dismiss questions"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[0.6875rem] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
           >
             <X className="h-3 w-3" aria-hidden="true" />
             <span className="hidden sm:inline">Dismiss</span>

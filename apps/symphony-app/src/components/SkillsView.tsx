@@ -1474,7 +1474,7 @@ export function SkillsView({
                 aria-label={
                   railOpen ? "Hide intelligence rail" : "Show intelligence rail"
                 }
-                className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+                className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
               >
                 {railOpen ? (
                   <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1510,7 +1510,7 @@ export function SkillsView({
                 <button
                   type="button"
                   onClick={() => openCreatePlaybook()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   New
@@ -1520,7 +1520,7 @@ export function SkillsView({
                 <button
                   type="button"
                   onClick={openCreateCustomTool}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   New
@@ -1530,7 +1530,7 @@ export function SkillsView({
                 <button
                   type="button"
                   onClick={openCreateMcp}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   Connect
@@ -1673,7 +1673,7 @@ export function SkillsView({
                               key="playbook-cancel"
                               type="button"
                               onClick={cancelEditing}
-                              className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                              className="h-9 px-3.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                             >
                               Cancel
                             </button>
@@ -1721,7 +1721,7 @@ export function SkillsView({
                                       : selectedSkill.name,
                                   )
                                 }
-                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-full border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
                                 title="Delete custom playbook"
                                 aria-label="Delete custom playbook"
                               >
@@ -1864,7 +1864,7 @@ export function SkillsView({
                                 type="button"
                                 onClick={() => jumpToTool(t)}
                                 title={`Inspect ${t} tool`}
-                                className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono text-[0.6875rem] transition"
+                                className="px-2 py-0.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono text-[0.6875rem] transition"
                               >
                                 {t}
                               </button>
@@ -2089,7 +2089,7 @@ export function SkillsView({
                             <button
                               type="button"
                               onClick={cancelEditing}
-                              className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                              className="h-9 px-3.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                             >
                               Cancel
                             </button>
@@ -2116,7 +2116,7 @@ export function SkillsView({
                                 selectedCustomTool &&
                                 openEditCustomTool(selectedCustomTool)
                               }
-                              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
+                              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
                             >
                               <Pencil
                                 className="h-3.5 w-3.5"
@@ -2133,7 +2133,7 @@ export function SkillsView({
                                     : selectedTool.name,
                                 )
                               }
-                              className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                              className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-full border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
                               title="Delete custom tool"
                               aria-label="Delete custom tool"
                             >
@@ -2307,7 +2307,7 @@ export function SkillsView({
                             key={sk.name}
                             type="button"
                             onClick={() => jumpToPlaybook(sk.name)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/80 hover:border-violet-500/45 hover:text-violet-200 font-mono text-xs text-zinc-300 transition"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-950/80 hover:border-violet-500/45 hover:text-violet-200 font-mono text-xs text-zinc-300 transition"
                           >
                             <StatusDot
                               tone={sk.enabled ? "emerald" : "neutral"}
@@ -2442,7 +2442,7 @@ export function SkillsView({
                               key="mcp-cancel"
                               type="button"
                               onClick={cancelEditing}
-                              className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                              className="h-9 px-3.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                             >
                               Cancel
                             </button>
@@ -2518,7 +2518,7 @@ export function SkillsView({
                                       : selectedMcp.config.name,
                                   )
                                 }
-                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                                className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-full border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-200 transition shrink-0"
                                 title="Remove MCP server"
                                 aria-label="Remove MCP server"
                               >
@@ -2728,7 +2728,7 @@ export function SkillsView({
                                 key={tool.name}
                                 type="button"
                                 onClick={() => jumpToTool(tool.name)}
-                                className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950 hover:border-violet-500/45 hover:text-violet-200 font-mono text-xs text-zinc-300 transition"
+                                className="px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-950 hover:border-violet-500/45 hover:text-violet-200 font-mono text-xs text-zinc-300 transition"
                               >
                                 {tool.name}
                               </button>
@@ -2777,7 +2777,7 @@ export function SkillsView({
               <button
                 type="button"
                 onClick={cancelEditing}
-                className="flex-1 h-10 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                className="flex-1 h-10 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
               >
                 Cancel
               </button>

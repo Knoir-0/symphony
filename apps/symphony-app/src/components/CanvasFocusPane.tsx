@@ -142,7 +142,7 @@ export function CanvasFocusPane({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-100 font-medium transition shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-100 font-medium transition shrink-0"
               title="Return to chat stream (Esc)"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -150,12 +150,12 @@ export function CanvasFocusPane({
             </button>
 
             {items.length > 1 && (
-              <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 shrink-0">
+              <div className="inline-flex items-center rounded-full border border-zinc-800 bg-zinc-900/90 p-0.5 shrink-0">
                 <button
                   type="button"
                   disabled={safeIndex <= 0}
                   onClick={() => onSelectIndex(safeIndex - 1)}
-                  className="p-0.5 rounded text-zinc-300 hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed transition"
+                  className="p-0.5 rounded-full text-zinc-300 hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed transition"
                   title="Previous mockup"
                   aria-label="Previous mockup"
                 >
@@ -168,7 +168,7 @@ export function CanvasFocusPane({
                   type="button"
                   disabled={safeIndex >= items.length - 1}
                   onClick={() => onSelectIndex(safeIndex + 1)}
-                  className="p-0.5 rounded text-zinc-300 hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed transition"
+                  className="p-0.5 rounded-full text-zinc-300 hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed transition"
                   title="Next mockup"
                   aria-label="Next mockup"
                 >
@@ -196,14 +196,14 @@ export function CanvasFocusPane({
           {/* Right: Viewport + Preview/Code + Copy + Reset */}
           <div className="flex items-center gap-1.5 shrink-0">
             <div
-              className="hidden sm:inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5"
+              className="hidden sm:inline-flex items-center rounded-full border border-zinc-800 bg-zinc-900/90 p-0.5"
               role="group"
               aria-label="Canvas viewport width"
             >
               <button
                 type="button"
                 onClick={() => setViewport("full")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium transition ${
                   viewport === "full"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -216,7 +216,7 @@ export function CanvasFocusPane({
               <button
                 type="button"
                 onClick={() => setViewport("mobile")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium transition ${
                   viewport === "mobile"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -233,7 +233,7 @@ export function CanvasFocusPane({
               onClick={() =>
                 setViewMode((m) => (m === "preview" ? "code" : "preview"))
               }
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[0.6875rem] font-medium transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[0.6875rem] font-medium transition ${
                 viewMode === "code"
                   ? "border-violet-500/60 bg-violet-600 text-white"
                   : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800"
@@ -256,7 +256,7 @@ export function CanvasFocusPane({
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
               title="Copy HTML"
               aria-label="Copy HTML"
             >
@@ -271,7 +271,7 @@ export function CanvasFocusPane({
               <button
                 type="button"
                 onClick={() => setResetCounter((c) => c + 1)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
                 title="Reset interactive preview"
                 aria-label="Reset interactive preview"
               >

@@ -448,7 +448,7 @@ export function LocalRuntimePane({
                     isConfirmingDelete ? null : m.model_id,
                   )
                 }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs transition disabled:opacity-50 ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs transition disabled:opacity-50 ${
                   isConfirmingDelete
                     ? "bg-rose-500/15 text-rose-300 border border-rose-500/35"
                     : "text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10"
@@ -557,7 +557,7 @@ export function LocalRuntimePane({
                     disabled={isModelBusy === activeInstalledModel.model_id}
                     onClick={() => onLoadModel(activeInstalledModel.model_id)}
                     title={`Reload to apply ${Math.round(activeConfiguredCtx! / 1024)}K context window`}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-amber-200 text-xs font-medium transition"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-amber-200 text-xs font-medium transition"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${isModelBusy === activeInstalledModel.model_id ? "animate-spin" : ""}`}
@@ -574,7 +574,7 @@ export function LocalRuntimePane({
                       onCatalogDownload(activeInstalledModel.model_id)
                     }
                     title="Download multimodal vision/audio projector (keeps existing weights)"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-violet-500/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
                   >
                     <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                     Add Vision
@@ -584,7 +584,7 @@ export function LocalRuntimePane({
                 <button
                   type="button"
                   onClick={onOpenChat}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
                 >
                   <TerminalSquare className="h-3.5 w-3.5" aria-hidden="true" />
                   Open Chat
@@ -594,7 +594,7 @@ export function LocalRuntimePane({
                   type="button"
                   disabled={isModelBusy === "__unload__" || activeIsDeleting}
                   onClick={onUnloadModel}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
                   title={
                     isAndroid
                       ? "Stop LiteRT-LM and free RAM"
@@ -621,7 +621,7 @@ export function LocalRuntimePane({
                   onClick={() =>
                     toggleModelExpanded(activeInstalledModel.model_id)
                   }
-                  className="inline-flex items-center gap-1 px-2 py-1 -ml-2 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                  className="inline-flex items-center gap-1 px-2 py-1 -ml-2 rounded-full text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
                 >
                   {activeExpanded ? "Hide model spec" : "Model spec & SHA-256"}
                   {activeExpanded ? (
@@ -639,7 +639,7 @@ export function LocalRuntimePane({
               <button
                 type="button"
                 onClick={() => setRuntimeOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 px-2 py-1 -mr-2 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
+                className="inline-flex items-center gap-1.5 px-2 py-1 -mr-2 rounded-full text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 transition"
               >
                 <StatusDot
                   tone={inventory.llama_server ? "emerald" : "amber"}
@@ -702,7 +702,7 @@ export function LocalRuntimePane({
               <button
                 type="button"
                 onClick={() => setRuntimeOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition shrink-0"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition shrink-0"
               >
                 <StatusDot
                   tone={inventory.llama_server ? "emerald" : "amber"}
@@ -825,7 +825,7 @@ export function LocalRuntimePane({
           <button
             type="button"
             onClick={onOpenCatalog}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-violet-300 hover:text-violet-200 hover:bg-violet-500/10 transition shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs text-violet-300 hover:text-violet-200 hover:bg-violet-500/10 transition shrink-0"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Catalog
@@ -853,14 +853,14 @@ export function LocalRuntimePane({
               <button
                 type="button"
                 onClick={onOpenCatalog}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
               >
                 Browse Catalog
               </button>
               <button
                 type="button"
                 onClick={onOpenCustomCatalog}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
               >
                 Custom Catalog
               </button>
@@ -880,14 +880,14 @@ export function LocalRuntimePane({
                 <button
                   type="button"
                   onClick={onOpenCatalog}
-                  className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
+                  className="px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
                 >
                   Browse Catalog
                 </button>
                 <button
                   type="button"
                   onClick={onOpenCustomCatalog}
-                  className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
+                  className="px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition"
                 >
                   Custom Catalog
                 </button>
@@ -955,7 +955,7 @@ export function LocalRuntimePane({
                         type="button"
                         onClick={() => onCatalogDownload(m.model_id)}
                         title="Download multimodal vision/audio projector (keeps existing weights)"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-violet-500/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-violet-500/35 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-xs font-medium transition"
                       >
                         <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Add Vision</span>
@@ -966,7 +966,7 @@ export function LocalRuntimePane({
                       type="button"
                       disabled={isModelBusy === m.model_id || isDeleting}
                       onClick={() => onLoadModel(m.model_id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                     >
                       {isModelBusy === m.model_id ? (
                         <Loader2
@@ -982,7 +982,7 @@ export function LocalRuntimePane({
                     <button
                       type="button"
                       onClick={() => toggleModelExpanded(m.model_id)}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition"
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition"
                       title={
                         isExpanded ? "Hide model details" : "Show model details"
                       }

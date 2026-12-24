@@ -322,14 +322,14 @@ export function CustomToolCreateView({
           <button
             type="button"
             onClick={onCancel}
-            className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+            className="h-9 px-3.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
           >
             {saving && (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -445,7 +445,7 @@ export function CustomToolSourceAndTestCards({
             type="button"
             disabled={runningTest || loadingDoc}
             onClick={onRunTest}
-            className="inline-flex items-center gap-1.5 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium px-3 py-1 rounded-lg transition shrink-0"
+            className="inline-flex items-center gap-1.5 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium px-3 py-1 rounded-full transition shrink-0"
           >
             {runningTest ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

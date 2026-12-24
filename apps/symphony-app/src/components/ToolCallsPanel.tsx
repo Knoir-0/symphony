@@ -368,7 +368,7 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
             key={key}
             type="button"
             onClick={() => setFilter(key)}
-            className={`px-2 py-0.5 rounded-md font-medium transition ${
+            className={`px-2 py-0.5 rounded-full font-medium transition ${
               filter === key
                 ? "bg-violet-500/20 text-violet-200 border border-violet-500/35"
                 : "text-zinc-400 hover:bg-zinc-800/70 border border-transparent"

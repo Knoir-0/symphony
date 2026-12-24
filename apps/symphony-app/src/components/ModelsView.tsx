@@ -1115,7 +1115,7 @@ export function ModelsView({
               onClick={() => setRailOpen((v) => !v)}
               aria-label={railOpen ? "Hide models rail" : "Show models rail"}
               title={railOpen ? "Hide models rail" : "Show models rail"}
-              className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+              className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
             >
               {railOpen ? (
                 <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1275,7 +1275,7 @@ export function ModelsView({
             <button
               type="button"
               onClick={cancelProviderEdit}
-              className="flex-1 h-10 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+              className="flex-1 h-10 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
             >
               Cancel
             </button>

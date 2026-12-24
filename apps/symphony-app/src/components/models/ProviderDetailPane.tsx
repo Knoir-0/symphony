@@ -405,7 +405,7 @@ export function ProviderDetailPane({
                     key="action-cancel"
                     type="button"
                     onClick={onCancel}
-                    className="h-9 px-3.5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
+                    className="h-9 px-3.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition"
                   >
                     Cancel
                   </button>
@@ -416,7 +416,7 @@ export function ProviderDetailPane({
                   disabled={
                     isSaving || !formName.trim() || !formBaseUrl.trim()
                   }
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                 >
                   {isSaving && (
                     <Loader2
@@ -435,7 +435,7 @@ export function ProviderDetailPane({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void onTest(provider.id)}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
@@ -449,7 +449,7 @@ export function ProviderDetailPane({
                     type="button"
                     disabled={isBusy}
                     onClick={() => onEdit(provider)}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3.5 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
                   >
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     Edit
@@ -460,7 +460,7 @@ export function ProviderDetailPane({
                     type="button"
                     disabled={isBusy}
                     onClick={() => setConfirmDelete((v) => !v)}
-                    className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 disabled:opacity-50 text-zinc-400 hover:text-rose-200 transition shrink-0"
+                    className="inline-flex items-center justify-center h-10 w-10 sm:h-9 sm:w-9 rounded-full border border-zinc-800 bg-zinc-900/70 hover:border-rose-500/40 hover:bg-rose-500/15 disabled:opacity-50 text-zinc-400 hover:text-rose-200 transition shrink-0"
                     title="Remove provider"
                     aria-label="Remove provider"
                   >
@@ -670,7 +670,7 @@ export function ProviderDetailPane({
                 type="button"
                 disabled={isTestingDraft || !formBaseUrl.trim()}
                 onClick={() => void handleTestDraft()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200 text-xs font-medium transition"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${isTestingDraft ? "animate-spin" : ""}`}
@@ -781,7 +781,7 @@ export function ProviderDetailPane({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void onTest(provider.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
@@ -899,7 +899,7 @@ export function ProviderDetailPane({
             <button
               type="button"
               onClick={handleAddCustomModel}
-              className="h-8 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
+              className="h-8 px-3 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition"
             >
               Add
             </button>

@@ -687,7 +687,7 @@ export const MemoryWorkspace = forwardRef<
                 <button
                   type="button"
                   onClick={handleStartNew}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0 transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   New
@@ -700,7 +700,7 @@ export const MemoryWorkspace = forwardRef<
                   <button
                     type="button"
                     onClick={() => setActiveTag("all")}
-                    className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-mono whitespace-nowrap border transition ${
+                    className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-mono whitespace-nowrap border transition ${
                       activeTag === "all"
                         ? "bg-violet-500/15 text-violet-200 border-violet-400/35 font-medium"
                         : "bg-zinc-950/60 text-zinc-400 border-zinc-800 hover:text-zinc-200"
@@ -715,7 +715,7 @@ export const MemoryWorkspace = forwardRef<
                       onClick={() =>
                         setActiveTag((prev) => (prev === tag ? "all" : tag))
                       }
-                      className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-mono whitespace-nowrap border transition ${
+                      className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-mono whitespace-nowrap border transition ${
                         activeTag === tag
                           ? "bg-violet-500/15 text-violet-200 border-violet-400/35 font-medium"
                           : "bg-zinc-950/60 text-zinc-400 border-zinc-800 hover:text-zinc-200"
@@ -921,7 +921,7 @@ export const MemoryWorkspace = forwardRef<
                   <button
                     type="button"
                     onClick={() => setPendingAction(null)}
-                    className="px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs transition"
+                    className="px-2.5 py-1 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs transition"
                   >
                     Keep editing
                   </button>
@@ -932,7 +932,7 @@ export const MemoryWorkspace = forwardRef<
                       setPendingAction(null);
                       fn();
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition"
+                    className="px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition"
                   >
                     Discard &amp; continue
                   </button>
@@ -970,7 +970,7 @@ export const MemoryWorkspace = forwardRef<
                 <button
                   type="button"
                   onClick={handleStartNew}
-                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   New Memory Note
@@ -1011,11 +1011,11 @@ export const MemoryWorkspace = forwardRef<
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       {/* Edit / Preview Toggle */}
-                      <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+                      <div className="inline-flex rounded-full border border-zinc-800 bg-zinc-950 p-0.5">
                         <button
                           type="button"
                           onClick={() => setEditorMode("edit")}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition ${
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium transition ${
                             editorMode === "edit"
                               ? "bg-violet-500/20 text-violet-200"
                               : "text-zinc-400 hover:text-zinc-200"
@@ -1027,7 +1027,7 @@ export const MemoryWorkspace = forwardRef<
                         <button
                           type="button"
                           onClick={() => setEditorMode("preview")}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition ${
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium transition ${
                             editorMode === "preview"
                               ? "bg-violet-500/20 text-violet-200"
                               : "text-zinc-400 hover:text-zinc-200"
@@ -1045,7 +1045,7 @@ export const MemoryWorkspace = forwardRef<
                           disabled={deleting}
                           title="Delete note"
                           aria-label={`Delete ${selectedMemory.key}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium transition"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium transition"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span className="hidden sm:inline">Delete</span>
@@ -1179,7 +1179,7 @@ export const MemoryWorkspace = forwardRef<
                         type="button"
                         disabled={saving}
                         onClick={handleRevert}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-zinc-300 text-xs transition"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-zinc-300 text-xs transition"
                       >
                         <RotateCcw className="h-3 w-3" aria-hidden="true" />
                         Revert
@@ -1194,7 +1194,7 @@ export const MemoryWorkspace = forwardRef<
                         !isDirty
                       }
                       onClick={() => void handleSave()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
                     >
                       {saving ? (
                         <Loader2

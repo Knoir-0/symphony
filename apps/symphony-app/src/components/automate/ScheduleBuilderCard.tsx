@@ -479,7 +479,7 @@ export function ScheduleBuilderCard({
                         });
                       }
                     }}
-                    className="self-start sm:self-auto h-8 px-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition"
+                    className="self-start sm:self-auto h-8 px-2.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition"
                   >
                     Set start time…
                   </button>
@@ -500,7 +500,7 @@ export function ScheduleBuilderCard({
                         setShowStartPicker(false);
                         onChangeDraft({ startAtLocal: "" });
                       }}
-                      className="h-8 px-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition shrink-0"
+                      className="h-8 px-2.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-xs text-zinc-300 transition shrink-0"
                     >
                       Clear
                     </button>
@@ -591,14 +591,14 @@ export function ScheduleBuilderCard({
                             onClick={() =>
                               onChangeDraft({ weekdays: [1, 2, 3, 4, 5] })
                             }
-                            className="px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-[0.6875rem] text-zinc-300 transition"
+                            className="px-2 py-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-[0.6875rem] text-zinc-300 transition"
                           >
                             Weekdays
                           </button>
                           <button
                             type="button"
                             onClick={() => onChangeDraft({ weekdays: [0, 6] })}
-                            className="px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-[0.6875rem] text-zinc-300 transition"
+                            className="px-2 py-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-[0.6875rem] text-zinc-300 transition"
                           >
                             Weekends
                           </button>
@@ -615,7 +615,7 @@ export function ScheduleBuilderCard({
                               onClick={() => onToggleWeekday(idx)}
                               aria-pressed={active}
                               aria-label={label}
-                              className={`h-10 sm:h-9 rounded-xl text-xs font-medium border transition ${
+                              className={`h-10 sm:h-9 rounded-full text-xs font-medium border transition ${
                                 active
                                   ? "bg-violet-500/20 border-violet-400/40 text-violet-200 font-semibold"
                                   : "bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200"

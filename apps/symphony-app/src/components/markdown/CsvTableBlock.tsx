@@ -113,7 +113,7 @@ export function CsvTableBlock({
         <div className="flex items-center gap-1.5">
           {canRenderTable && (
             <div
-              className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
+              className="inline-flex items-center rounded-full border border-zinc-800 bg-zinc-950/90 p-0.5"
               role="tablist"
               aria-label="CSV view mode"
             >
@@ -122,7 +122,7 @@ export function CsvTableBlock({
                 role="tab"
                 aria-selected={activeMode === "table"}
                 onClick={() => setMode("table")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium transition ${
                   activeMode === "table"
                     ? "bg-violet-500/25 text-violet-200 border border-violet-400/35"
                     : "text-zinc-400 hover:text-zinc-100 border border-transparent"
@@ -136,7 +136,7 @@ export function CsvTableBlock({
                 role="tab"
                 aria-selected={activeMode === "raw"}
                 onClick={() => setMode("raw")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium transition ${
                   activeMode === "raw"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-100"

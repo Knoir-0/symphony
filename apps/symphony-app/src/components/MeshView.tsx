@@ -894,7 +894,7 @@ export function MeshView({
               <button
                 type="button"
                 onClick={() => setConfirmRevokeNodeId(peer.node_id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium transition"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium transition"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 Unpair &amp; Revoke
@@ -995,7 +995,7 @@ export function MeshView({
           <button
             type="submit"
             disabled={isMeshBusy || !staticPeerInput.trim()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-100 text-xs font-medium transition shrink-0"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Add Endpoint
@@ -1541,7 +1541,7 @@ export function MeshView({
               onClick={() => setRailOpen((prev) => !prev)}
               title={railOpen ? "Hide devices rail" : "Show devices rail"}
               aria-label={railOpen ? "Hide devices rail" : "Show devices rail"}
-              className="h-7 w-7 rounded-lg border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
+              className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
             >
               {railOpen ? (
                 <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1564,7 +1564,7 @@ export function MeshView({
               <button
                 type="button"
                 onClick={() => handleSelectItem("host", false)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
               >
                 <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Device
@@ -1574,7 +1574,7 @@ export function MeshView({
               <button
                 type="button"
                 onClick={() => handleSelectItem("join", false)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
               >
                 <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
                 Join Mesh

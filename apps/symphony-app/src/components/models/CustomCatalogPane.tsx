@@ -242,7 +242,7 @@ export function CustomCatalogPane({
                       <button
                         type="button"
                         onClick={() => onCustomCatalogDownload(entry.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition"
                       >
                         <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
                         Pull from LAN
@@ -255,7 +255,7 @@ export function CustomCatalogPane({
                       <button
                         type="button"
                         onClick={() => onCustomCatalogDownload(entry.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-violet-600 text-zinc-100 text-xs font-medium transition"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-800 hover:bg-violet-600 text-zinc-100 text-xs font-medium transition"
                       >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />
                         Download
@@ -271,14 +271,14 @@ export function CustomCatalogPane({
                             setConfirmDeleteId(null);
                             onDeleteCustomCatalogEntry(entry.id);
                           }}
-                          className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[0.6875rem] font-medium transition"
+                          className="px-2 py-1 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[0.6875rem] font-medium transition"
                         >
                           Remove
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 text-[0.6875rem] font-medium transition"
+                          className="px-2 py-1 rounded-full border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 text-[0.6875rem] font-medium transition"
                         >
                           Cancel
                         </button>
@@ -290,7 +290,7 @@ export function CustomCatalogPane({
                         onClick={() => setConfirmDeleteId(entry.id)}
                         aria-label={`Remove ${entry.display_name} from custom catalog`}
                         title="Remove from custom catalog"
-                        className="h-7 w-7 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-50 text-zinc-400 flex items-center justify-center transition"
+                        className="h-7 w-7 rounded-full border border-zinc-800 bg-zinc-950/70 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-50 text-zinc-400 flex items-center justify-center transition"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -397,7 +397,7 @@ export function CustomCatalogPane({
               <button
                 type="submit"
                 disabled={isModelBusy === "__custom_dl__"}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
               >
                 {isModelBusy === "__custom_dl__" ? (
                   <Loader2
@@ -427,7 +427,7 @@ export function CustomCatalogPane({
               onClick={() => {
                 void onPickAndImportLocal();
               }}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition"
             >
               {isModelBusy === "__import__" ? (
                 <Loader2
@@ -475,7 +475,7 @@ export function CustomCatalogPane({
               <button
                 type="submit"
                 disabled={isModelBusy === "__import__"}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
               >
                 {isModelBusy === "__import__" ? (
                   <Loader2
