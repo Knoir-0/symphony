@@ -32,42 +32,110 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
 }
 
-function summarizeArguments(argsJson: string): string | null {
+function parseArguments(argsJson: string): Record<string, unknown> | null {
   if (!argsJson || argsJson === "{}") return null;
   try {
-    const parsed = JSON.parse(argsJson) as Record<string, unknown>;
+    const parsed = JSON.parse(argsJson);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }
-    const preferredKeys = [
-      "path",
-      "file_path",
-      "file",
-      "command",
-      "query",
-      "pattern",
-      "glob",
-      "url",
-      "name",
-      "skill_name",
-      "key",
-      "scope",
-    ];
-    for (const k of preferredKeys) {
-      const v = parsed[k];
-      if (typeof v === "string" && v.trim()) {
-        return v.trim();
-      }
-    }
-    for (const v of Object.values(parsed)) {
-      if (typeof v === "string" && v.trim()) {
-        return v.trim();
-      }
-    }
-    return null;
+    return parsed as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+function extractToolAction(
+  parsed: Record<string, unknown> | null,
+): string | null {
+  if (!parsed) return null;
+  const raw = parsed.action;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 24 || /\s/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function actionBadgeTone(action: string): string {
+  const normalized = action.toLowerCase();
+  if (
+    normalized === "delete" ||
+    normalized === "remove" ||
+    normalized === "rm"
+  ) {
+    return "bg-rose-500/15 border-rose-400/35 text-rose-300";
+  }
+  if (
+    normalized === "edit" ||
+    normalized === "write" ||
+    normalized === "move" ||
+    normalized === "save" ||
+    normalized === "append" ||
+    normalized === "create" ||
+    normalized === "update" ||
+    normalized === "rename" ||
+    normalized === "patch"
+  ) {
+    return "bg-amber-500/15 border-amber-400/35 text-amber-300";
+  }
+  return "bg-zinc-800/80 border-zinc-700/70 text-zinc-300";
+}
+
+function summarizeArguments(
+  parsed: Record<string, unknown> | null,
+  action: string | null,
+): string | null {
+  if (!parsed) return null;
+
+  if (
+    action === "move" &&
+    typeof parsed.path === "string" &&
+    parsed.path.trim() &&
+    typeof parsed.dest_path === "string" &&
+    parsed.dest_path.trim()
+  ) {
+    return `${parsed.path.trim()} → ${parsed.dest_path.trim()}`;
+  }
+
+  if (
+    action === "grep" &&
+    typeof parsed.query === "string" &&
+    parsed.query.trim()
+  ) {
+    const q = parsed.query.trim();
+    const p = typeof parsed.path === "string" ? parsed.path.trim() : "";
+    return p && p !== "." ? `${q} (${p})` : q;
+  }
+
+  const preferredKeys = [
+    "path",
+    "file_path",
+    "file",
+    "command",
+    "query",
+    "pattern",
+    "glob",
+    "url",
+    "rev",
+    "base_ref",
+    "name",
+    "skill_name",
+    "key",
+    "scope",
+  ];
+  for (const k of preferredKeys) {
+    const v = parsed[k];
+    if (typeof v === "string" && v.trim()) {
+      return v.trim();
+    }
+  }
+  for (const [k, v] of Object.entries(parsed)) {
+    if (k === "action") continue;
+    if (typeof v === "string" && v.trim()) {
+      return v.trim();
+    }
+  }
+  return null;
 }
 
 function formatArgsPretty(argsJson: string): string {
@@ -440,7 +508,12 @@ export function ToolCallsPanel({
       return "Running subagents…";
     }
     if (runningItem) {
-      return `Running ${runningItem.tool_name}…`;
+      const runningAction = extractToolAction(
+        parseArguments(runningItem.arguments_json),
+      );
+      return runningAction
+        ? `Running ${runningItem.tool_name} (${runningAction})…`
+        : `Running ${runningItem.tool_name}…`;
     }
     const parts: string[] = [];
     if (toolCount > 0) {
@@ -536,7 +609,9 @@ export function ToolCallsPanel({
               }
             }
 
-            const argSummary = summarizeArguments(item.arguments_json);
+            const parsedArgs = parseArguments(item.arguments_json);
+            const action = extractToolAction(parsedArgs);
+            const argSummary = summarizeArguments(parsedArgs, action);
             const isExpanded = !!expandedItemIds[item.id];
             const hasDetails =
               (item.arguments_json && item.arguments_json !== "{}") ||
@@ -567,6 +642,13 @@ export function ToolCallsPanel({
                     <span className="font-mono text-[0.6875rem] font-medium text-zinc-200 shrink-0">
                       {item.tool_name}
                     </span>
+                    {action && (
+                      <span
+                        className={`px-1.5 rounded border font-mono text-[0.625rem] leading-4 shrink-0 ${actionBadgeTone(action)}`}
+                      >
+                        {action}
+                      </span>
+                    )}
                     {argSummary && (
                       <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
                         {argSummary}
