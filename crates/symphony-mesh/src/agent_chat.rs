@@ -1183,6 +1183,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let store_ev = runtime.store().clone();
     let node_id_ev = cfg.node_id.clone();
     let mesh_for_sync = mesh.clone();
+    let workspace_id_for_sync = loop_cfg.workspace.id;
     let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(mesh.orchestrator());
     let loop_res = run_agent_loop(
         &loop_cfg,
@@ -1218,6 +1219,14 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 AgentLoopEvent::ToolEnd { .. }
                     | AgentLoopEvent::BackgroundJobCompleted { .. }
                     | AgentLoopEvent::ApprovalRequired { .. }
+            );
+            let should_sync_memories = matches!(
+                ev,
+                AgentLoopEvent::ToolEnd {
+                    ref tool_name,
+                    success: true,
+                    ..
+                } if tool_name == "memory"
             );
             let mapped = match ev {
                 AgentLoopEvent::TextDelta { .. } => None,
@@ -1290,6 +1299,15 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 let m = mesh_for_sync.clone();
                 tokio::spawn(async move {
                     m.broadcast_goal_bundle(goal_id).await;
+                });
+            }
+            if should_sync_memories {
+                mesh_for_sync
+                    .inner
+                    .notify_workspace_memories_updated(workspace_id_for_sync);
+                let m = mesh_for_sync.clone();
+                tokio::spawn(async move {
+                    m.broadcast_workspace_memories(workspace_id_for_sync).await;
                 });
             }
         },

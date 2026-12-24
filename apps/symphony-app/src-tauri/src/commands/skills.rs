@@ -362,11 +362,15 @@ pub async fn upsert_workspace_memory(
     if key.is_empty() || content.is_empty() {
         return Err("key and content must be non-empty".to_string());
     }
-    state
+    let mem = state
         .embedded_runtime
         .store()
         .upsert_workspace_memory(wid, key, content, tags.unwrap_or_default())
-        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))?;
+    if let Ok(mesh) = state.ensure_embedded_mesh().await {
+        mesh.broadcast_workspace_memories(wid).await;
+    }
+    Ok(mem)
 }
 
 #[tauri::command]
@@ -375,14 +379,19 @@ pub async fn delete_workspace_memory(
     memory_id: String,
     state: State<'_, AppCoreState>,
 ) -> Result<bool, String> {
-    let _wid =
-        Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
+    let wid = Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
     let mid = Uuid::parse_str(&memory_id).map_err(|e| format!("invalid memory UUID: {e}"))?;
-    state
+    let deleted = state
         .embedded_runtime
         .store()
         .delete_workspace_memory(mid)
-        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))?;
+    if deleted {
+        if let Ok(mesh) = state.ensure_embedded_mesh().await {
+            mesh.broadcast_workspace_memories(wid).await;
+        }
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -391,9 +400,15 @@ pub async fn clear_workspace_memories(
     state: State<'_, AppCoreState>,
 ) -> Result<usize, String> {
     let wid = Uuid::parse_str(&workspace_id).map_err(|e| format!("invalid workspace UUID: {e}"))?;
-    state
+    let cleared = state
         .embedded_runtime
         .store()
         .clear_workspace_memories(wid)
-        .map_err(|e| log_cmd_err("symphony_app::skills", e))
+        .map_err(|e| log_cmd_err("symphony_app::skills", e))?;
+    if cleared > 0 {
+        if let Ok(mesh) = state.ensure_embedded_mesh().await {
+            mesh.broadcast_workspace_memories(wid).await;
+        }
+    }
+    Ok(cleared)
 }

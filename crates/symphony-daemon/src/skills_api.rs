@@ -439,12 +439,16 @@ pub async fn handle_upsert_workspace_memory(
         .store()
         .upsert_workspace_memory(workspace_id, key, content, req.tags)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    st.daemon
+        .mesh
+        .broadcast_workspace_memories(workspace_id)
+        .await;
     Ok(Json(mem))
 }
 
 pub async fn handle_delete_workspace_memory(
     State(st): State<Arc<SkillsRouterState>>,
-    Path((_workspace_id, memory_id)): Path<(Uuid, Uuid)>,
+    Path((workspace_id, memory_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<DeleteResponse> {
     let deleted = st
         .daemon
@@ -452,6 +456,12 @@ pub async fn handle_delete_workspace_memory(
         .store()
         .delete_workspace_memory(memory_id)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    if deleted {
+        st.daemon
+            .mesh
+            .broadcast_workspace_memories(workspace_id)
+            .await;
+    }
     Ok(Json(DeleteResponse { deleted }))
 }
 
@@ -465,5 +475,11 @@ pub async fn handle_clear_workspace_memories(
         .store()
         .clear_workspace_memories(workspace_id)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    if cleared > 0 {
+        st.daemon
+            .mesh
+            .broadcast_workspace_memories(workspace_id)
+            .await;
+    }
     Ok(Json(ClearMemoriesResponse { cleared }))
 }

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AgentToolDefinition,
   CustomToolDocument,
@@ -11,7 +12,11 @@ import type {
   ToolInvocationRecord,
   WorkspaceMemory,
 } from "../types";
-import { daemonFetch, isTauriRuntime } from "./core";
+import {
+  WORKSPACE_MEMORIES_UPDATED_EVENT,
+  daemonFetch,
+  isTauriRuntime,
+} from "./core";
 
 export async function listSkills(
   daemonPort: number,
@@ -350,6 +355,22 @@ export async function clearWorkspaceMemories(
     daemonPort,
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/memories`,
     { method: "DELETE" },
+  );
+}
+
+export interface WorkspaceMemoriesUpdatedPayload {
+  workspace_id: string;
+}
+
+export async function subscribeWorkspaceMemoryEvents(
+  handler: (payload: WorkspaceMemoriesUpdatedPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<WorkspaceMemoriesUpdatedPayload>(
+    WORKSPACE_MEMORIES_UPDATED_EVENT,
+    (evt) => handler(evt.payload),
   );
 }
 

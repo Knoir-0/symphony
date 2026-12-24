@@ -14,7 +14,7 @@ use symphony_core::domain::{
     smooth_tok_per_sec, ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle,
     AutomationSyncDigest, CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch,
     GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PlatformTarget,
-    RegisteredWorkspace,
+    RegisteredWorkspace, WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
 };
 use symphony_core::protocol::{SignedCapabilityManifest, YieldEvent, DEFAULT_MESH_PORT};
 use symphony_core::store::PairedPeerRecord;
@@ -635,6 +635,157 @@ impl MeshInner {
         }
     }
 
+    pub(crate) fn build_local_workspace_memory_digests(&self) -> Vec<WorkspaceMemorySyncDigest> {
+        self.runtime
+            .store()
+            .list_workspace_memory_digests()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn notify_workspace_memories_updated(&self, workspace_id: Uuid) {
+        let _ = self.workspace_memory_tx.send(workspace_id);
+    }
+
+    pub(crate) async fn broadcast_workspace_memories(&self, workspace_id: Uuid) {
+        let Ok(Some(bundle)) = self
+            .runtime
+            .store()
+            .get_workspace_memory_bundle(workspace_id)
+        else {
+            return;
+        };
+        if bundle.records.is_empty() {
+            return;
+        }
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers: Vec<(NodeId, SocketAddr)> = self
+            .live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.online)
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if peers.is_empty() {
+            return;
+        }
+
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .post(format!(
+                            "{base_url}/mesh/v1/workspaces/{workspace_id}/memories/sync"
+                        ))
+                        .timeout(Duration::from_secs(4))
+                        .json(&bundle)
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn reconcile_peer_workspace_memories(
+        &self,
+        peer_id: NodeId,
+        endpoint: SocketAddr,
+        remote_digests: Vec<WorkspaceMemorySyncDigest>,
+    ) {
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&peer_id), endpoint)
+        else {
+            return;
+        };
+        let local_node_id = self.runtime.node_config().ok().map(|c| c.node_id);
+
+        let local_map: BTreeMap<Uuid, WorkspaceMemorySyncDigest> = self
+            .build_local_workspace_memory_digests()
+            .into_iter()
+            .map(|d| (d.workspace_id, d))
+            .collect();
+        let remote_map: BTreeMap<Uuid, WorkspaceMemorySyncDigest> = remote_digests
+            .into_iter()
+            .map(|d| (d.workspace_id, d))
+            .collect();
+
+        let mut all_ws_ids: BTreeSet<Uuid> = BTreeSet::new();
+        all_ws_ids.extend(local_map.keys().copied());
+        all_ws_ids.extend(remote_map.keys().copied());
+
+        for ws_id in all_ws_ids {
+            let local_d = local_map.get(&ws_id);
+            let remote_d = remote_map.get(&ws_id);
+
+            if let (Some(l), Some(r)) = (local_d, remote_d) {
+                if l.digest_hash == r.digest_hash {
+                    continue;
+                }
+            }
+
+            // Pull remote memories if the remote peer has records for this workspace.
+            if remote_d.is_some() {
+                if let Ok(resp) = client
+                    .get(format!("{base_url}/mesh/v1/workspaces/{ws_id}/memories"))
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(bundle) = resp.json::<WorkspaceMemorySyncBundle>().await {
+                            if let Ok(merged) = self
+                                .runtime
+                                .store()
+                                .merge_remote_workspace_memories(&bundle, local_node_id.as_ref())
+                            {
+                                if merged > 0 {
+                                    self.notify_workspace_memories_updated(ws_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Push our local bundle if we have records and our post-merge hash still differs from remote.
+            if local_d.is_some() {
+                let post_merge_hash = self
+                    .build_local_workspace_memory_digests()
+                    .into_iter()
+                    .find(|d| d.workspace_id == ws_id)
+                    .map(|d| d.digest_hash);
+                let already_matched = matches!(
+                    (post_merge_hash.as_deref(), remote_d.map(|r| r.digest_hash.as_str())),
+                    (Some(lh), Some(rh)) if lh == rh
+                );
+                if !already_matched {
+                    if let Ok(Some(bundle)) =
+                        self.runtime.store().get_workspace_memory_bundle(ws_id)
+                    {
+                        if !bundle.records.is_empty() {
+                            let _ = client
+                                .post(format!(
+                                    "{base_url}/mesh/v1/workspaces/{ws_id}/memories/sync"
+                                ))
+                                .timeout(Duration::from_secs(4))
+                                .json(&bundle)
+                                .send()
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn list_active_chat_streams(&self) -> Vec<ActiveChatStreamSnapshot> {
         self.active_chat_streams
             .read()
@@ -980,6 +1131,7 @@ impl MeshInner {
             deleted_automation_ids,
             active_automation_runs: self.list_local_active_automation_runs(),
             custom_catalog_entries,
+            workspace_memory_digests: self.build_local_workspace_memory_digests(),
         })
     }
 
@@ -1692,6 +1844,7 @@ impl MeshManager {
         let remote_deleted_autos = remote_bundle.deleted_automation_ids;
         let remote_active_autos = remote_bundle.active_automation_runs;
         let remote_custom_catalog = remote_bundle.custom_catalog_entries;
+        let remote_memory_digests = remote_bundle.workspace_memory_digests;
         if !remote_custom_catalog.is_empty() {
             let _ = self
                 .inner
@@ -1733,6 +1886,14 @@ impl MeshManager {
                 remote_endpoint,
                 remote_auto_digests,
                 remote_deleted_autos,
+            )
+            .await;
+
+        self.inner
+            .reconcile_peer_workspace_memories(
+                remote_id.clone(),
+                remote_endpoint,
+                remote_memory_digests,
             )
             .await;
 
@@ -2008,6 +2169,10 @@ impl MeshManager {
 
     pub async fn broadcast_active_automation_runs(&self) {
         self.inner.broadcast_active_automation_runs().await;
+    }
+
+    pub async fn broadcast_workspace_memories(&self, workspace_id: Uuid) {
+        self.inner.broadcast_workspace_memories(workspace_id).await;
     }
 
     fn resolve_online_peer_endpoint(&self, owner_node_id: &str) -> Result<(NodeId, SocketAddr)> {

@@ -1544,6 +1544,39 @@ pub struct WorkspaceMemory {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Full workspace memory record exchanged during mesh replication (including soft-delete tombstones).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMemorySyncRecord {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub key: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Compact per-workspace digest exchanged in mesh announcements to reconcile workspace memories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMemorySyncDigest {
+    pub workspace_id: Uuid,
+    pub record_count: usize,
+    pub latest_updated_at: DateTime<Utc>,
+    pub digest_hash: String,
+}
+
+/// Self-contained replication bundle for syncing a workspace's memories across the mesh.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceMemorySyncBundle {
+    pub workspace_id: Uuid,
+    #[serde(default)]
+    pub workspace: Option<RegisteredWorkspace>,
+    #[serde(default)]
+    pub records: Vec<WorkspaceMemorySyncRecord>,
+}
+
 /// Persisted Model Context Protocol (MCP) server registration stored in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerRecord {

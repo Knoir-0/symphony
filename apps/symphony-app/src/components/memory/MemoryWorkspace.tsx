@@ -25,6 +25,7 @@ import {
   clearWorkspaceMemories,
   deleteWorkspaceMemory,
   listWorkspaceMemories,
+  subscribeWorkspaceMemoryEvents,
   upsertWorkspaceMemory,
 } from "../../api";
 import type { WorkspaceMemory } from "../../types";
@@ -240,6 +241,50 @@ export const MemoryWorkspace = forwardRef<
       effectiveTags.join("\0") !== selectedMemory.tags.join("\0")
     );
   }, [selectedId, selectedMemory, draftKey, draftContent, effectiveTags]);
+
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
+  // Live-refresh when a peer or agent updates this workspace's memories over the mesh.
+  useEffect(() => {
+    if (!workspaceId) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void subscribeWorkspaceMemoryEvents(({ workspace_id }) => {
+      if (!active || workspace_id !== workspaceId) return;
+      void listWorkspaceMemories(daemonPort, workspaceId)
+        .then((ws) => {
+          if (!active) return;
+          setMemories(ws);
+          onCountChangeRef.current?.(ws.length);
+          if (!isDirtyRef.current) {
+            const currentId = selectedIdRef.current;
+            const nextId =
+              currentId &&
+              currentId !== NEW_NOTE_ID &&
+              ws.some((m) => m.id === currentId)
+                ? currentId
+                : ws[0]?.id ?? null;
+            applySelectionToDraft(nextId, ws);
+          }
+        })
+        .catch(() => {
+          // Ignore transient refresh failures during background sync.
+        });
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [daemonPort, workspaceId, applySelectionToDraft]);
 
   const duplicateKeyCollision = useMemo(() => {
     const trimmed = draftKey.trim();

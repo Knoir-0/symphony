@@ -5,6 +5,8 @@ export const CHAT_TITLE_UPDATED_EVENT = "symphony://chat-title-updated";
 export const CHAT_TOOL_EVENT = "symphony://chat-tool";
 export const CHAT_STATE_EVENT = "symphony://chat-state";
 export const AUTOMATION_UPDATED_EVENT = "symphony://automation-updated";
+export const WORKSPACE_MEMORIES_UPDATED_EVENT =
+  "symphony://workspace-memories-updated";
 export const ERROR_LOG_UPDATED_EVENT = "symphony://error-log-updated";
 
 type ApiErrorReporter = (

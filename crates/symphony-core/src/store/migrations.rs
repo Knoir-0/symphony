@@ -182,20 +182,10 @@ CREATE TABLE IF NOT EXISTS workspace_memories (
     content TEXT NOT NULL,
     tags_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL,
+    deleted_at TEXT,
     UNIQUE(workspace_id, key)
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_memories_ws ON workspace_memories(workspace_id, updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS conversation_memories (
-    id TEXT PRIMARY KEY,
-    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
-    key TEXT NOT NULL,
-    content TEXT NOT NULL,
-    tags_json TEXT NOT NULL DEFAULT '[]',
-    updated_at TEXT NOT NULL,
-    UNIQUE(goal_id, key)
-);
-CREATE INDEX IF NOT EXISTS idx_conversation_memories_goal ON conversation_memories(goal_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
     name TEXT PRIMARY KEY,
@@ -404,6 +394,13 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
     ensure_column_exists(conn, "automations", "trust_profile", "TEXT")?;
     ensure_column_exists(conn, "automations", "approval_timeout_secs", "INTEGER")?;
     ensure_column_exists(conn, "workspaces", "owner_platform", "TEXT")?;
+    ensure_column_exists(conn, "workspace_memories", "deleted_at", "TEXT")?;
+
+    // Clean up legacy unused conversation_memories table on pre-existing databases.
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_conversation_memories_goal;
+         DROP TABLE IF EXISTS conversation_memories;",
+    )?;
 
     Ok(())
 }

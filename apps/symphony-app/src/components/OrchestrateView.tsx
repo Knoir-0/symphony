@@ -48,6 +48,7 @@ import {
   listWorkspaceMemories,
   parseExternalModelId,
   recordErrorLog,
+  subscribeWorkspaceMemoryEvents,
   upsertWorkspaceMemory,
 } from "../api";
 import {
@@ -720,6 +721,35 @@ export function OrchestrateView(props: OrchestrateViewProps) {
       cancelled = true;
     };
   }, [activeProject?.id, status.daemon_port]);
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void subscribeWorkspaceMemoryEvents(({ workspace_id }) => {
+      if (!active || !workspace_id) return;
+      void listWorkspaceMemories(status.daemon_port, workspace_id)
+        .then((mems) => {
+          if (!active) return;
+          setMemoryCountByProject((prev) =>
+            prev[workspace_id] === mems.length
+              ? prev
+              : { ...prev, [workspace_id]: mems.length },
+          );
+        })
+        .catch(() => {
+          // Non-fatal; MemoryWorkspace handles errors when opened.
+        });
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [status.daemon_port]);
   const toast = useToast();
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);

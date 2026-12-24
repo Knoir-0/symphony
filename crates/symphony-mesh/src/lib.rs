@@ -339,6 +339,7 @@ pub struct MeshInner {
     pub(crate) remote_active_automation_runs:
         RwLock<BTreeMap<NodeId, Vec<ActiveAutomationRunSnapshot>>>,
     pub(crate) live_chat_tx: tokio::sync::broadcast::Sender<MeshLiveChatEvent>,
+    pub(crate) workspace_memory_tx: tokio::sync::broadcast::Sender<Uuid>,
     pub(crate) outbound_live_tx: tokio::sync::mpsc::UnboundedSender<MeshLiveChatEvent>,
     pub(crate) mcp_manager: symphony_skills::McpClientManager,
     pub(crate) orchestrator: OnceLock<OrchestratorEngine>,
@@ -695,6 +696,7 @@ impl MeshManager {
         }
 
         let (live_chat_tx, _) = tokio::sync::broadcast::channel::<MeshLiveChatEvent>(512);
+        let (workspace_memory_tx, _) = tokio::sync::broadcast::channel::<Uuid>(128);
         let (outbound_live_tx, mut outbound_live_rx) =
             tokio::sync::mpsc::unbounded_channel::<MeshLiveChatEvent>();
 
@@ -716,6 +718,7 @@ impl MeshManager {
             active_chat_streams: RwLock::new(BTreeMap::new()),
             remote_active_automation_runs: RwLock::new(BTreeMap::new()),
             live_chat_tx,
+            workspace_memory_tx,
             outbound_live_tx,
             mcp_manager,
             orchestrator: OnceLock::new(),
@@ -851,6 +854,10 @@ impl MeshManager {
         &self,
     ) -> tokio::sync::broadcast::Receiver<MeshLiveChatEvent> {
         self.inner.live_chat_tx.subscribe()
+    }
+
+    pub fn subscribe_workspace_memory_events(&self) -> tokio::sync::broadcast::Receiver<Uuid> {
+        self.inner.workspace_memory_tx.subscribe()
     }
 
     /// Returns snapshots of all currently active/streaming chat turns across the mesh so a device

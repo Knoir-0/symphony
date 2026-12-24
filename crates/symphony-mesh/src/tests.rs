@@ -1874,3 +1874,117 @@ async fn cached_agent_transcript_reuses_exact_history_and_invalidates_on_mismatc
 
     node.shutdown();
 }
+
+#[tokio::test]
+async fn workspace_memories_sync_bidirectionally_across_paired_mesh_nodes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj_dir = tmp.path().join("project-mem");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "MacBook Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let peer_b = spawn_test_mesh_node(
+        &tmp.path().join("peer_b"),
+        "Android Phone",
+        PlatformTarget::Android,
+        None,
+    )
+    .await;
+
+    let ws = host_a
+        .register_workspace(
+            &proj_dir.display().to_string(),
+            Some("MemoryProj".into()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Seed a memory on Host A before pairing.
+    host_a
+        .runtime()
+        .store()
+        .upsert_workspace_memory(ws.id, "build-cmd", "cargo test", vec!["ci".into()])
+        .unwrap();
+
+    // Pair Peer B with Host A and sync -> Peer B should receive both the workspace and its memory.
+    let ticket = host_a.generate_pairing_ticket().await.unwrap();
+    peer_b
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+        })
+        .await
+        .unwrap();
+
+    peer_b.sync_peers_now().await.unwrap();
+    let b_mems = peer_b
+        .runtime()
+        .store()
+        .list_workspace_memories(ws.id, None)
+        .unwrap();
+    assert_eq!(b_mems.len(), 1);
+    assert_eq!(b_mems[0].key, "build-cmd");
+    assert_eq!(b_mems[0].content, "cargo test");
+
+    // Subscribe to memory update events on Host A, then edit + add on Peer B and broadcast.
+    let mut host_a_rx = host_a.subscribe_workspace_memory_events();
+    peer_b
+        .runtime()
+        .store()
+        .upsert_workspace_memory(
+            ws.id,
+            "deploy-notes",
+            "Always run migrations first",
+            vec!["ops".into()],
+        )
+        .unwrap();
+    peer_b.broadcast_workspace_memories(ws.id).await;
+
+    let notified_ws = tokio::time::timeout(std::time::Duration::from_secs(5), host_a_rx.recv())
+        .await
+        .expect("timed out waiting for workspace memory sync event on host_a")
+        .unwrap();
+    assert_eq!(notified_ws, ws.id);
+
+    let a_mems = host_a
+        .runtime()
+        .store()
+        .list_workspace_memories(ws.id, None)
+        .unwrap();
+    assert_eq!(a_mems.len(), 2);
+    assert!(a_mems
+        .iter()
+        .any(|m| m.key == "deploy-notes" && m.content == "Always run migrations first"));
+
+    // Delete "build-cmd" on Peer B and broadcast -> Host A should reflect the tombstone.
+    assert!(peer_b
+        .runtime()
+        .store()
+        .delete_workspace_memory_by_key(ws.id, "build-cmd")
+        .unwrap());
+    peer_b.broadcast_workspace_memories(ws.id).await;
+
+    let notified_del = tokio::time::timeout(std::time::Duration::from_secs(5), host_a_rx.recv())
+        .await
+        .expect("timed out waiting for workspace memory delete sync on host_a")
+        .unwrap();
+    assert_eq!(notified_del, ws.id);
+
+    let a_after = host_a
+        .runtime()
+        .store()
+        .list_workspace_memories(ws.id, None)
+        .unwrap();
+    assert_eq!(a_after.len(), 1);
+    assert_eq!(a_after[0].key, "deploy-notes");
+
+    host_a.shutdown();
+    peer_b.shutdown();
+}
