@@ -119,11 +119,13 @@ import {
 } from "./hooks/useAndroidBackHandler";
 import {
   applyAccentToDocument,
+  applyHexagonifyToDocument,
   applyPaletteToDocument,
   applyReducedMotionToDocument,
   applyTextScaleToDocument,
   applyThemeToDocument,
   loadAccentPreference,
+  loadHexagonifyPreference,
   loadPalettePreference,
   loadReducedMotionPreference,
   loadTextScalePreference,
@@ -131,6 +133,7 @@ import {
   resetWorkspaceLayoutStorage,
   resolveTheme,
   saveAccentPreference,
+  saveHexagonifyPreference,
   savePalettePreference,
   saveReducedMotionPreference,
   saveTextScalePreference,
@@ -141,6 +144,11 @@ import {
   type TextScalePreference,
   type ThemePreference,
 } from "./theme";
+import {
+  refreshHexagonifyInputs,
+  startHexagonify,
+  stopHexagonify,
+} from "./hexagonify";
 
 type NavSection =
   | "orchestrate"
@@ -403,15 +411,20 @@ export default function App() {
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     loadReducedMotionPreference(),
   );
+  const [hexagonify, setHexagonify] = useState<boolean>(() =>
+    loadHexagonifyPreference(),
+  );
 
   useEffect(() => {
     saveAccentPreference(accentPreference);
     applyAccentToDocument(accentPreference);
+    refreshHexagonifyInputs();
   }, [accentPreference]);
 
   useEffect(() => {
     savePalettePreference(palettePreference);
     applyPaletteToDocument(palettePreference);
+    refreshHexagonifyInputs();
   }, [palettePreference]);
 
   useEffect(() => {
@@ -425,8 +438,22 @@ export default function App() {
   }, [reducedMotion]);
 
   useEffect(() => {
+    saveHexagonifyPreference(hexagonify);
+    applyHexagonifyToDocument(hexagonify);
+    if (hexagonify) {
+      startHexagonify();
+    } else {
+      stopHexagonify();
+    }
+    return () => {
+      stopHexagonify();
+    };
+  }, [hexagonify]);
+
+  useEffect(() => {
     saveThemePreference(themePreference);
     setResolvedTheme(applyThemeToDocument(themePreference));
+    refreshHexagonifyInputs();
 
     if (
       themePreference !== "auto" ||
@@ -3483,6 +3510,8 @@ export default function App() {
             onChangeTextScale={setTextScalePreference}
             reducedMotion={reducedMotion}
             onChangeReducedMotion={setReducedMotion}
+            hexagonify={hexagonify}
+            onChangeHexagonify={setHexagonify}
             onResetWorkspaceLayout={handleResetWorkspaceLayout}
             status={status}
             errorLogCount={errorLogCount}

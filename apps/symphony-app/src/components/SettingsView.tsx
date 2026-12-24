@@ -73,6 +73,8 @@ interface SettingsViewProps {
   onChangeTextScale: (preference: TextScalePreference) => void;
   reducedMotion: boolean;
   onChangeReducedMotion: (reduced: boolean) => void;
+  hexagonify: boolean;
+  onChangeHexagonify: (enabled: boolean) => void;
   onResetWorkspaceLayout: () => void;
   status: FoundationStatus;
   errorLogCount: number;
@@ -305,6 +307,8 @@ export function SettingsView({
   onChangeTextScale,
   reducedMotion,
   onChangeReducedMotion,
+  hexagonify,
+  onChangeHexagonify,
   onResetWorkspaceLayout,
   status,
   errorLogCount,
@@ -979,15 +983,15 @@ export function SettingsView({
         <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
           <span className="text-zinc-400">Active palette tokens</span>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
+            <span className="hex-badge inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
               <span className="h-2.5 w-2.5 rounded-full bg-zinc-950 border border-zinc-600" />
               Surface
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+            <span className="hex-badge inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
               <StatusDot tone="violet" size="md" className="text-violet-500" />
               Accent
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+            <span className="hex-badge inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
               <StatusDot
                 tone="emerald"
                 size="md"
@@ -995,11 +999,11 @@ export function SettingsView({
               />
               Success
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+            <span className="hex-badge inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
               <StatusDot tone="amber" size="md" className="text-amber-500" />
               Warning
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
+            <span className="hex-badge inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300">
               <StatusDot tone="rose" size="md" className="text-rose-500" />
               Error
             </span>
@@ -1023,6 +1027,21 @@ export function SettingsView({
             checked={reducedMotion}
             onChange={onChangeReducedMotion}
             label="Reduced Motion"
+          />
+        </div>
+
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-zinc-100">Hexagonify</h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Hexagons are the bestagons. Transform rounded controls into crisp
+              hexagons.
+            </p>
+          </div>
+          <Switch
+            checked={hexagonify}
+            onChange={onChangeHexagonify}
+            label="Hexagonify"
           />
         </div>
 

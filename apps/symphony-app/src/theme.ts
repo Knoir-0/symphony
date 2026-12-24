@@ -24,6 +24,7 @@ export const TEXT_SCALE_STORAGE_KEY = "symphony.textScale";
 export const DEFAULT_TEXT_SCALE_PREFERENCE: TextScalePreference = "default";
 
 export const REDUCED_MOTION_STORAGE_KEY = "symphony.reducedMotion";
+export const HEXAGONIFY_STORAGE_KEY = "symphony.hexagonify";
 export const WORKSPACE_LAYOUT_RESET_EVENT = "symphony:layout-reset";
 
 export const WORKSPACE_LAYOUT_STORAGE_KEYS = [
@@ -280,6 +281,35 @@ export function applyReducedMotionToDocument(reduced: boolean): void {
     root.dataset.reducedMotion = "true";
   } else {
     delete root.dataset.reducedMotion;
+  }
+}
+
+export function loadHexagonifyPreference(): boolean {
+  try {
+    return window.localStorage.getItem(HEXAGONIFY_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage read errors in restricted webviews.
+    return false;
+  }
+}
+
+export function saveHexagonifyPreference(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(
+      HEXAGONIFY_STORAGE_KEY,
+      enabled ? "true" : "false",
+    );
+  } catch {
+    // Ignore storage write errors in restricted webviews.
+  }
+}
+
+export function applyHexagonifyToDocument(enabled: boolean): void {
+  const root = document.documentElement;
+  if (enabled) {
+    root.dataset.hexagonify = "true";
+  } else {
+    delete root.dataset.hexagonify;
   }
 }
 

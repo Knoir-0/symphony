@@ -74,6 +74,11 @@
           } else {
             delete root.dataset.reducedMotion;
           }
+          if (localStorage.getItem("symphony.hexagonify") === "true") {
+            root.dataset.hexagonify = "true";
+          } else {
+            delete root.dataset.hexagonify;
+          }
         } catch (e) {}
       })();
     </script>

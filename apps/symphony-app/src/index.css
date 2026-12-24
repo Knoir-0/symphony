@@ -696,3 +696,56 @@ html[data-reduced-motion="true"] *::after {
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
+
+/* =====================================================================
+   Hexagonify ("Hexagons are the bestagons")
+   Transforms .rounded-full controls, .hex-badge chips, and StatusDot
+   medallions into 120-degree hexagons (horizontal for wide/badges,
+   vertical for circular/tall), and chamfers .rounded-2xl/.rounded-xl
+   cards into crisp 45-degree octagons.
+   ===================================================================== */
+html[data-hexagonify="true"] [data-hex-active="true"] {
+  border-radius: 0 !important;
+  clip-path: var(--hex-clip);
+}
+
+html[data-hexagonify="true"] .hex-badge[data-hex-active="true"] {
+  padding-inline: 0.625rem;
+}
+
+html[data-hexagonify="true"] [data-hex-pos="relative"] {
+  position: relative;
+}
+
+html[data-hexagonify="true"] [data-hex-bordered="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: inherit;
+  border-top-width: var(--hex-fill-t, 0px);
+  border-right-width: var(--hex-fill-r, 0px);
+  border-bottom-width: var(--hex-fill-b, 0px);
+  border-left-width: var(--hex-fill-l, 0px);
+  clip-path: var(--hex-border-clip);
+  z-index: 1;
+}
+
+html[data-hexagonify="true"] [data-hex-input="true"] {
+  background-image: var(--hex-input-bg);
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+
+html[data-hexagonify="true"] .symphony-status-dot {
+  clip-path: polygon(
+    50% 0%,
+    93.3% 25%,
+    93.3% 75%,
+    50% 100%,
+    6.7% 75%,
+    6.7% 25%
+  );
+}

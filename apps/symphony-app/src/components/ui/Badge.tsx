@@ -68,7 +68,7 @@ export function StatusDot({
       viewBox="0 0 16 16"
       fill="currentColor"
       aria-hidden="true"
-      className={`inline-block shrink-0 ${DOT_SIZES[size]} ${colorClass} ${
+      className={`symphony-status-dot inline-block shrink-0 ${DOT_SIZES[size]} ${colorClass} ${
         pulse ? "animate-pulse" : ""
       } ${className}`}
     >
@@ -109,7 +109,7 @@ export function StatusPill({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[0.6875rem] font-medium shrink-0 ${
+      className={`hex-badge inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[0.6875rem] font-medium shrink-0 ${
         bordered ? "border" : ""
       } ${mono ? "font-mono" : ""} ${PILL_TONES[tone]} ${className}`}
     >
@@ -143,7 +143,7 @@ export function MetaTag({
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[0.625rem] font-medium shrink-0 ${
+      className={`hex-badge inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[0.625rem] font-medium shrink-0 ${
         mono ? "font-mono" : ""
       } ${TAG_TONES[tone]} ${className}`}
     >
