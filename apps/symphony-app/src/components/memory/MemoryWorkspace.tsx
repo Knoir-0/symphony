@@ -103,7 +103,7 @@ export const MemoryWorkspace = forwardRef<
   const [draftContent, setDraftContent] = useState("");
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
-  const [editorMode, setEditorMode] = useState<"edit" | "preview">("edit");
+  const [editorMode, setEditorMode] = useState<"edit" | "preview">("preview");
   const [saving, setSaving] = useState(false);
 
   // Confirmations & unsaved-changes guard
