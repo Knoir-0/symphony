@@ -65,7 +65,7 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_1_8
-        // litertlm-android 0.20.1 is built with Kotlin 2.4 metadata while Gradle 9.x kotlin-dsl embeds 2.2.
+        // litertlm-android 0.21.0 is built with Kotlin 2.4 metadata while Gradle 9.x kotlin-dsl embeds 2.2.
         freeCompilerArgs.add("-Xskip-metadata-version-check")
     }
 }
@@ -80,7 +80,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")

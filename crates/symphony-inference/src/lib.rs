@@ -1871,10 +1871,24 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
     #[test]
     fn android_litert_catalog_and_url_inference_are_valid() {
         let entries = catalog::curated_android_litert_catalog();
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 8);
         assert!(entries.iter().any(|e| e.model_id == "qwen3.5-0.8b-litert"));
-        assert!(entries.iter().any(|e| e.model_id == "qwen3.5-2b-litert"));
+        assert!(entries
+            .iter()
+            .any(|e| e.model_id == "gemma-4-e2b-it-litert"));
         assert!(entries.iter().any(|e| e.model_id == "qwen3.5-4b-litert"));
+        assert!(entries
+            .iter()
+            .any(|e| e.model_id == "gemma-4-e4b-it-litert"));
+        assert!(entries.iter().any(|e| e.model_id == "qwen3.5-9b-litert"));
+        assert!(entries
+            .iter()
+            .any(|e| e.model_id == "gemma-4-12b-it-litert"));
+        assert!(entries.iter().any(|e| e.model_id == "qwen3.8-27b-litert"));
+        assert!(entries
+            .iter()
+            .any(|e| e.model_id == "gemma-4-26b-a4b-it-litert"));
+        assert!(!entries.iter().any(|e| e.model_id == "qwen3.5-2b-litert"));
         assert!(!entries.iter().any(|e| e.model_id == "qwen3-1.7b-litert"));
         assert!(!entries
             .iter()
