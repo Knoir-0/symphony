@@ -9,11 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  BACK_PRIORITY,
-  useBackHandler,
-  useIsCompactViewport,
-} from "../hooks/useBackHandler";
-import {
   ArrowLeft,
   BookOpen,
   ChevronDown,
@@ -567,16 +562,6 @@ export function SkillsView({
       setMobileDetailOpen(false);
     }
   }, [editorMode, setError]);
-
-  const isCompactViewport = useIsCompactViewport();
-
-  useBackHandler(isEditing, cancelEditing, BACK_PRIORITY.SUBVIEW);
-
-  useBackHandler(
-    isCompactViewport && mobileDetailOpen && !isEditing,
-    () => setMobileDetailOpen(false),
-    BACK_PRIORITY.DETAIL,
-  );
 
   // Escape exits inline edit/create mode
   useEffect(() => {

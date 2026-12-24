@@ -6,7 +6,6 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { BACK_PRIORITY, useBackHandler } from "../../hooks/useBackHandler";
 import { createPortal } from "react-dom";
 import {
   ClipboardPaste,
@@ -391,8 +390,6 @@ export function ContextMenuProvider({
       y: Math.min(Math.max(menu.y, VIEWPORT_MARGIN), maxY),
     });
   }, [menu]);
-
-  useBackHandler(Boolean(menu), closeMenu, BACK_PRIORITY.MENU);
 
   useEffect(() => {
     if (!menu) return;

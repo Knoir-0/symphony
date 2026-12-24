@@ -17,7 +17,6 @@ import {
   HtmlPreviewFrame,
   type HtmlPreviewItem,
 } from "./HtmlPreviewFrame";
-import { BACK_PRIORITY, useBackHandler } from "../hooks/useBackHandler";
 
 interface CanvasFocusPaneProps {
   items: HtmlPreviewItem[];
@@ -41,8 +40,6 @@ export function CanvasFocusPane({
 
   const safeIndex = Math.max(0, Math.min(activeIndex, items.length - 1));
   const current = items[safeIndex];
-
-  useBackHandler(Boolean(current), onClose, BACK_PRIORITY.SUBVIEW);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {

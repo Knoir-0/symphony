@@ -106,7 +106,6 @@ import { useToast } from "./components/ui/Toast";
 import { useMeshNetworkControl } from "./hooks/useMeshNetworkControl";
 import { useModelsControl } from "./hooks/useModelsControl";
 import { useWorkspacesControl } from "./hooks/useWorkspacesControl";
-import { BACK_PRIORITY, useBackHandler } from "./hooks/useBackHandler";
 import {
   applyAccentToDocument,
   applyPaletteToDocument,
@@ -353,12 +352,6 @@ export default function App() {
       }
     },
     [persistSidebarWidth, sidebarCollapsed, sidebarWidth],
-  );
-
-  useBackHandler(
-    mobileNavOpen,
-    () => setMobileNavOpen(false),
-    BACK_PRIORITY.OVERLAY,
   );
 
   useEffect(() => {
@@ -1641,15 +1634,6 @@ export default function App() {
     hydrateActiveChatStreams,
     refreshGoalHistory,
   ]);
-
-  useBackHandler(
-    routePopoverOpen || modelPopoverOpen,
-    () => {
-      setRoutePopoverOpen(false);
-      setModelPopoverOpen(false);
-    },
-    BACK_PRIORITY.OVERLAY,
-  );
 
   useEffect(() => {
     if (!routePopoverOpen && !modelPopoverOpen) return;

@@ -12,7 +12,6 @@ import type {
 } from "../../types";
 import { formatPermissionMatcher } from "../orchestrate/ApprovalQueueCard";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { BACK_PRIORITY, useBackHandler } from "../../hooks/useBackHandler";
 
 type RuleDomain = "shell" | "file" | "git" | "web" | "mcp";
 
@@ -144,8 +143,6 @@ export function InlineRuleEditor({
   const [description, setDescription] = useState<string>(() =>
     mode === "edit" && initialRule ? (initialRule.description ?? "") : "",
   );
-
-  useBackHandler(true, onCancel, BACK_PRIORITY.SUBVIEW);
 
   // Close inline editor on Escape
   useEffect(() => {

@@ -9,11 +9,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  BACK_PRIORITY,
-  useBackHandler,
-  useIsCompactViewport,
-} from "../hooks/useBackHandler";
-import {
   Activity,
   ArrowLeft,
   HardDrive,
@@ -216,13 +211,6 @@ export function MeshView({
     startWidth: number;
   } | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const isCompactViewport = useIsCompactViewport();
-
-  useBackHandler(
-    isCompactViewport && mobileDetailOpen,
-    () => setMobileDetailOpen(false),
-    BACK_PRIORITY.DETAIL,
-  );
 
   const [selectedId, setSelectedId] = useState<MeshSelection>("local");
   const [railFilter, setRailFilter] = useState<MeshRailFilter>("all");

@@ -7,11 +7,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  BACK_PRIORITY,
-  useBackHandler,
-  useIsCompactViewport,
-} from "../hooks/useBackHandler";
-import {
   ArrowLeft,
   Bell,
   ChevronRight,
@@ -329,13 +324,6 @@ export function SettingsView({
   const [selectedSection, setSelectedSection] =
     useState<SettingsSectionId>("appearance");
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const isCompactViewport = useIsCompactViewport();
-
-  useBackHandler(
-    isCompactViewport && mobileDetailOpen,
-    () => setMobileDetailOpen(false),
-    BACK_PRIORITY.DETAIL,
-  );
 
   const [confirmResetLayout, setConfirmResetLayout] = useState(false);
   const [storage, setStorage] = useState<StorageBreakdown | null>(null);

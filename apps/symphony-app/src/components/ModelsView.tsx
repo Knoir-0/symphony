@@ -9,11 +9,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  BACK_PRIORITY,
-  useBackHandler,
-  useIsCompactViewport,
-} from "../hooks/useBackHandler";
-import {
   ArrowLeft,
   ChevronRight,
   Cloud,
@@ -216,13 +211,6 @@ export function ModelsView({
   } | null>(null);
 
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const isCompactViewport = useIsCompactViewport();
-
-  useBackHandler(
-    isCompactViewport && mobileDetailOpen,
-    () => setMobileDetailOpen(false),
-    BACK_PRIORITY.DETAIL,
-  );
   const [railSearch, setRailSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>("all");
   const [isSavingProvider, setIsSavingProvider] = useState(false);
