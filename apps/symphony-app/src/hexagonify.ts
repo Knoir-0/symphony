@@ -16,22 +16,58 @@
 
 type Point = [number, number];
 
-const HEX_SELECTOR = ".rounded-full, .hex-badge, .rounded-2xl, .rounded-xl";
+const HEX_SELECTOR = [
+  ".rounded-full",
+  ".hex-badge",
+  ".rounded-2xl",
+  ".rounded-xl",
+  ".rounded-lg",
+  ".rounded-md",
+  ".rounded-t-3xl",
+  ".rounded-t-xl",
+  ".rounded-r-xl",
+  ".rounded-r-lg",
+].join(", ");
 
-type ShapeKind = "hex" | "oct-lg" | "oct-md";
+interface OctagonConfig {
+  tl: number;
+  tr: number;
+  br: number;
+  bl: number;
+}
 
-function getShapeKind(el: HTMLElement): ShapeKind | null {
-  if (
-    el.classList.contains("rounded-full") ||
-    el.classList.contains("hex-badge")
-  ) {
-    return "hex";
+type ShapeSpec =
+  | { kind: "hex"; forceHorizontal: boolean }
+  | { kind: "oct"; corners: OctagonConfig };
+
+function getShapeSpec(el: HTMLElement): ShapeSpec | null {
+  const cl = el.classList;
+  if (cl.contains("rounded-full") || cl.contains("hex-badge")) {
+    return { kind: "hex", forceHorizontal: cl.contains("hex-badge") };
   }
-  if (el.classList.contains("rounded-2xl")) {
-    return "oct-lg";
+  if (cl.contains("rounded-2xl")) {
+    return { kind: "oct", corners: { tl: 12, tr: 12, br: 12, bl: 12 } };
   }
-  if (el.classList.contains("rounded-xl")) {
-    return "oct-md";
+  if (cl.contains("rounded-xl")) {
+    return { kind: "oct", corners: { tl: 8, tr: 8, br: 8, bl: 8 } };
+  }
+  if (cl.contains("rounded-lg")) {
+    return { kind: "oct", corners: { tl: 6, tr: 6, br: 6, bl: 6 } };
+  }
+  if (cl.contains("rounded-md")) {
+    return { kind: "oct", corners: { tl: 4, tr: 4, br: 4, bl: 4 } };
+  }
+  if (cl.contains("rounded-t-3xl")) {
+    return { kind: "oct", corners: { tl: 14, tr: 14, br: 0, bl: 0 } };
+  }
+  if (cl.contains("rounded-t-xl")) {
+    return { kind: "oct", corners: { tl: 8, tr: 8, br: 0, bl: 0 } };
+  }
+  if (cl.contains("rounded-r-xl")) {
+    return { kind: "oct", corners: { tl: 0, tr: 8, br: 8, bl: 0 } };
+  }
+  if (cl.contains("rounded-r-lg")) {
+    return { kind: "oct", corners: { tl: 0, tr: 6, br: 6, bl: 0 } };
   }
   return null;
 }
@@ -144,36 +180,44 @@ function buildOctagonPolygons(
   w: number,
   h: number,
   t: number,
-  chamferPx: number,
+  corners: OctagonConfig,
 ): { outer: Point[]; inner: Point[] } {
-  const c = Math.min(chamferPx, w * 0.25, h * 0.25);
+  const maxC = Math.min(w * 0.25, h * 0.25);
+  const tl = Math.min(corners.tl, maxC);
+  const tr = Math.min(corners.tr, maxC);
+  const br = Math.min(corners.br, maxC);
+  const bl = Math.min(corners.bl, maxC);
+
   const outer: Point[] = [
-    [c, 0],
-    [w - c, 0],
-    [w, c],
-    [w, h - c],
-    [w - c, h],
-    [c, h],
-    [0, h - c],
-    [0, c],
+    [tl, 0],
+    [w - tr, 0],
+    [w, tr],
+    [w, h - br],
+    [w - br, h],
+    [bl, h],
+    [0, h - bl],
+    [0, tl],
   ];
 
   // Perpendicular inset of 45-degree chamfered edges by t:
   // intersection with orthogonal inner edges shifts along edge by t * (sqrt(2) - 1)
   const k = t * (Math.SQRT2 - 1);
-  const ck = Math.min(c + k, w / 2, h / 2);
   const tx = Math.min(t, w / 2);
   const ty = Math.min(t, h / 2);
+  const inCorner = (c: number) =>
+    c > 0 ? Math.min(c + k, w / 2, h / 2) : tx;
+  const inCornerY = (c: number) =>
+    c > 0 ? Math.min(c + k, w / 2, h / 2) : ty;
 
   const inner: Point[] = [
-    [ck, ty],
-    [w - ck, ty],
-    [w - tx, ck],
-    [w - tx, h - ck],
-    [w - ck, h - ty],
-    [ck, h - ty],
-    [tx, h - ck],
-    [tx, ck],
+    [inCorner(tl), ty],
+    [w - inCorner(tr), ty],
+    [w - tx, inCornerY(tr)],
+    [w - tx, h - inCornerY(br)],
+    [w - inCorner(br), h - ty],
+    [inCorner(bl), h - ty],
+    [tx, h - inCornerY(bl)],
+    [tx, inCornerY(tl)],
   ];
 
   return { outer, inner };
@@ -182,21 +226,15 @@ function buildOctagonPolygons(
 function buildInputBorderSvg(
   w: number,
   h: number,
-  shape: ShapeKind,
-  forceHorizontal: boolean,
+  spec: ShapeSpec,
   strokeWidth: number,
   strokeColor: string,
 ): string {
   // Inset stroke by half strokeWidth so it sits crisply inside the clip-path
   const { inner: mid } =
-    shape === "hex"
-      ? buildHexPolygons(w, h, strokeWidth * 0.5, forceHorizontal)
-      : buildOctagonPolygons(
-          w,
-          h,
-          strokeWidth * 0.5,
-          shape === "oct-lg" ? 12 : 8,
-        );
+    spec.kind === "hex"
+      ? buildHexPolygons(w, h, strokeWidth * 0.5, spec.forceHorizontal)
+      : buildOctagonPolygons(w, h, strokeWidth * 0.5, spec.corners);
   const pointsAttr = mid
     .map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`)
     .join(" ");
@@ -215,9 +253,16 @@ function clearElement(el: HTMLElement): void {
 }
 
 function updateElement(el: HTMLElement): void {
-  const shape = el.isConnected ? getShapeKind(el) : null;
-  if (!shape) {
+  const spec = el.isConnected ? getShapeSpec(el) : null;
+  if (!spec) {
     untrackElement(el);
+    return;
+  }
+
+  const cs = window.getComputedStyle(el);
+  // Skip pure inline text spans (e.g. multi-line inline <code>)
+  if (cs.display === "inline") {
+    clearElement(el);
     return;
   }
 
@@ -226,7 +271,6 @@ function updateElement(el: HTMLElement): void {
   const h = rect.height;
   if (w < 1 || h < 1) return;
 
-  const cs = window.getComputedStyle(el);
   const bt = parseFloat(cs.borderTopWidth) || 0;
   const br = parseFloat(cs.borderRightWidth) || 0;
   const bb = parseFloat(cs.borderBottomWidth) || 0;
@@ -234,47 +278,42 @@ function updateElement(el: HTMLElement): void {
   const bw = Math.max(bt, br, bb, bl);
 
   const isScrollContainer =
-    shape !== "hex" &&
+    spec.kind !== "hex" &&
     (cs.overflowX === "auto" ||
       cs.overflowX === "scroll" ||
       cs.overflowY === "auto" ||
       cs.overflowY === "scroll");
 
   const { outer, inner } =
-    shape === "hex"
-      ? buildHexPolygons(
-          w,
-          h,
-          Math.max(bw, 1),
-          el.classList.contains("hex-badge"),
-        )
-      : buildOctagonPolygons(
-          w,
-          h,
-          Math.max(bw, 1),
-          shape === "oct-lg" ? 12 : 8,
-        );
+    spec.kind === "hex"
+      ? buildHexPolygons(w, h, Math.max(bw, 1), spec.forceHorizontal)
+      : buildOctagonPolygons(w, h, Math.max(bw, 1), spec.corners);
 
   el.dataset.hexActive = "true";
   el.style.setProperty("--hex-clip", `polygon(${formatPoints(outer)})`);
 
   if (bw > 0 && !isScrollContainer) {
-    if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+    if (
+      el.tagName === "INPUT" ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "SELECT"
+    ) {
       delete el.dataset.hexBordered;
       delete el.dataset.hexPos;
       el.dataset.hexInput = "true";
       const color = cs.borderTopColor || "currentColor";
       el.style.setProperty(
         "--hex-input-bg",
-        buildInputBorderSvg(
-          w,
-          h,
-          shape,
-          el.classList.contains("hex-badge"),
-          bw,
-          color,
-        ),
+        buildInputBorderSvg(w, h, spec, bw, color),
       );
+    } else if (
+      el.tagName === "IMG" ||
+      el.tagName === "VIDEO" ||
+      el.tagName === "CANVAS"
+    ) {
+      delete el.dataset.hexBordered;
+      delete el.dataset.hexPos;
+      delete el.dataset.hexInput;
     } else {
       delete el.dataset.hexInput;
       el.style.removeProperty("--hex-input-bg");
@@ -349,7 +388,7 @@ function untrackElement(el: HTMLElement): void {
 
 function scanSubtree(root: Node): void {
   if (!(root instanceof Element)) return;
-  if (root instanceof HTMLElement && getShapeKind(root) !== null) {
+  if (root instanceof HTMLElement && getShapeSpec(root) !== null) {
     trackElement(root);
   }
   const matches = root.querySelectorAll(HEX_SELECTOR);
@@ -418,7 +457,7 @@ export function startHexagonify(): void {
         mutation.target instanceof HTMLElement
       ) {
         const el = mutation.target;
-        if (getShapeKind(el) !== null) {
+        if (getShapeSpec(el) !== null) {
           trackElement(el);
         } else if (tracked.has(el)) {
           untrackElement(el);
