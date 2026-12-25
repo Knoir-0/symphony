@@ -35,9 +35,10 @@ pub use crate::commands::system::FoundationStatusDto;
 use crate::events::emit_mesh_live_chat_event;
 pub use crate::events::{
     ChatDeltaEventPayload, ChatStateEventPayload, ChatTitleUpdatedEventPayload,
-    ChatToolEventPayload, RuntimeConnectionMode, WorkspaceMemoriesUpdatedPayload,
-    AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT, CHAT_STATE_EVENT, CHAT_TITLE_UPDATED_EVENT,
-    CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT, WORKSPACE_MEMORIES_UPDATED_EVENT,
+    ChatToolEventPayload, PermissionsUpdatedPayload, RuntimeConnectionMode,
+    WorkspaceMemoriesUpdatedPayload, AUTOMATION_UPDATED_EVENT, CHAT_DELTA_EVENT, CHAT_STATE_EVENT,
+    CHAT_TITLE_UPDATED_EVENT, CHAT_TOOL_EVENT, ERROR_LOG_UPDATED_EVENT, PERMISSIONS_UPDATED_EVENT,
+    WORKSPACE_MEMORIES_UPDATED_EVENT,
 };
 
 pub(crate) struct AppCoreState {
@@ -125,6 +126,25 @@ impl AppCoreState {
                             WORKSPACE_MEMORIES_UPDATED_EVENT,
                             WorkspaceMemoriesUpdatedPayload {
                                 workspace_id: workspace_id.to_string(),
+                            },
+                        );
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        let mut perm_rx = mesh.subscribe_permission_events();
+        let perm_app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                match perm_rx.recv().await {
+                    Ok(workspace_id) => {
+                        let _ = perm_app_clone.emit(
+                            PERMISSIONS_UPDATED_EVENT,
+                            PermissionsUpdatedPayload {
+                                workspace_id: workspace_id.map(|id| id.to_string()),
                             },
                         );
                     }

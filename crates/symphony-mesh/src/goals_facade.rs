@@ -474,6 +474,27 @@ impl MeshManager {
         Ok(dismissed)
     }
 
+    fn ensure_local_workspace_permission_owner(&self, workspace_id: Uuid) -> Result<()> {
+        if let Some(ws) = self.inner.runtime.store().get_workspace(workspace_id)? {
+            let local_node_id = self.inner.runtime.node_config().ok().map(|c| c.node_id);
+            let is_owner = match (&ws.owner_node_id, &local_node_id) {
+                (None, _) => true,
+                (Some(owner), Some(local)) => owner == local,
+                (Some(_), None) => false,
+            };
+            if !is_owner {
+                let host = ws
+                    .owner_display_name
+                    .as_deref()
+                    .unwrap_or("its owner device");
+                return Err(SymphonyError::Validation(format!(
+                    "Workspace permissions can only be modified on {host}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn list_permission_rules(&self, workspace_id: Option<Uuid>) -> Result<Vec<PermissionRule>> {
         self.inner
             .runtime
@@ -482,11 +503,44 @@ impl MeshManager {
     }
 
     pub fn upsert_permission_rule(&self, input: &PermissionRuleInput) -> Result<PermissionRule> {
-        self.inner.runtime.store().upsert_permission_rule(input)
+        if input.scope == PermissionScopeLevel::Workspace {
+            if let Some(ws_id) = input.workspace_id {
+                self.ensure_local_workspace_permission_owner(ws_id)?;
+            }
+        }
+        let saved = self.inner.runtime.store().upsert_permission_rule(input)?;
+        let sync_scope = if saved.scope == PermissionScopeLevel::Workspace {
+            saved.workspace_id
+        } else {
+            None
+        };
+        self.inner.notify_permissions_updated(sync_scope);
+        self.inner.spawn_broadcast_permissions(sync_scope);
+        Ok(saved)
     }
 
     pub fn delete_permission_rule(&self, rule_id: Uuid) -> Result<bool> {
-        self.inner.runtime.store().delete_permission_rule(rule_id)
+        let existing = self.inner.runtime.store().get_permission_rule(rule_id)?;
+        if let Some(ref rule) = existing {
+            if rule.scope == PermissionScopeLevel::Workspace {
+                if let Some(ws_id) = rule.workspace_id {
+                    self.ensure_local_workspace_permission_owner(ws_id)?;
+                }
+            }
+        }
+        let deleted = self.inner.runtime.store().delete_permission_rule(rule_id)?;
+        if deleted {
+            let sync_scope = existing.and_then(|rule| {
+                if rule.scope == PermissionScopeLevel::Workspace {
+                    rule.workspace_id
+                } else {
+                    None
+                }
+            });
+            self.inner.notify_permissions_updated(sync_scope);
+            self.inner.spawn_broadcast_permissions(sync_scope);
+        }
+        Ok(deleted)
     }
 
     pub fn get_trust_profile(&self, workspace_id: Option<Uuid>) -> Result<TrustProfileState> {
@@ -498,10 +552,17 @@ impl MeshManager {
         workspace_id: Option<Uuid>,
         profile: Option<TrustProfile>,
     ) -> Result<TrustProfileState> {
-        self.inner
+        if let Some(ws_id) = workspace_id {
+            self.ensure_local_workspace_permission_owner(ws_id)?;
+        }
+        let updated = self
+            .inner
             .runtime
             .store()
-            .set_trust_profile(workspace_id, profile)
+            .set_trust_profile(workspace_id, profile)?;
+        self.inner.notify_permissions_updated(workspace_id);
+        self.inner.spawn_broadcast_permissions(workspace_id);
+        Ok(updated)
     }
 
     pub fn list_permission_approvals(&self, goal_id: Uuid) -> Result<Vec<PermissionApproval>> {
@@ -527,14 +588,24 @@ impl MeshManager {
             if let Some(ref matcher) = resolved.suggested_rule {
                 if let Ok(Some(goal)) = store.get_goal(resolved.goal_id) {
                     if let Some(ws_id) = goal.workspace_id {
-                        let _ = store.upsert_permission_rule(&PermissionRuleInput {
-                            id: None,
-                            scope: PermissionScopeLevel::Workspace,
-                            workspace_id: Some(ws_id),
-                            matcher: matcher.clone(),
-                            decision: PermissionDecision::Allow,
-                            description: Some(format!("Approved from `{}`", resolved.summary)),
-                        });
+                        if self.ensure_local_workspace_permission_owner(ws_id).is_ok()
+                            && store
+                                .upsert_permission_rule(&PermissionRuleInput {
+                                    id: None,
+                                    scope: PermissionScopeLevel::Workspace,
+                                    workspace_id: Some(ws_id),
+                                    matcher: matcher.clone(),
+                                    decision: PermissionDecision::Allow,
+                                    description: Some(format!(
+                                        "Approved from `{}`",
+                                        resolved.summary
+                                    )),
+                                })
+                                .is_ok()
+                        {
+                            self.inner.notify_permissions_updated(Some(ws_id));
+                            self.inner.spawn_broadcast_permissions(Some(ws_id));
+                        }
                     }
                 }
             }

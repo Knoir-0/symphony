@@ -7,6 +7,7 @@ export const CHAT_STATE_EVENT = "symphony://chat-state";
 export const AUTOMATION_UPDATED_EVENT = "symphony://automation-updated";
 export const WORKSPACE_MEMORIES_UPDATED_EVENT =
   "symphony://workspace-memories-updated";
+export const PERMISSIONS_UPDATED_EVENT = "symphony://permissions-updated";
 export const ERROR_LOG_UPDATED_EVENT = "symphony://error-log-updated";
 
 type ApiErrorReporter = (

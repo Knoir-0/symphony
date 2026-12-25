@@ -3374,6 +3374,7 @@ export default function App() {
           <PermissionsView
             workspaces={projects}
             activeWorkspaceId={activeProjectId}
+            localNodeId={status.node_id}
             isDeviceComputing={isDeviceComputing}
             isServingRemoteCompute={isServingRemoteCompute}
             hasMobileNavActivity={hasMobileNavActivity}

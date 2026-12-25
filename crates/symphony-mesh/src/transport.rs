@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -32,6 +32,7 @@ use symphony_core::domain::{
     NodeCapability, NodeId, NodeLifecycleState, PlatformTarget, RegisteredWorkspace, ThinkingLevel,
     WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
 };
+use symphony_core::permissions::{PermissionSyncBundle, PermissionSyncDigest};
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
@@ -114,6 +115,8 @@ pub struct NodeAnnouncementBundle {
     pub custom_catalog_entries: Vec<CustomCatalogEntry>,
     #[serde(default)]
     pub workspace_memory_digests: Vec<WorkspaceMemorySyncDigest>,
+    #[serde(default)]
+    pub permission_digests: Vec<PermissionSyncDigest>,
 }
 
 /// Payload used to push a peer's live active automation runs immediately to connected peers.
@@ -526,6 +529,11 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             "/mesh/v1/workspaces/:workspace_id/memories/sync",
             post(handle_mesh_sync_workspace_memories),
         )
+        .route("/mesh/v1/permissions", get(handle_mesh_get_permissions))
+        .route(
+            "/mesh/v1/permissions/sync",
+            post(handle_mesh_sync_permissions),
+        )
         .layer(middleware::from_fn(require_mtls_peer));
 
     Router::new()
@@ -728,6 +736,7 @@ async fn handle_post_announce(
     let incoming_active_autos = incoming.active_automation_runs;
     let incoming_custom_catalog = incoming.custom_catalog_entries;
     let incoming_memory_digests = incoming.workspace_memory_digests;
+    let incoming_permission_digests = incoming.permission_digests;
     if !incoming_custom_catalog.is_empty() {
         let _ = inner
             .runtime
@@ -791,6 +800,17 @@ async fn handle_post_announce(
         tokio::spawn(async move {
             sync_inner
                 .reconcile_peer_workspace_memories(sync_peer_id, endpoint, incoming_memory_digests)
+                .await;
+        });
+    }
+
+    let has_local_permissions = !inner.build_local_permission_digests().is_empty();
+    if !incoming_permission_digests.is_empty() || has_local_permissions {
+        let sync_inner = inner.clone();
+        let sync_peer_id = peer.node_id.clone();
+        tokio::spawn(async move {
+            sync_inner
+                .reconcile_peer_permissions(sync_peer_id, endpoint, incoming_permission_digests)
                 .await;
         });
     }
@@ -1769,6 +1789,54 @@ async fn handle_mesh_sync_workspace_memories(
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
     if merged > 0 {
         inner.notify_workspace_memories_updated(workspace_id);
+    }
+    Ok(Json(BundleSyncAck { synced: merged > 0 }))
+}
+
+#[derive(Debug, Deserialize)]
+struct MeshPermissionsQuery {
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
+}
+
+async fn handle_mesh_get_permissions(
+    State(inner): State<Arc<MeshInner>>,
+    Query(q): Query<MeshPermissionsQuery>,
+) -> MeshApiResult<PermissionSyncBundle> {
+    let bundle = inner
+        .runtime
+        .store()
+        .get_permission_sync_bundle(q.workspace_id)
+        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| {
+            let scope_label = q
+                .workspace_id
+                .map(|id| format!("workspace {id}"))
+                .unwrap_or_else(|| "global".to_string());
+            mesh_err(
+                StatusCode::NOT_FOUND,
+                format!("permissions for {scope_label} not found"),
+            )
+        })?;
+    Ok(Json(bundle))
+}
+
+async fn handle_mesh_sync_permissions(
+    State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
+    Json(bundle): Json<PermissionSyncBundle>,
+) -> MeshApiResult<BundleSyncAck> {
+    let local_node_id = inner.runtime.node_config().ok().map(|c| c.node_id);
+    let merged = inner
+        .runtime
+        .store()
+        .merge_remote_permissions(&bundle, Some(&peer.node_id), local_node_id.as_ref())
+        .map_err(|e| match e {
+            SymphonyError::Validation(_) => mesh_err(StatusCode::FORBIDDEN, e),
+            other => mesh_err(StatusCode::BAD_REQUEST, other),
+        })?;
+    if merged > 0 {
+        inner.notify_permissions_updated(bundle.workspace_id);
     }
     Ok(Json(BundleSyncAck { synced: merged > 0 }))
 }

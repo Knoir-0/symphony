@@ -8,11 +8,17 @@ pub const CHAT_TOOL_EVENT: &str = "symphony://chat-tool";
 pub const CHAT_STATE_EVENT: &str = "symphony://chat-state";
 pub const AUTOMATION_UPDATED_EVENT: &str = "symphony://automation-updated";
 pub const WORKSPACE_MEMORIES_UPDATED_EVENT: &str = "symphony://workspace-memories-updated";
+pub const PERMISSIONS_UPDATED_EVENT: &str = "symphony://permissions-updated";
 pub const ERROR_LOG_UPDATED_EVENT: &str = "symphony://error-log-updated";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceMemoriesUpdatedPayload {
     pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionsUpdatedPayload {
+    pub workspace_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

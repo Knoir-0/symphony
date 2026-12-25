@@ -16,6 +16,7 @@ use symphony_core::domain::{
     GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PlatformTarget,
     RegisteredWorkspace, WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
 };
+use symphony_core::permissions::{PermissionSyncBundle, PermissionSyncDigest};
 use symphony_core::protocol::{SignedCapabilityManifest, YieldEvent, DEFAULT_MESH_PORT};
 use symphony_core::store::PairedPeerRecord;
 use symphony_core::{Result, SymphonyError};
@@ -782,6 +783,199 @@ impl MeshInner {
         }
     }
 
+    pub(crate) fn build_local_permission_digests(&self) -> Vec<PermissionSyncDigest> {
+        self.runtime
+            .store()
+            .list_permission_sync_digests()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn notify_permissions_updated(&self, workspace_id: Option<Uuid>) {
+        let _ = self.permissions_tx.send(workspace_id);
+    }
+
+    pub(crate) fn is_local_workspace_owner(&self, workspace_id: Uuid) -> bool {
+        let local_node_id = self.runtime.node_config().ok().map(|c| c.node_id);
+        match self.runtime.store().get_workspace(workspace_id) {
+            Ok(Some(ws)) => match (&ws.owner_node_id, &local_node_id) {
+                (None, _) => true,
+                (Some(owner), Some(local)) => owner == local,
+                (Some(_), None) => false,
+            },
+            _ => false,
+        }
+    }
+
+    pub(crate) fn spawn_broadcast_permissions(self: &Arc<Self>, workspace_id: Option<Uuid>) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let inner = Arc::clone(self);
+            handle.spawn(async move {
+                inner.broadcast_permissions(workspace_id).await;
+            });
+        }
+    }
+
+    pub(crate) async fn broadcast_permissions(&self, workspace_id: Option<Uuid>) {
+        if let Some(ws_id) = workspace_id {
+            if !self.is_local_workspace_owner(ws_id) {
+                return;
+            }
+        }
+        let Ok(Some(bundle)) = self
+            .runtime
+            .store()
+            .get_permission_sync_bundle(workspace_id)
+        else {
+            return;
+        };
+        if bundle.rules.is_empty() && bundle.trust_profile.is_none() {
+            return;
+        }
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers: Vec<(NodeId, SocketAddr)> = self
+            .live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.online)
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if peers.is_empty() {
+            return;
+        }
+
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .post(format!("{base_url}/mesh/v1/permissions/sync"))
+                        .timeout(Duration::from_secs(4))
+                        .json(&bundle)
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn reconcile_peer_permissions(
+        &self,
+        peer_id: NodeId,
+        endpoint: SocketAddr,
+        remote_digests: Vec<PermissionSyncDigest>,
+    ) {
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&peer_id), endpoint)
+        else {
+            return;
+        };
+        let local_node_id = self.runtime.node_config().ok().map(|c| c.node_id);
+
+        let local_map: BTreeMap<Option<Uuid>, PermissionSyncDigest> = self
+            .build_local_permission_digests()
+            .into_iter()
+            .map(|d| (d.workspace_id, d))
+            .collect();
+        let remote_map: BTreeMap<Option<Uuid>, PermissionSyncDigest> = remote_digests
+            .into_iter()
+            .map(|d| (d.workspace_id, d))
+            .collect();
+
+        let mut all_scopes: BTreeSet<Option<Uuid>> = BTreeSet::new();
+        all_scopes.extend(local_map.keys().copied());
+        all_scopes.extend(remote_map.keys().copied());
+
+        for scope in all_scopes {
+            let local_d = local_map.get(&scope);
+            let remote_d = remote_map.get(&scope);
+
+            if let (Some(l), Some(r)) = (local_d, remote_d) {
+                if l.digest_hash == r.digest_hash {
+                    continue;
+                }
+            }
+
+            let (can_pull, can_push) = match scope {
+                // Global permissions sync bidirectionally via LWW.
+                None => (remote_d.is_some(), local_d.is_some()),
+                // Workspace permissions are strictly owner-authoritative.
+                Some(ws_id) => {
+                    let local_ws = self.runtime.store().get_workspace(ws_id).ok().flatten();
+                    let is_local_owner = match (&local_ws, &local_node_id) {
+                        (Some(ws), _) if ws.owner_node_id.is_none() => true,
+                        (Some(ws), Some(local)) => ws.owner_node_id.as_ref() == Some(local),
+                        _ => false,
+                    };
+                    let is_peer_owner = match &local_ws {
+                        Some(ws) => ws.owner_node_id.as_ref() == Some(&peer_id),
+                        // Unknown workspace locally: allow pulling so merge_remote_permissions can
+                        // verify `bundle.workspace.owner_node_id == peer_id`.
+                        None => true,
+                    };
+                    (
+                        remote_d.is_some() && !is_local_owner && is_peer_owner,
+                        local_d.is_some() && is_local_owner,
+                    )
+                }
+            };
+
+            if can_pull {
+                let url = match scope {
+                    Some(ws_id) => format!("{base_url}/mesh/v1/permissions?workspace_id={ws_id}"),
+                    None => format!("{base_url}/mesh/v1/permissions"),
+                };
+                if let Ok(resp) = client.get(url).timeout(Duration::from_secs(4)).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(bundle) = resp.json::<PermissionSyncBundle>().await {
+                            if let Ok(merged) = self.runtime.store().merge_remote_permissions(
+                                &bundle,
+                                Some(&peer_id),
+                                local_node_id.as_ref(),
+                            ) {
+                                if merged > 0 {
+                                    self.notify_permissions_updated(scope);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if can_push {
+                let post_merge_hash = self
+                    .build_local_permission_digests()
+                    .into_iter()
+                    .find(|d| d.workspace_id == scope)
+                    .map(|d| d.digest_hash);
+                let already_matched = matches!(
+                    (post_merge_hash.as_deref(), remote_d.map(|r| r.digest_hash.as_str())),
+                    (Some(lh), Some(rh)) if lh == rh
+                );
+                if !already_matched {
+                    if let Ok(Some(bundle)) = self.runtime.store().get_permission_sync_bundle(scope)
+                    {
+                        if !bundle.rules.is_empty() || bundle.trust_profile.is_some() {
+                            let _ = client
+                                .post(format!("{base_url}/mesh/v1/permissions/sync"))
+                                .timeout(Duration::from_secs(4))
+                                .json(&bundle)
+                                .send()
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn list_active_chat_streams(&self) -> Vec<ActiveChatStreamSnapshot> {
         self.active_chat_streams
             .read()
@@ -1128,6 +1322,7 @@ impl MeshInner {
             active_automation_runs: self.list_local_active_automation_runs(),
             custom_catalog_entries,
             workspace_memory_digests: self.build_local_workspace_memory_digests(),
+            permission_digests: self.build_local_permission_digests(),
         })
     }
 
@@ -1841,6 +2036,7 @@ impl MeshManager {
         let remote_active_autos = remote_bundle.active_automation_runs;
         let remote_custom_catalog = remote_bundle.custom_catalog_entries;
         let remote_memory_digests = remote_bundle.workspace_memory_digests;
+        let remote_permission_digests = remote_bundle.permission_digests;
         if !remote_custom_catalog.is_empty() {
             let _ = self
                 .inner
@@ -1890,6 +2086,14 @@ impl MeshManager {
                 remote_id.clone(),
                 remote_endpoint,
                 remote_memory_digests,
+            )
+            .await;
+
+        self.inner
+            .reconcile_peer_permissions(
+                remote_id.clone(),
+                remote_endpoint,
+                remote_permission_digests,
             )
             .await;
 
@@ -2169,6 +2373,10 @@ impl MeshManager {
 
     pub async fn broadcast_workspace_memories(&self, workspace_id: Uuid) {
         self.inner.broadcast_workspace_memories(workspace_id).await;
+    }
+
+    pub async fn broadcast_permissions(&self, workspace_id: Option<Uuid>) {
+        self.inner.broadcast_permissions(workspace_id).await;
     }
 
     fn resolve_online_peer_endpoint(&self, owner_node_id: &str) -> Result<(NodeId, SocketAddr)> {

@@ -25,6 +25,7 @@ import {
   deletePermissionRule,
   getTrustProfile,
   listPermissionRules,
+  onPermissionsUpdated,
   setTrustProfile,
   upsertPermissionRule,
 } from "../api";
@@ -183,6 +184,7 @@ function readStoredRailOpen(): boolean {
 export interface PermissionsViewProps {
   workspaces: RegisteredWorkspace[];
   activeWorkspaceId: string | null;
+  localNodeId?: string | null;
   isDeviceComputing?: boolean;
   isServingRemoteCompute?: boolean;
   hasMobileNavActivity?: boolean;
@@ -194,6 +196,7 @@ export interface PermissionsViewProps {
 export function PermissionsView({
   workspaces,
   activeWorkspaceId,
+  localNodeId = null,
   isDeviceComputing = false,
   isServingRemoteCompute = false,
   hasMobileNavActivity = false,
@@ -439,6 +442,26 @@ export function PermissionsView({
     void refreshAll();
   }, [refreshAll]);
 
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void onPermissionsUpdated(() => {
+      if (!cancelled) {
+        void refreshAll();
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [refreshAll]);
+
   // Derived scope values
   const isGlobalSelected = selectedScopeId === "global";
   const selectedWorkspace = useMemo(
@@ -447,6 +470,24 @@ export function PermissionsView({
         ? null
         : (workspaces.find((w) => w.id === selectedScopeId) ?? null),
     [isGlobalSelected, selectedScopeId, workspaces],
+  );
+
+  const isRemoteWorkspaceReadOnly = useMemo(() => {
+    if (isGlobalSelected || !selectedWorkspace) return false;
+    if (!selectedWorkspace.owner_node_id || !localNodeId) return false;
+    return selectedWorkspace.owner_node_id !== localNodeId;
+  }, [isGlobalSelected, selectedWorkspace, localNodeId]);
+
+  const remoteWorkspaceOwnerName =
+    selectedWorkspace?.owner_display_name?.trim() || "its host device";
+
+  const editableWorkspaces = useMemo(
+    () =>
+      workspaces.filter(
+        (ws) =>
+          !ws.owner_node_id || !localNodeId || ws.owner_node_id === localNodeId,
+      ),
+    [workspaces, localNodeId],
   );
 
   const selectedWorkspaceCustomProfile: TrustProfile | null = selectedWorkspace
@@ -504,8 +545,19 @@ export function PermissionsView({
   };
 
   const openCreateRuleInline = (targetScopeId?: string) => {
-    if (targetScopeId && targetScopeId !== selectedScopeId) {
-      setSelectedScopeId(targetScopeId);
+    const requestedScope = targetScopeId ?? selectedScopeId;
+    const requestedWs =
+      requestedScope !== "global"
+        ? workspaces.find((w) => w.id === requestedScope)
+        : null;
+    const requestedIsRemote = Boolean(
+      requestedWs?.owner_node_id &&
+        localNodeId &&
+        requestedWs.owner_node_id !== localNodeId,
+    );
+    const resolvedScope = requestedIsRemote ? "global" : requestedScope;
+    if (resolvedScope !== selectedScopeId) {
+      setSelectedScopeId(resolvedScope);
     }
     setConfirmDeleteId(null);
     setRuleEditor({ mode: "create" });
@@ -519,11 +571,13 @@ export function PermissionsView({
   };
 
   const openEditRuleInline = (rule: PermissionRule) => {
+    if (isRemoteWorkspaceReadOnly) return;
     setConfirmDeleteId(null);
     setRuleEditor({ mode: "edit", ruleId: rule.id });
   };
 
   const handleSelectProfile = async (next: TrustProfile) => {
+    if (isRemoteWorkspaceReadOnly) return;
     const targetWs = isGlobalSelected ? null : (selectedWorkspace?.id ?? null);
     setSavingProfile(true);
     try {
@@ -865,11 +919,24 @@ export function PermissionsView({
                 ) : (
                   <>
                     <span className="text-zinc-300">
-                      Applies to{" "}
-                      <strong className="text-zinc-100 font-semibold">
-                        {selectedWorkspace?.name}
-                      </strong>{" "}
-                      across Orchestrate chats and scheduled Automations.
+                      {isRemoteWorkspaceReadOnly ? (
+                        <>
+                          Read-only mirror synced from{" "}
+                          <strong className="text-zinc-100 font-semibold">
+                            {remoteWorkspaceOwnerName}
+                          </strong>
+                          . Edit on that device to update workspace rules or
+                          trust profile.
+                        </>
+                      ) : (
+                        <>
+                          Applies to{" "}
+                          <strong className="text-zinc-100 font-semibold">
+                            {selectedWorkspace?.name}
+                          </strong>{" "}
+                          across Orchestrate chats and scheduled Automations.
+                        </>
+                      )}
                     </span>
                     <span className="font-mono text-[0.6875rem] text-zinc-400">
                       {currentScopeRules.length} local + {globalRules.length}{" "}
@@ -920,7 +987,7 @@ export function PermissionsView({
                           type="button"
                           role="radio"
                           aria-checked={selected}
-                          disabled={savingProfile}
+                          disabled={savingProfile || isRemoteWorkspaceReadOnly}
                           onClick={() => void handleSelectProfile(opt.id)}
                           className={`text-left rounded-xl border p-3.5 transition-colors space-y-2 disabled:opacity-60 ${
                             selected
@@ -1034,7 +1101,8 @@ export function PermissionsView({
                 {/* Bottom Footer of Trust Profile Card: Reset to Global (when workspace overrides Global) */}
                 {!isGlobalSelected &&
                   selectedWorkspace &&
-                  !isInheritingGlobal && (
+                  !isInheritingGlobal &&
+                  !isRemoteWorkspaceReadOnly && (
                     <div className="px-4 py-2.5 bg-zinc-900/70 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[0.6875rem] text-zinc-400">
                         This workspace overrides the Global Default (
@@ -1083,27 +1151,33 @@ export function PermissionsView({
                     />
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => openCreateRuleInline()}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      ruleEditor?.mode === "create"
-                        ? "bg-violet-500/20 border border-violet-400/40 text-violet-200"
-                        : "bg-violet-600 hover:bg-violet-500 text-white"
-                    }`}
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Add Rule
-                  </button>
+                  {isRemoteWorkspaceReadOnly ? (
+                    <span className="rounded-md bg-zinc-800 px-2 py-1 text-[0.6875rem] text-zinc-400">
+                      Read-only · {remoteWorkspaceOwnerName}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openCreateRuleInline()}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        ruleEditor?.mode === "create"
+                          ? "bg-violet-500/20 border border-violet-400/40 text-violet-200"
+                          : "bg-violet-600 hover:bg-violet-500 text-white"
+                      }`}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Add Rule
+                    </button>
+                  )}
                 </div>
 
                 {/* Inline New Rule Composer */}
-                {ruleEditor?.mode === "create" && (
+                {!isRemoteWorkspaceReadOnly && ruleEditor?.mode === "create" && (
                   <InlineRuleEditor
                     key={`create-${selectedScopeId}`}
                     mode="create"
                     defaultScopeId={selectedScopeId}
-                    workspaces={workspaces}
+                    workspaces={editableWorkspaces}
                     saving={savingRule}
                     onSave={handleSaveRule}
                     onCancel={() => setRuleEditor(null)}
@@ -1135,14 +1209,14 @@ export function PermissionsView({
                       ruleEditor?.mode === "edit" &&
                       ruleEditor.ruleId === rule.id;
 
-                    if (isEditingThis) {
+                    if (isEditingThis && !isRemoteWorkspaceReadOnly) {
                       return (
                         <InlineRuleEditor
                           key={`edit-${rule.id}`}
                           mode="edit"
                           initialRule={rule}
                           defaultScopeId={selectedScopeId}
-                          workspaces={workspaces}
+                          workspaces={editableWorkspaces}
                           saving={savingRule}
                           onSave={handleSaveRule}
                           onCancel={() => setRuleEditor(null)}
@@ -1157,9 +1231,14 @@ export function PermissionsView({
                       >
                         <button
                           type="button"
+                          disabled={isRemoteWorkspaceReadOnly}
                           onClick={() => openEditRuleInline(rule)}
-                          className="min-w-0 flex-1 text-left space-y-1 focus:outline-none"
-                          title="Click to edit rule"
+                          className="min-w-0 flex-1 text-left space-y-1 focus:outline-none disabled:cursor-default"
+                          title={
+                            isRemoteWorkspaceReadOnly
+                              ? `Managed on ${remoteWorkspaceOwnerName}`
+                              : "Click to edit rule"
+                          }
                         >
                           <div className="flex items-center gap-2 flex-wrap">
                             <span
@@ -1178,45 +1257,47 @@ export function PermissionsView({
                           )}
                         </button>
 
-                        <div className="shrink-0 flex items-center justify-end gap-1">
-                          {confirmDeleteId === rule.id ? (
-                            <InlineConfirm
-                              variant="inline"
-                              prompt="Remove rule?"
-                              confirmLabel="Remove"
-                              onConfirm={() => void handleDeleteRule(rule.id)}
-                              onCancel={() => setConfirmDeleteId(null)}
-                            />
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openEditRuleInline(rule)}
-                                title="Edit rule"
-                                aria-label="Edit rule"
-                                className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 hover:border-zinc-700 px-2 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition-colors"
-                              >
-                                <Pencil
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(rule.id)}
-                                title="Delete rule"
-                                aria-label="Delete rule"
-                                className="p-1.5 rounded-full text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition-colors"
-                              >
-                                <Trash2
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        {!isRemoteWorkspaceReadOnly && (
+                          <div className="shrink-0 flex items-center justify-end gap-1">
+                            {confirmDeleteId === rule.id ? (
+                              <InlineConfirm
+                                variant="inline"
+                                prompt="Remove rule?"
+                                confirmLabel="Remove"
+                                onConfirm={() => void handleDeleteRule(rule.id)}
+                                onCancel={() => setConfirmDeleteId(null)}
+                              />
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditRuleInline(rule)}
+                                  title="Edit rule"
+                                  aria-label="Edit rule"
+                                  className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 hover:border-zinc-700 px-2 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition-colors"
+                                >
+                                  <Pencil
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(rule.id)}
+                                  title="Delete rule"
+                                  aria-label="Delete rule"
+                                  className="p-1.5 rounded-full text-zinc-500 hover:text-rose-300 hover:bg-zinc-800 transition-colors"
+                                >
+                                  <Trash2
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })

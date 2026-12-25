@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   PermissionApproval,
   PermissionApprovalStatus,
@@ -7,7 +8,20 @@ import type {
   TrustProfile,
   TrustProfileState,
 } from "../types";
-import { isTauriRuntime } from "./core";
+import { isTauriRuntime, PERMISSIONS_UPDATED_EVENT } from "./core";
+
+export interface PermissionsUpdatedEvent {
+  workspace_id?: string | null;
+}
+
+export async function onPermissionsUpdated(
+  handler: (evt: PermissionsUpdatedEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<PermissionsUpdatedEvent>(PERMISSIONS_UPDATED_EVENT, (event) => {
+    handler(event.payload ?? {});
+  });
+}
 
 export async function listPermissionRules(
   workspaceId?: string | null,

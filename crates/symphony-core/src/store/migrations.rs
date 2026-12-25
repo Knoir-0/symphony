@@ -306,7 +306,8 @@ CREATE TABLE IF NOT EXISTS permission_rules (
     decision TEXT NOT NULL,
     description TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_permission_rules_scope_ws
     ON permission_rules(scope, workspace_id, created_at);
@@ -331,7 +332,8 @@ CREATE TABLE IF NOT EXISTS permission_trust_profiles (
     scope_key TEXT PRIMARY KEY,
     workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
     profile TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
 );
 "#;
 
@@ -395,6 +397,8 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
     ensure_column_exists(conn, "automations", "approval_timeout_secs", "INTEGER")?;
     ensure_column_exists(conn, "workspaces", "owner_platform", "TEXT")?;
     ensure_column_exists(conn, "workspace_memories", "deleted_at", "TEXT")?;
+    ensure_column_exists(conn, "permission_rules", "deleted_at", "TEXT")?;
+    ensure_column_exists(conn, "permission_trust_profiles", "deleted_at", "TEXT")?;
 
     // Clean up legacy unused conversation_memories table on pre-existing databases.
     conn.execute_batch(

@@ -1,15 +1,20 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
+use crate::crypto::sha256_hex;
+use crate::domain::NodeId;
 use crate::error::{Result, SymphonyError};
 use crate::permissions::{
     PermissionApproval, PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision,
-    PermissionMatcher, PermissionRule, PermissionRuleInput, PermissionScopeLevel, TrustProfile,
-    TrustProfileState,
+    PermissionMatcher, PermissionRule, PermissionRuleInput, PermissionRuleSyncRecord,
+    PermissionScopeLevel, PermissionSyncBundle, PermissionSyncDigest, TrustProfile,
+    TrustProfileState, TrustProfileSyncRecord,
 };
 
-use super::{from_json_enum, to_json_enum, SymphonyStore};
+use super::{from_json_enum, parse_dt, parse_uuid, to_json_enum, SymphonyStore};
 
 impl SymphonyStore {
     /// Creates or updates a persisted global or workspace-scoped permission rule.
@@ -66,15 +71,16 @@ impl SymphonyStore {
 
         guard.execute(
             "INSERT INTO permission_rules (
-                id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at, deleted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
              ON CONFLICT(id) DO UPDATE SET
                 scope = excluded.scope,
                 workspace_id = excluded.workspace_id,
                 matcher_json = excluded.matcher_json,
                 decision = excluded.decision,
                 description = excluded.description,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                deleted_at = NULL",
             params![
                 id.to_string(),
                 scope_str,
@@ -99,6 +105,21 @@ impl SymphonyStore {
         })
     }
 
+    /// Fetches a single active (non-deleted) permission rule by ID.
+    pub fn get_permission_rule(&self, rule_id: Uuid) -> Result<Option<PermissionRule>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at
+                 FROM permission_rules
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                params![rule_id.to_string()],
+                map_permission_rule_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     /// Lists persisted permission rules. When `workspace_id` is `Some`, returns both global rules
     /// and rules scoped to that workspace; when `None`, returns global rules only.
     pub fn list_permission_rules(&self, workspace_id: Option<Uuid>) -> Result<Vec<PermissionRule>> {
@@ -108,7 +129,8 @@ impl SymphonyStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at
                  FROM permission_rules
-                 WHERE scope = 'global' OR (scope = 'workspace' AND workspace_id = ?1)
+                 WHERE deleted_at IS NULL
+                   AND (scope = 'global' OR (scope = 'workspace' AND workspace_id = ?1))
                  ORDER BY CASE scope WHEN 'workspace' THEN 0 ELSE 1 END, created_at ASC",
             )?;
             let rows = stmt.query_map(params![ws_id.to_string()], map_permission_rule_row)?;
@@ -119,7 +141,7 @@ impl SymphonyStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope, workspace_id, matcher_json, decision, description, created_at, updated_at
                  FROM permission_rules
-                 WHERE scope = 'global'
+                 WHERE deleted_at IS NULL AND scope = 'global'
                  ORDER BY created_at ASC",
             )?;
             let rows = stmt.query_map([], map_permission_rule_row)?;
@@ -130,12 +152,16 @@ impl SymphonyStore {
         Ok(out)
     }
 
-    /// Deletes a persisted permission rule by ID. Returns `true` if a row was removed.
+    /// Soft-deletes a persisted permission rule by ID (recording a tombstone for mesh sync).
+    /// Returns `true` if an active row was removed.
     pub fn delete_permission_rule(&self, rule_id: Uuid) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
         let guard = self.lock()?;
         let changed = guard.execute(
-            "DELETE FROM permission_rules WHERE id = ?1",
-            params![rule_id.to_string()],
+            "UPDATE permission_rules
+             SET deleted_at = ?2, updated_at = ?2
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![rule_id.to_string(), now],
         )?;
         Ok(changed > 0)
     }
@@ -280,7 +306,8 @@ impl SymphonyStore {
         let guard = self.lock()?;
         let global_raw: Option<String> = guard
             .query_row(
-                "SELECT profile FROM permission_trust_profiles WHERE scope_key = 'global'",
+                "SELECT profile FROM permission_trust_profiles
+                 WHERE scope_key = 'global' AND deleted_at IS NULL",
                 [],
                 |r| r.get(0),
             )
@@ -294,7 +321,8 @@ impl SymphonyStore {
             let ws_key = format!("workspace:{ws_id}");
             let ws_raw: Option<String> = guard
                 .query_row(
-                    "SELECT profile FROM permission_trust_profiles WHERE scope_key = ?1",
+                    "SELECT profile FROM permission_trust_profiles
+                     WHERE scope_key = ?1 AND deleted_at IS NULL",
                     params![ws_key],
                     |r| r.get(0),
                 )
@@ -324,49 +352,432 @@ impl SymphonyStore {
         profile: Option<TrustProfile>,
     ) -> Result<TrustProfileState> {
         let now = Utc::now();
+        let now_str = now.to_rfc3339();
         {
             let guard = self.lock()?;
             match (workspace_id, profile) {
                 (None, Some(prof)) => {
                     let prof_str = to_json_enum(prof)?;
                     guard.execute(
-                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at)
-                         VALUES ('global', NULL, ?1, ?2)
+                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at, deleted_at)
+                         VALUES ('global', NULL, ?1, ?2, NULL)
                          ON CONFLICT(scope_key) DO UPDATE SET
                             profile = excluded.profile,
-                            updated_at = excluded.updated_at",
-                        params![prof_str, now.to_rfc3339()],
+                            updated_at = excluded.updated_at,
+                            deleted_at = NULL",
+                        params![prof_str, &now_str],
                     )?;
                 }
                 (None, None) => {
+                    let default_str = to_json_enum(TrustProfile::Strict)?;
                     guard.execute(
-                        "DELETE FROM permission_trust_profiles WHERE scope_key = 'global'",
-                        [],
+                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at, deleted_at)
+                         VALUES ('global', NULL, ?1, ?2, ?2)
+                         ON CONFLICT(scope_key) DO UPDATE SET
+                            profile = excluded.profile,
+                            updated_at = excluded.updated_at,
+                            deleted_at = excluded.deleted_at",
+                        params![default_str, &now_str],
                     )?;
                 }
                 (Some(ws_id), Some(prof)) => {
                     let ws_key = format!("workspace:{ws_id}");
                     let prof_str = to_json_enum(prof)?;
                     guard.execute(
-                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at)
-                         VALUES (?1, ?2, ?3, ?4)
+                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at, deleted_at)
+                         VALUES (?1, ?2, ?3, ?4, NULL)
                          ON CONFLICT(scope_key) DO UPDATE SET
                             workspace_id = excluded.workspace_id,
                             profile = excluded.profile,
-                            updated_at = excluded.updated_at",
-                        params![ws_key, ws_id.to_string(), prof_str, now.to_rfc3339()],
+                            updated_at = excluded.updated_at,
+                            deleted_at = NULL",
+                        params![ws_key, ws_id.to_string(), prof_str, &now_str],
                     )?;
                 }
                 (Some(ws_id), None) => {
                     let ws_key = format!("workspace:{ws_id}");
+                    let default_str = to_json_enum(TrustProfile::Strict)?;
                     guard.execute(
-                        "DELETE FROM permission_trust_profiles WHERE scope_key = ?1",
-                        params![ws_key],
+                        "INSERT INTO permission_trust_profiles (scope_key, workspace_id, profile, updated_at, deleted_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4)
+                         ON CONFLICT(scope_key) DO UPDATE SET
+                            workspace_id = excluded.workspace_id,
+                            updated_at = excluded.updated_at,
+                            deleted_at = excluded.deleted_at",
+                        params![ws_key, ws_id.to_string(), default_str, &now_str],
                     )?;
                 }
             }
         }
         self.get_trust_profile(workspace_id)
+    }
+
+    /// Computes compact per-scope permission sync digests (`workspace_id == None` for Global,
+    /// `Some(ws_id)` for each workspace that has rules or a trust profile record).
+    pub fn list_permission_sync_digests(&self) -> Result<Vec<PermissionSyncDigest>> {
+        let guard = self.lock()?;
+
+        // Group entries by scope (`None` = global, `Some(ws_id)` = workspace).
+        // Each entry is `(sort_key, updated_at, hash_line)`.
+        type DigestEntry = (String, DateTime<Utc>, String);
+        let mut grouped: BTreeMap<Option<Uuid>, Vec<DigestEntry>> = BTreeMap::new();
+
+        {
+            let mut stmt = guard.prepare(
+                "SELECT id, scope, workspace_id, updated_at, deleted_at
+                 FROM permission_rules
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let id_str: String = row.get(0)?;
+                let scope_str: String = row.get(1)?;
+                let ws_str: Option<String> = row.get(2)?;
+                let updated_str: String = row.get(3)?;
+                let deleted_str: Option<String> = row.get(4)?;
+                Ok((id_str, scope_str, ws_str, updated_str, deleted_str))
+            })?;
+            for row in rows {
+                let (id_str, scope_str, ws_str, updated_str, deleted_str) = row?;
+                let ws_id = if scope_str == "workspace" {
+                    ws_str
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(parse_uuid)
+                } else {
+                    None
+                };
+                if scope_str == "workspace" && ws_id.is_none() {
+                    continue;
+                }
+                let updated_at = parse_dt(&updated_str);
+                let deleted_at = deleted_str.as_deref().map(parse_dt);
+                let line = format!(
+                    "rule\0{}\0{}\0{}\n",
+                    id_str,
+                    updated_at.to_rfc3339(),
+                    deleted_at.map(|d| d.to_rfc3339()).unwrap_or_default()
+                );
+                grouped
+                    .entry(ws_id)
+                    .or_default()
+                    .push((format!("r:{id_str}"), updated_at, line));
+            }
+        }
+
+        {
+            let mut stmt = guard.prepare(
+                "SELECT scope_key, workspace_id, profile, updated_at, deleted_at
+                 FROM permission_trust_profiles
+                 ORDER BY scope_key ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let scope_key: String = row.get(0)?;
+                let ws_str: Option<String> = row.get(1)?;
+                let profile: String = row.get(2)?;
+                let updated_str: String = row.get(3)?;
+                let deleted_str: Option<String> = row.get(4)?;
+                Ok((scope_key, ws_str, profile, updated_str, deleted_str))
+            })?;
+            for row in rows {
+                let (scope_key, ws_str, profile, updated_str, deleted_str) = row?;
+                let ws_id = if scope_key == "global" {
+                    None
+                } else if let Some(s) = ws_str.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(parse_uuid(s))
+                } else {
+                    continue;
+                };
+                let updated_at = parse_dt(&updated_str);
+                let deleted_at = deleted_str.as_deref().map(parse_dt);
+                let line = format!(
+                    "profile\0{}\0{}\0{}\0{}\n",
+                    scope_key,
+                    profile,
+                    updated_at.to_rfc3339(),
+                    deleted_at.map(|d| d.to_rfc3339()).unwrap_or_default()
+                );
+                grouped.entry(ws_id).or_default().push((
+                    format!("p:{scope_key}"),
+                    updated_at,
+                    line,
+                ));
+            }
+        }
+
+        let mut digests = Vec::with_capacity(grouped.len());
+        for (workspace_id, mut entries) in grouped {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut latest_updated_at = entries[0].1;
+            let mut hash_input = String::new();
+            for (_, updated_at, line) in &entries {
+                if *updated_at > latest_updated_at {
+                    latest_updated_at = *updated_at;
+                }
+                hash_input.push_str(line);
+            }
+            digests.push(PermissionSyncDigest {
+                workspace_id,
+                record_count: entries.len(),
+                latest_updated_at,
+                digest_hash: sha256_hex(hash_input.as_bytes()),
+            });
+        }
+        Ok(digests)
+    }
+
+    /// Builds a self-contained [`PermissionSyncBundle`] for either Global (`workspace_id == None`)
+    /// or a specific workspace (`workspace_id == Some(ws_id)`).
+    pub fn get_permission_sync_bundle(
+        &self,
+        workspace_id: Option<Uuid>,
+    ) -> Result<Option<PermissionSyncBundle>> {
+        let workspace = match workspace_id {
+            Some(ws_id) => self.get_workspace(ws_id)?,
+            None => None,
+        };
+
+        let guard = self.lock()?;
+        let mut rules = Vec::new();
+        if let Some(ws_id) = workspace_id {
+            let mut stmt = guard.prepare(
+                "SELECT id, scope, workspace_id, matcher_json, decision, description,
+                        created_at, updated_at, deleted_at
+                 FROM permission_rules
+                 WHERE scope = 'workspace' AND workspace_id = ?1
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map(params![ws_id.to_string()], map_permission_rule_sync_row)?;
+            for row in rows {
+                rules.push(row?);
+            }
+        } else {
+            let mut stmt = guard.prepare(
+                "SELECT id, scope, workspace_id, matcher_json, decision, description,
+                        created_at, updated_at, deleted_at
+                 FROM permission_rules
+                 WHERE scope = 'global'
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], map_permission_rule_sync_row)?;
+            for row in rows {
+                rules.push(row?);
+            }
+        }
+
+        let scope_key = match workspace_id {
+            Some(ws_id) => format!("workspace:{ws_id}"),
+            None => "global".to_string(),
+        };
+        let trust_profile = guard
+            .query_row(
+                "SELECT scope_key, workspace_id, profile, updated_at, deleted_at
+                 FROM permission_trust_profiles
+                 WHERE scope_key = ?1",
+                params![scope_key],
+                map_trust_profile_sync_row,
+            )
+            .optional()?;
+
+        if workspace.is_none() && rules.is_empty() && trust_profile.is_none() {
+            return Ok(None);
+        }
+
+        Ok(Some(PermissionSyncBundle {
+            workspace_id,
+            workspace,
+            rules,
+            trust_profile,
+        }))
+    }
+
+    /// Merges a remote [`PermissionSyncBundle`] into local SQLite using Last-Write-Wins by
+    /// `updated_at` (with soft-delete tombstones).
+    ///
+    /// For workspace-scoped bundles (`bundle.workspace_id == Some(ws_id)`), enforces strict
+    /// **workspace owner-only** authority: `sender_node_id` must match the workspace's
+    /// `owner_node_id`, and a remote peer can never overwrite a locally owned workspace.
+    ///
+    /// For global bundles (`bundle.workspace_id == None`), merges bidirectionally via LWW.
+    /// Returns the number of local rows inserted or updated.
+    pub fn merge_remote_permissions(
+        &self,
+        bundle: &PermissionSyncBundle,
+        sender_node_id: Option<&NodeId>,
+        local_node_id: Option<&NodeId>,
+    ) -> Result<usize> {
+        if let Some(ws_id) = bundle.workspace_id {
+            let sender = sender_node_id.ok_or_else(|| {
+                SymphonyError::Validation(
+                    "workspace permission sync requires an authenticated sender node_id".into(),
+                )
+            })?;
+
+            let existing_ws = self.get_workspace(ws_id)?;
+            if let Some(ref local_ws) = existing_ws {
+                // Never allow a remote peer to overwrite permissions for a locally owned workspace.
+                let owned_locally = match (&local_ws.owner_node_id, local_node_id) {
+                    (None, _) => true,
+                    (Some(owner), Some(local)) => owner == local,
+                    _ => false,
+                };
+                if owned_locally {
+                    return Err(SymphonyError::Validation(format!(
+                        "refusing remote permission update for locally owned workspace {ws_id}"
+                    )));
+                }
+                if local_ws.owner_node_id.as_ref() != Some(sender) {
+                    return Err(SymphonyError::Validation(format!(
+                        "only the workspace owner can push permissions for workspace {ws_id}"
+                    )));
+                }
+            } else if let Some(ref remote_ws) = bundle.workspace {
+                if remote_ws.id != ws_id {
+                    return Err(SymphonyError::Validation(
+                        "bundle workspace metadata does not match bundle workspace_id".into(),
+                    ));
+                }
+                if remote_ws.owner_node_id.as_ref() != Some(sender) {
+                    return Err(SymphonyError::Validation(format!(
+                        "only the workspace owner can push permissions for workspace {ws_id}"
+                    )));
+                }
+                if local_node_id.is_some_and(|local| local == sender) {
+                    return Err(SymphonyError::Validation(format!(
+                        "refusing remote permission update spoofing local node for workspace {ws_id}"
+                    )));
+                }
+                let _ = self.upsert_workspace_record(remote_ws);
+            } else {
+                return Err(SymphonyError::Validation(format!(
+                    "cannot verify owner for unknown workspace {ws_id}"
+                )));
+            }
+
+            if self.get_workspace(ws_id)?.is_none() {
+                return Ok(0);
+            }
+        }
+
+        if bundle.rules.is_empty() && bundle.trust_profile.is_none() {
+            return Ok(0);
+        }
+
+        let expected_scope = if bundle.workspace_id.is_some() {
+            PermissionScopeLevel::Workspace
+        } else {
+            PermissionScopeLevel::Global
+        };
+        let expected_scope_key = match bundle.workspace_id {
+            Some(ws_id) => format!("workspace:{ws_id}"),
+            None => "global".to_string(),
+        };
+
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let mut merged = 0usize;
+
+        for rec in &bundle.rules {
+            if rec.scope != expected_scope || rec.workspace_id != bundle.workspace_id {
+                continue;
+            }
+            let existing_updated: Option<DateTime<Utc>> = tx
+                .query_row(
+                    "SELECT updated_at FROM permission_rules WHERE id = ?1",
+                    params![rec.id.to_string()],
+                    |row| Ok(parse_dt(&row.get::<_, String>(0)?)),
+                )
+                .optional()?;
+
+            let should_apply = match existing_updated {
+                None => true,
+                Some(local_ts) => rec.updated_at > local_ts,
+            };
+
+            if should_apply {
+                let scope_str = to_json_enum(rec.scope)?;
+                let decision_str = to_json_enum(rec.decision)?;
+                let matcher_json = serde_json::to_string(&rec.matcher)?;
+                let ws_str = rec.workspace_id.map(|w| w.to_string());
+                let desc = rec
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let deleted_str = rec.deleted_at.map(|dt| dt.to_rfc3339());
+
+                tx.execute(
+                    "INSERT INTO permission_rules (
+                        id, scope, workspace_id, matcher_json, decision, description,
+                        created_at, updated_at, deleted_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(id) DO UPDATE SET
+                        scope = excluded.scope,
+                        workspace_id = excluded.workspace_id,
+                        matcher_json = excluded.matcher_json,
+                        decision = excluded.decision,
+                        description = excluded.description,
+                        updated_at = excluded.updated_at,
+                        deleted_at = excluded.deleted_at",
+                    params![
+                        rec.id.to_string(),
+                        scope_str,
+                        ws_str,
+                        matcher_json,
+                        decision_str,
+                        desc,
+                        rec.created_at.to_rfc3339(),
+                        rec.updated_at.to_rfc3339(),
+                        deleted_str,
+                    ],
+                )?;
+                merged += 1;
+            }
+        }
+
+        if let Some(ref tp) = bundle.trust_profile {
+            if tp.scope_key == expected_scope_key && tp.workspace_id == bundle.workspace_id {
+                let existing_updated: Option<DateTime<Utc>> = tx
+                    .query_row(
+                        "SELECT updated_at FROM permission_trust_profiles WHERE scope_key = ?1",
+                        params![&tp.scope_key],
+                        |row| Ok(parse_dt(&row.get::<_, String>(0)?)),
+                    )
+                    .optional()?;
+
+                let should_apply = match existing_updated {
+                    None => true,
+                    Some(local_ts) => tp.updated_at > local_ts,
+                };
+
+                if should_apply {
+                    let prof_str = to_json_enum(tp.profile)?;
+                    let ws_str = tp.workspace_id.map(|w| w.to_string());
+                    let deleted_str = tp.deleted_at.map(|dt| dt.to_rfc3339());
+                    tx.execute(
+                        "INSERT INTO permission_trust_profiles (
+                            scope_key, workspace_id, profile, updated_at, deleted_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(scope_key) DO UPDATE SET
+                            workspace_id = excluded.workspace_id,
+                            profile = excluded.profile,
+                            updated_at = excluded.updated_at,
+                            deleted_at = excluded.deleted_at",
+                        params![
+                            &tp.scope_key,
+                            ws_str,
+                            prof_str,
+                            tp.updated_at.to_rfc3339(),
+                            deleted_str,
+                        ],
+                    )?;
+                    merged += 1;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(merged)
     }
 }
 
@@ -418,6 +829,83 @@ fn map_permission_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Permissi
         description,
         created_at,
         updated_at,
+    })
+}
+
+fn map_permission_rule_sync_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<PermissionRuleSyncRecord> {
+    let base = map_permission_rule_row(row)?;
+    let deleted_str: Option<String> = row.get(8)?;
+    let deleted_at = match deleted_str {
+        Some(s) if !s.trim().is_empty() => Some(
+            DateTime::parse_from_rfc3339(&s)
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        8,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?
+                .with_timezone(&Utc),
+        ),
+        _ => None,
+    };
+    Ok(PermissionRuleSyncRecord {
+        id: base.id,
+        scope: base.scope,
+        workspace_id: base.workspace_id,
+        matcher: base.matcher,
+        decision: base.decision,
+        description: base.description,
+        created_at: base.created_at,
+        updated_at: base.updated_at,
+        deleted_at,
+    })
+}
+
+fn map_trust_profile_sync_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrustProfileSyncRecord> {
+    let scope_key: String = row.get(0)?;
+    let ws_str: Option<String> = row.get(1)?;
+    let profile_str: String = row.get(2)?;
+    let updated_str: String = row.get(3)?;
+    let deleted_str: Option<String> = row.get(4)?;
+
+    let workspace_id = match ws_str {
+        Some(s) if !s.trim().is_empty() => Some(Uuid::parse_str(&s).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+        })?),
+        _ => None,
+    };
+    let profile: TrustProfile = from_json_enum(&profile_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let updated_at = DateTime::parse_from_rfc3339(&updated_str)
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+        })?
+        .with_timezone(&Utc);
+    let deleted_at = match deleted_str {
+        Some(s) if !s.trim().is_empty() => Some(
+            DateTime::parse_from_rfc3339(&s)
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?
+                .with_timezone(&Utc),
+        ),
+        _ => None,
+    };
+
+    Ok(TrustProfileSyncRecord {
+        scope_key,
+        workspace_id,
+        profile,
+        updated_at,
+        deleted_at,
     })
 }
 
@@ -670,6 +1158,123 @@ mod tests {
         assert_eq!(
             all.iter().find(|a| a.id == a2.id).unwrap().status,
             PermissionApprovalStatus::Denied
+        );
+    }
+
+    #[test]
+    fn permission_sync_merge_lww_tombstones_and_owner_enforcement() {
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+        let owner_a = NodeId::new("node-owner-a").unwrap();
+        let peer_b = NodeId::new("node-peer-b").unwrap();
+        let rogue_c = NodeId::new("node-rogue-c").unwrap();
+
+        let mut ws = store_a
+            .register_workspace("sync-proj", "/tmp/sync-proj", "main")
+            .unwrap();
+        ws.owner_node_id = Some(owner_a.clone());
+        ws.owner_display_name = Some("MacBook".into());
+        store_a.upsert_workspace_record(&ws).unwrap();
+
+        // Owner A creates workspace rule + override + global rule + global profile
+        let ws_rule = store_a
+            .upsert_permission_rule(&PermissionRuleInput {
+                id: None,
+                scope: PermissionScopeLevel::Workspace,
+                workspace_id: Some(ws.id),
+                matcher: PermissionMatcher::Shell {
+                    pattern: "cargo test *".into(),
+                },
+                decision: PermissionDecision::Allow,
+                description: Some("Allow cargo test".into()),
+            })
+            .unwrap();
+        store_a
+            .set_trust_profile(Some(ws.id), Some(TrustProfile::Trusted))
+            .unwrap();
+        let global_rule = store_a
+            .upsert_permission_rule(&PermissionRuleInput {
+                id: None,
+                scope: PermissionScopeLevel::Global,
+                workspace_id: None,
+                matcher: PermissionMatcher::Shell {
+                    pattern: "git status*".into(),
+                },
+                decision: PermissionDecision::Allow,
+                description: None,
+            })
+            .unwrap();
+        store_a
+            .set_trust_profile(None, Some(TrustProfile::StandardDev))
+            .unwrap();
+
+        // Peer B merges Owner A's workspace bundle -> succeeds
+        let ws_bundle = store_a
+            .get_permission_sync_bundle(Some(ws.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store_b
+                .merge_remote_permissions(&ws_bundle, Some(&owner_a), Some(&peer_b))
+                .unwrap(),
+            2
+        );
+        assert_eq!(store_b.list_permission_rules(Some(ws.id)).unwrap().len(), 1);
+        assert_eq!(
+            store_b
+                .get_trust_profile(Some(ws.id))
+                .unwrap()
+                .workspace_profile,
+            Some(TrustProfile::Trusted)
+        );
+
+        // Unauthorized sender (rogue_c) cannot push workspace permissions to Peer B
+        assert!(store_b
+            .merge_remote_permissions(&ws_bundle, Some(&rogue_c), Some(&peer_b))
+            .is_err());
+
+        // Remote peer cannot overwrite Owner A's own workspace permissions
+        assert!(store_a
+            .merge_remote_permissions(&ws_bundle, Some(&peer_b), Some(&owner_a))
+            .is_err());
+
+        // Global bundle syncs bidirectionally
+        let global_bundle = store_a.get_permission_sync_bundle(None).unwrap().unwrap();
+        assert_eq!(
+            store_b
+                .merge_remote_permissions(&global_bundle, Some(&owner_a), Some(&peer_b))
+                .unwrap(),
+            2
+        );
+        assert_eq!(store_b.list_permission_rules(None).unwrap().len(), 1);
+        assert_eq!(
+            store_b.get_trust_profile(None).unwrap().global_profile,
+            TrustProfile::StandardDev
+        );
+
+        // Soft-delete workspace rule & reset workspace profile on Owner A -> tombstones propagate
+        assert!(store_a.delete_permission_rule(ws_rule.id).unwrap());
+        store_a.set_trust_profile(Some(ws.id), None).unwrap();
+        let ws_tombstone_bundle = store_a
+            .get_permission_sync_bundle(Some(ws.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store_b
+                .merge_remote_permissions(&ws_tombstone_bundle, Some(&owner_a), Some(&peer_b))
+                .unwrap(),
+            2
+        );
+        // Only the global rule remains when listing for ws.id on Peer B
+        let remaining = store_b.list_permission_rules(Some(ws.id)).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, global_rule.id);
+        assert_eq!(
+            store_b
+                .get_trust_profile(Some(ws.id))
+                .unwrap()
+                .workspace_profile,
+            None
         );
     }
 }

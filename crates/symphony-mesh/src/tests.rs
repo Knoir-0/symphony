@@ -1988,3 +1988,174 @@ async fn workspace_memories_sync_bidirectionally_across_paired_mesh_nodes() {
     host_a.shutdown();
     peer_b.shutdown();
 }
+
+#[tokio::test]
+async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
+    use symphony_core::permissions::{
+        PermissionDecision, PermissionMatcher, PermissionRuleInput, PermissionScopeLevel,
+        TrustProfile,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let proj_dir = tmp.path().join("project-perms");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "MacBook Host",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let peer_b = spawn_test_mesh_node(
+        &tmp.path().join("peer_b"),
+        "Android Phone",
+        PlatformTarget::Android,
+        None,
+    )
+    .await;
+
+    let ws = host_a
+        .register_workspace(
+            &proj_dir.display().to_string(),
+            Some("PermsProj".into()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Seed workspace + global rules and trust profiles on Host A before pairing.
+    let ws_rule = host_a
+        .upsert_permission_rule(&PermissionRuleInput {
+            id: None,
+            scope: PermissionScopeLevel::Workspace,
+            workspace_id: Some(ws.id),
+            matcher: PermissionMatcher::Shell {
+                pattern: "cargo test *".into(),
+            },
+            decision: PermissionDecision::Allow,
+            description: Some("Allow cargo tests".into()),
+        })
+        .unwrap();
+    host_a
+        .set_trust_profile(Some(ws.id), Some(TrustProfile::Trusted))
+        .unwrap();
+    host_a
+        .upsert_permission_rule(&PermissionRuleInput {
+            id: None,
+            scope: PermissionScopeLevel::Global,
+            workspace_id: None,
+            matcher: PermissionMatcher::Shell {
+                pattern: "git status*".into(),
+            },
+            decision: PermissionDecision::Allow,
+            description: None,
+        })
+        .unwrap();
+    host_a
+        .set_trust_profile(None, Some(TrustProfile::StandardDev))
+        .unwrap();
+
+    // Pair Peer B with Host A and sync.
+    let ticket = host_a.generate_pairing_ticket().await.unwrap();
+    peer_b
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+        })
+        .await
+        .unwrap();
+
+    peer_b.sync_peers_now().await.unwrap();
+
+    // Peer B receives both global and workspace rules & trust profiles.
+    let b_rules = peer_b.list_permission_rules(Some(ws.id)).unwrap();
+    assert_eq!(b_rules.len(), 2);
+    assert!(b_rules.iter().any(|r| r.id == ws_rule.id));
+    let b_tp = peer_b.get_trust_profile(Some(ws.id)).unwrap();
+    assert_eq!(b_tp.global_profile, TrustProfile::StandardDev);
+    assert_eq!(b_tp.workspace_profile, Some(TrustProfile::Trusted));
+
+    // Peer B (non-owner) is blocked from modifying Host A's workspace permissions locally.
+    assert!(peer_b
+        .set_trust_profile(Some(ws.id), Some(TrustProfile::Strict))
+        .is_err());
+    assert!(peer_b
+        .upsert_permission_rule(&PermissionRuleInput {
+            id: None,
+            scope: PermissionScopeLevel::Workspace,
+            workspace_id: Some(ws.id),
+            matcher: PermissionMatcher::Shell {
+                pattern: "rm -rf *".into(),
+            },
+            decision: PermissionDecision::Allow,
+            description: None,
+        })
+        .is_err());
+    assert!(peer_b.delete_permission_rule(ws_rule.id).is_err());
+
+    // Peer B CAN edit Global permissions and broadcast them to Host A.
+    let mut host_a_rx = host_a.subscribe_permission_events();
+    let global_rule_from_b = peer_b
+        .upsert_permission_rule(&PermissionRuleInput {
+            id: None,
+            scope: PermissionScopeLevel::Global,
+            workspace_id: None,
+            matcher: PermissionMatcher::Shell {
+                pattern: "rg *".into(),
+            },
+            decision: PermissionDecision::Allow,
+            description: Some("Allow ripgrep".into()),
+        })
+        .unwrap();
+    peer_b
+        .set_trust_profile(None, Some(TrustProfile::Strict))
+        .unwrap();
+    peer_b.broadcast_permissions(None).await;
+
+    let notified_global = tokio::time::timeout(std::time::Duration::from_secs(5), host_a_rx.recv())
+        .await
+        .expect("timed out waiting for global permission sync on host_a")
+        .unwrap();
+    assert_eq!(notified_global, None);
+
+    // Wait briefly in case the second broadcast (profile) arrives right after the rule broadcast.
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), host_a_rx.recv()).await;
+    assert!(host_a
+        .list_permission_rules(None)
+        .unwrap()
+        .iter()
+        .any(|r| r.id == global_rule_from_b.id));
+    assert_eq!(
+        host_a.get_trust_profile(None).unwrap().global_profile,
+        TrustProfile::Strict
+    );
+
+    // Host A (owner) deletes the workspace rule & resets workspace profile -> Peer B mirrors tombstones.
+    let mut peer_b_rx = peer_b.subscribe_permission_events();
+    assert!(host_a.delete_permission_rule(ws_rule.id).unwrap());
+    host_a.set_trust_profile(Some(ws.id), None).unwrap();
+    host_a.broadcast_permissions(Some(ws.id)).await;
+
+    let notified_ws = tokio::time::timeout(std::time::Duration::from_secs(5), peer_b_rx.recv())
+        .await
+        .expect("timed out waiting for workspace permission tombstone sync on peer_b")
+        .unwrap();
+    assert_eq!(notified_ws, Some(ws.id));
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), peer_b_rx.recv()).await;
+
+    let b_ws_rules_after: Vec<_> = peer_b
+        .list_permission_rules(Some(ws.id))
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.scope == PermissionScopeLevel::Workspace)
+        .collect();
+    assert!(b_ws_rules_after.is_empty());
+    let b_tp_after = peer_b.get_trust_profile(Some(ws.id)).unwrap();
+    assert_eq!(b_tp_after.workspace_profile, None);
+    assert_eq!(b_tp_after.effective_profile, TrustProfile::Strict);
+
+    host_a.shutdown();
+    peer_b.shutdown();
+}

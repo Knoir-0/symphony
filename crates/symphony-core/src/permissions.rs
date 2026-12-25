@@ -409,6 +409,60 @@ pub struct PermissionRuleInput {
     pub description: Option<String>,
 }
 
+/// Wire record for syncing a persisted permission rule (including soft-delete tombstones).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRuleSyncRecord {
+    pub id: Uuid,
+    pub scope: PermissionScopeLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<Uuid>,
+    pub matcher: PermissionMatcher,
+    pub decision: PermissionDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Wire record for syncing a persisted trust profile (or soft-delete tombstone when cleared).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustProfileSyncRecord {
+    pub scope_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<Uuid>,
+    pub profile: TrustProfile,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Compact per-scope (`workspace_id == None` for Global, `Some(id)` for a workspace) digest
+/// exchanged during peer announce/sync to detect permission drift.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionSyncDigest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<Uuid>,
+    pub record_count: usize,
+    pub latest_updated_at: DateTime<Utc>,
+    pub digest_hash: String,
+}
+
+/// Self-contained bundle of permission rules and trust profile for either Global
+/// (`workspace_id == None`) or a specific workspace (`workspace_id == Some(id)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionSyncBundle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<crate::domain::RegisteredWorkspace>,
+    #[serde(default)]
+    pub rules: Vec<PermissionRuleSyncRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_profile: Option<TrustProfileSyncRecord>,
+}
+
 /// Lifecycle state of an interactive permission approval request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
