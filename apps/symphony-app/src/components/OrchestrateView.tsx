@@ -1409,6 +1409,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
           ? "emerald"
           : "amber";
 
+  const isMobileHost =
+    status.os === "android" ||
+    status.platform === "android" ||
+    status.android_runtime != null ||
+    (typeof navigator !== "undefined" &&
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
   const isAndroidWorkspaceActive = isAndroidHostedWorkspace(activeProject);
   const modeDisplayLabel =
     composeMode === "agent"
@@ -2505,6 +2511,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 onChange={(e) => onSetPromptInput(e.target.value)}
                 onPaste={handleComposerPaste}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) {
+                    return;
+                  }
                   if (slashOptions.length > 0) {
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
@@ -2549,9 +2558,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       return;
                     }
                   }
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    handleSubmitComposer();
+                  if (e.key === "Enter") {
+                    const shouldSubmit = isMobileHost
+                      ? e.metaKey || e.ctrlKey
+                      : !e.shiftKey && !e.altKey;
+                    if (shouldSubmit) {
+                      e.preventDefault();
+                      handleSubmitComposer();
+                    }
                   }
                 }}
                 placeholder={
@@ -2951,7 +2965,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         disabled={!canSendCurrentDraft}
                         onClick={handleSubmitComposer}
                         aria-label="Send message"
-                        title="Send message (⌘/Ctrl+Enter)"
+                        title={
+                          isMobileHost
+                            ? "Send message"
+                            : "Send message (Enter · Shift+Enter for newline)"
+                        }
                         className="h-10 w-10 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white flex items-center justify-center transition"
                       >
                         <ArrowUp className="h-4 w-4" aria-hidden="true" />
