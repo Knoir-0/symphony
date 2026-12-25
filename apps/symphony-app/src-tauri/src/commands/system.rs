@@ -19,6 +19,7 @@ use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 
 use crate::android_bridge::{
     launch_android_battery_exemption_prompt, sync_kotlin_foreground_service,
+    update_android_notification_runtime_cache,
 };
 use crate::commands::log_cmd_err;
 use crate::events::RuntimeConnectionMode;
@@ -105,6 +106,11 @@ async fn build_foundation_status(
         .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     let supervisor = rt.supervisor().status().await;
     let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
+    let loaded_model_name = supervisor
+        .loaded_model_name
+        .clone()
+        .or_else(|| supervisor.loaded_model_id.clone());
+    update_android_notification_runtime_cache(online_peers_count, loaded_model_name);
     let workspaces_count = mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
     let ready_for_review_count = goals
         .iter()
@@ -193,6 +199,8 @@ pub async fn set_share_idle_compute(
         .set_share_enabled(enabled)
         .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     if cfg!(target_os = "android") {
+        let fgs = get_android_bridge_state();
+        let service_enabled = fgs.service_running || res;
         let mut policy = state
             .embedded_runtime
             .node_config()
@@ -201,7 +209,7 @@ pub async fn set_share_idle_compute(
         policy.share_enabled = res;
         let is_computing =
             state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-        let _ = sync_kotlin_foreground_service(res, res && is_computing, &policy, "");
+        let _ = sync_kotlin_foreground_service(service_enabled, res && is_computing, &policy, "");
     }
     let _ = state
         .embedded_runtime

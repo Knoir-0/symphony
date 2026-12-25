@@ -23,20 +23,21 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
-import java.util.Locale
+import java.util.Calendar
 
 /**
  * Symphony Android Foreground Service (`PLAN.md` §2, §5, §10 & Phase 5 item 2):
  *
- * - Maintains a persistent, non-intrusive foreground status notification with instant
- *   **"Pause Sharing" / "Resume Sharing"** and **"Stop Task"** controls.
+ * - Maintains a persistent, non-intrusive foreground status notification synchronized with
+ *   Symphony's 3-mode Share Compute model (`On` / `Idle` / `Off`), live compute & guardrail state,
+ *   and instant one-tap mode / **"Stop Task"** controls.
  * - Monitors `ACTION_SCREEN_OFF`, `ACTION_SCREEN_ON`, `BatteryManager` (AC/USB/Wireless charging,
  *   level, tenths-of-°C battery temperature), `PowerManager.isInteractive`, `ThermalStatus`, and
  *   `onTrimMemory`.
  * - Enforces strict lock discipline: holds `WakeLock` + `WifiLock` + `MulticastLock` ONLY while
- *   `shareEnabled && onAcCharging && !screenInteractive && batteryTempC <= 40.0°C`.
+ *   sharing is enabled, within schedule, power/screen guardrails pass, and thermals/memory are safe.
  * - Fires sub-500ms preemption interrupts (`LiteRtLmEngine.emergencyAbortAndUnload()` + JNI push)
- *   the instant the user wakes the screen, unplugs the charger, or battery crosses `40.0°C`.
+ *   the instant a hard guardrail triggers.
  */
 class SymphonyMeshForegroundService : Service() {
     companion object {
@@ -44,18 +45,13 @@ class SymphonyMeshForegroundService : Service() {
         const val NOTIFICATION_ID = 4741
 
         const val ACTION_START_DEFAULT = "dev.knoir.symphony.action.START_DEFAULT"
-        const val ACTION_SYNC_POLICY = "dev.knoir.symphony.action.SYNC_POLICY"
+        const val ACTION_SYNC_STATE = "dev.knoir.symphony.action.SYNC_STATE"
+        const val ACTION_SET_SHARE_MODE = "dev.knoir.symphony.action.SET_SHARE_MODE"
         const val ACTION_TOGGLE_SHARE = "dev.knoir.symphony.action.TOGGLE_SHARE"
         const val ACTION_YIELD_NOW = "dev.knoir.symphony.action.YIELD_NOW"
 
-        const val EXTRA_SHARE_ENABLED = "extra_share_enabled"
-        const val EXTRA_IS_COMPUTING = "extra_is_computing"
-        const val EXTRA_MAX_BATTERY_TEMP_C = "extra_max_battery_temp_c"
-        const val EXTRA_SCREEN_GUARD = "extra_screen_guard"
-        const val EXTRA_REQUIRE_AC_POWER = "extra_require_ac_power"
-        const val EXTRA_MIN_BATTERY_PCT = "extra_min_battery_pct"
-        const val EXTRA_SHARE_WHILE_ACTIVE = "extra_share_while_active"
-        const val EXTRA_STATUS_LINE = "extra_status_line"
+        const val EXTRA_STATE_JSON = "extra_state_json"
+        const val EXTRA_SHARE_MODE = "extra_share_mode"
 
         private const val PREFS_NAME = "symphony_fgs_policy"
         private const val PREF_SHARE_ENABLED = "share_enabled"
@@ -64,9 +60,28 @@ class SymphonyMeshForegroundService : Service() {
         private const val PREF_REQUIRE_AC_POWER = "require_ac_power"
         private const val PREF_MIN_BATTERY_PCT = "min_battery_pct_when_unplugged"
         private const val PREF_SHARE_WHILE_ACTIVE = "share_while_active"
+        private const val PREF_SCHEDULE_ENABLED = "schedule_enabled"
+        private const val PREF_SCHEDULE_START_HOUR = "schedule_start_hour"
+        private const val PREF_SCHEDULE_END_HOUR = "schedule_end_hour"
+        private const val PREF_SCHEDULE_DAYS = "schedule_days"
 
         /** Brief grace window so Rust can flush `YieldEvent` over Wi-Fi before locks drop. */
         private const val LOCK_RELEASE_GRACE_MS = 300L
+
+        @Volatile
+        private var activeInstance: SymphonyMeshForegroundService? = null
+
+        fun dispatchStateJsonIfRunning(stateJson: String): Boolean {
+            val svc = activeInstance ?: return false
+            if (!svc.serviceRunning) return false
+            svc.mainHandler.post {
+                if (svc.serviceRunning) {
+                    svc.applyStateJson(stateJson)
+                    svc.evaluateGuardsAndPublish(emergencyWake = false)
+                }
+            }
+            return true
+        }
     }
 
     private lateinit var powerManager: PowerManager
@@ -83,12 +98,24 @@ class SymphonyMeshForegroundService : Service() {
     }
 
     private var shareEnabled: Boolean = true
-    private var isComputing: Boolean = false
     private var maxBatteryTempC: Float = 40.0f
     private var screenGuard: Boolean = true
     private var requireAcPower: Boolean = true
     private var minBatteryPctWhenUnplugged: Int = 80
     private var shareWhileActive: Boolean = false
+    private var scheduleEnabled: Boolean = false
+    private var scheduleStartHour: Int = 9
+    private var scheduleEndHour: Int = 17
+    private var scheduleDays: Set<Int> = setOf(1, 2, 3, 4, 5)
+
+    private var lifecycleState: String = "ACTIVE_USER"
+    private var isServingPeer: Boolean = false
+    private var isActiveLocal: Boolean = false
+    private var thermalThrottled: Boolean = false
+    private var throttleTargetTps: Float? = null
+    private var thermalCooldownRemainingSecs: Int = 0
+    private var onlinePeersCount: Int = 0
+    private var loadedModelName: String? = null
     private var customStatusLine: String? = null
 
     private var screenInteractive: Boolean = true
@@ -98,6 +125,7 @@ class SymphonyMeshForegroundService : Service() {
     private var batteryTempC: Float = 31.0f
     private var osThermalStatus: Int = PowerManager.THERMAL_STATUS_NONE
     private var memoryPressure: Boolean = false
+    @Volatile
     private var serviceRunning: Boolean = false
 
     private val systemEventsReceiver = object : BroadcastReceiver() {
@@ -175,46 +203,27 @@ class SymphonyMeshForegroundService : Service() {
         }
 
         powerManager.addThermalStatusListener(mainExecutor, thermalListener)
+        activeInstance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = this
         serviceRunning = true
         when (intent?.action) {
-            ACTION_SYNC_POLICY -> {
-                val wasComputing = isComputing
-                shareEnabled = intent.getBooleanExtra(EXTRA_SHARE_ENABLED, shareEnabled)
-                isComputing = intent.getBooleanExtra(EXTRA_IS_COMPUTING, isComputing)
-                maxBatteryTempC = intent.getFloatExtra(EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
-                screenGuard = intent.getBooleanExtra(EXTRA_SCREEN_GUARD, screenGuard)
-                requireAcPower = intent.getBooleanExtra(EXTRA_REQUIRE_AC_POWER, requireAcPower)
-                minBatteryPctWhenUnplugged =
-                    intent.getIntExtra(EXTRA_MIN_BATTERY_PCT, minBatteryPctWhenUnplugged)
-                shareWhileActive =
-                    intent.getBooleanExtra(EXTRA_SHARE_WHILE_ACTIVE, shareWhileActive)
-                customStatusLine = intent.getStringExtra(EXTRA_STATUS_LINE)
-                persistPolicy()
-                if (!shareEnabled) {
-                    isComputing = false
-                    val shouldEvict = SymphonyNativeBridge.notifyShareToggleFromNotification(false)
-                    if (shouldEvict || wasComputing) {
-                        LiteRtLmEngine.emergencyAbortAndUnload()
-                    }
-                }
+            ACTION_SYNC_STATE -> {
+                intent.getStringExtra(EXTRA_STATE_JSON)?.let { applyStateJson(it) }
+            }
+            ACTION_SET_SHARE_MODE -> {
+                val mode = intent.getStringExtra(EXTRA_SHARE_MODE)?.lowercase()
+                applyShareModeFromAction(mode)
             }
             ACTION_TOGGLE_SHARE -> {
-                val wasComputing = isComputing
-                shareEnabled = !shareEnabled
-                if (!shareEnabled) {
-                    isComputing = false
-                }
-                persistPolicy()
-                val shouldEvict = SymphonyNativeBridge.notifyShareToggleFromNotification(shareEnabled)
-                if (!shareEnabled && (shouldEvict || wasComputing)) {
-                    LiteRtLmEngine.emergencyAbortAndUnload()
-                }
+                val nextMode = if (shareEnabled) "off" else if (shareWhileActive) "on" else "idle"
+                applyShareModeFromAction(nextMode)
             }
             ACTION_YIELD_NOW -> {
-                isComputing = false
+                isServingPeer = false
+                lifecycleState = "YIELDING"
                 SymphonyNativeBridge.notifyEmergencyYield()
             }
         }
@@ -234,6 +243,131 @@ class SymphonyMeshForegroundService : Service() {
         return START_STICKY
     }
 
+    private fun applyShareModeFromAction(mode: String?) {
+        val wasServing = isServingPeer
+        when (mode) {
+            "on" -> {
+                shareEnabled = true
+                shareWhileActive = true
+                screenGuard = false
+            }
+            "idle" -> {
+                shareEnabled = true
+                shareWhileActive = false
+                screenGuard = true
+            }
+            "off" -> {
+                shareEnabled = false
+                isServingPeer = false
+                lifecycleState = "ACTIVE_USER"
+            }
+            else -> return
+        }
+        persistPolicy()
+        val shouldEvict = SymphonyNativeBridge.notifySharingModeFromNotification(mode)
+        if (mode == "off" && (shouldEvict || wasServing)) {
+            LiteRtLmEngine.emergencyAbortAndUnload()
+        }
+    }
+
+    private fun applyStateJson(rawJson: String) {
+        if (rawJson.isBlank()) return
+        try {
+            val obj = JSONObject(rawJson)
+            val wasServing = isServingPeer
+            if (obj.has("share_enabled")) {
+                shareEnabled = obj.optBoolean("share_enabled", shareEnabled)
+            }
+            if (obj.has("share_while_active")) {
+                shareWhileActive = obj.optBoolean("share_while_active", shareWhileActive)
+            }
+            if (obj.has("screen_guard")) {
+                screenGuard = obj.optBoolean("screen_guard", screenGuard)
+            }
+            if (obj.has("require_ac_power")) {
+                requireAcPower = obj.optBoolean("require_ac_power", requireAcPower)
+            }
+            if (obj.has("min_battery_pct_when_unplugged")) {
+                minBatteryPctWhenUnplugged =
+                    obj.optInt("min_battery_pct_when_unplugged", minBatteryPctWhenUnplugged)
+            }
+            if (obj.has("max_battery_temp_celsius")) {
+                maxBatteryTempC =
+                    obj.optDouble("max_battery_temp_celsius", maxBatteryTempC.toDouble()).toFloat()
+            }
+            if (obj.has("schedule_enabled")) {
+                scheduleEnabled = obj.optBoolean("schedule_enabled", scheduleEnabled)
+            }
+            if (obj.has("schedule_start_hour")) {
+                scheduleStartHour = obj.optInt("schedule_start_hour", scheduleStartHour)
+            }
+            if (obj.has("schedule_end_hour")) {
+                scheduleEndHour = obj.optInt("schedule_end_hour", scheduleEndHour)
+            }
+            if (obj.has("schedule_days")) {
+                val arr = obj.optJSONArray("schedule_days")
+                if (arr != null) {
+                    val days = mutableSetOf<Int>()
+                    for (i in 0 until arr.length()) {
+                        val d = arr.optInt(i, -1)
+                        if (d in 0..6) {
+                            days.add(d)
+                        }
+                    }
+                    scheduleDays = days
+                }
+            }
+            if (obj.has("lifecycle_state")) {
+                lifecycleState = obj.optString("lifecycle_state", lifecycleState)
+            }
+            if (obj.has("is_serving_peer")) {
+                isServingPeer = obj.optBoolean("is_serving_peer", isServingPeer)
+            }
+            if (obj.has("is_active_local")) {
+                isActiveLocal = obj.optBoolean("is_active_local", isActiveLocal)
+            }
+            if (obj.has("thermal_throttled")) {
+                thermalThrottled = obj.optBoolean("thermal_throttled", thermalThrottled)
+            }
+            if (obj.has("throttle_target_tok_per_sec")) {
+                throttleTargetTps = if (obj.isNull("throttle_target_tok_per_sec")) {
+                    null
+                } else {
+                    obj.optDouble("throttle_target_tok_per_sec", 8.0).toFloat()
+                }
+            }
+            if (obj.has("thermal_cooldown_remaining_secs")) {
+                thermalCooldownRemainingSecs =
+                    obj.optInt("thermal_cooldown_remaining_secs", 0).coerceAtLeast(0)
+            }
+            if (obj.has("online_peers_count")) {
+                onlinePeersCount = obj.optInt("online_peers_count", onlinePeersCount).coerceAtLeast(0)
+            }
+            if (obj.has("loaded_model_name")) {
+                loadedModelName = if (obj.isNull("loaded_model_name")) {
+                    null
+                } else {
+                    obj.optString("loaded_model_name").takeIf { it.isNotBlank() }
+                }
+            }
+            if (obj.has("status_line")) {
+                customStatusLine = if (obj.isNull("status_line")) {
+                    null
+                } else {
+                    obj.optString("status_line").takeIf { it.isNotBlank() }
+                }
+            }
+            persistPolicy()
+            if (!shareEnabled) {
+                isServingPeer = false
+                if (wasServing) {
+                    LiteRtLmEngine.emergencyAbortAndUnload()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
@@ -246,6 +380,9 @@ class SymphonyMeshForegroundService : Service() {
 
     override fun onDestroy() {
         serviceRunning = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         mainHandler.removeCallbacks(deferredLockRelease)
         try {
             unregisterReceiver(systemEventsReceiver)
@@ -272,6 +409,17 @@ class SymphonyMeshForegroundService : Service() {
         minBatteryPctWhenUnplugged =
             prefs.getInt(PREF_MIN_BATTERY_PCT, minBatteryPctWhenUnplugged)
         shareWhileActive = prefs.getBoolean(PREF_SHARE_WHILE_ACTIVE, shareWhileActive)
+        scheduleEnabled = prefs.getBoolean(PREF_SCHEDULE_ENABLED, scheduleEnabled)
+        scheduleStartHour = prefs.getInt(PREF_SCHEDULE_START_HOUR, scheduleStartHour)
+        scheduleEndHour = prefs.getInt(PREF_SCHEDULE_END_HOUR, scheduleEndHour)
+        val rawDays = prefs.getString(PREF_SCHEDULE_DAYS, null)
+        if (rawDays != null) {
+            scheduleDays = rawDays
+                .split(',')
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in 0..6 }
+                .toSet()
+        }
     }
 
     private fun persistPolicy() {
@@ -282,7 +430,26 @@ class SymphonyMeshForegroundService : Service() {
             .putBoolean(PREF_REQUIRE_AC_POWER, requireAcPower)
             .putInt(PREF_MIN_BATTERY_PCT, minBatteryPctWhenUnplugged)
             .putBoolean(PREF_SHARE_WHILE_ACTIVE, shareWhileActive)
+            .putBoolean(PREF_SCHEDULE_ENABLED, scheduleEnabled)
+            .putInt(PREF_SCHEDULE_START_HOUR, scheduleStartHour)
+            .putInt(PREF_SCHEDULE_END_HOUR, scheduleEndHour)
+            .putString(PREF_SCHEDULE_DAYS, scheduleDays.sorted().joinToString(","))
             .apply()
+    }
+
+    private fun isCurrentlyWithinSchedule(): Boolean {
+        if (!scheduleEnabled) return true
+        val cal = Calendar.getInstance()
+        val weekday = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY + 7) % 7
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        return IdleLockPolicy.isWithinSchedule(
+            scheduleEnabled = scheduleEnabled,
+            startHour = scheduleStartHour,
+            endHour = scheduleEndHour,
+            scheduleDays = scheduleDays,
+            localWeekday = weekday,
+            localHour = hour,
+        )
     }
 
     private fun applyBatteryIntent(intent: Intent) {
@@ -314,6 +481,7 @@ class SymphonyMeshForegroundService : Service() {
             memoryPressure = true
         }
 
+        val withinSchedule = isCurrentlyWithinSchedule()
         val shouldHold = IdleLockPolicy.shouldHoldIdleLocks(
             shareEnabled = shareEnabled,
             onAcCharging = onAcCharging,
@@ -327,6 +495,7 @@ class SymphonyMeshForegroundService : Service() {
             minBatteryPctWhenUnplugged = minBatteryPctWhenUnplugged,
             batteryPct = batteryPct,
             shareWhileActive = shareWhileActive,
+            withinSchedule = withinSchedule,
         )
 
         val wasHoldingLocks = lockController.isWakeLockHeld || lockController.isWifiLockHeld
@@ -418,14 +587,52 @@ class SymphonyMeshForegroundService : Service() {
     private fun ensureNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Symphony Background Sharing",
+            "Symphony Compute & Mesh",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description =
-                "Shows whether this device is sharing computing power with your other Symphony devices."
+                "Live compute sharing status, mesh availability, and quick controls."
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
+    }
+
+    private fun pendingIntentForAction(kind: NotificationActionKind): PendingIntent {
+        val (requestCode, intent) = when (kind) {
+            NotificationActionKind.SET_ON -> 101 to Intent(
+                this,
+                SymphonyMeshForegroundService::class.java
+            ).apply {
+                action = ACTION_SET_SHARE_MODE
+                putExtra(EXTRA_SHARE_MODE, "on")
+            }
+            NotificationActionKind.SET_IDLE -> 102 to Intent(
+                this,
+                SymphonyMeshForegroundService::class.java
+            ).apply {
+                action = ACTION_SET_SHARE_MODE
+                putExtra(EXTRA_SHARE_MODE, "idle")
+            }
+            NotificationActionKind.SET_OFF -> 103 to Intent(
+                this,
+                SymphonyMeshForegroundService::class.java
+            ).apply {
+                action = ACTION_SET_SHARE_MODE
+                putExtra(EXTRA_SHARE_MODE, "off")
+            }
+            NotificationActionKind.STOP_TASK -> 104 to Intent(
+                this,
+                SymphonyMeshForegroundService::class.java
+            ).apply {
+                action = ACTION_YIELD_NOW
+            }
+        }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun buildStatusNotification(): Notification {
@@ -439,80 +646,51 @@ class SymphonyMeshForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val toggleIntent = Intent(this, SymphonyMeshForegroundService::class.java).apply {
-            action = ACTION_TOGGLE_SHARE
-        }
-        val togglePending = PendingIntent.getService(
-            this,
-            101,
-            toggleIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val snapshot = NotificationSnapshot(
+            shareEnabled = shareEnabled,
+            shareWhileActive = shareWhileActive,
+            screenGuard = screenGuard,
+            requireAcPower = requireAcPower,
+            minBatteryPctWhenUnplugged = minBatteryPctWhenUnplugged,
+            maxBatteryTempC = maxBatteryTempC,
+            scheduleEnabled = scheduleEnabled,
+            scheduleStartHour = scheduleStartHour,
+            scheduleEndHour = scheduleEndHour,
+            scheduleDays = scheduleDays,
+            withinSchedule = isCurrentlyWithinSchedule(),
+            lifecycleState = lifecycleState,
+            isServingPeer = isServingPeer,
+            isActiveLocal = isActiveLocal,
+            thermalThrottled = thermalThrottled,
+            throttleTargetTps = throttleTargetTps,
+            thermalCooldownRemainingSecs = thermalCooldownRemainingSecs,
+            onlinePeersCount = onlinePeersCount,
+            loadedModelName = loadedModelName,
+            wakeLockHeld = lockController.isWakeLockHeld,
+            screenInteractive = screenInteractive,
+            onAcCharging = onAcCharging,
+            batteryPct = batteryPct,
+            batteryTempC = batteryTempC,
+            osThermalStatus = osThermalStatus,
+            memoryPressure = memoryPressure,
+            customStatusLine = customStatusLine,
         )
 
-        val yieldIntent = Intent(this, SymphonyMeshForegroundService::class.java).apply {
-            action = ACTION_YIELD_NOW
-        }
-        val yieldPending = PendingIntent.getService(
-            this,
-            102,
-            yieldIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val tempFmt = String.format(Locale.US, "%.1f°C", batteryTempC)
-        val isCoolingDown =
-            batteryTempC > maxBatteryTempC || osThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
-
-        val powerAllowed =
-            onAcCharging || (!requireAcPower && batteryPct >= minBatteryPctWhenUnplugged)
-        val screenBlocked = screenInteractive && screenGuard && !shareWhileActive
-
-        val stateHeadline = when {
-            isComputing && shareEnabled -> "Sharing Compute Now"
-            !shareEnabled -> "Sharing Paused"
-            isCoolingDown -> "Cooling Down ($tempFmt)"
-            lockController.isWakeLockHeld -> "Ready to Share"
-            powerAllowed && screenBlocked -> "Waiting for Screen Off"
-            !onAcCharging && !requireAcPower -> "Standby (Battery < ${minBatteryPctWhenUnplugged}%)"
-            else -> "Standby (Unplugged)"
-        }
-
-        val defaultBodyText = when {
-            isComputing && shareEnabled ->
-                "Helping another Symphony device run a task ($batteryPct% · $tempFmt)."
-            !shareEnabled ->
-                "Compute sharing is paused. Tap Resume Sharing to help your other devices."
-            isCoolingDown ->
-                "Paused temporarily to keep your device cool ($tempFmt)."
-            lockController.isWakeLockHeld ->
-                "Connected and ready to help your other devices ($batteryPct% · $tempFmt)."
-            powerAllowed && screenBlocked ->
-                "Sharing starts automatically when your screen turns off ($batteryPct%)."
-            !onAcCharging && !requireAcPower ->
-                "Battery is at $batteryPct% (minimum ${minBatteryPctWhenUnplugged}% configured for unplugged sharing)."
-            else ->
-                "Plug in your device to share compute with your other devices ($batteryPct%)."
-        }
-
-        val bodyText = customStatusLine?.takeIf { it.isNotBlank() } ?: defaultBodyText
+        val presentation = NotificationPresentation.build(snapshot)
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_symphony)
-            .setContentTitle("Symphony · $stateHeadline")
-            .setContentText(bodyText)
+            .setContentTitle(presentation.title)
+            .setContentText(presentation.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(presentation.body))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentPending)
-            .addAction(
-                0,
-                if (shareEnabled) "Pause Sharing" else "Resume Sharing",
-                togglePending
-            )
 
-        if (isComputing) {
-            builder.addAction(0, "Stop Task", yieldPending)
+        for (actionSpec in presentation.actions) {
+            builder.addAction(0, actionSpec.label, pendingIntentForAction(actionSpec.kind))
         }
 
         return builder.build()

@@ -494,6 +494,76 @@ fn default_screen_guard() -> bool {
     true
 }
 
+/// Policy for proactively loading and keeping the default model warm in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepModelWarmMode {
+    /// Follow the node's sharing rules (warm on power or battery when eligible).
+    On,
+    /// Keep the model warm only while plugged in (AC power).
+    #[default]
+    Powered,
+    /// Never pre-warm; unload weights unless actively running a task.
+    Off,
+}
+
+impl KeepModelWarmMode {
+    /// Returns whether the model is allowed to warm / stay warm given AC power state.
+    pub fn allows_warm(self, on_ac: bool) -> bool {
+        match self {
+            Self::On => true,
+            Self::Powered => on_ac,
+            Self::Off => false,
+        }
+    }
+
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeepModelWarmMode {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct KeepModelWarmVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for KeepModelWarmVisitor {
+            type Value = KeepModelWarmMode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("one of \"on\", \"powered\", \"off\", or a legacy boolean")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(if v {
+                    KeepModelWarmMode::Powered
+                } else {
+                    KeepModelWarmMode::Off
+                })
+            }
+
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match v {
+                    "on" => Ok(KeepModelWarmMode::On),
+                    "powered" => Ok(KeepModelWarmMode::Powered),
+                    "off" => Ok(KeepModelWarmMode::Off),
+                    other => Err(E::unknown_variant(other, &["on", "powered", "off"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(KeepModelWarmVisitor)
+    }
+}
+
 /// Per-node configurable guardrails for contributing idle compute (PLAN.md §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IdlePolicyConfig {
@@ -512,7 +582,8 @@ pub struct IdlePolicyConfig {
     /// Automatically stop/pause tasks when the device screen wakes (tied to Idle mode on Android).
     #[serde(default = "default_screen_guard")]
     pub screen_guard: bool,
-    pub keep_model_warm: bool,
+    #[serde(default)]
+    pub keep_model_warm: KeepModelWarmMode,
     /// Allow sharing compute even while the user is actively using this device (dedicated node mode).
     #[serde(default)]
     pub share_while_active: bool,
@@ -593,7 +664,7 @@ impl IdlePolicyConfig {
                 max_gpu_temp_celsius: 80.0,
                 game_guard: false,
                 screen_guard: true,
-                keep_model_warm: false,
+                keep_model_warm: KeepModelWarmMode::Off,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
                 schedule_enabled: false,
@@ -612,7 +683,7 @@ impl IdlePolicyConfig {
                 max_gpu_temp_celsius: 82.0,
                 game_guard: true,
                 screen_guard: true,
-                keep_model_warm: true,
+                keep_model_warm: KeepModelWarmMode::Powered,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
                 schedule_enabled: false,
@@ -631,7 +702,7 @@ impl IdlePolicyConfig {
                 max_gpu_temp_celsius: 85.0,
                 game_guard: true,
                 screen_guard: true,
-                keep_model_warm: true,
+                keep_model_warm: KeepModelWarmMode::Powered,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
                 schedule_enabled: false,
@@ -650,7 +721,7 @@ impl IdlePolicyConfig {
                 max_gpu_temp_celsius: 85.0,
                 game_guard: false,
                 screen_guard: true,
-                keep_model_warm: true,
+                keep_model_warm: KeepModelWarmMode::Powered,
                 share_while_active: false,
                 paused_until_epoch_secs: None,
                 schedule_enabled: false,

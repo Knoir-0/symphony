@@ -73,10 +73,12 @@ pub async fn set_idle_share_preset(
         .set_share_preset(preset)
         .map_err(|e| log_cmd_err("symphony_app::fleet", e))?;
     if cfg!(target_os = "android") {
+        let fgs = get_android_bridge_state();
+        let service_enabled = fgs.service_running || policy.share_enabled;
         let is_computing =
             state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
         let _ = sync_kotlin_foreground_service(
-            policy.share_enabled,
+            service_enabled,
             policy.share_enabled && is_computing,
             &policy,
             "",

@@ -558,4 +558,36 @@ mod tests {
         let (cert_node_id, _) = extract_node_id_from_cert_der(leaf_der.as_ref()).unwrap();
         assert_eq!(cert_node_id, new_id);
     }
+
+    #[test]
+    fn keep_model_warm_mode_serde_and_legacy_bool_migration() {
+        use crate::domain::{IdlePolicyConfig, KeepModelWarmMode};
+
+        let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Macos);
+        assert_eq!(policy.keep_model_warm, KeepModelWarmMode::Powered);
+
+        let android = IdlePolicyConfig::default_for_platform(PlatformTarget::Android);
+        assert_eq!(android.keep_model_warm, KeepModelWarmMode::Off);
+
+        for mode in [
+            KeepModelWarmMode::On,
+            KeepModelWarmMode::Powered,
+            KeepModelWarmMode::Off,
+        ] {
+            policy.keep_model_warm = mode;
+            let json = serde_json::to_string(&policy).unwrap();
+            let decoded: IdlePolicyConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.keep_model_warm, mode);
+        }
+
+        // Legacy persisted boolean configs deserialize cleanly: true -> Powered, false -> Off.
+        let mut val = serde_json::to_value(&policy).unwrap();
+        val["keep_model_warm"] = serde_json::Value::Bool(true);
+        let from_true: IdlePolicyConfig = serde_json::from_value(val.clone()).unwrap();
+        assert_eq!(from_true.keep_model_warm, KeepModelWarmMode::Powered);
+
+        val["keep_model_warm"] = serde_json::Value::Bool(false);
+        let from_false: IdlePolicyConfig = serde_json::from_value(val).unwrap();
+        assert_eq!(from_false.keep_model_warm, KeepModelWarmMode::Off);
+    }
 }

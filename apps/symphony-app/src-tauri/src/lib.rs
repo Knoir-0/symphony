@@ -216,6 +216,7 @@ impl AppCoreState {
             }
         };
 
+        crate::android_bridge::attach_embedded_mesh_hook(mgr.clone());
         *guard = Some(mgr.clone());
         Ok(mgr)
     }

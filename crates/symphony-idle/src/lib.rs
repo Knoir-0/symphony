@@ -517,7 +517,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
-    use symphony_core::domain::{NodeId, NodeLifecycleState, PlatformTarget};
+    use symphony_core::domain::{KeepModelWarmMode, NodeId, NodeLifecycleState, PlatformTarget};
     use uuid::Uuid;
 
     use super::*;
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(policy.idle_delay_secs, 60);
         assert_eq!(policy.max_battery_temp_celsius, 40.0);
         assert!(policy.require_ac_power);
-        assert!(!policy.keep_model_warm);
+        assert_eq!(policy.keep_model_warm, KeepModelWarmMode::Off);
 
         let now_ms = current_epoch_ms();
         let mut fgs = AndroidForegroundServiceState {
@@ -1500,7 +1500,7 @@ mod tests {
 
         let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Macos);
         policy.share_enabled = true;
-        policy.keep_model_warm = true;
+        policy.keep_model_warm = KeepModelWarmMode::Powered;
         policy.share_while_active = true;
 
         let base = Arc::new(StaticMonitor(HostActivitySnapshot {
@@ -1734,7 +1734,7 @@ mod tests {
 
         let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Macos);
         policy.share_enabled = true;
-        policy.keep_model_warm = true;
+        policy.keep_model_warm = KeepModelWarmMode::Powered;
         policy.share_while_active = true;
 
         let base = Arc::new(StaticMonitor(HostActivitySnapshot {
@@ -1788,6 +1788,125 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(controller.warm_calls.load(Ordering::SeqCst), 1);
         assert_eq!(engine.status().state, NodeLifecycleState::ModelWarm);
+
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn keep_model_warm_modes_on_powered_and_off() {
+        use symphony_core::domain::KeepModelWarmMode;
+
+        struct SimpleWarmController {
+            warm: AtomicBool,
+            warm_calls: AtomicU32,
+            evict_calls: AtomicU32,
+        }
+
+        impl ModelLifecycleController for SimpleWarmController {
+            fn has_warm_model(&self) -> bool {
+                self.warm.load(Ordering::SeqCst)
+            }
+            fn can_warm_model(&self) -> bool {
+                true
+            }
+            fn warm_default_model(&self) -> BoxFuture<'_, Result<Option<String>>> {
+                Box::pin(async move {
+                    self.warm_calls.fetch_add(1, Ordering::SeqCst);
+                    self.warm.store(true, Ordering::SeqCst);
+                    Ok(Some("default-q4".to_string()))
+                })
+            }
+            fn abort_and_evict(&self, unload_weights: bool) -> BoxFuture<'_, Result<u32>> {
+                Box::pin(async move {
+                    if unload_weights {
+                        self.warm.store(false, Ordering::SeqCst);
+                        self.evict_calls.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(1)
+                })
+            }
+        }
+
+        let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Macos);
+        policy.share_enabled = true;
+        policy.require_ac_power = false;
+        policy.min_battery_pct_when_unplugged = 50;
+        policy.idle_delay_secs = 60;
+        policy.keep_model_warm = KeepModelWarmMode::Powered;
+
+        let battery_snap = HostActivitySnapshot {
+            user_idle_secs: 120,
+            screen_interactive: false,
+            active_game_detected: false,
+            active_game_label: None,
+            memory_pressure: false,
+            free_mem_mb: Some(12_000),
+            power: PowerTelemetry {
+                on_ac: false,
+                battery_pct: 90,
+                thermal: ThermalStatus::Nominal,
+                battery_temp_c: Some(33.0),
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+        };
+        let mut ac_snap = battery_snap.clone();
+        ac_snap.power.on_ac = true;
+
+        let base = Arc::new(StaticMonitor(battery_snap.clone()));
+        let monitor = Arc::new(OverridableIdleMonitor::new(base));
+        let controller = Arc::new(SimpleWarmController {
+            warm: AtomicBool::new(false),
+            warm_calls: AtomicU32::new(0),
+            evict_calls: AtomicU32::new(0),
+        });
+
+        let engine = IdlePreemptionEngine::start(
+            NodeId::new("node_macos_warm_modes").unwrap(),
+            PlatformTarget::Macos,
+            policy.clone(),
+            monitor.clone(),
+            controller.clone(),
+            Duration::from_millis(25),
+        );
+
+        // 1. Powered + battery: eligible to share, but must NOT pre-warm.
+        let st = engine.refresh_now().await;
+        assert_eq!(st.state, NodeLifecycleState::IdleEligible);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(controller.warm_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Switch to On on battery: follows sharing eligibility and pre-warms.
+        policy.keep_model_warm = KeepModelWarmMode::On;
+        engine.update_policy(policy.clone());
+        let _ = engine.refresh_now().await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(controller.warm_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.status().state, NodeLifecycleState::ModelWarm);
+
+        // 3. Switch back to Powered while still on battery: evicts warm weights -> IdleEligible.
+        policy.keep_model_warm = KeepModelWarmMode::Powered;
+        engine.update_policy(policy.clone());
+        let st = engine.refresh_now().await;
+        assert_eq!(st.state, NodeLifecycleState::IdleEligible);
+        assert!(!controller.has_warm_model());
+        assert_eq!(controller.evict_calls.load(Ordering::SeqCst), 1);
+
+        // 4. Plug in while Powered: warms up.
+        monitor.set_memory_override(Some(ac_snap));
+        let _ = engine.refresh_now().await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(controller.warm_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(engine.status().state, NodeLifecycleState::ModelWarm);
+
+        // 5. Switch to Off while on AC: evicts warm weights and does not re-warm.
+        policy.keep_model_warm = KeepModelWarmMode::Off;
+        engine.update_policy(policy);
+        let st = engine.refresh_now().await;
+        assert_eq!(st.state, NodeLifecycleState::IdleEligible);
+        assert!(!controller.has_warm_model());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(controller.warm_calls.load(Ordering::SeqCst), 2);
 
         engine.shutdown();
     }

@@ -15,6 +15,7 @@ import type {
   FleetOverviewSnapshot,
   FoundationStatus,
   IdlePolicyConfig,
+  KeepModelWarmMode,
 } from "../types";
 import { MetaTag, StatusDot } from "./ui/Badge";
 import { CopyableField } from "./ui/CopyableField";
@@ -204,6 +205,21 @@ export function SharingView({
           : currentHour < scheduleEnd
             ? scheduleDaySet.has((currentDay + 6) % 7)
             : false;
+
+  const keepModelWarmMode: KeepModelWarmMode =
+    idlePolicy.keep_model_warm === "on" ||
+    idlePolicy.keep_model_warm === "powered" ||
+    idlePolicy.keep_model_warm === "off"
+      ? idlePolicy.keep_model_warm
+      : isAndroidHost
+        ? "off"
+        : "powered";
+  const keepModelWarmSummary =
+    keepModelWarmMode === "on"
+      ? "Follows sharing rules on power or battery"
+      : keepModelWarmMode === "powered"
+        ? "Keep model loaded in memory while plugged in"
+        : "Unload model weights unless actively running";
 
   const speedCap = idlePolicy.max_tok_per_sec ?? null;
   const speedCapValue =
@@ -740,6 +756,32 @@ export function SharingView({
                 />
               </div>
             )}
+          </div>
+
+          {/* Keep Model Warm Mode */}
+          <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-zinc-100">
+                Keep Model Warm
+              </div>
+              <div className="text-[0.6875rem] text-zinc-400">
+                {keepModelWarmSummary}
+              </div>
+            </div>
+            <SegmentedControl
+              ariaLabel="Keep model warm"
+              value={keepModelWarmMode}
+              onChange={(val) =>
+                void onPatchIdlePolicy({
+                  keep_model_warm: val as KeepModelWarmMode,
+                })
+              }
+              options={[
+                { value: "on", label: "On" },
+                { value: "powered", label: "Powered" },
+                { value: "off", label: "Off" },
+              ]}
+            />
           </div>
 
           {/* Schedule Rule */}

@@ -38,6 +38,9 @@ object SymphonyNativeBridge {
     private external fun nativeSetShareEnabledFromNotification(enabled: Boolean): Boolean
 
     @JvmStatic
+    private external fun nativeSetSharingModeFromNotification(mode: String): Boolean
+
+    @JvmStatic
     private external fun nativeTriggerEmergencyYield(): Boolean
 
     @JvmStatic
@@ -81,6 +84,16 @@ object SymphonyNativeBridge {
         }
     }
 
+    fun notifySharingModeFromNotification(mode: String): Boolean {
+        if (!rustAttached) return false
+        return try {
+            nativeSetSharingModeFromNotification(mode)
+        } catch (err: Throwable) {
+            Log.w(TAG, "notifySharingModeFromNotification failed: ${err.message}")
+            false
+        }
+    }
+
     fun notifyEmergencyYield() {
         val shouldEvict = if (rustAttached) {
             try {
@@ -98,41 +111,27 @@ object SymphonyNativeBridge {
     }
 
     @JvmStatic
-    @Suppress("unused") // Invoked from Rust (`sync_kotlin_foreground_service`)
-    fun onRustSyncServicePolicy(
+    @Suppress("unused") // Invoked from Rust (`sync_kotlin_foreground_service_state`)
+    fun onRustSyncServiceStateJson(
         serviceEnabled: Boolean,
-        shareEnabled: Boolean,
-        isComputing: Boolean,
-        maxBatteryTempC: Float,
-        screenGuard: Boolean,
-        requireAcPower: Boolean,
-        minBatteryPctWhenUnplugged: Int,
-        shareWhileActive: Boolean,
-        statusLine: String,
+        stateJson: String,
     ) {
         val ctx = appContext ?: return
-        if (serviceEnabled) {
-            val intent = Intent(ctx, SymphonyMeshForegroundService::class.java).apply {
-                action = SymphonyMeshForegroundService.ACTION_SYNC_POLICY
-                putExtra(SymphonyMeshForegroundService.EXTRA_SHARE_ENABLED, shareEnabled)
-                putExtra(SymphonyMeshForegroundService.EXTRA_IS_COMPUTING, isComputing)
-                putExtra(SymphonyMeshForegroundService.EXTRA_MAX_BATTERY_TEMP_C, maxBatteryTempC)
-                putExtra(SymphonyMeshForegroundService.EXTRA_SCREEN_GUARD, screenGuard)
-                putExtra(SymphonyMeshForegroundService.EXTRA_REQUIRE_AC_POWER, requireAcPower)
-                putExtra(
-                    SymphonyMeshForegroundService.EXTRA_MIN_BATTERY_PCT,
-                    minBatteryPctWhenUnplugged,
-                )
-                putExtra(SymphonyMeshForegroundService.EXTRA_SHARE_WHILE_ACTIVE, shareWhileActive)
-                putExtra(SymphonyMeshForegroundService.EXTRA_STATUS_LINE, statusLine)
-            }
-            try {
-                ContextCompat.startForegroundService(ctx, intent)
-            } catch (err: Throwable) {
-                Log.w(TAG, "startForegroundService rejected by OS state: ${err.message}")
-            }
-        } else {
+        if (!serviceEnabled) {
             ctx.stopService(Intent(ctx, SymphonyMeshForegroundService::class.java))
+            return
+        }
+        if (SymphonyMeshForegroundService.dispatchStateJsonIfRunning(stateJson)) {
+            return
+        }
+        val intent = Intent(ctx, SymphonyMeshForegroundService::class.java).apply {
+            action = SymphonyMeshForegroundService.ACTION_SYNC_STATE
+            putExtra(SymphonyMeshForegroundService.EXTRA_STATE_JSON, stateJson)
+        }
+        try {
+            ContextCompat.startForegroundService(ctx, intent)
+        } catch (err: Throwable) {
+            Log.w(TAG, "startForegroundService rejected by OS state: ${err.message}")
         }
     }
 

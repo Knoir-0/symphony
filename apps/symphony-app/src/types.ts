@@ -231,6 +231,8 @@ export interface CapabilityManifest {
   capabilities: NodeCapability[];
 }
 
+export type KeepModelWarmMode = "on" | "powered" | "off";
+
 export interface IdlePolicyConfig {
   share_enabled: boolean;
   idle_delay_secs: number;
@@ -241,7 +243,7 @@ export interface IdlePolicyConfig {
   max_gpu_temp_celsius?: number;
   game_guard: boolean;
   screen_guard?: boolean;
-  keep_model_warm: boolean;
+  keep_model_warm: KeepModelWarmMode;
   share_while_active?: boolean;
   paused_until_epoch_secs?: number | null;
   schedule_enabled?: boolean;

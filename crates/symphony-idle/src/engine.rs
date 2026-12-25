@@ -173,6 +173,9 @@ struct EngineState {
     active_lease: Option<ActiveLeaseSlot>,
     last_yield_event: Option<YieldEvent>,
     warming_in_flight: bool,
+    /// True when the currently loaded model was proactively warmed by this idle engine
+    /// (as opposed to manually loaded by the user in Models/Orchestrate).
+    warmed_by_idle_engine: bool,
     thermal_cooldown_until: Option<Instant>,
     thermal_recovery_pending: bool,
     thermal_cooldown_duration: Duration,
@@ -271,6 +274,7 @@ impl IdlePreemptionEngine {
                 active_lease: None,
                 last_yield_event: None,
                 warming_in_flight: false,
+                warmed_by_idle_engine: false,
                 thermal_cooldown_until: initial_cooldown_until,
                 thermal_recovery_pending: initial_thermal_spike,
                 thermal_cooldown_duration: cooldown_dur,
@@ -600,7 +604,10 @@ impl IdlePreemptionEngine {
             if guard.lifecycle != NodeLifecycleState::Computing {
                 return;
             }
-            !guard.policy.keep_model_warm
+            !guard
+                .policy
+                .keep_model_warm
+                .allows_warm(guard.last_snapshot.power.on_ac)
         };
 
         if should_unload_after {
@@ -760,8 +767,7 @@ impl IdlePreemptionEngine {
                         }
                         guard.lifecycle = to;
                         let should_warm = !has_warm
-                            && guard.policy.keep_model_warm
-                            && snap.power.on_ac
+                            && guard.policy.keep_model_warm.allows_warm(snap.power.on_ac)
                             && can_warm
                             && !guard.warming_in_flight
                             && !self.inner.controller.has_active_local_inference();
@@ -807,8 +813,7 @@ impl IdlePreemptionEngine {
                             to,
                             snapshot: snap,
                         }
-                    } else if guard.policy.keep_model_warm
-                        && snap.power.on_ac
+                    } else if guard.policy.keep_model_warm.allows_warm(snap.power.on_ac)
                         && can_warm
                         && !guard.warming_in_flight
                         && !self.inner.controller.has_active_local_inference()
@@ -831,7 +836,11 @@ impl IdlePreemptionEngine {
                         guard.lifecycle = to;
                         let local_active = self.inner.controller.has_active_local_inference();
                         let unload = !local_active
-                            && self.should_unload_weights_on_exit(&guard.policy, reason);
+                            && self.should_unload_weights_on_exit(
+                                &guard.policy,
+                                reason,
+                                snap.power.on_ac,
+                            );
                         if local_active {
                             debug!(
                                 ?reason,
@@ -845,10 +854,31 @@ impl IdlePreemptionEngine {
                             reason,
                             unload,
                         }
+                    } else if guard.warmed_by_idle_engine
+                        && !guard.policy.keep_model_warm.allows_warm(snap.power.on_ac)
+                        && !self.inner.controller.has_active_local_inference()
+                    {
+                        let from = guard.lifecycle;
+                        let to = NodeLifecycleState::IdleEligible;
+                        guard.lifecycle = to;
+                        guard.warmed_by_idle_engine = false;
+                        let reason = if snap.power.on_ac {
+                            YieldReason::ManualPause
+                        } else {
+                            YieldReason::Unplugged
+                        };
+                        TickAction::EvictWarmWeights {
+                            from,
+                            to,
+                            snapshot: snap,
+                            reason,
+                            unload: true,
+                        }
                     } else if !has_warm {
                         let from = guard.lifecycle;
                         let to = NodeLifecycleState::IdleEligible;
                         guard.lifecycle = to;
+                        guard.warmed_by_idle_engine = false;
                         TickAction::TransitionOnly {
                             from,
                             to,
@@ -939,19 +969,26 @@ impl IdlePreemptionEngine {
                     guard.warming_in_flight = false;
                     match res {
                         Ok(Some(_model_id)) => {
-                            if guard.lifecycle == NodeLifecycleState::IdleEligible {
+                            let warm_allowed = guard
+                                .policy
+                                .keep_model_warm
+                                .allows_warm(guard.last_snapshot.power.on_ac);
+                            if guard.lifecycle == NodeLifecycleState::IdleEligible && warm_allowed {
                                 guard.lifecycle = NodeLifecycleState::ModelWarm;
+                                guard.warmed_by_idle_engine = true;
                                 transitioned = Some((
                                     NodeLifecycleState::IdleEligible,
                                     NodeLifecycleState::ModelWarm,
                                     guard.last_snapshot.clone(),
                                 ));
-                            } else if guard.lifecycle == NodeLifecycleState::ActiveUser
-                                && !engine.inner.controller.has_active_local_inference()
-                                && engine.should_unload_weights_on_exit(
-                                    &guard.policy,
-                                    YieldReason::UserInput,
-                                )
+                            } else if !engine.inner.controller.has_active_local_inference()
+                                && (!warm_allowed
+                                    || (guard.lifecycle == NodeLifecycleState::ActiveUser
+                                        && engine.should_unload_weights_on_exit(
+                                            &guard.policy,
+                                            YieldReason::UserInput,
+                                            guard.last_snapshot.power.on_ac,
+                                        )))
                             {
                                 evict_after_race = true;
                             }
@@ -998,7 +1035,8 @@ impl IdlePreemptionEngine {
             };
             guard.lifecycle = yielding;
             let slot = guard.active_lease.take();
-            let unload = self.should_unload_weights_on_exit(&guard.policy, reason);
+            let unload =
+                self.should_unload_weights_on_exit(&guard.policy, reason, snapshot.power.on_ac);
             (slot, unload)
         };
 
@@ -1094,6 +1132,7 @@ impl IdlePreemptionEngine {
         &self,
         policy: &IdlePolicyConfig,
         reason: YieldReason,
+        on_ac: bool,
     ) -> bool {
         // Per PLAN.md §5.3: memory-constrained nodes (Linux arm64, Android) ALWAYS
         // unload weights immediately on yield/wake so the user gets 100% of RAM/VRAM back.
@@ -1103,7 +1142,7 @@ impl IdlePreemptionEngine {
         ) {
             return true;
         }
-        if !policy.keep_model_warm {
+        if !policy.keep_model_warm.allows_warm(on_ac) {
             return true;
         }
         matches!(

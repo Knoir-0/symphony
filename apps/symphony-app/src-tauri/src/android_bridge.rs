@@ -11,7 +11,7 @@ use base64::Engine;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use symphony_core::config::set_platform_data_root;
 use symphony_core::crypto::{register_platform_secret_store, SecretStore};
 use symphony_core::domain::{
@@ -30,6 +30,7 @@ use symphony_inference::{
     register_embedded_driver, ChatCompletionOutput, ChatMessageInput, EmbeddedLlamaDriver,
     LocalInferenceRuntime,
 };
+use symphony_mesh::MeshManager;
 use tokio_util::sync::CancellationToken;
 
 struct JvmBridgeHandles {
@@ -39,18 +40,162 @@ struct JvmBridgeHandles {
     keystore_obj: GlobalRef,
 }
 
+#[derive(Debug, Default, Clone)]
+struct AndroidNotificationRuntimeCache {
+    online_peers_count: usize,
+    loaded_model_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AndroidNotificationSyncPayload {
+    share_enabled: bool,
+    share_while_active: bool,
+    screen_guard: bool,
+    require_ac_power: bool,
+    min_battery_pct_when_unplugged: u8,
+    max_battery_temp_celsius: f32,
+    schedule_enabled: bool,
+    schedule_start_hour: u8,
+    schedule_end_hour: u8,
+    schedule_days: Vec<u8>,
+    lifecycle_state: NodeLifecycleState,
+    is_serving_peer: bool,
+    is_active_local: bool,
+    thermal_throttled: bool,
+    throttle_target_tok_per_sec: Option<f32>,
+    thermal_cooldown_remaining_secs: u64,
+    online_peers_count: usize,
+    loaded_model_name: Option<String>,
+    status_line: Option<String>,
+}
+
 static JVM_HANDLES: OnceLock<JvmBridgeHandles> = OnceLock::new();
 static EMBEDDED_RUNTIME_HOOK: OnceLock<RwLock<Option<LocalInferenceRuntime>>> = OnceLock::new();
+static EMBEDDED_MESH_HOOK: OnceLock<RwLock<Option<MeshManager>>> = OnceLock::new();
+static NOTIFICATION_CACHE: OnceLock<RwLock<AndroidNotificationRuntimeCache>> = OnceLock::new();
 static KOTLIN_POLICY_SYNCED: AtomicBool = AtomicBool::new(false);
 
 fn runtime_hook_cell() -> &'static RwLock<Option<LocalInferenceRuntime>> {
     EMBEDDED_RUNTIME_HOOK.get_or_init(|| RwLock::new(None))
 }
 
-/// Registers the active `LocalInferenceRuntime` so notification action buttons ("Pause Sharing" / "Stop Task")
-/// and emergency `ACTION_SCREEN_ON` / `onTrimMemory` broadcasts can preempt immediately.
-/// On Android, also observes `IdleEngine` lifecycle transitions so the foreground notification
-/// reflects active compute sharing in real time.
+fn mesh_hook_cell() -> &'static RwLock<Option<MeshManager>> {
+    EMBEDDED_MESH_HOOK.get_or_init(|| RwLock::new(None))
+}
+
+fn notification_cache_cell() -> &'static RwLock<AndroidNotificationRuntimeCache> {
+    NOTIFICATION_CACHE.get_or_init(|| RwLock::new(AndroidNotificationRuntimeCache::default()))
+}
+
+/// Registers the active `MeshManager` so Android notification actions can immediately
+/// propagate sharing-mode changes to paired peers and keep online peer counts synced.
+pub fn attach_embedded_mesh_hook(mesh: MeshManager) {
+    if let Ok(mut guard) = mesh_hook_cell().write() {
+        *guard = Some(mesh);
+    }
+}
+
+/// Updates cached peer/model metadata surfaced in the Android foreground notification.
+pub fn update_android_notification_runtime_cache(
+    online_peers_count: usize,
+    loaded_model_name: Option<String>,
+) {
+    if let Ok(mut guard) = notification_cache_cell().write() {
+        guard.online_peers_count = online_peers_count;
+        guard.loaded_model_name = loaded_model_name.filter(|s| !s.trim().is_empty());
+    }
+}
+
+fn build_notification_sync_json(
+    is_computing_override: Option<bool>,
+    policy: &IdlePolicyConfig,
+    status_line: &str,
+) -> String {
+    let (
+        lifecycle_state,
+        is_serving_peer,
+        is_active_local,
+        thermal_throttled,
+        throttle_target_tok_per_sec,
+        thermal_cooldown_remaining_secs,
+    ) = if let Ok(guard) = runtime_hook_cell().read() {
+        if let Some(ref rt) = *guard {
+            let idle = rt.idle_status();
+            let serving = is_computing_override
+                .unwrap_or(policy.share_enabled && idle.state == NodeLifecycleState::Computing);
+            (
+                idle.state,
+                serving,
+                rt.has_active_local_inference(),
+                idle.thermal_throttled,
+                idle.throttle_target_tok_per_sec,
+                idle.thermal_cooldown_remaining_secs,
+            )
+        } else {
+            let serving = is_computing_override.unwrap_or(false) && policy.share_enabled;
+            (
+                if serving {
+                    NodeLifecycleState::Computing
+                } else {
+                    NodeLifecycleState::ActiveUser
+                },
+                serving,
+                false,
+                false,
+                None,
+                0,
+            )
+        }
+    } else {
+        let serving = is_computing_override.unwrap_or(false) && policy.share_enabled;
+        (
+            if serving {
+                NodeLifecycleState::Computing
+            } else {
+                NodeLifecycleState::ActiveUser
+            },
+            serving,
+            false,
+            false,
+            None,
+            0,
+        )
+    };
+
+    let cache = notification_cache_cell()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let payload = AndroidNotificationSyncPayload {
+        share_enabled: policy.share_enabled,
+        share_while_active: policy.share_while_active,
+        screen_guard: policy.screen_guard,
+        require_ac_power: policy.require_ac_power,
+        min_battery_pct_when_unplugged: policy.min_battery_pct_when_unplugged,
+        max_battery_temp_celsius: policy.max_battery_temp_celsius,
+        schedule_enabled: policy.schedule_enabled,
+        schedule_start_hour: policy.schedule_start_hour,
+        schedule_end_hour: policy.schedule_end_hour,
+        schedule_days: policy.schedule_days.clone(),
+        lifecycle_state,
+        is_serving_peer,
+        is_active_local,
+        thermal_throttled,
+        throttle_target_tok_per_sec,
+        thermal_cooldown_remaining_secs,
+        online_peers_count: cache.online_peers_count,
+        loaded_model_name: cache.loaded_model_name,
+        status_line: (!status_line.trim().is_empty()).then(|| status_line.to_string()),
+    };
+
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Registers the active `LocalInferenceRuntime` so notification action buttons (`Idle` / `Always On` /
+/// `Turn Off` / `Stop Task`) and emergency `ACTION_SCREEN_ON` / `onTrimMemory` broadcasts can preempt
+/// immediately. On Android, also observes `IdleEngine` lifecycle transitions and periodic runtime
+/// telemetry so the foreground notification stays synchronized in real time.
 pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
     if let Ok(mut guard) = runtime_hook_cell().write() {
         *guard = Some(runtime.clone());
@@ -69,20 +214,54 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
         let rt_for_listener = runtime;
         tauri::async_runtime::spawn(async move {
             let mut rx = rt_for_listener.ensure_idle_engine().subscribe();
-            while let Ok(evt) = rx.recv().await {
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_pushed_json: Option<String> = None;
+
+            loop {
+                let is_computing_override = tokio::select! {
+                    recv = rx.recv() => {
+                        match recv {
+                            Ok(IdleTransitionEvent::StateChanged { to, .. }) => {
+                                Some(to == NodeLifecycleState::Computing)
+                            }
+                            Ok(IdleTransitionEvent::Preempted { .. }) => Some(false),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    _ = ticker.tick() => {
+                        let mesh_opt = mesh_hook_cell().read().ok().and_then(|g| g.clone());
+                        if let Some(mesh) = mesh_opt {
+                            if let Ok(fleet) = mesh.fleet_overview().await {
+                                let online = fleet.paired_peers.iter().filter(|p| p.online).count();
+                                let sup = rt_for_listener.supervisor().status().await;
+                                let model_name = sup.loaded_model_name.or(sup.loaded_model_id);
+                                update_android_notification_runtime_cache(online, model_name);
+                            }
+                        }
+                        None
+                    }
+                };
+
                 let fgs = get_android_bridge_state();
                 if !fgs.service_running {
                     continue;
                 }
                 if let Ok(cfg) = rt_for_listener.node_config() {
-                    let is_computing = match evt {
-                        IdleTransitionEvent::StateChanged { to, .. } => {
-                            to == NodeLifecycleState::Computing
-                        }
-                        IdleTransitionEvent::Preempted { .. } => false,
-                    };
-                    let _ =
-                        sync_kotlin_foreground_service(true, is_computing, &cfg.idle_policy, "");
+                    let state_json = build_notification_sync_json(
+                        is_computing_override.map(|c| cfg.idle_policy.share_enabled && c),
+                        &cfg.idle_policy,
+                        "",
+                    );
+                    if last_pushed_json.as_deref() != Some(state_json.as_str()) {
+                        let _ = push_kotlin_foreground_service_json(
+                            true,
+                            &state_json,
+                            &cfg.idle_policy,
+                        );
+                        last_pushed_json = Some(state_json);
+                    }
                 }
             }
         });
@@ -193,33 +372,23 @@ impl SecretStore for AndroidKeystoreSecretStore {
     }
 }
 
-/// Notifies Kotlin's `SymphonyNativeBridge` to start/update or stop `SymphonyMeshForegroundService`
-/// and synchronize `WakeLock` / `WifiLock` / persistent notification text.
-pub fn sync_kotlin_foreground_service(
+fn push_kotlin_foreground_service_json(
     service_enabled: bool,
-    is_computing: bool,
+    state_json: &str,
     policy: &IdlePolicyConfig,
-    status_line: &str,
 ) -> AndroidForegroundServiceState {
     if let Some(handles) = JVM_HANDLES.get() {
         if let Ok(mut env) = handles.vm.attach_current_thread() {
-            if let Ok(j_line) = env.new_string(status_line) {
+            if let Ok(j_json) = env.new_string(state_json) {
                 let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
                 if env
                     .call_static_method(
                         cls,
-                        "onRustSyncServicePolicy",
-                        "(ZZZFZZIZLjava/lang/String;)V",
+                        "onRustSyncServiceStateJson",
+                        "(ZLjava/lang/String;)V",
                         &[
                             JValue::Bool(jboolean::from(service_enabled)),
-                            JValue::Bool(jboolean::from(policy.share_enabled)),
-                            JValue::Bool(jboolean::from(is_computing)),
-                            JValue::Float(policy.max_battery_temp_celsius),
-                            JValue::Bool(jboolean::from(!policy.share_while_active)),
-                            JValue::Bool(jboolean::from(policy.require_ac_power)),
-                            JValue::Int(jint::from(policy.min_battery_pct_when_unplugged)),
-                            JValue::Bool(jboolean::from(policy.share_while_active)),
-                            JValue::Object(&j_line),
+                            JValue::Object(&j_json),
                         ],
                     )
                     .is_ok()
@@ -241,6 +410,18 @@ pub fn sync_kotlin_foreground_service(
             st.multicast_lock_held = false;
         }
     })
+}
+
+/// Notifies Kotlin's `SymphonyNativeBridge` to start/update or stop `SymphonyMeshForegroundService`
+/// and synchronize `WakeLock` / `WifiLock` / persistent notification state.
+pub fn sync_kotlin_foreground_service(
+    service_enabled: bool,
+    is_computing: bool,
+    policy: &IdlePolicyConfig,
+    status_line: &str,
+) -> AndroidForegroundServiceState {
+    let state_json = build_notification_sync_json(Some(is_computing), policy, status_line);
+    push_kotlin_foreground_service_json(service_enabled, &state_json, policy)
 }
 
 /// Launches Android's system `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` opt-in dialog (`PLAN.md` §10).
@@ -1245,6 +1426,91 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
     jboolean::from(should_evict_weights)
 }
 
+fn apply_sharing_mode_from_notification(rt: &LocalInferenceRuntime, mode: &str) -> bool {
+    let mut should_evict_weights = false;
+    let Ok(cfg) = rt.node_config() else {
+        return false;
+    };
+    let mut next_policy = cfg.idle_policy;
+    match mode {
+        "on" => {
+            next_policy.share_enabled = true;
+            next_policy.share_while_active = true;
+            next_policy.screen_guard = false;
+            next_policy.paused_until_epoch_secs = None;
+        }
+        "idle" => {
+            next_policy.share_enabled = true;
+            next_policy.share_while_active = false;
+            next_policy.screen_guard = true;
+            next_policy.paused_until_epoch_secs = None;
+        }
+        "off" => {
+            next_policy.share_enabled = false;
+            next_policy.paused_until_epoch_secs = None;
+        }
+        _ => return false,
+    }
+
+    let updated = rt.update_idle_policy(next_policy).ok();
+    if mode == "off" {
+        let preempted_subtask = rt.mark_active_subtask_preempted_sync();
+        if preempted_subtask {
+            should_evict_weights = true;
+            let rt_clone = rt.clone();
+            tauri::async_runtime::spawn(async move {
+                let engine = rt_clone.ensure_idle_engine();
+                let _ = engine
+                    .trigger_immediate_yield(YieldReason::ManualPause)
+                    .await;
+            });
+            let _ = rt.abort_supervisor_generation();
+        } else if rt.idle_status().state == NodeLifecycleState::ModelWarm
+            && !rt.has_active_local_inference()
+        {
+            should_evict_weights = true;
+        }
+    }
+
+    let rt_refresh = rt.clone();
+    let mesh_opt = mesh_hook_cell().read().ok().and_then(|g| g.clone());
+    tauri::async_runtime::spawn(async move {
+        let _ = rt_refresh.ensure_idle_engine().refresh_now().await;
+        if let Some(mesh) = mesh_opt {
+            let _ = mesh.sync_peers_now().await;
+        }
+        if let Some(policy) =
+            updated.or_else(|| rt_refresh.node_config().ok().map(|c| c.idle_policy))
+        {
+            let is_computing = policy.share_enabled
+                && rt_refresh.idle_status().state == NodeLifecycleState::Computing;
+            let _ = sync_kotlin_foreground_service(true, is_computing, &policy, "");
+        }
+    });
+
+    should_evict_weights
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetSharingModeFromNotification(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    mode: JString<'_>,
+) -> jboolean {
+    let Ok(raw) = env.get_string(&mode) else {
+        return 0;
+    };
+    let mode_str: String = raw.into();
+    let normalized = mode_str.trim().to_ascii_lowercase();
+    let mut should_evict_weights = false;
+    if let Ok(guard) = runtime_hook_cell().read() {
+        if let Some(ref rt) = *guard {
+            should_evict_weights = apply_sharing_mode_from_notification(rt, &normalized);
+        }
+    }
+    jboolean::from(should_evict_weights)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetShareEnabledFromNotification(
     _env: JNIEnv<'_>,
@@ -1255,25 +1521,18 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetSha
     let mut should_evict_weights = false;
     if let Ok(guard) = runtime_hook_cell().read() {
         if let Some(ref rt) = *guard {
-            let _ = rt.set_share_enabled(share_on);
-            if !share_on {
-                let preempted_subtask = rt.mark_active_subtask_preempted_sync();
-                if preempted_subtask {
-                    should_evict_weights = true;
-                    let rt_clone = rt.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let engine = rt_clone.ensure_idle_engine();
-                        let _ = engine
-                            .trigger_immediate_yield(YieldReason::ManualPause)
-                            .await;
-                    });
-                    let _ = rt.abort_supervisor_generation();
-                } else if rt.idle_status().state == NodeLifecycleState::ModelWarm
-                    && !rt.has_active_local_inference()
-                {
-                    should_evict_weights = true;
-                }
-            }
+            let mode = if !share_on {
+                "off"
+            } else if rt
+                .node_config()
+                .map(|c| c.idle_policy.share_while_active)
+                .unwrap_or(false)
+            {
+                "on"
+            } else {
+                "idle"
+            };
+            should_evict_weights = apply_sharing_mode_from_notification(rt, mode);
         }
     }
     jboolean::from(should_evict_weights)
@@ -1288,6 +1547,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTrigge
     if let Ok(guard) = runtime_hook_cell().read() {
         if let Some(ref rt) = *guard {
             let preempted_subtask = rt.mark_active_subtask_preempted_sync();
+            let mesh_opt = mesh_hook_cell().read().ok().and_then(|g| g.clone());
             if preempted_subtask {
                 should_evict_weights = true;
                 let rt_clone = rt.clone();
@@ -1296,6 +1556,12 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTrigge
                     let _ = engine
                         .trigger_immediate_yield(YieldReason::ManualPause)
                         .await;
+                    if let Some(mesh) = mesh_opt {
+                        let _ = mesh.sync_peers_now().await;
+                    }
+                    if let Ok(cfg) = rt_clone.node_config() {
+                        let _ = sync_kotlin_foreground_service(true, false, &cfg.idle_policy, "");
+                    }
                 });
                 let _ = rt.abort_supervisor_generation();
             } else if rt.idle_status().state == NodeLifecycleState::ModelWarm
@@ -1306,4 +1572,36 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTrigge
         }
     }
     jboolean::from(should_evict_weights)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphony_core::domain::PlatformTarget;
+
+    #[test]
+    fn notification_sync_json_includes_policy_schedule_and_cached_runtime_fields() {
+        update_android_notification_runtime_cache(3, Some("Gemma 4 E2B".to_string()));
+        let mut policy = IdlePolicyConfig::default_for_platform(PlatformTarget::Android);
+        policy.share_enabled = true;
+        policy.share_while_active = true;
+        policy.screen_guard = false;
+        policy.schedule_enabled = true;
+        policy.schedule_start_hour = 22;
+        policy.schedule_end_hour = 6;
+        policy.schedule_days = vec![1, 2, 3, 4, 5];
+
+        let raw = build_notification_sync_json(Some(true), &policy, "");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+
+        assert_eq!(parsed["share_enabled"], true);
+        assert_eq!(parsed["share_while_active"], true);
+        assert_eq!(parsed["screen_guard"], false);
+        assert_eq!(parsed["schedule_enabled"], true);
+        assert_eq!(parsed["schedule_start_hour"], 22);
+        assert_eq!(parsed["schedule_end_hour"], 6);
+        assert_eq!(parsed["is_serving_peer"], true);
+        assert_eq!(parsed["online_peers_count"], 3);
+        assert_eq!(parsed["loaded_model_name"], "Gemma 4 E2B");
+    }
 }
