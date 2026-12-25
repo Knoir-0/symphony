@@ -19,6 +19,7 @@ type Point = [number, number];
 const HEX_SELECTOR = [
   ".rounded-full",
   ".hex-badge",
+  ".rounded-\\[22px\\]",
   ".rounded-2xl",
   ".rounded-xl",
   ".rounded-lg",
@@ -44,6 +45,9 @@ function getShapeSpec(el: HTMLElement): ShapeSpec | null {
   const cl = el.classList;
   if (cl.contains("rounded-full") || cl.contains("hex-badge")) {
     return { kind: "hex", forceHorizontal: cl.contains("hex-badge") };
+  }
+  if (cl.contains("rounded-[22px]")) {
+    return { kind: "oct", corners: { tl: 14, tr: 14, br: 14, bl: 14 } };
   }
   if (cl.contains("rounded-2xl")) {
     return { kind: "oct", corners: { tl: 12, tr: 12, br: 12, bl: 12 } };
@@ -223,22 +227,25 @@ function buildOctagonPolygons(
   return { outer, inner };
 }
 
+function pointsToSvgSubpath(pts: Point[]): string {
+  if (pts.length === 0) return "";
+  const [first, ...rest] = pts;
+  return (
+    `M${first[0].toFixed(2)},${first[1].toFixed(2)}` +
+    rest.map(([x, y]) => `L${x.toFixed(2)},${y.toFixed(2)}`).join("") +
+    "Z"
+  );
+}
+
 function buildInputBorderSvg(
   w: number,
   h: number,
-  spec: ShapeSpec,
-  strokeWidth: number,
-  strokeColor: string,
+  outer: Point[],
+  inner: Point[],
+  fillColor: string,
 ): string {
-  // Inset stroke by half strokeWidth so it sits crisply inside the clip-path
-  const { inner: mid } =
-    spec.kind === "hex"
-      ? buildHexPolygons(w, h, strokeWidth * 0.5, spec.forceHorizontal)
-      : buildOctagonPolygons(w, h, strokeWidth * 0.5, spec.corners);
-  const pointsAttr = mid
-    .map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`)
-    .join(" ");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(2)}" height="${h.toFixed(2)}" viewBox="0 0 ${w.toFixed(2)} ${h.toFixed(2)}"><polygon points="${pointsAttr}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" vector-effect="non-scaling-stroke"/></svg>`;
+  const d = `${pointsToSvgSubpath(outer)} ${pointsToSvgSubpath(inner)}`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(2)}" height="${h.toFixed(2)}" viewBox="0 0 ${w.toFixed(2)} ${h.toFixed(2)}" preserveAspectRatio="none"><path fill-rule="evenodd" d="${d}" fill="${fillColor}"/></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
@@ -277,7 +284,13 @@ function updateElement(el: HTMLElement): void {
   const bl = parseFloat(cs.borderLeftWidth) || 0;
   const bw = Math.max(bt, br, bb, bl);
 
+  const isFormControl =
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT";
+
   const isScrollContainer =
+    !isFormControl &&
     spec.kind !== "hex" &&
     (cs.overflowX === "auto" ||
       cs.overflowX === "scroll" ||
@@ -293,18 +306,14 @@ function updateElement(el: HTMLElement): void {
   el.style.setProperty("--hex-clip", `polygon(${formatPoints(outer)})`);
 
   if (bw > 0 && !isScrollContainer) {
-    if (
-      el.tagName === "INPUT" ||
-      el.tagName === "TEXTAREA" ||
-      el.tagName === "SELECT"
-    ) {
+    if (isFormControl) {
       delete el.dataset.hexBordered;
       delete el.dataset.hexPos;
       el.dataset.hexInput = "true";
       const color = cs.borderTopColor || "currentColor";
       el.style.setProperty(
         "--hex-input-bg",
-        buildInputBorderSvg(w, h, spec, bw, color),
+        buildInputBorderSvg(w, h, outer, inner, color),
       );
     } else if (
       el.tagName === "IMG" ||
@@ -411,6 +420,18 @@ function handleInputFocusChange(event: FocusEvent): void {
   }
 }
 
+function handleInputTransitionEnd(event: TransitionEvent): void {
+  if (!event.propertyName.startsWith("border")) return;
+  const target = event.target;
+  if (
+    target instanceof HTMLElement &&
+    target.dataset.hexInput === "true" &&
+    tracked.has(target)
+  ) {
+    queueElement(target);
+  }
+}
+
 export function refreshHexagonifyInputs(): void {
   if (!active) return;
   for (const el of tracked) {
@@ -475,6 +496,7 @@ export function startHexagonify(): void {
 
   document.addEventListener("focusin", handleInputFocusChange, true);
   document.addEventListener("focusout", handleInputFocusChange, true);
+  document.addEventListener("transitionend", handleInputTransitionEnd, true);
 
   scanSubtree(document.body);
 }
@@ -494,6 +516,7 @@ export function stopHexagonify(): void {
 
   document.removeEventListener("focusin", handleInputFocusChange, true);
   document.removeEventListener("focusout", handleInputFocusChange, true);
+  document.removeEventListener("transitionend", handleInputTransitionEnd, true);
 
   pending.clear();
   for (const el of tracked) {

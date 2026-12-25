@@ -2411,12 +2411,17 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               onDragOver={handleComposerDragOver}
               onDragLeave={handleComposerDragLeave}
               onDrop={handleComposerDrop}
-              className={`max-w-3xl mx-auto relative rounded-[22px] border bg-zinc-900/90 px-3 pt-2.5 pb-2 sm:px-3.5 sm:pt-3 sm:pb-2.5 sm:shadow-lg sm:shadow-black/25 focus-within:border-violet-500/70 focus-within:ring-1 focus-within:ring-violet-500/25 transition ${
-                isDraggingFiles
-                  ? "border-violet-400 ring-2 ring-violet-500/35"
-                  : "border-zinc-800/90"
-              } ${(pendingQuestions.length > 0 || pendingApprovals.length > 0) && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
+              className={`group/composer max-w-3xl mx-auto relative px-3 pt-2.5 pb-2 sm:px-3.5 sm:pt-3 sm:pb-2.5 transition ${(pendingQuestions.length > 0 || pendingApprovals.length > 0) && !isGenerating ? "opacity-75 focus-within:opacity-100" : ""}`}
             >
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 rounded-[22px] border bg-zinc-900/90 sm:shadow-lg sm:shadow-black/25 group-focus-within/composer:border-violet-500/70 group-focus-within/composer:ring-1 group-focus-within/composer:ring-violet-500/25 transition ${
+                  isDraggingFiles
+                    ? "border-violet-400 ring-2 ring-violet-500/35"
+                    : "border-zinc-800/90"
+                }`}
+              />
+              <div className="relative">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -2954,6 +2959,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     </div>
                   )}
                 </div>
+              </div>
               </div>
             </div>
           </div>

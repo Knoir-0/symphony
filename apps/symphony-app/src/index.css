@@ -737,6 +737,9 @@ html[data-hexagonify="true"] [data-hex-input="true"] {
   background-image: var(--hex-input-bg);
   background-repeat: no-repeat;
   background-size: 100% 100%;
+  background-origin: border-box;
+  background-clip: padding-box;
+  transition-property: color, background-color, opacity, box-shadow, transform;
 }
 
 html[data-hexagonify="true"] .symphony-status-dot {
