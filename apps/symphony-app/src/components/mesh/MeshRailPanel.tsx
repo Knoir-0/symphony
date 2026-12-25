@@ -236,6 +236,10 @@ export function MeshRailPanel({
                 {peer.display_name}
               </span>
               {isConductor && <MetaTag tone="violet">Conductor</MetaTag>}
+              {(peer.sync_scope === "compute_only" ||
+                peer.remote_sync_scope === "compute_only") && (
+                <MetaTag tone="amber">Compute only</MetaTag>
+              )}
             </div>
             <div className="text-[0.6875rem] text-zinc-500 truncate mt-0.5 font-mono">
               {subLine}

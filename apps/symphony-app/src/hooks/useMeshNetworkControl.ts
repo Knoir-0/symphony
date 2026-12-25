@@ -11,6 +11,7 @@ import {
   setAndroidForegroundServiceEnabled,
   setAutostartEnabled,
   setDisplayName,
+  setMeshPeerSyncScope,
   syncMeshPeers,
   triggerFastYield,
   updateIdlePolicy,
@@ -20,6 +21,7 @@ import type {
   FoundationStatus,
   IdlePolicyConfig,
   PairingPreview,
+  PeerSyncScope,
 } from "../types";
 import type { PairingWizardTab } from "../components/MeshView";
 
@@ -64,6 +66,12 @@ export function useMeshNetworkControl({
   const [joinPin, setJoinPin] = useState("");
   const [joinExpectedFp, setJoinExpectedFp] = useState("");
   const [joinQrUri, setJoinQrUri] = useState("");
+  const [hostSyncScope, setHostSyncScope] = useState<PeerSyncScope>(
+    "compute_and_workspaces",
+  );
+  const [joinSyncScope, setJoinSyncScope] = useState<PeerSyncScope>(
+    "compute_and_workspaces",
+  );
   const [staticPeerInput, setStaticPeerInput] = useState("");
   const [copiedDeviceField, setCopiedDeviceField] = useState<string | null>(
     null,
@@ -133,11 +141,12 @@ export function useMeshNetworkControl({
     }
   }
 
-  async function handleGeneratePairing() {
+  async function handleGeneratePairing(scopeOverride?: PeerSyncScope) {
     setBannerError(null);
     setIsMeshBusy(true);
     try {
-      const ticket = await generatePairingPreview();
+      const effectiveScope = scopeOverride ?? hostSyncScope;
+      const ticket = await generatePairingPreview(effectiveScope);
       setPairing(ticket);
       setPairingNowMs(Date.now());
       setWizardTab("host");
@@ -161,6 +170,7 @@ export function useMeshNetworkControl({
         endpoint: joinEndpoint.trim(),
         pin_code: joinPin.trim(),
         expected_mesh_fingerprint: joinExpectedFp.trim() || null,
+        sync_scope: joinSyncScope,
       });
       setJoinPin("");
       setJoinExpectedFp("");
@@ -186,11 +196,40 @@ export function useMeshNetworkControl({
       const peer = await joinMeshPeer({
         method: "qr_uri",
         qr_uri: joinQrUri.trim(),
+        sync_scope: joinSyncScope,
       });
       setJoinQrUri("");
       setPairingPanelOpen(false);
       setBannerSuccess(
         `Paired with ${peer.display_name} (${peer.node_id}) via QR enrollment!`,
+      );
+      await Promise.all([refreshAll(), refreshProjects(), refreshSessions()]);
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setIsMeshBusy(false);
+    }
+  }
+
+  async function handleSetPeerSyncScope(
+    nodeId: string,
+    displayName: string,
+    syncScope: PeerSyncScope,
+  ) {
+    setBannerError(null);
+    setIsMeshBusy(true);
+    try {
+      const updated = await setMeshPeerSyncScope(nodeId, syncScope);
+      setFleet((prev) => ({
+        ...prev,
+        paired_peers: prev.paired_peers.map((p) =>
+          p.node_id === nodeId ? updated : p,
+        ),
+      }));
+      setBannerSuccess(
+        syncScope === "compute_only"
+          ? `Restricted ${displayName} to compute-only sharing.`
+          : `Enabled compute + workspace sync with ${displayName}.`,
       );
       await Promise.all([refreshAll(), refreshProjects(), refreshSessions()]);
     } catch (err) {
@@ -390,6 +429,10 @@ export function useMeshNetworkControl({
     setJoinExpectedFp,
     joinQrUri,
     setJoinQrUri,
+    hostSyncScope,
+    setHostSyncScope,
+    joinSyncScope,
+    setJoinSyncScope,
     staticPeerInput,
     setStaticPeerInput,
     copiedDeviceField,
@@ -399,6 +442,7 @@ export function useMeshNetworkControl({
     handleGeneratePairing,
     handleJoinByPin,
     handleJoinByQrUri,
+    handleSetPeerSyncScope,
     handleSyncFleet,
     handleRemovePeer,
     handleAddStaticPeer,

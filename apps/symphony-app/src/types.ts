@@ -278,6 +278,8 @@ export interface FleetLocalNodeView {
   cached_models: LanCachedModelBlob[];
 }
 
+export type PeerSyncScope = "compute_only" | "compute_and_workspaces";
+
 export interface PairedPeerStatusView {
   node_id: string;
   display_name: string;
@@ -289,6 +291,8 @@ export interface PairedPeerStatusView {
   is_ca_issuer: boolean;
   manifest: CapabilityManifest | null;
   cached_models: LanCachedModelBlob[];
+  sync_scope: PeerSyncScope;
+  remote_sync_scope: PeerSyncScope;
   last_seen_at: string;
 }
 
@@ -313,12 +317,13 @@ export interface FleetOverviewSnapshot {
 }
 
 export type JoinMeshRequest =
-  | { method: "qr_uri"; qr_uri: string }
+  | { method: "qr_uri"; qr_uri: string; sync_scope?: PeerSyncScope }
   | {
       method: "endpoint_pin";
       endpoint: string;
       pin_code: string;
       expected_mesh_fingerprint?: string | null;
+      sync_scope?: PeerSyncScope;
     };
 
 export type HardwareFitBadge = "fast" | "balanced" | "too_large";

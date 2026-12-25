@@ -242,6 +242,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         .post(format!("http://{addr_b}/v1/mesh/pair/join"))
         .json(&JoinMeshRequest::QrUri {
             qr_uri: ticket.qr_uri,
+            sync_scope: Default::default(),
         })
         .send()
         .await
@@ -521,6 +522,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         .post(format!("http://{addr_deck}/v1/mesh/pair/join"))
         .json(&JoinMeshRequest::QrUri {
             qr_uri: ticket1.qr_uri,
+            sync_scope: Default::default(),
         })
         .send()
         .await
@@ -542,6 +544,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         .post(format!("http://{addr_exec}/v1/mesh/pair/join"))
         .json(&JoinMeshRequest::QrUri {
             qr_uri: ticket2.qr_uri,
+            sync_scope: Default::default(),
         })
         .send()
         .await
@@ -881,6 +884,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
             .post(format!("http://{joiner_addr}/v1/mesh/pair/join"))
             .json(&JoinMeshRequest::QrUri {
                 qr_uri: ticket.qr_uri,
+                sync_scope: Default::default(),
             })
             .send()
             .await
@@ -1347,6 +1351,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
         .post(format!("http://{addr_rpi}/v1/mesh/pair/join"))
         .json(&JoinMeshRequest::QrUri {
             qr_uri: ticket.qr_uri,
+            sync_scope: Default::default(),
         })
         .send()
         .await
@@ -1634,6 +1639,7 @@ async fn automations_sync_edit_remote_run_and_delete_across_mesh() {
         .post(format!("http://{addr_b}/v1/mesh/pair/join"))
         .json(&JoinMeshRequest::QrUri {
             qr_uri: ticket.qr_uri,
+            sync_scope: Default::default(),
         })
         .send()
         .await

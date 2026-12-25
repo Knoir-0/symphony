@@ -5,7 +5,7 @@ use qrcode::render::svg;
 use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use symphony_core::crypto::{NodeIdentity, PairingTicket};
-use symphony_core::domain::{NodeId, PlatformTarget, RegisteredWorkspace};
+use symphony_core::domain::{NodeId, PeerSyncScope, PlatformTarget, RegisteredWorkspace};
 use symphony_core::protocol::SignedCapabilityManifest;
 use symphony_core::{Result, SymphonyError};
 
@@ -73,6 +73,8 @@ pub struct PairJoinRequest {
     pub auth: JoinAuthMethod,
     #[serde(default)]
     pub joiner_workspaces: Vec<RegisteredWorkspace>,
+    #[serde(default)]
+    pub joiner_sync_scope: PeerSyncScope,
 }
 
 /// Wire response returned by the issuer upon successful pairing verification.
@@ -84,6 +86,8 @@ pub struct PairJoinResponse {
     pub issuer_mesh_port: u16,
     #[serde(default)]
     pub issuer_workspaces: Vec<RegisteredWorkspace>,
+    #[serde(default)]
+    pub issuer_sync_scope: PeerSyncScope,
 }
 
 /// User-facing request to join an existing Symphony LAN mesh from UI or CLI.
@@ -91,19 +95,34 @@ pub struct PairJoinResponse {
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum JoinMeshRequest {
     /// Join by scanning or pasting a `symphony://pair?...` QR URI.
-    QrUri { qr_uri: String },
+    QrUri {
+        qr_uri: String,
+        #[serde(default)]
+        sync_scope: PeerSyncScope,
+    },
     /// Join by selecting a discovered mDNS peer or entering manual `ip:port` + 6-digit PIN.
     EndpointPin {
         endpoint: String,
         pin_code: String,
         #[serde(default)]
         expected_mesh_fingerprint: Option<String>,
+        #[serde(default)]
+        sync_scope: PeerSyncScope,
     },
+}
+
+impl JoinMeshRequest {
+    pub fn sync_scope(&self) -> PeerSyncScope {
+        match self {
+            Self::QrUri { sync_scope, .. } | Self::EndpointPin { sync_scope, .. } => *sync_scope,
+        }
+    }
 }
 
 struct ActiveTicketSlot {
     ticket: PairingTicket,
     failed_attempts: u8,
+    sync_scope: PeerSyncScope,
 }
 
 /// Thread-safe single-slot keeper for the active 2-minute pairing ceremony on a CA node.
@@ -128,6 +147,7 @@ impl PairingSessionBook {
         &self,
         mesh_fingerprint: impl Into<String>,
         host_endpoint: impl Into<String>,
+        sync_scope: PeerSyncScope,
     ) -> Result<PairingTicketWithQr> {
         let ticket = PairingTicket::generate(mesh_fingerprint, host_endpoint);
         let dto = PairingTicketWithQr::from_ticket(&ticket)?;
@@ -138,18 +158,19 @@ impl PairingSessionBook {
         *guard = Some(ActiveTicketSlot {
             ticket,
             failed_attempts: 0,
+            sync_scope,
         });
         Ok(dto)
     }
 
     /// Verifies a joiner's proof against the active 2-minute ticket, burning the ticket on success
-    /// or after `MAX_PAIRING_ATTEMPTS` failed attempts.
+    /// or after `MAX_PAIRING_ATTEMPTS` failed attempts. Returns the host's configured `PeerSyncScope`.
     pub fn verify_and_consume(
         &self,
         joiner_node_id: &NodeId,
         auth: &JoinAuthMethod,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<PeerSyncScope> {
         let mut guard = self
             .slot
             .lock()
@@ -181,9 +202,10 @@ impl PairingSessionBook {
 
         match check {
             Ok(()) => {
+                let sync_scope = active.sync_scope;
                 // Single-use ticket: consume immediately upon issuing a certificate.
                 *guard = None;
-                Ok(())
+                Ok(sync_scope)
             }
             Err(err) => {
                 active.failed_attempts = active.failed_attempts.saturating_add(1);

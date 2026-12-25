@@ -30,6 +30,7 @@ import type {
   FoundationStatus,
   IdlePolicyConfig,
   PairingPreview,
+  PeerSyncScope,
 } from "../types";
 import { SharingView, resolveSharingMode } from "./SharingView";
 import {
@@ -124,6 +125,8 @@ export interface MeshViewProps {
   joinPin: string;
   joinExpectedFp: string;
   joinQrUri: string;
+  hostSyncScope: PeerSyncScope;
+  joinSyncScope: PeerSyncScope;
   staticPeerInput: string;
   copiedDeviceField: string | null;
   isDeviceComputing?: boolean;
@@ -137,12 +140,19 @@ export interface MeshViewProps {
   onSetJoinPin: (v: string) => void;
   onSetJoinExpectedFp: (v: string) => void;
   onSetJoinQrUri: (v: string) => void;
+  onSetHostSyncScope: (scope: PeerSyncScope) => void;
+  onSetJoinSyncScope: (scope: PeerSyncScope) => void;
   onSetStaticPeerInput: (v: string) => void;
   onCopyDeviceField: (field: string, value: string) => void;
   onSyncFleet: () => void;
-  onGeneratePairing: () => void;
+  onGeneratePairing: (scopeOverride?: PeerSyncScope) => void;
   onJoinByPin: (e: FormEvent) => void;
   onJoinByQrUri: (e: FormEvent) => void;
+  onSetPeerSyncScope: (
+    nodeId: string,
+    displayName: string,
+    syncScope: PeerSyncScope,
+  ) => void;
   onRemovePeer: (nodeId: string, displayName: string) => void;
   onAddStaticPeer: (e: FormEvent) => void;
   onRemoveStaticPeer: (ep: string) => void;
@@ -172,6 +182,8 @@ export function MeshView({
   joinPin,
   joinExpectedFp,
   joinQrUri,
+  hostSyncScope,
+  joinSyncScope,
   staticPeerInput,
   copiedDeviceField,
   isDeviceComputing = false,
@@ -185,12 +197,15 @@ export function MeshView({
   onSetJoinPin,
   onSetJoinExpectedFp,
   onSetJoinQrUri,
+  onSetHostSyncScope,
+  onSetJoinSyncScope,
   onSetStaticPeerInput,
   onCopyDeviceField,
   onSyncFleet,
   onGeneratePairing,
   onJoinByPin,
   onJoinByQrUri,
+  onSetPeerSyncScope,
   onRemovePeer,
   onAddStaticPeer,
   onRemoveStaticPeer,
@@ -712,6 +727,10 @@ export function MeshView({
                   {peer.is_ca_issuer && (
                     <MetaTag tone="emerald">Root CA</MetaTag>
                   )}
+                  {(peer.sync_scope === "compute_only" ||
+                    peer.remote_sync_scope === "compute_only") && (
+                    <MetaTag tone="amber">Compute only</MetaTag>
+                  )}
                 </div>
                 <h2 className="text-base md:text-lg font-semibold tracking-tight text-zinc-100 truncate">
                   {peer.display_name}
@@ -731,6 +750,50 @@ export function MeshView({
               </button>
             )}
           </div>
+        </div>
+
+        {/* 1b. Sync & Access Card */}
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 md:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-zinc-200">
+                Sync &amp; Access
+              </div>
+              <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                {peer.sync_scope === "compute_only"
+                  ? "Strict compute + LAN model cache only. Workspaces, chats, automations, memories, and permissions are not shared."
+                  : "Shares compute, LAN model cache, workspaces, chats, automations, memories, and permissions."}
+              </p>
+            </div>
+            <SegmentedControl
+              ariaLabel="Peer sync scope"
+              size="sm"
+              fullWidthMobile
+              value={peer.sync_scope}
+              onChange={(next) => {
+                if (next !== peer.sync_scope && !isMeshBusy) {
+                  onSetPeerSyncScope(
+                    peer.node_id,
+                    peer.display_name,
+                    next as PeerSyncScope,
+                  );
+                }
+              }}
+              options={[
+                { value: "compute_only", label: "Compute Only" },
+                { value: "compute_and_workspaces", label: "Compute + Workspaces" },
+              ]}
+            />
+          </div>
+
+          {peer.remote_sync_scope === "compute_only" && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.6875rem] text-amber-200">
+              {peer.display_name} currently restricts this device to{" "}
+              <span className="font-semibold">Compute Only</span>. Workspace and
+              chat sync will resume only when both devices allow Compute +
+              Workspaces.
+            </div>
+          )}
         </div>
 
         {/* 2. Live Telemetry Card */}
@@ -1048,7 +1111,7 @@ export function MeshView({
           <button
             type="button"
             disabled={isMeshBusy}
-            onClick={onGeneratePairing}
+            onClick={() => onGeneratePairing(hostSyncScope)}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium transition shrink-0"
           >
             {isMeshBusy ? (
@@ -1063,6 +1126,30 @@ export function MeshView({
               ? "Regenerate QR & 6-Digit PIN"
               : "Generate 2-Min QR & 6-Digit PIN"}
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-200">
+              Sharing Mode for New Device
+            </div>
+            <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+              {hostSyncScope === "compute_only"
+                ? "Share compute + LAN model cache only (no workspaces, chats, or automations)."
+                : "Share compute, workspaces, chats, automations, memories, and permissions."}
+            </div>
+          </div>
+          <SegmentedControl
+            ariaLabel="Sharing mode for new device"
+            size="sm"
+            fullWidthMobile
+            value={hostSyncScope}
+            onChange={(next) => onSetHostSyncScope(next as PeerSyncScope)}
+            options={[
+              { value: "compute_only", label: "Compute Only" },
+              { value: "compute_and_workspaces", label: "Compute + Workspaces" },
+            ]}
+          />
         </div>
 
         {pairing ? (
@@ -1255,6 +1342,30 @@ export function MeshView({
                 label: "Pairing URI",
                 icon: <Link2 className="h-3.5 w-3.5" aria-hidden="true" />,
               },
+            ]}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-200">
+              Sharing Mode for This Host
+            </div>
+            <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+              {joinSyncScope === "compute_only"
+                ? "Share compute + LAN model cache only (no workspaces, chats, or automations)."
+                : "Share compute, workspaces, chats, automations, memories, and permissions."}
+            </div>
+          </div>
+          <SegmentedControl
+            ariaLabel="Sharing mode for host"
+            size="sm"
+            fullWidthMobile
+            value={joinSyncScope}
+            onChange={(next) => onSetJoinSyncScope(next as PeerSyncScope)}
+            options={[
+              { value: "compute_only", label: "Compute Only" },
+              { value: "compute_and_workspaces", label: "Compute + Workspaces" },
             ]}
           />
         </div>

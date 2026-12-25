@@ -17,7 +17,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::{CapabilityManifest, NodeId};
+use crate::domain::{CapabilityManifest, NodeId, PeerSyncScope};
 use crate::error::{Result, SymphonyError};
 
 /// Append-only domain event entry used to sync Task DAG state across Conductor failovers.
@@ -38,6 +38,8 @@ pub struct PairedPeerRecord {
     pub cert_sha256: String,
     pub endpoint: Option<String>,
     pub last_manifest: Option<CapabilityManifest>,
+    #[serde(default)]
+    pub sync_scope: PeerSyncScope,
     pub last_seen_at: DateTime<Utc>,
 }
 

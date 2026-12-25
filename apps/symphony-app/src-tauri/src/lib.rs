@@ -475,6 +475,7 @@ pub fn run() {
             commands::fleet::sync_mesh_peers,
             commands::fleet::generate_pairing_preview,
             commands::fleet::join_mesh_peer,
+            commands::fleet::set_mesh_peer_sync_scope,
             commands::fleet::remove_paired_peer,
             commands::fleet::set_idle_share_preset,
             commands::fleet::update_idle_policy,

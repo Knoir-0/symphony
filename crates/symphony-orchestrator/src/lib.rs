@@ -1173,6 +1173,7 @@ if __name__ == "__main__":
                 cert_sha256: "sha-offline".into(),
                 endpoint: Some("192.168.1.50:41777".into()),
                 last_manifest: None,
+                sync_scope: symphony_core::domain::PeerSyncScope::ComputeAndWorkspaces,
                 last_seen_at: chrono::Utc::now(),
             })
             .unwrap();

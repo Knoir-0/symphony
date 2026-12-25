@@ -513,10 +513,38 @@ mod tests {
                 cert_sha256: issued_b.cert_sha256.clone(),
                 endpoint: Some("192.168.1.42:51740".into()),
                 last_manifest: None,
+                sync_scope: crate::domain::PeerSyncScope::ComputeAndWorkspaces,
                 last_seen_at: Utc::now(),
             })
             .unwrap();
         assert!(!store.is_cert_revoked(&issued_b.cert_sha256).unwrap());
+        assert_eq!(
+            store.get_peer_sync_scope(&id_b).unwrap(),
+            Some(crate::domain::PeerSyncScope::ComputeAndWorkspaces)
+        );
+        assert!(store
+            .set_peer_sync_scope(&id_b, crate::domain::PeerSyncScope::ComputeOnly)
+            .unwrap());
+        assert_eq!(
+            store.get_peer_sync_scope(&id_b).unwrap(),
+            Some(crate::domain::PeerSyncScope::ComputeOnly)
+        );
+        // Subsequent upsert_peer preserves existing sync_scope instead of clobbering it.
+        store
+            .upsert_peer(&PairedPeerRecord {
+                node_id: id_b.clone(),
+                display_name: "Linux (x86_64) Worker".into(),
+                cert_sha256: issued_b.cert_sha256.clone(),
+                endpoint: Some("192.168.1.42:51740".into()),
+                last_manifest: None,
+                sync_scope: crate::domain::PeerSyncScope::ComputeAndWorkspaces,
+                last_seen_at: Utc::now(),
+            })
+            .unwrap();
+        assert_eq!(
+            store.get_peer_sync_scope(&id_b).unwrap(),
+            Some(crate::domain::PeerSyncScope::ComputeOnly)
+        );
         store.remove_peer(&id_b).unwrap();
         assert!(store.is_cert_revoked(&issued_b.cert_sha256).unwrap());
     }

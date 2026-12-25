@@ -14,8 +14,8 @@ use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
     AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput,
-    GoalStatus, IdlePolicyConfig, InstalledModel, NodeLifecycleState, OsFamily, PlatformTarget,
-    RegisteredWorkspace, YieldReason,
+    GoalStatus, IdlePolicyConfig, InstalledModel, NodeLifecycleState, OsFamily, PeerSyncScope,
+    PlatformTarget, RegisteredWorkspace, YieldReason,
 };
 use symphony_core::error_log::{
     clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
@@ -448,6 +448,10 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route("/v1/mesh/pair/ticket", post(handle_mesh_pair_ticket))
         .route("/v1/mesh/pair/join", post(handle_mesh_pair_join))
         .route("/v1/mesh/peers/:node_id", delete(handle_mesh_remove_peer))
+        .route(
+            "/v1/mesh/peers/:node_id/sync-scope",
+            patch(handle_mesh_set_peer_sync_scope),
+        )
         .route("/v1/mesh/preset", post(handle_mesh_set_preset))
         .route("/v1/mesh/static-peers", post(handle_mesh_add_static_peer))
         .route(
@@ -933,12 +937,25 @@ async fn handle_mesh_sync(
     Ok(Json(fleet))
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CreatePairingTicketRequest {
+    #[serde(default)]
+    sync_scope: PeerSyncScope,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SetPeerSyncScopeRequest {
+    sync_scope: PeerSyncScope,
+}
+
 async fn handle_mesh_pair_ticket(
     State(st): State<Arc<DaemonHttpState>>,
+    body: Option<Json<CreatePairingTicketRequest>>,
 ) -> ApiResult<PairingTicketWithQr> {
+    let sync_scope = body.map(|Json(req)| req.sync_scope).unwrap_or_default();
     let ticket = st
         .mesh
-        .generate_pairing_ticket()
+        .generate_pairing_ticket_with_scope(sync_scope)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(ticket))
@@ -951,6 +968,19 @@ async fn handle_mesh_pair_join(
     let peer = st
         .mesh
         .join_mesh(req)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(peer))
+}
+
+async fn handle_mesh_set_peer_sync_scope(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(node_id): Path<String>,
+    Json(req): Json<SetPeerSyncScopeRequest>,
+) -> ApiResult<PairedPeerStatusView> {
+    let peer = st
+        .mesh
+        .set_peer_sync_scope(&node_id, req.sync_scope)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(peer))

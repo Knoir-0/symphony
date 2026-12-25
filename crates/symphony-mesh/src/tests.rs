@@ -179,6 +179,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             endpoint: macbook.bound_addr().to_string(),
             pin_code: ticket.pin_code.clone(),
             expected_mesh_fingerprint: None,
+            sync_scope: Default::default(),
         })
         .await
         .expect("PIN pairing succeeds over TLS 1.3");
@@ -190,6 +191,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     let replay = pop_os
         .join_mesh(JoinMeshRequest::QrUri {
             qr_uri: ticket.qr_uri.clone(),
+            sync_scope: Default::default(),
         })
         .await;
     assert!(replay.is_err(), "consumed pairing ticket cannot be reused");
@@ -485,6 +487,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     steam_deck
         .join_mesh(JoinMeshRequest::QrUri {
             qr_uri: ticket.qr_uri,
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -657,6 +660,7 @@ async fn projects_sync_across_paired_devices_including_same_path_and_removal() {
             endpoint: format!("127.0.0.1:{}", macbook.mesh_port()),
             pin_code: ticket_android.pin_code,
             expected_mesh_fingerprint: Some(ticket_android.mesh_fingerprint),
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -667,6 +671,7 @@ async fn projects_sync_across_paired_devices_including_same_path_and_removal() {
             endpoint: format!("127.0.0.1:{}", macbook.mesh_port()),
             pin_code: ticket_linux.pin_code,
             expected_mesh_fingerprint: Some(ticket_linux.mesh_fingerprint),
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -931,6 +936,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
             endpoint: format!("127.0.0.1:{}", desktop.mesh_port()),
             pin_code: t_android.pin_code,
             expected_mesh_fingerprint: Some(t_android.mesh_fingerprint),
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -941,6 +947,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
             endpoint: format!("127.0.0.1:{}", desktop.mesh_port()),
             pin_code: t_obs.pin_code,
             expected_mesh_fingerprint: Some(t_obs.mesh_fingerprint),
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -1278,6 +1285,7 @@ async fn remote_tool_subtask_rpc_surfaces_endpoint_and_root_cause_chain() {
                 last_inbound_at: Some(Utc::now()),
                 last_subtask_completed_at: None,
                 outbound_probe_failing: false,
+                remote_sync_scope: symphony_core::domain::PeerSyncScope::ComputeAndWorkspaces,
             },
         );
     }
@@ -1545,6 +1553,7 @@ async fn subtask_completion_reconciles_stale_computing_state_and_blocks_late_pol
                 last_inbound_at: Some(Utc::now()),
                 last_subtask_completed_at: None,
                 outbound_probe_failing: false,
+                remote_sync_scope: symphony_core::domain::PeerSyncScope::ComputeAndWorkspaces,
             },
         );
     }
@@ -1919,6 +1928,7 @@ async fn workspace_memories_sync_bidirectionally_across_paired_mesh_nodes() {
             endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
             pin_code: ticket.pin_code,
             expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -2063,6 +2073,7 @@ async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
             endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
             pin_code: ticket.pin_code,
             expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: Default::default(),
         })
         .await
         .unwrap();
@@ -2158,4 +2169,168 @@ async fn permissions_sync_owner_only_workspace_and_bidirectional_global() {
 
     host_a.shutdown();
     peer_b.shutdown();
+}
+
+#[tokio::test]
+async fn compute_only_peer_sync_scope_enforces_isolation_and_prunes_on_downgrade() {
+    use symphony_core::domain::PeerSyncScope;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir_a = tmp.path().join("repo-a");
+    std::fs::create_dir_all(&ws_dir_a).unwrap();
+
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "Host A",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let worker_b = spawn_test_mesh_node(
+        &tmp.path().join("worker_b"),
+        "Worker B",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    let ws_a = host_a
+        .register_workspace(&ws_dir_a.display().to_string(), Some("Repo A".into()), None)
+        .await
+        .unwrap();
+    let _goal_a = host_a
+        .runtime()
+        .store()
+        .create_goal(Some(ws_a.id), "Private Chat", "Keep private", None)
+        .unwrap();
+
+    // 1. Host A generates a ComputeOnly pairing ticket; Worker B joins asking for ComputeAndWorkspaces.
+    let ticket = host_a
+        .generate_pairing_ticket_with_scope(PeerSyncScope::ComputeOnly)
+        .await
+        .unwrap();
+    let joined = worker_b
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: PeerSyncScope::ComputeAndWorkspaces,
+        })
+        .await
+        .unwrap();
+    assert_eq!(joined.sync_scope, PeerSyncScope::ComputeAndWorkspaces);
+    assert_eq!(joined.remote_sync_scope, PeerSyncScope::ComputeOnly);
+
+    host_a.sync_peers_now().await.unwrap();
+    worker_b.sync_peers_now().await.unwrap();
+
+    // Independent enforcement: Worker B must NOT receive Host A's workspaces or chats.
+    assert!(
+        worker_b.list_workspaces().unwrap().is_empty(),
+        "ComputeOnly host must not leak workspaces"
+    );
+    assert!(
+        worker_b.runtime().store().list_goals().unwrap().is_empty(),
+        "ComputeOnly host must not leak chats/goals"
+    );
+
+    // Direct mTLS requests from Worker B to Host A's workspace/state/delegate endpoints must return 403,
+    // while compute/model endpoints (/manifest, /models/blobs) succeed with 200 OK.
+    let ident_b = worker_b.inner.current_identity().unwrap();
+    let host_a_id = host_a.runtime().node_config().unwrap().node_id;
+    let worker_b_id = worker_b.runtime().node_config().unwrap().node_id;
+    let (client_b, base_a) =
+        build_mtls_http_client(&ident_b, Some(&host_a_id), host_a.bound_addr()).unwrap();
+
+    let manifest_resp = client_b
+        .get(format!("{base_a}/mesh/v1/manifest"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(manifest_resp.status(), reqwest::StatusCode::OK);
+    let manifest_bundle: NodeAnnouncementBundle = manifest_resp.json().await.unwrap();
+    assert_eq!(
+        manifest_bundle.granted_sync_scope,
+        PeerSyncScope::ComputeOnly
+    );
+    assert!(manifest_bundle.workspaces.is_empty());
+    assert!(manifest_bundle.chat_digests.is_empty());
+
+    let blobs_resp = client_b
+        .get(format!("{base_a}/mesh/v1/models/blobs"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blobs_resp.status(), reqwest::StatusCode::OK);
+
+    let goals_resp = client_b
+        .get(format!("{base_a}/mesh/v1/goals"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(goals_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let perms_resp = client_b
+        .get(format!("{base_a}/mesh/v1/permissions"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(perms_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let delegate_resp = client_b
+        .post(format!("{base_a}/mesh/v1/pair/delegate-ticket"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delegate_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 2. Host A upgrades Worker B to ComputeAndWorkspaces -> sync flows and endpoints unlock!
+    let upgraded = host_a
+        .set_peer_sync_scope(worker_b_id.as_str(), PeerSyncScope::ComputeAndWorkspaces)
+        .await
+        .unwrap();
+    assert_eq!(upgraded.sync_scope, PeerSyncScope::ComputeAndWorkspaces);
+    worker_b.sync_peers_now().await.unwrap();
+
+    assert!(worker_b
+        .list_workspaces()
+        .unwrap()
+        .iter()
+        .any(|w| w.id == ws_a.id));
+    let goals_after_upgrade = client_b
+        .get(format!("{base_a}/mesh/v1/goals"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(goals_after_upgrade.status(), reqwest::StatusCode::OK);
+
+    // 3. Worker B downgrades Host A to ComputeOnly -> immediately prunes Host A's remote workspace locally!
+    let downgraded = worker_b
+        .set_peer_sync_scope(host_a_id.as_str(), PeerSyncScope::ComputeOnly)
+        .await
+        .unwrap();
+    assert_eq!(downgraded.sync_scope, PeerSyncScope::ComputeOnly);
+    assert!(
+        worker_b.list_workspaces().unwrap().is_empty(),
+        "downgrading a peer to ComputeOnly must immediately prune its remote workspaces"
+    );
+
+    // And Host A downgrading Worker B re-blocks /mesh/v1/goals with 403 Forbidden.
+    host_a
+        .set_peer_sync_scope(worker_b_id.as_str(), PeerSyncScope::ComputeOnly)
+        .await
+        .unwrap();
+    let goals_after_downgrade = client_b
+        .get(format!("{base_a}/mesh/v1/goals"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        goals_after_downgrade.status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+
+    host_a.shutdown();
+    worker_b.shutdown();
 }

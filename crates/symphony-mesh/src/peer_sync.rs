@@ -13,8 +13,8 @@ use symphony_core::crypto::{
 use symphony_core::domain::{
     smooth_tok_per_sec, ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle,
     AutomationSyncDigest, CapabilityManifest, ComputeTelemetry, ConductorWeights, CpuArch,
-    GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PlatformTarget,
-    RegisteredWorkspace, WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
+    GoalDetailBundle, IdlePolicyConfig, NodeId, NodeLifecycleState, OsFamily, PeerSyncScope,
+    PlatformTarget, RegisteredWorkspace, WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
 };
 use symphony_core::permissions::{PermissionSyncBundle, PermissionSyncDigest};
 use symphony_core::protocol::{SignedCapabilityManifest, YieldEvent, DEFAULT_MESH_PORT};
@@ -28,7 +28,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::orchestrator_bridge;
-use crate::transport::format_reqwest_error;
+use crate::transport::{format_reqwest_error, DelegateTicketRequest};
 use crate::{
     build_local_txt_record, build_mtls_http_client, build_pairing_http_client,
     detect_primary_lan_ip, probe_mtls_websocket_roundtrip, AbortedGoalRecord,
@@ -199,6 +199,35 @@ impl MeshInner {
             .collect()
     }
 
+    pub(crate) fn peer_sync_scope(&self, peer_id: &NodeId) -> PeerSyncScope {
+        self.runtime
+            .store()
+            .get_peer_sync_scope(peer_id)
+            .ok()
+            .flatten()
+            .unwrap_or(PeerSyncScope::ComputeAndWorkspaces)
+    }
+
+    pub(crate) fn peer_allows_workspace_sync(&self, peer_id: &NodeId) -> bool {
+        self.peer_sync_scope(peer_id).allows_workspaces()
+    }
+
+    pub(crate) fn online_workspace_sync_peers(&self) -> Vec<(NodeId, SocketAddr)> {
+        self.live_peers
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|p| {
+                        p.online
+                            && p.remote_sync_scope.allows_workspaces()
+                            && self.peer_allows_workspace_sync(&p.node_id)
+                    })
+                    .map(|p| (p.node_id.clone(), p.endpoint))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) async fn broadcast_goal_bundle(&self, goal_id: Uuid) {
         let Ok(Some(bundle)) = self.runtime.store().get_goal_bundle(goal_id) else {
             return;
@@ -206,16 +235,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -240,16 +260,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -422,16 +433,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -456,16 +458,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -490,16 +483,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -657,16 +641,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -834,16 +809,7 @@ impl MeshInner {
         let Ok(identity) = self.current_identity() else {
             return;
         };
-        let peers: Vec<(NodeId, SocketAddr)> = self
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = self.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;
@@ -1283,6 +1249,14 @@ impl MeshInner {
     }
 
     pub(crate) async fn build_local_announcement(&self) -> Result<NodeAnnouncementBundle> {
+        self.build_local_announcement_for_scope(PeerSyncScope::ComputeAndWorkspaces)
+            .await
+    }
+
+    pub(crate) async fn build_local_announcement_for_scope(
+        &self,
+        scope: PeerSyncScope,
+    ) -> Result<NodeAnnouncementBundle> {
         let cfg = self.runtime.node_config()?;
         let manifest = self.build_local_capability_manifest().await?;
         let signed_manifest = {
@@ -1292,37 +1266,76 @@ impl MeshInner {
                 .map_err(|_| SymphonyError::Crypto("credentials lock poisoned".into()))?;
             guard.manifest_signer.sign_manifest(manifest)?
         };
-        let deleted_goal_ids = self
-            .runtime
-            .store()
-            .list_deleted_goal_ids()
-            .unwrap_or_default();
-        let deleted_automation_ids = self
-            .runtime
-            .store()
-            .list_deleted_automation_ids()
-            .unwrap_or_default();
-        let custom_catalog_entries = self
-            .runtime
-            .store()
-            .list_custom_catalog_entries(true)
-            .unwrap_or_default();
+        let include_workspaces = scope.allows_workspaces();
+        let deleted_goal_ids = if include_workspaces {
+            self.runtime
+                .store()
+                .list_deleted_goal_ids()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let deleted_automation_ids = if include_workspaces {
+            self.runtime
+                .store()
+                .list_deleted_automation_ids()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let custom_catalog_entries = if include_workspaces {
+            self.runtime
+                .store()
+                .list_custom_catalog_entries(true)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Ok(NodeAnnouncementBundle {
             signed_manifest,
             platform: cfg.platform,
             mesh_port: self.mesh_port(),
             is_ca_issuer: self.is_ca_issuer(),
             cached_models: self.list_shareable_local_blobs(),
-            workspaces: self.list_local_owned_workspaces(),
-            chat_digests: self.build_local_chat_digests(),
+            workspaces: if include_workspaces {
+                self.list_local_owned_workspaces()
+            } else {
+                Vec::new()
+            },
+            chat_digests: if include_workspaces {
+                self.build_local_chat_digests()
+            } else {
+                Vec::new()
+            },
             deleted_goal_ids,
-            active_chat_streams: self.list_local_active_chat_streams(),
-            automation_digests: self.build_local_automation_digests(),
+            active_chat_streams: if include_workspaces {
+                self.list_local_active_chat_streams()
+            } else {
+                Vec::new()
+            },
+            automation_digests: if include_workspaces {
+                self.build_local_automation_digests()
+            } else {
+                Vec::new()
+            },
             deleted_automation_ids,
-            active_automation_runs: self.list_local_active_automation_runs(),
+            active_automation_runs: if include_workspaces {
+                self.list_local_active_automation_runs()
+            } else {
+                Vec::new()
+            },
             custom_catalog_entries,
-            workspace_memory_digests: self.build_local_workspace_memory_digests(),
-            permission_digests: self.build_local_permission_digests(),
+            workspace_memory_digests: if include_workspaces {
+                self.build_local_workspace_memory_digests()
+            } else {
+                Vec::new()
+            },
+            permission_digests: if include_workspaces {
+                self.build_local_permission_digests()
+            } else {
+                Vec::new()
+            },
+            granted_sync_scope: scope,
         })
     }
 
@@ -1339,18 +1352,28 @@ impl MeshInner {
         peer_workspaces: Vec<RegisteredWorkspace>,
         reconcile_workspaces: bool,
         latency_ms: Option<u32>,
+        sync_scope_override: Option<PeerSyncScope>,
+        remote_sync_scope: Option<PeerSyncScope>,
     ) -> Result<()> {
         let now = Utc::now();
         let manifest = signed_manifest.manifest;
+        let effective_scope = sync_scope_override.unwrap_or_else(|| self.peer_sync_scope(peer_id));
         let record = PairedPeerRecord {
             node_id: peer_id.clone(),
             display_name: manifest.display_name.clone(),
             cert_sha256: cert_sha256.to_string(),
             endpoint: Some(endpoint.to_string()),
             last_manifest: Some(manifest.clone()),
+            sync_scope: effective_scope,
             last_seen_at: now,
         };
         self.runtime.store().upsert_peer(&record)?;
+        if let Some(explicit_scope) = sync_scope_override {
+            let _ = self
+                .runtime
+                .store()
+                .set_peer_sync_scope(peer_id, explicit_scope);
+        }
 
         // Always sync projects from connected orchestrating peers across the network
         // (including mobile devices receiving projects created on desktops/laptops).
@@ -1402,6 +1425,9 @@ impl MeshInner {
             let prev_state = prev.map(|p| p.manifest.state);
             let prev_outbound_probe_failing =
                 prev.map(|p| p.outbound_probe_failing).unwrap_or(false);
+            let prev_remote_sync_scope = prev
+                .map(|p| p.remote_sync_scope)
+                .unwrap_or(PeerSyncScope::ComputeAndWorkspaces);
 
             let (effective_state, next_completed_at) =
                 reconcile_incoming_peer_state(prev_state, prev_completed_at, manifest.state, now);
@@ -1428,6 +1454,7 @@ impl MeshInner {
                     last_inbound_at: prev_inbound,
                     last_subtask_completed_at: next_completed_at,
                     outbound_probe_failing: prev_outbound_probe_failing,
+                    remote_sync_scope: remote_sync_scope.unwrap_or(prev_remote_sync_scope),
                 },
             );
         }
@@ -1533,6 +1560,7 @@ impl MeshInner {
             cert_sha256: cert_sha256.to_string(),
             endpoint: existing_ep.map(|e| e.to_string()),
             last_manifest: Some(manifest.clone()),
+            sync_scope: self.peer_sync_scope(peer_id),
             last_seen_at: now,
         };
         self.runtime.store().upsert_peer(&record)?;
@@ -1614,8 +1642,18 @@ impl MeshManager {
     /// Generates a 2-minute QR + 6-digit PIN pairing ticket on this node (if CA issuer),
     /// or delegates over mTLS 1.3 to an online CA-issuer peer on the mesh.
     pub async fn generate_pairing_ticket(&self) -> Result<PairingTicketWithQr> {
+        self.generate_pairing_ticket_with_scope(PeerSyncScope::ComputeAndWorkspaces)
+            .await
+    }
+
+    /// Generates a 2-minute QR + 6-digit PIN pairing ticket with the specified initial
+    /// `PeerSyncScope` for the joining peer.
+    pub async fn generate_pairing_ticket_with_scope(
+        &self,
+        sync_scope: PeerSyncScope,
+    ) -> Result<PairingTicketWithQr> {
         if self.inner.is_ca_issuer() {
-            return self.inner.create_local_ca_pairing_ticket();
+            return self.inner.create_local_ca_pairing_ticket(sync_scope);
         }
 
         let ca_peer = {
@@ -1624,7 +1662,10 @@ impl MeshManager {
                 .live_peers
                 .read()
                 .map_err(|_| SymphonyError::Pairing("peer table lock poisoned".into()))?;
-            guard.values().find(|p| p.online && p.is_ca_issuer).cloned()
+            guard
+                .values()
+                .find(|p| p.online && p.is_ca_issuer && p.remote_sync_scope.allows_workspaces())
+                .cloned()
         };
 
         if let Some(peer) = ca_peer {
@@ -1633,7 +1674,7 @@ impl MeshManager {
                 build_mtls_http_client(&identity, Some(&peer.node_id), peer.endpoint)?;
             let resp = client
                 .post(format!("{base_url}/mesh/v1/pair/delegate-ticket"))
-                .json(&serde_json::json!({}))
+                .json(&DelegateTicketRequest { sync_scope })
                 .send()
                 .await
                 .map_err(|e| SymphonyError::Network(format_reqwest_error(&e)))?;
@@ -1654,10 +1695,14 @@ impl MeshManager {
     /// adopts the issued certificate, hot-reloads mTLS configs, and syncs capabilities & LAN model cache.
     pub async fn join_mesh(&self, req: JoinMeshRequest) -> Result<PairedPeerStatusView> {
         let local_cfg = self.inner.runtime.node_config()?;
-        let local_bundle = self.inner.build_local_announcement().await?;
+        let joiner_sync_scope = req.sync_scope();
+        let local_bundle = self
+            .inner
+            .build_local_announcement_for_scope(joiner_sync_scope)
+            .await?;
 
         let (target_addr, expected_fp, auth) = match req {
-            JoinMeshRequest::QrUri { qr_uri } => {
+            JoinMeshRequest::QrUri { qr_uri, .. } => {
                 let ticket = PairingTicket::from_qr_uri(&qr_uri)?;
                 if ticket.is_expired(Utc::now()) {
                     return Err(SymphonyError::Pairing(
@@ -1676,6 +1721,7 @@ impl MeshManager {
                 endpoint,
                 pin_code,
                 expected_mesh_fingerprint,
+                ..
             } => {
                 let clean_pin = pin_code.trim().to_string();
                 if clean_pin.len() != 6 || !clean_pin.chars().all(|c| c.is_ascii_digit()) {
@@ -1713,6 +1759,7 @@ impl MeshManager {
             joiner_manifest: local_bundle.signed_manifest,
             auth,
             joiner_workspaces: local_bundle.workspaces,
+            joiner_sync_scope,
         };
 
         let http_resp = pairing_client
@@ -1772,6 +1819,11 @@ impl MeshManager {
         let _ = self.add_static_peer(&issuer_endpoint.to_string());
 
         let issuer_ca_hash = sha256_hex(joined.issued_identity.ca_cert_pem.as_bytes());
+        let accepted_issuer_workspaces = if joiner_sync_scope.allows_workspaces() {
+            joined.issuer_workspaces
+        } else {
+            Vec::new()
+        };
         self.inner.record_authenticated_peer(
             &issuer_id,
             &issuer_ca_hash,
@@ -1780,9 +1832,11 @@ impl MeshManager {
             joined.issuer_platform,
             true,
             Vec::new(),
-            joined.issuer_workspaces,
-            false,
+            accepted_issuer_workspaces,
+            !joiner_sync_scope.allows_workspaces(),
             None,
+            Some(joiner_sync_scope),
+            Some(joined.issuer_sync_scope),
         )?;
 
         // Immediately run full mutual TLS HTTP/2 + WebSocket capability & LAN blob sync!
@@ -1814,11 +1868,37 @@ impl MeshManager {
     pub async fn sync_peers_with_extra(&self, extra_addrs: &[SocketAddr]) -> Result<()> {
         let local_cfg = self.inner.runtime.node_config()?;
         let local_identity = self.inner.current_identity()?;
-        let local_announcement = self.inner.build_local_announcement().await?;
+        let full_announcement = self
+            .inner
+            .build_local_announcement_for_scope(PeerSyncScope::ComputeAndWorkspaces)
+            .await?;
+        let compute_only_announcement = self
+            .inner
+            .build_local_announcement_for_scope(PeerSyncScope::ComputeOnly)
+            .await?;
         let self_bound = self.bound_addr();
 
         let mut targets: Vec<(Option<NodeId>, SocketAddr)> = Vec::new();
         let mut seen_addrs: BTreeSet<SocketAddr> = BTreeSet::new();
+        let mut endpoint_to_scope: BTreeMap<SocketAddr, PeerSyncScope> = BTreeMap::new();
+        let mut peer_scopes: BTreeMap<NodeId, PeerSyncScope> = BTreeMap::new();
+
+        if let Ok(saved_peers) = self.inner.runtime.store().list_peers() {
+            for p in &saved_peers {
+                peer_scopes.insert(p.node_id.clone(), p.sync_scope);
+                if let Some(ep_str) = p.endpoint.as_deref() {
+                    if let Ok(sock) = ep_str.parse::<SocketAddr>() {
+                        endpoint_to_scope.insert(sock, p.sync_scope);
+                        if sock.port() != DEFAULT_MESH_PORT {
+                            endpoint_to_scope.insert(
+                                SocketAddr::new(sock.ip(), DEFAULT_MESH_PORT),
+                                p.sync_scope,
+                            );
+                        }
+                    }
+                }
+            }
+        }
 
         // 1. Discovered mDNS nodes belonging to the same `mesh_fingerprint`
         if let Ok(mdns_guard) = self.inner.mdns.read() {
@@ -1887,7 +1967,16 @@ impl MeshManager {
         let probe_results = stream::iter(probe_targets)
             .map(|(known_id, addr)| {
                 let local_identity = &local_identity;
-                let local_announcement = &local_announcement;
+                let scope = known_id
+                    .as_ref()
+                    .and_then(|pid| peer_scopes.get(pid).copied())
+                    .or_else(|| endpoint_to_scope.get(&addr).copied())
+                    .unwrap_or(PeerSyncScope::ComputeAndWorkspaces);
+                let local_announcement = if scope.allows_workspaces() {
+                    &full_announcement
+                } else {
+                    &compute_only_announcement
+                };
                 async move {
                     let res = self
                         .probe_single_peer(
@@ -2027,6 +2116,11 @@ impl MeshManager {
             .map(|p| p.cert_sha256)
             .unwrap_or_else(|| remote_bundle.signed_manifest.public_key_hex.clone());
 
+        let local_scope = self.inner.peer_sync_scope(&remote_id);
+        let remote_scope = remote_bundle.granted_sync_scope;
+        let allow_workspace_sync =
+            local_scope.allows_workspaces() && remote_scope.allows_workspaces();
+
         let remote_endpoint = SocketAddr::new(addr.ip(), remote_bundle.mesh_port);
         let remote_digests = remote_bundle.chat_digests;
         let remote_deleted = remote_bundle.deleted_goal_ids;
@@ -2037,13 +2131,19 @@ impl MeshManager {
         let remote_custom_catalog = remote_bundle.custom_catalog_entries;
         let remote_memory_digests = remote_bundle.workspace_memory_digests;
         let remote_permission_digests = remote_bundle.permission_digests;
-        if !remote_custom_catalog.is_empty() {
+        if allow_workspace_sync && !remote_custom_catalog.is_empty() {
             let _ = self
                 .inner
                 .runtime
                 .store()
                 .merge_remote_custom_catalog_entries(&remote_custom_catalog);
         }
+
+        let accepted_workspaces = if allow_workspace_sync {
+            remote_bundle.workspaces
+        } else {
+            Vec::new()
+        };
 
         self.inner.record_authenticated_peer(
             &remote_id,
@@ -2053,49 +2153,65 @@ impl MeshManager {
             remote_bundle.platform,
             remote_bundle.is_ca_issuer,
             remote_bundle.cached_models,
-            remote_bundle.workspaces,
+            accepted_workspaces,
             true,
             rtt_ms,
+            None,
+            Some(remote_scope),
         )?;
 
-        self.inner
-            .reconcile_peer_live_streams(&remote_id, remote_live_streams);
-        self.inner
-            .reconcile_peer_active_automation_runs(&remote_id, remote_active_autos);
+        self.inner.reconcile_peer_live_streams(
+            &remote_id,
+            if allow_workspace_sync {
+                remote_live_streams
+            } else {
+                Vec::new()
+            },
+        );
+        self.inner.reconcile_peer_active_automation_runs(
+            &remote_id,
+            if allow_workspace_sync {
+                remote_active_autos
+            } else {
+                Vec::new()
+            },
+        );
 
-        self.inner
-            .reconcile_peer_chats(
-                remote_id.clone(),
-                remote_endpoint,
-                remote_digests,
-                remote_deleted,
-            )
-            .await;
+        if allow_workspace_sync {
+            self.inner
+                .reconcile_peer_chats(
+                    remote_id.clone(),
+                    remote_endpoint,
+                    remote_digests,
+                    remote_deleted,
+                )
+                .await;
 
-        self.inner
-            .reconcile_peer_automations(
-                remote_id.clone(),
-                remote_endpoint,
-                remote_auto_digests,
-                remote_deleted_autos,
-            )
-            .await;
+            self.inner
+                .reconcile_peer_automations(
+                    remote_id.clone(),
+                    remote_endpoint,
+                    remote_auto_digests,
+                    remote_deleted_autos,
+                )
+                .await;
 
-        self.inner
-            .reconcile_peer_workspace_memories(
-                remote_id.clone(),
-                remote_endpoint,
-                remote_memory_digests,
-            )
-            .await;
+            self.inner
+                .reconcile_peer_workspace_memories(
+                    remote_id.clone(),
+                    remote_endpoint,
+                    remote_memory_digests,
+                )
+                .await;
 
-        self.inner
-            .reconcile_peer_permissions(
-                remote_id.clone(),
-                remote_endpoint,
-                remote_permission_digests,
-            )
-            .await;
+            self.inner
+                .reconcile_peer_permissions(
+                    remote_id.clone(),
+                    remote_endpoint,
+                    remote_permission_digests,
+                )
+                .await;
+        }
 
         Ok(remote_id)
     }
@@ -2130,7 +2246,10 @@ impl MeshManager {
             }
             paired_ids.insert(sp.node_id.clone());
             if let Some(live) = live_map.get(&sp.node_id) {
-                if live.online {
+                if live.online
+                    && sp.sync_scope.allows_workspaces()
+                    && live.remote_sync_scope.allows_workspaces()
+                {
                     election_candidates.push(ElectionCandidate {
                         manifest: live.manifest.clone(),
                         platform: live.platform,
@@ -2149,6 +2268,8 @@ impl MeshManager {
                     is_ca_issuer: live.is_ca_issuer,
                     manifest: Some(live.manifest.clone()),
                     cached_models: live.cached_models.clone(),
+                    sync_scope: sp.sync_scope,
+                    remote_sync_scope: live.remote_sync_scope,
                     last_seen_at: live.last_seen_at,
                 });
             } else {
@@ -2168,6 +2289,8 @@ impl MeshManager {
                     is_ca_issuer: false,
                     manifest: sp.last_manifest,
                     cached_models: Vec::new(),
+                    sync_scope: sp.sync_scope,
+                    remote_sync_scope: PeerSyncScope::ComputeAndWorkspaces,
                     last_seen_at: sp.last_seen_at,
                 });
             }
@@ -2177,7 +2300,11 @@ impl MeshManager {
         for (pid, live) in &live_map {
             if *pid != cfg.node_id && !paired_ids.contains(pid) {
                 paired_ids.insert(pid.clone());
-                if live.online {
+                let local_scope = self.inner.peer_sync_scope(pid);
+                if live.online
+                    && local_scope.allows_workspaces()
+                    && live.remote_sync_scope.allows_workspaces()
+                {
                     election_candidates.push(ElectionCandidate {
                         manifest: live.manifest.clone(),
                         platform: live.platform,
@@ -2196,6 +2323,8 @@ impl MeshManager {
                     is_ca_issuer: live.is_ca_issuer,
                     manifest: Some(live.manifest.clone()),
                     cached_models: live.cached_models.clone(),
+                    sync_scope: local_scope,
+                    remote_sync_scope: live.remote_sync_scope,
                     last_seen_at: live.last_seen_at,
                 });
             }
@@ -2308,6 +2437,53 @@ impl MeshManager {
             cfg.static_peers.retain(|p| p != trimmed);
         })?;
         Ok(updated.static_peers)
+    }
+
+    pub async fn set_peer_sync_scope(
+        &self,
+        node_id_raw: &str,
+        sync_scope: PeerSyncScope,
+    ) -> Result<PairedPeerStatusView> {
+        let node_id = NodeId::new(node_id_raw)?;
+        let updated = self
+            .inner
+            .runtime
+            .store()
+            .set_peer_sync_scope(&node_id, sync_scope)?;
+        if !updated {
+            return Err(SymphonyError::NotFound(format!(
+                "paired peer '{}' not found",
+                node_id
+            )));
+        }
+
+        if !sync_scope.allows_workspaces() {
+            if let Err(err) = self
+                .inner
+                .runtime
+                .store()
+                .prune_peer_workspaces(&node_id, &[])
+            {
+                warn!(
+                    peer_id = %node_id,
+                    error = %err,
+                    "failed pruning workspaces after downgrading peer to compute_only"
+                );
+            }
+            self.inner.reconcile_peer_live_streams(&node_id, Vec::new());
+            self.inner
+                .reconcile_peer_active_automation_runs(&node_id, Vec::new());
+        }
+
+        let _ = self.sync_peers_now().await;
+        let overview = self.fleet_overview().await?;
+        overview
+            .paired_peers
+            .into_iter()
+            .find(|p| p.node_id == node_id.as_str())
+            .ok_or_else(|| {
+                SymphonyError::NotFound(format!("paired peer '{}' missing after update", node_id))
+            })
     }
 
     pub fn remove_paired_peer(&self, node_id_raw: &str) -> Result<bool> {
@@ -2551,16 +2727,7 @@ impl LiveEventFanoutDispatcher {
         if events.is_empty() {
             return;
         }
-        let peers: Vec<(NodeId, SocketAddr)> = inner
-            .live_peers
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|p| p.online)
-                    .map(|p| (p.node_id.clone(), p.endpoint))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let peers = inner.online_workspace_sync_peers();
 
         if peers.is_empty() {
             return;

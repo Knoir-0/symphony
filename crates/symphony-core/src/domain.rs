@@ -118,6 +118,37 @@ pub enum PlatformTarget {
     Android,
 }
 
+/// Per-peer sharing and sync boundary enforced independently by each device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerSyncScope {
+    /// Strict compute + LAN GGUF model cache only (no workspaces, chats, automations, memories, permissions, or custom catalog).
+    ComputeOnly,
+    /// Full compute + workspaces, chats, automations, memories, permissions, and custom catalog sync.
+    #[default]
+    ComputeAndWorkspaces,
+}
+
+impl PeerSyncScope {
+    pub fn allows_workspaces(self) -> bool {
+        matches!(self, Self::ComputeAndWorkspaces)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ComputeOnly => "compute_only",
+            Self::ComputeAndWorkspaces => "compute_and_workspaces",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Self {
+        match raw.trim() {
+            "compute_only" => Self::ComputeOnly,
+            _ => Self::ComputeAndWorkspaces,
+        }
+    }
+}
+
 impl PlatformTarget {
     pub fn current() -> Self {
         Self::from_os_arch(OsFamily::current(), CpuArch::current())

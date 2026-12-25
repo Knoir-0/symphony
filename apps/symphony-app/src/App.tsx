@@ -1115,6 +1115,10 @@ export default function App() {
     setJoinExpectedFp,
     joinQrUri,
     setJoinQrUri,
+    hostSyncScope,
+    setHostSyncScope,
+    joinSyncScope,
+    setJoinSyncScope,
     staticPeerInput,
     setStaticPeerInput,
     copiedDeviceField,
@@ -1124,6 +1128,7 @@ export default function App() {
     handleGeneratePairing,
     handleJoinByPin,
     handleJoinByQrUri,
+    handleSetPeerSyncScope,
     handleSyncFleet,
     handleRemovePeer,
     handleAddStaticPeer,
@@ -3464,6 +3469,8 @@ export default function App() {
             joinPin={joinPin}
             joinExpectedFp={joinExpectedFp}
             joinQrUri={joinQrUri}
+            hostSyncScope={hostSyncScope}
+            joinSyncScope={joinSyncScope}
             staticPeerInput={staticPeerInput}
             copiedDeviceField={copiedDeviceField}
             isDeviceComputing={isDeviceComputing}
@@ -3477,12 +3484,17 @@ export default function App() {
             onSetJoinPin={setJoinPin}
             onSetJoinExpectedFp={setJoinExpectedFp}
             onSetJoinQrUri={setJoinQrUri}
+            onSetHostSyncScope={setHostSyncScope}
+            onSetJoinSyncScope={setJoinSyncScope}
             onSetStaticPeerInput={setStaticPeerInput}
             onCopyDeviceField={handleCopyDeviceField}
             onSyncFleet={() => void handleSyncFleet()}
-            onGeneratePairing={() => void handleGeneratePairing()}
+            onGeneratePairing={(scope) => void handleGeneratePairing(scope)}
             onJoinByPin={handleJoinByPin}
             onJoinByQrUri={handleJoinByQrUri}
+            onSetPeerSyncScope={(nid, name, scope) =>
+              void handleSetPeerSyncScope(nid, name, scope)
+            }
             onRemovePeer={(nid, name) => void handleRemovePeer(nid, name)}
             onAddStaticPeer={handleAddStaticPeer}
             onRemoveStaticPeer={(ep) => void handleRemoveStaticPeer(ep)}

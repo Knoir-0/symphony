@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS mesh_peers (
     cert_sha256 TEXT NOT NULL,
     endpoint TEXT,
     manifest_json TEXT,
+    sync_scope TEXT NOT NULL DEFAULT 'compute_and_workspaces',
     last_seen_at TEXT NOT NULL
 );
 
@@ -399,6 +400,12 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
     ensure_column_exists(conn, "workspace_memories", "deleted_at", "TEXT")?;
     ensure_column_exists(conn, "permission_rules", "deleted_at", "TEXT")?;
     ensure_column_exists(conn, "permission_trust_profiles", "deleted_at", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "mesh_peers",
+        "sync_scope",
+        "TEXT NOT NULL DEFAULT 'compute_and_workspaces'",
+    )?;
 
     // Clean up legacy unused conversation_memories table on pre-existing databases.
     conn.execute_batch(

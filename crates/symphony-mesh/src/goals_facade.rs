@@ -192,12 +192,14 @@ impl MeshManager {
             return Ok(None);
         }
         let remote_id = NodeId::new(&elected.node_id)?;
-        let addr = self
-            .inner
-            .live_peers
-            .read()
-            .ok()
-            .and_then(|g| g.get(&remote_id).filter(|p| p.online).map(|p| p.endpoint));
+        if !self.inner.peer_allows_workspace_sync(&remote_id) {
+            return Ok(None);
+        }
+        let addr = self.inner.live_peers.read().ok().and_then(|g| {
+            g.get(&remote_id)
+                .filter(|p| p.online && p.remote_sync_scope.allows_workspaces())
+                .map(|p| p.endpoint)
+        });
         Ok(addr.map(|ep| (remote_id, ep)))
     }
 
@@ -211,12 +213,14 @@ impl MeshManager {
                 if cid == local_cfg.node_id {
                     return Ok(None);
                 }
-                let addr = self
-                    .inner
-                    .live_peers
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&cid).filter(|p| p.online).map(|p| p.endpoint));
+                if !self.inner.peer_allows_workspace_sync(&cid) {
+                    return Ok(None);
+                }
+                let addr = self.inner.live_peers.read().ok().and_then(|g| {
+                    g.get(&cid)
+                        .filter(|p| p.online && p.remote_sync_scope.allows_workspaces())
+                        .map(|p| p.endpoint)
+                });
                 if let Some(ep) = addr {
                     return Ok(Some((cid, ep)));
                 }

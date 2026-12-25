@@ -1,4 +1,4 @@
-use symphony_core::domain::{IdlePolicyConfig, NodeLifecycleState, YieldReason};
+use symphony_core::domain::{IdlePolicyConfig, NodeLifecycleState, PeerSyncScope, YieldReason};
 use symphony_daemon::http_api::TriggerYieldResponse;
 use symphony_idle::{get_android_bridge_state, IdleRuntimeStatus};
 use symphony_mesh::{
@@ -34,10 +34,11 @@ pub async fn sync_mesh_peers(
 
 #[tauri::command]
 pub async fn generate_pairing_preview(
+    sync_scope: Option<PeerSyncScope>,
     state: State<'_, AppCoreState>,
 ) -> Result<PairingTicketWithQr, String> {
     let mesh = state.ensure_embedded_mesh().await?;
-    mesh.generate_pairing_ticket()
+    mesh.generate_pairing_ticket_with_scope(sync_scope.unwrap_or_default())
         .await
         .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }
@@ -49,6 +50,18 @@ pub async fn join_mesh_peer(
 ) -> Result<PairedPeerStatusView, String> {
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.join_mesh(req)
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::fleet", e))
+}
+
+#[tauri::command]
+pub async fn set_mesh_peer_sync_scope(
+    node_id: String,
+    sync_scope: PeerSyncScope,
+    state: State<'_, AppCoreState>,
+) -> Result<PairedPeerStatusView, String> {
+    let mesh = state.ensure_embedded_mesh().await?;
+    mesh.set_peer_sync_scope(&node_id, sync_scope)
         .await
         .map_err(|e| log_cmd_err("symphony_app::fleet", e))
 }

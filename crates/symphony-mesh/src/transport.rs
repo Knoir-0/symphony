@@ -117,6 +117,15 @@ pub struct NodeAnnouncementBundle {
     pub workspace_memory_digests: Vec<WorkspaceMemorySyncDigest>,
     #[serde(default)]
     pub permission_digests: Vec<PermissionSyncDigest>,
+    #[serde(default)]
+    pub granted_sync_scope: symphony_core::domain::PeerSyncScope,
+}
+
+/// Request payload sent to `POST /mesh/v1/pair/delegate-ticket`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DelegateTicketRequest {
+    #[serde(default)]
+    pub sync_scope: symphony_core::domain::PeerSyncScope,
 }
 
 /// Payload used to push a peer's live active automation runs immediately to connected peers.
@@ -452,28 +461,44 @@ async fn require_mtls_peer(req: Request<Body>, next: Next) -> Response {
     next.run(req).await
 }
 
+/// Middleware enforcing that the authenticated mTLS peer is locally granted
+/// `PeerSyncScope::ComputeAndWorkspaces` before allowing workspace, chat, automation, memory,
+/// permission, exec, or delegated pairing RPCs. Compute-only peers receive `403 Forbidden`.
+async fn require_workspace_sync_peer(
+    State(inner): State<Arc<MeshInner>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(peer) = req.extensions().get::<AuthenticatedPeer>() else {
+        return mesh_err(
+            StatusCode::UNAUTHORIZED,
+            "mutual TLS 1.3 client certificate required for Symphony mesh RPCs",
+        )
+        .into_response();
+    };
+    if !inner.peer_allows_workspace_sync(&peer.node_id) {
+        return mesh_err(
+            StatusCode::FORBIDDEN,
+            "peer is restricted to compute-only sharing on this device",
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
 /// Builds the Axum router mounted on the TLS 1.3 mesh listener.
 pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
-    let authed_routes = Router::new()
-        .route("/mesh/v1/manifest", get(handle_get_manifest))
-        .route("/mesh/v1/announce", post(handle_post_announce))
+    let workspace_sync_routes = Router::new()
         .route(
             "/mesh/v1/pair/delegate-ticket",
             post(handle_delegate_ticket),
         )
-        .route("/mesh/v1/ws", get(handle_ws_upgrade))
-        .route("/mesh/v1/chat/completions", post(handle_remote_chat))
         .route("/mesh/v1/chat/agent", post(handle_remote_agent_chat))
         .route(
             "/mesh/v1/chat/live-events",
             post(handle_remote_live_chat_events),
         )
         .route("/mesh/v1/chat/live", get(handle_mesh_get_live_streams))
-        .route("/mesh/v1/chat/abort", post(handle_remote_abort))
-        .route("/mesh/v1/subtasks/execute", post(handle_remote_subtask))
-        .route("/mesh/v1/yield", post(handle_remote_yield))
-        .route("/mesh/v1/models/blobs", get(handle_list_model_blobs))
-        .route("/mesh/v1/models/blobs/:sha256", get(handle_get_model_blob))
         .route(
             "/mesh/v1/attachments/:sha256",
             get(handle_get_attachment_blob),
@@ -534,6 +559,22 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             "/mesh/v1/permissions/sync",
             post(handle_mesh_sync_permissions),
         )
+        .layer(middleware::from_fn_with_state(
+            inner.clone(),
+            require_workspace_sync_peer,
+        ));
+
+    let authed_routes = Router::new()
+        .route("/mesh/v1/manifest", get(handle_get_manifest))
+        .route("/mesh/v1/announce", post(handle_post_announce))
+        .route("/mesh/v1/ws", get(handle_ws_upgrade))
+        .route("/mesh/v1/chat/completions", post(handle_remote_chat))
+        .route("/mesh/v1/chat/abort", post(handle_remote_abort))
+        .route("/mesh/v1/subtasks/execute", post(handle_remote_subtask))
+        .route("/mesh/v1/yield", post(handle_remote_yield))
+        .route("/mesh/v1/models/blobs", get(handle_list_model_blobs))
+        .route("/mesh/v1/models/blobs/:sha256", get(handle_get_model_blob))
+        .merge(workspace_sync_routes)
         .layer(middleware::from_fn(require_mtls_peer));
 
     Router::new()
@@ -664,7 +705,7 @@ async fn handle_pair_join(
         ));
     }
 
-    inner
+    let host_sync_scope = inner
         .pairing_book
         .verify_and_consume(&req.joiner_node_id, &req.auth, Utc::now())
         .map_err(|e| mesh_err(StatusCode::FORBIDDEN, e))?;
@@ -674,6 +715,11 @@ async fn handle_pair_join(
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
 
     let joiner_endpoint = SocketAddr::new(remote_addr.ip(), req.joiner_mesh_port);
+    let accepted_workspaces = if host_sync_scope.allows_workspaces() {
+        req.joiner_workspaces
+    } else {
+        Vec::new()
+    };
     inner
         .record_authenticated_peer(
             &req.joiner_node_id,
@@ -683,14 +729,16 @@ async fn handle_pair_join(
             req.joiner_platform,
             false,
             Vec::new(),
-            req.joiner_workspaces,
-            false,
+            accepted_workspaces,
+            !host_sync_scope.allows_workspaces(),
             None,
+            Some(host_sync_scope),
+            Some(req.joiner_sync_scope),
         )
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let local_bundle = inner
-        .build_local_announcement()
+        .build_local_announcement_for_scope(host_sync_scope)
         .await
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -700,14 +748,17 @@ async fn handle_pair_join(
         issuer_platform: local_bundle.platform,
         issuer_mesh_port: local_bundle.mesh_port,
         issuer_workspaces: local_bundle.workspaces,
+        issuer_sync_scope: host_sync_scope,
     }))
 }
 
 async fn handle_get_manifest(
     State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
 ) -> MeshApiResult<NodeAnnouncementBundle> {
+    let scope = inner.peer_sync_scope(&peer.node_id);
     let bundle = inner
-        .build_local_announcement()
+        .build_local_announcement_for_scope(scope)
         .await
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(bundle))
@@ -727,6 +778,10 @@ async fn handle_post_announce(
         ));
     }
 
+    let local_scope = inner.peer_sync_scope(&peer.node_id);
+    let remote_scope = incoming.granted_sync_scope;
+    let allow_workspace_sync = local_scope.allows_workspaces() && remote_scope.allows_workspaces();
+
     let endpoint = SocketAddr::new(peer.remote_addr.ip(), incoming.mesh_port);
     let incoming_digests = incoming.chat_digests;
     let incoming_deleted = incoming.deleted_goal_ids;
@@ -737,12 +792,17 @@ async fn handle_post_announce(
     let incoming_custom_catalog = incoming.custom_catalog_entries;
     let incoming_memory_digests = incoming.workspace_memory_digests;
     let incoming_permission_digests = incoming.permission_digests;
-    if !incoming_custom_catalog.is_empty() {
+    if allow_workspace_sync && !incoming_custom_catalog.is_empty() {
         let _ = inner
             .runtime
             .store()
             .merge_remote_custom_catalog_entries(&incoming_custom_catalog);
     }
+    let accepted_workspaces = if allow_workspace_sync {
+        incoming.workspaces
+    } else {
+        Vec::new()
+    };
     inner
         .record_authenticated_peer(
             &peer.node_id,
@@ -752,71 +812,101 @@ async fn handle_post_announce(
             incoming.platform,
             incoming.is_ca_issuer,
             incoming.cached_models,
-            incoming.workspaces,
+            accepted_workspaces,
             true,
             None,
+            None,
+            Some(remote_scope),
         )
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     inner.mark_peer_inbound_seen(&peer.node_id);
-    inner.reconcile_peer_live_streams(&peer.node_id, incoming_live_streams);
-    inner.reconcile_peer_active_automation_runs(&peer.node_id, incoming_active_autos);
+    inner.reconcile_peer_live_streams(
+        &peer.node_id,
+        if allow_workspace_sync {
+            incoming_live_streams
+        } else {
+            Vec::new()
+        },
+    );
+    inner.reconcile_peer_active_automation_runs(
+        &peer.node_id,
+        if allow_workspace_sync {
+            incoming_active_autos
+        } else {
+            Vec::new()
+        },
+    );
 
-    if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
-        let sync_inner = inner.clone();
-        let sync_peer_id = peer.node_id.clone();
-        tokio::spawn(async move {
-            sync_inner
-                .reconcile_peer_chats(sync_peer_id, endpoint, incoming_digests, incoming_deleted)
-                .await;
-        });
-    }
+    if allow_workspace_sync {
+        if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
+            let sync_inner = inner.clone();
+            let sync_peer_id = peer.node_id.clone();
+            tokio::spawn(async move {
+                sync_inner
+                    .reconcile_peer_chats(
+                        sync_peer_id,
+                        endpoint,
+                        incoming_digests,
+                        incoming_deleted,
+                    )
+                    .await;
+            });
+        }
 
-    let has_local_autos = !inner.build_local_automation_digests().is_empty()
-        || !inner
-            .runtime
-            .store()
-            .list_deleted_automation_ids()
-            .unwrap_or_default()
-            .is_empty();
-    if !incoming_auto_digests.is_empty() || !incoming_deleted_autos.is_empty() || has_local_autos {
-        let sync_inner = inner.clone();
-        let sync_peer_id = peer.node_id.clone();
-        tokio::spawn(async move {
-            sync_inner
-                .reconcile_peer_automations(
-                    sync_peer_id,
-                    endpoint,
-                    incoming_auto_digests,
-                    incoming_deleted_autos,
-                )
-                .await;
-        });
-    }
+        let has_local_autos = !inner.build_local_automation_digests().is_empty()
+            || !inner
+                .runtime
+                .store()
+                .list_deleted_automation_ids()
+                .unwrap_or_default()
+                .is_empty();
+        if !incoming_auto_digests.is_empty()
+            || !incoming_deleted_autos.is_empty()
+            || has_local_autos
+        {
+            let sync_inner = inner.clone();
+            let sync_peer_id = peer.node_id.clone();
+            tokio::spawn(async move {
+                sync_inner
+                    .reconcile_peer_automations(
+                        sync_peer_id,
+                        endpoint,
+                        incoming_auto_digests,
+                        incoming_deleted_autos,
+                    )
+                    .await;
+            });
+        }
 
-    let has_local_memories = !inner.build_local_workspace_memory_digests().is_empty();
-    if !incoming_memory_digests.is_empty() || has_local_memories {
-        let sync_inner = inner.clone();
-        let sync_peer_id = peer.node_id.clone();
-        tokio::spawn(async move {
-            sync_inner
-                .reconcile_peer_workspace_memories(sync_peer_id, endpoint, incoming_memory_digests)
-                .await;
-        });
-    }
+        let has_local_memories = !inner.build_local_workspace_memory_digests().is_empty();
+        if !incoming_memory_digests.is_empty() || has_local_memories {
+            let sync_inner = inner.clone();
+            let sync_peer_id = peer.node_id.clone();
+            tokio::spawn(async move {
+                sync_inner
+                    .reconcile_peer_workspace_memories(
+                        sync_peer_id,
+                        endpoint,
+                        incoming_memory_digests,
+                    )
+                    .await;
+            });
+        }
 
-    let has_local_permissions = !inner.build_local_permission_digests().is_empty();
-    if !incoming_permission_digests.is_empty() || has_local_permissions {
-        let sync_inner = inner.clone();
-        let sync_peer_id = peer.node_id.clone();
-        tokio::spawn(async move {
-            sync_inner
-                .reconcile_peer_permissions(sync_peer_id, endpoint, incoming_permission_digests)
-                .await;
-        });
+        let has_local_permissions = !inner.build_local_permission_digests().is_empty();
+        if !incoming_permission_digests.is_empty() || has_local_permissions {
+            let sync_inner = inner.clone();
+            let sync_peer_id = peer.node_id.clone();
+            tokio::spawn(async move {
+                sync_inner
+                    .reconcile_peer_permissions(sync_peer_id, endpoint, incoming_permission_digests)
+                    .await;
+            });
+        }
     }
 
     let reply = inner
-        .build_local_announcement()
+        .build_local_announcement_for_scope(local_scope)
         .await
         .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(reply))
@@ -824,9 +914,11 @@ async fn handle_post_announce(
 
 async fn handle_delegate_ticket(
     State(inner): State<Arc<MeshInner>>,
+    body: Option<Json<DelegateTicketRequest>>,
 ) -> MeshApiResult<PairingTicketWithQr> {
+    let sync_scope = body.map(|Json(req)| req.sync_scope).unwrap_or_default();
     let ticket = inner
-        .create_local_ca_pairing_ticket()
+        .create_local_ca_pairing_ticket(sync_scope)
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(ticket))
 }

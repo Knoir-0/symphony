@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use symphony_core::crypto::{MeshCredentialStore, MeshCredentials, NodeIdentity};
 use symphony_core::domain::{
     ActiveAutomationRunSnapshot, AutomationRun, AutomationTriggerSource, CapabilityManifest,
-    IdlePolicyConfig, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
+    IdlePolicyConfig, NodeCapability, NodeId, NodeLifecycleState, PeerSyncScope, PlatformTarget,
 };
 use symphony_core::protocol::{MdnsTxtRecord, YieldEvent, DEFAULT_MESH_PORT, MDNS_SERVICE_TYPE};
 use symphony_core::{Result, SymphonyError};
@@ -174,6 +174,10 @@ pub struct PairedPeerStatusView {
     pub is_ca_issuer: bool,
     pub manifest: Option<CapabilityManifest>,
     pub cached_models: Vec<LanCachedModelBlob>,
+    #[serde(default)]
+    pub sync_scope: PeerSyncScope,
+    #[serde(default)]
+    pub remote_sync_scope: PeerSyncScope,
     pub last_seen_at: DateTime<Utc>,
 }
 
@@ -228,6 +232,7 @@ pub(crate) struct LivePeerEntry {
     pub(crate) last_inbound_at: Option<DateTime<Utc>>,
     pub(crate) last_subtask_completed_at: Option<DateTime<Utc>>,
     pub(crate) outbound_probe_failing: bool,
+    pub(crate) remote_sync_scope: PeerSyncScope,
 }
 
 /// RAII lifecycle guard that guarantees `MeshLiveChatEvent::TurnFinished` is published (and
@@ -470,7 +475,10 @@ impl MeshInner {
         root_ca.issue_node_certificate(peer_id, extra_ips)
     }
 
-    pub(crate) fn create_local_ca_pairing_ticket(&self) -> Result<PairingTicketWithQr> {
+    pub(crate) fn create_local_ca_pairing_ticket(
+        &self,
+        sync_scope: PeerSyncScope,
+    ) -> Result<PairingTicketWithQr> {
         if !self.is_ca_issuer() {
             return Err(SymphonyError::Pairing(
                 "local node is not a Mesh Root CA issuer".into(),
@@ -479,7 +487,7 @@ impl MeshInner {
         let identity = self.current_identity()?;
         let endpoint = self.advertised_host_endpoint();
         self.pairing_book
-            .create_ticket(identity.mesh_fingerprint, endpoint)
+            .create_ticket(identity.mesh_fingerprint, endpoint, sync_scope)
     }
 
     pub(crate) fn list_shareable_local_blobs(&self) -> Vec<LanCachedModelBlob> {
@@ -667,6 +675,7 @@ impl MeshManager {
                                 last_inbound_at: None,
                                 last_subtask_completed_at: None,
                                 outbound_probe_failing: false,
+                                remote_sync_scope: PeerSyncScope::ComputeAndWorkspaces,
                             },
                         );
                     }

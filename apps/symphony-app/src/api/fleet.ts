@@ -9,6 +9,7 @@ import type {
   JoinMeshRequest,
   PairedPeerStatusView,
   PairingPreview,
+  PeerSyncScope,
   StorageBreakdown,
   TriggerYieldResponse,
 } from "../types";
@@ -35,7 +36,9 @@ export async function syncMeshPeers(): Promise<FleetOverviewSnapshot> {
   return invoke<FleetOverviewSnapshot>("sync_mesh_peers");
 }
 
-export async function generatePairingPreview(): Promise<PairingPreview> {
+export async function generatePairingPreview(
+  syncScope?: PeerSyncScope,
+): Promise<PairingPreview> {
   if (!isTauriRuntime()) {
     return {
       pin_code: "482910",
@@ -46,13 +49,25 @@ export async function generatePairingPreview(): Promise<PairingPreview> {
       expires_at: new Date(Date.now() + 120_000).toISOString(),
     };
   }
-  return invoke<PairingPreview>("generate_pairing_preview");
+  return invoke<PairingPreview>("generate_pairing_preview", {
+    syncScope: syncScope ?? "compute_and_workspaces",
+  });
 }
 
 export async function joinMeshPeer(
   req: JoinMeshRequest,
 ): Promise<PairedPeerStatusView> {
   return invoke<PairedPeerStatusView>("join_mesh_peer", { req });
+}
+
+export async function setMeshPeerSyncScope(
+  nodeId: string,
+  syncScope: PeerSyncScope,
+): Promise<PairedPeerStatusView> {
+  return invoke<PairedPeerStatusView>("set_mesh_peer_sync_scope", {
+    nodeId,
+    syncScope,
+  });
 }
 
 export async function removePairedPeer(nodeId: string): Promise<boolean> {

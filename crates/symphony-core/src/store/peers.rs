@@ -3,6 +3,7 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::domain::{
     smooth_tok_per_sec, CapabilityManifest, NodeId, PeerModelProfile, PeerModelTurnSample,
+    PeerSyncScope,
 };
 use crate::error::Result;
 
@@ -18,8 +19,8 @@ impl SymphonyStore {
         let mut guard = self.lock()?;
         let tx = guard.transaction()?;
         tx.execute(
-            "INSERT INTO mesh_peers (node_id, display_name, cert_sha256, endpoint, manifest_json, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO mesh_peers (node_id, display_name, cert_sha256, endpoint, manifest_json, sync_scope, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(node_id) DO UPDATE SET
                  display_name = excluded.display_name,
                  cert_sha256 = excluded.cert_sha256,
@@ -32,6 +33,7 @@ impl SymphonyStore {
                 &peer.cert_sha256,
                 &peer.endpoint,
                 &manifest_json,
+                peer.sync_scope.as_str(),
                 peer.last_seen_at.to_rfc3339(),
             ],
         )?;
@@ -47,12 +49,13 @@ impl SymphonyStore {
         let guard = self.lock()?;
         let row = guard
             .query_row(
-                "SELECT node_id, display_name, cert_sha256, endpoint, manifest_json, last_seen_at
+                "SELECT node_id, display_name, cert_sha256, endpoint, manifest_json, sync_scope, last_seen_at
                  FROM mesh_peers WHERE node_id = ?1",
                 params![node_id.as_str()],
                 |row| {
                     let node_str: String = row.get(0)?;
                     let manifest_str: Option<String> = row.get(4)?;
+                    let sync_scope_str: String = row.get(5)?;
                     let last_manifest = manifest_str
                         .as_deref()
                         .and_then(|s| serde_json::from_str::<CapabilityManifest>(s).ok());
@@ -63,12 +66,47 @@ impl SymphonyStore {
                         cert_sha256: row.get(2)?,
                         endpoint: row.get(3)?,
                         last_manifest,
-                        last_seen_at: parse_dt(&row.get::<_, String>(5)?),
+                        sync_scope: PeerSyncScope::from_db_str(&sync_scope_str),
+                        last_seen_at: parse_dt(&row.get::<_, String>(6)?),
                     })
                 },
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub fn get_peer_sync_scope(&self, node_id: &NodeId) -> Result<Option<PeerSyncScope>> {
+        let guard = self.lock()?;
+        let raw: Option<String> = guard
+            .query_row(
+                "SELECT sync_scope FROM mesh_peers WHERE node_id = ?1",
+                params![node_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.map(|s| PeerSyncScope::from_db_str(&s)))
+    }
+
+    pub fn set_peer_sync_scope(&self, node_id: &NodeId, sync_scope: PeerSyncScope) -> Result<bool> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let updated = tx.execute(
+            "UPDATE mesh_peers SET sync_scope = ?2 WHERE node_id = ?1",
+            params![node_id.as_str(), sync_scope.as_str()],
+        )?;
+        if updated > 0 {
+            append_event_tx(
+                &tx,
+                "mesh.peer_sync_scope_updated",
+                node_id.as_str(),
+                &serde_json::json!({
+                    "node_id": node_id,
+                    "sync_scope": sync_scope,
+                }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(updated > 0)
     }
 
     pub fn remove_peer(&self, node_id: &NodeId) -> Result<Option<PairedPeerRecord>> {
@@ -119,12 +157,13 @@ impl SymphonyStore {
     pub fn list_peers(&self) -> Result<Vec<PairedPeerRecord>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT node_id, display_name, cert_sha256, endpoint, manifest_json, last_seen_at
+            "SELECT node_id, display_name, cert_sha256, endpoint, manifest_json, sync_scope, last_seen_at
              FROM mesh_peers ORDER BY display_name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             let node_str: String = row.get(0)?;
             let manifest_str: Option<String> = row.get(4)?;
+            let sync_scope_str: String = row.get(5)?;
             let last_manifest = manifest_str
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<CapabilityManifest>(s).ok());
@@ -134,7 +173,8 @@ impl SymphonyStore {
                 cert_sha256: row.get(2)?,
                 endpoint: row.get(3)?,
                 last_manifest,
-                last_seen_at: parse_dt(&row.get::<_, String>(5)?),
+                sync_scope: PeerSyncScope::from_db_str(&sync_scope_str),
+                last_seen_at: parse_dt(&row.get::<_, String>(6)?),
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
