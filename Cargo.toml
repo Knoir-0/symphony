@@ -70,6 +70,11 @@ tempfile = "3.14"
 libc = "0.2"
 jni = "0.21"
 
+# Embedded ripgrep search engine (pure-Rust, cross-platform macOS/Linux/Android)
+ignore = "0.4"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+
 # HTTP Client/Server, WebSockets & Streaming (pure-Rust ring TLS for cross-compilation)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream"] }
 axum = { version = "0.7", features = ["json", "ws"] }

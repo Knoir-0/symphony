@@ -1,12 +1,14 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use grep_regex::RegexMatcherBuilder;
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use ignore::overrides::OverrideBuilder;
+use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
-use tokio::process::Command;
 
 use crate::authorize_workspace_access;
 use crate::git::run_git_sync;
@@ -1114,6 +1116,68 @@ fn tool_read_file_range(
     format_numbered_text_file(path, &raw, start_line, end_line)
 }
 
+struct GrepSink<'a> {
+    rel_path: String,
+    results: &'a mut Vec<String>,
+    match_count: &'a mut usize,
+    max_matches: usize,
+    line_cap: usize,
+}
+
+impl Sink for GrepSink<'_> {
+    type Error = std::io::Error;
+
+    fn matched(
+        &mut self,
+        _searcher: &Searcher,
+        mat: &SinkMatch<'_>,
+    ) -> std::result::Result<bool, Self::Error> {
+        let base_line = mat.line_number().unwrap_or(1);
+        let raw = trim_line_ending(mat.bytes());
+        let text = String::from_utf8_lossy(raw);
+        for (offset, line) in text.split('\n').enumerate() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let formatted = format!("{}:{}:{}", self.rel_path, base_line + offset as u64, line);
+            self.results
+                .push(cap_grep_line(&formatted, MAX_GREP_LINE_CHARS));
+            if self.results.len() >= self.line_cap {
+                break;
+            }
+        }
+        *self.match_count += 1;
+        Ok(*self.match_count < self.max_matches && self.results.len() < self.line_cap)
+    }
+
+    fn context(
+        &mut self,
+        _searcher: &Searcher,
+        ctx: &SinkContext<'_>,
+    ) -> std::result::Result<bool, Self::Error> {
+        if self.results.len() >= self.line_cap {
+            return Ok(false);
+        }
+        let line_num = ctx.line_number().unwrap_or(1);
+        let raw = trim_line_ending(ctx.bytes());
+        let text = String::from_utf8_lossy(raw);
+        let formatted = format!("{}-{}-{}", self.rel_path, line_num, text);
+        self.results
+            .push(cap_grep_line(&formatted, MAX_GREP_LINE_CHARS));
+        Ok(self.results.len() < self.line_cap)
+    }
+
+    fn context_break(&mut self, _searcher: &Searcher) -> std::result::Result<bool, Self::Error> {
+        if self.results.len() < self.line_cap {
+            self.results.push("--".to_string());
+        }
+        Ok(self.results.len() < self.line_cap)
+    }
+}
+
+fn trim_line_ending(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    bytes.strip_suffix(b"\r").unwrap_or(bytes)
+}
+
 async fn tool_grep_search(
     canon_wt: &Path,
     query: &str,
@@ -1123,116 +1187,136 @@ async fn tool_grep_search(
     case_sensitive: bool,
     max_matches: usize,
 ) -> Result<String> {
-    // Prefer `rg` (ripgrep) if installed for blazing speed, otherwise pure-Rust fallback.
-    let mut rg_cmd = Command::new("rg");
-    rg_cmd
-        .current_dir(canon_wt)
-        .arg("--line-number")
-        .arg("--no-heading")
-        .arg("--color=never");
-    if !is_git_workspace_root(canon_wt) {
-        rg_cmd.arg("--no-ignore-parent");
-    }
-    if context_lines > 0 {
-        rg_cmd.arg("-C").arg(context_lines.to_string());
-    }
-    if let Some(glob) = file_glob {
-        rg_cmd.arg("--glob").arg(glob);
-    }
-    if !case_sensitive {
-        rg_cmd.arg("-i");
-    }
-    rg_cmd.arg("--").arg(query);
-    if let Some(pf) = path_filter {
-        let _ = resolve_confined_relative_path(canon_wt, pf)?;
-        rg_cmd.arg(pf);
-    }
-    rg_cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    if let Ok(output) = rg_cmd.output().await {
-        if output.status.success() || output.status.code() == Some(1) {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            // Cap output lines globally (allowing extra lines when context_lines > 0).
-            let line_cap =
-                max_matches.saturating_mul(context_lines.saturating_mul(2).saturating_add(1));
-            let lines: Vec<String> = stdout
-                .lines()
-                .take(line_cap)
-                .map(|l| cap_grep_line(l, MAX_GREP_LINE_CHARS))
-                .collect();
-            return Ok(if lines.is_empty() {
-                format!("No matches for '{query}'.")
-            } else {
-                lines.join("\n")
-            });
-        }
-    }
-
-    // Pure-Rust fallback over confined workspace files.
-    let files = collect_workspace_files(canon_wt)?;
-    let needle = if case_sensitive {
-        query.to_string()
-    } else {
-        query.to_ascii_lowercase()
+    let search_root = match path_filter {
+        Some(pf) => resolve_confined_relative_path(canon_wt, pf)?,
+        None => canon_wt.to_path_buf(),
     };
+    let canon_wt = canon_wt.to_path_buf();
+    let query_owned = query.to_string();
+    let file_glob_owned = file_glob.map(str::to_string);
+
+    tokio::task::spawn_blocking(move || {
+        tool_grep_search_sync(
+            &canon_wt,
+            &search_root,
+            &query_owned,
+            file_glob_owned.as_deref(),
+            context_lines,
+            case_sensitive,
+            max_matches,
+        )
+    })
+    .await
+    .map_err(|e| SymphonyError::Validation(format!("grep search task failed: {e}")))?
+}
+
+fn tool_grep_search_sync(
+    canon_wt: &Path,
+    search_root: &Path,
+    query: &str,
+    file_glob: Option<&str>,
+    context_lines: usize,
+    case_sensitive: bool,
+    max_matches: usize,
+) -> Result<String> {
+    if !search_root.exists() {
+        return Ok(format!("No matches for '{query}'."));
+    }
+
+    // Prefer regex matching; fall back to literal fixed-string matching if the query isn't valid regex syntax.
+    let matcher = RegexMatcherBuilder::new()
+        .case_insensitive(!case_sensitive)
+        .build(query)
+        .or_else(|_| {
+            RegexMatcherBuilder::new()
+                .case_insensitive(!case_sensitive)
+                .fixed_strings(true)
+                .build(query)
+        })
+        .map_err(|e| SymphonyError::Validation(format!("invalid grep query '{query}': {e}")))?;
+
+    let mut searcher = SearcherBuilder::new()
+        .binary_detection(BinaryDetection::quit(b'\x00'))
+        .line_number(true)
+        .before_context(context_lines)
+        .after_context(context_lines)
+        .build();
+
+    let line_cap = max_matches.saturating_mul(context_lines.saturating_mul(2).saturating_add(1));
     let mut results = Vec::new();
     let mut match_count = 0usize;
-    for rel in files.iter().map(String::as_str) {
-        if rel.is_empty() || should_skip_repo_path(rel) {
-            continue;
-        }
-        if let Some(pf) = path_filter {
-            if !rel.starts_with(pf) && !simple_glob_match(pf, rel) {
-                continue;
-            }
-        }
+
+    if search_root.is_file() {
+        let rel = search_root
+            .strip_prefix(canon_wt)
+            .unwrap_or(search_root)
+            .to_string_lossy()
+            .replace('\\', "/");
         if let Some(glob) = file_glob {
-            let file_name = Path::new(rel)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(rel);
-            if !simple_glob_match(&glob.to_ascii_lowercase(), &rel.to_ascii_lowercase())
-                && !simple_glob_match(&glob.to_ascii_lowercase(), &file_name.to_ascii_lowercase())
-            {
-                continue;
+            let mut overrides = OverrideBuilder::new(canon_wt);
+            overrides.add(glob).map_err(|e| {
+                SymphonyError::Validation(format!("invalid file_glob '{glob}': {e}"))
+            })?;
+            let built = overrides.build().map_err(|e| {
+                SymphonyError::Validation(format!("invalid file_glob '{glob}': {e}"))
+            })?;
+            if !built.matched(search_root, false).is_whitelist() {
+                return Ok(format!("No matches for '{query}'."));
             }
         }
-        let Ok(full) = resolve_confined_relative_path(canon_wt, rel) else {
-            continue;
+        let mut sink = GrepSink {
+            rel_path: rel,
+            results: &mut results,
+            match_count: &mut match_count,
+            max_matches,
+            line_cap,
         };
-        let Ok(bytes) = std::fs::read(&full) else {
-            continue;
-        };
-        if bytes.iter().take(1024).any(|&b| b == 0) {
-            continue;
+        let _ = searcher.search_path(&matcher, search_root, &mut sink);
+    } else {
+        let mut builder = WalkBuilder::new(search_root);
+        builder
+            .standard_filters(true)
+            .parents(is_git_workspace_root(canon_wt))
+            .follow_links(false)
+            .sort_by_file_path(|a, b| a.cmp(b));
+
+        if let Some(glob) = file_glob {
+            let mut overrides = OverrideBuilder::new(search_root);
+            overrides.add(glob).map_err(|e| {
+                SymphonyError::Validation(format!("invalid file_glob '{glob}': {e}"))
+            })?;
+            let built = overrides.build().map_err(|e| {
+                SymphonyError::Validation(format!("invalid file_glob '{glob}': {e}"))
+            })?;
+            builder.overrides(built);
         }
-        let text = String::from_utf8_lossy(&bytes);
-        let all_lines: Vec<&str> = text.lines().collect();
-        for (idx, line) in all_lines.iter().enumerate() {
-            let matched = if case_sensitive {
-                line.contains(&needle)
-            } else {
-                line.to_ascii_lowercase().contains(&needle)
+
+        for entry in builder.build().flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(rel_path) = path.strip_prefix(canon_wt) else {
+                continue;
             };
-            if matched {
-                let start = idx.saturating_sub(context_lines);
-                let end = (idx + context_lines + 1).min(all_lines.len());
-                for (c_idx, ctx_line) in all_lines.iter().enumerate().take(end).skip(start) {
-                    let sep = if c_idx == idx { ':' } else { '-' };
-                    let formatted = format!("{rel}{sep}{}{sep}{}", c_idx + 1, ctx_line.trim());
-                    results.push(cap_grep_line(&formatted, MAX_GREP_LINE_CHARS));
-                }
-                match_count += 1;
-                if match_count >= max_matches {
-                    return Ok(results.join("\n"));
-                }
+            let rel = rel_path.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() || should_skip_repo_path(&rel) {
+                continue;
+            }
+            let mut sink = GrepSink {
+                rel_path: rel,
+                results: &mut results,
+                match_count: &mut match_count,
+                max_matches,
+                line_cap,
+            };
+            let _ = searcher.search_path(&matcher, path, &mut sink);
+            if match_count >= max_matches || results.len() >= line_cap {
+                break;
             }
         }
     }
+
     if results.is_empty() {
         Ok(format!("No matches for '{query}'."))
     } else {
@@ -1976,5 +2060,138 @@ mod tests {
         let updated = std::fs::read_to_string(&file_path).unwrap();
         assert!(updated.contains("r: 14, speed: 70"));
         assert!(updated.contains("var mode = 'ready';"));
+    }
+
+    #[tokio::test]
+    async fn embedded_ripgrep_supports_regex_context_globs_gitignore_binary_and_literal_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored.log\n").unwrap();
+        std::fs::write(repo.join("ignored.log"), "NEEDLE_IN_IGNORED\n").unwrap();
+        std::fs::write(
+            repo.join("src/main.rs"),
+            "fn alpha() {}\nfn beta_42() {\n    let x = foo(bar[0]);\n}\nfn gamma() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("docs/notes.md"),
+            "alpha docs\nBETA_42 uppercase\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("src/blob.bin"), b"\x00\x01beta_42\x00binary").unwrap();
+
+        assert!(StdCommand::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+
+        let m = test_manifest();
+
+        // 1. Regex search + binary skipping + .gitignore skipping
+        let regex_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "beta_\\d+"}),
+        )
+        .await
+        .unwrap();
+        assert!(regex_res.success);
+        assert!(regex_res.output.contains("src/main.rs:2:fn beta_42()"));
+        assert!(regex_res.output.contains("docs/notes.md:2:BETA_42"));
+        assert!(!regex_res.output.contains("blob.bin"));
+
+        let ignored_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "NEEDLE_IN_IGNORED"}),
+        )
+        .await
+        .unwrap();
+        assert!(ignored_res.success);
+        assert!(ignored_res.output.contains("No matches"));
+
+        // 2. Case-sensitive search
+        let case_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "beta_42", "case_sensitive": true}),
+        )
+        .await
+        .unwrap();
+        assert!(case_res.success);
+        assert!(case_res.output.contains("src/main.rs:2:"));
+        assert!(!case_res.output.contains("docs/notes.md"));
+
+        // 3. file_glob filter
+        let glob_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "alpha", "file_glob": "*.rs"}),
+        )
+        .await
+        .unwrap();
+        assert!(glob_res.success);
+        assert!(glob_res.output.contains("src/main.rs:1:"));
+        assert!(!glob_res.output.contains("docs/notes.md"));
+
+        // 4. Single-file path filter + context_lines
+        let ctx_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({
+                "action": "grep",
+                "query": "beta_42",
+                "path": "src/main.rs",
+                "context_lines": 1
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(ctx_res.success);
+        assert!(ctx_res.output.contains("src/main.rs-1-fn alpha() {}"));
+        assert!(ctx_res.output.contains("src/main.rs:2:fn beta_42() {"));
+        assert!(ctx_res
+            .output
+            .contains("src/main.rs-3-    let x = foo(bar[0]);"));
+
+        // 5. Invalid regex query gracefully falls back to literal match
+        let literal_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "foo(bar[0"}),
+        )
+        .await
+        .unwrap();
+        assert!(literal_res.success);
+        assert!(literal_res.output.contains("src/main.rs:3:"));
+
+        // 6. max_matches cap
+        let capped_res = execute_exec_tool(
+            &m,
+            &repo,
+            &repo,
+            "files",
+            &json!({"action": "grep", "query": "alpha", "max_matches": 1}),
+        )
+        .await
+        .unwrap();
+        assert!(capped_res.success);
+        assert_eq!(capped_res.output.lines().count(), 1);
     }
 }
