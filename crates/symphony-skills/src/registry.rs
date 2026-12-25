@@ -545,7 +545,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                         "description": "Memory operation to perform."
                     },
                     "key": { "type": "string", "description": "Short unique memory key (required for 'save', 'append', 'edit', 'delete'; optional exact lookup for 'recall')." },
-                    "content": { "type": "string", "description": "Note text (required for 'save' and 'append')." },
+                    "content": { "type": "string", "description": "Concise Markdown note text (required for 'save' and 'append'; headings, bullet lists, and code blocks are supported)." },
                     "overwrite": { "type": "boolean", "description": "For 'save': set true only when intentionally replacing an entire existing entry (default false; prefer 'append' or 'edit' to avoid losing prior notes)." },
                     "target": { "type": "string", "description": "For 'edit': exact existing text to replace." },
                     "replacement": { "type": "string", "description": "For 'edit': replacement text." },

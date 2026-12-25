@@ -1137,7 +1137,7 @@ export const MemoryWorkspace = forwardRef<
                         aria-describedby={
                           error ? "memory-workspace-error" : undefined
                         }
-                        placeholder="Write concise technical notes, project conventions, or gotchas for agents…"
+                        placeholder="Write concise Markdown notes, project conventions, or gotchas for agents…"
                         className="flex-1 w-full min-h-[200px] p-3 rounded-xl border border-zinc-800 bg-zinc-950 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 resize-none"
                       />
                     </>
