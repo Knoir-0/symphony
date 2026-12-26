@@ -16,6 +16,7 @@ import {
   ChevronFirst,
   ChevronLast,
   FolderGit2,
+  GitBranch,
   GitCommitHorizontal,
   Loader2,
   Pencil,
@@ -1529,11 +1530,35 @@ export function AutomateView({
                               </select>
                             </>
                           ) : (
-                            <span className="text-xs font-mono text-zinc-400 truncate">
-                              {selectedWorkspace
-                                ? selectedWorkspace.name
-                                : "General"}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="text-xs font-mono text-zinc-400 truncate">
+                                {selectedWorkspace
+                                  ? selectedWorkspace.name
+                                  : "General"}
+                              </span>
+                              {selectedWorkspace &&
+                                !isAndroidHostedWorkspace(selectedWorkspace) &&
+                                selectedAutomation?.agent_mode === "agent" && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-zinc-800 bg-zinc-900/70 text-[0.6875rem] font-mono text-zinc-400 truncate max-w-[260px]"
+                                    title="Dedicated Git branch for atomic per-run / per-subagent checkpoints and selective undo"
+                                  >
+                                    <GitBranch
+                                      className="h-3 w-3 text-violet-400 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate">
+                                      {Object.values(runCheckpoints).flat()[0]
+                                        ?.branch_name ??
+                                        `symphony/auto/${selectedAutomation.name
+                                          .toLowerCase()
+                                          .replace(/[^a-z0-9]+/g, "-")
+                                          .replace(/^-+|-+$/g, "")
+                                          .slice(0, 28) || "run"}-${selectedAutomation.id.replace(/-/g, "").slice(0, 8)}`}
+                                    </span>
+                                  </span>
+                                )}
+                            </div>
                           )}
                         </div>
 
@@ -1970,6 +1995,33 @@ export function AutomateView({
                     )}
 
                     {activeAgentMode === "agent" &&
+                      selectedWorkspace &&
+                      !isAndroidHostedWorkspace(selectedWorkspace) &&
+                      renderSettingRow(
+                        "Checkpoints",
+                        <span className="inline-flex items-center gap-1.5 text-xs text-zinc-200">
+                          <GitBranch
+                            className="h-3.5 w-3.5 text-violet-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Dedicated Git branch · Selective undo per run,
+                            subagent &amp; file
+                          </span>
+                        </span>,
+                        <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                          <GitBranch
+                            className="h-3.5 w-3.5 text-violet-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Automatic Git commits per run &amp; subagent
+                            (selective undo in Run History)
+                          </span>
+                        </span>,
+                      )}
+
+                    {activeAgentMode === "agent" &&
                       renderSettingRow(
                         "Permissions",
                         <span className="text-xs font-medium text-zinc-100">
@@ -2148,7 +2200,7 @@ export function AutomateView({
                                     </div>
 
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                      {runCps.length > 0 && (
+                                      {runCps.length > 0 ? (
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -2168,6 +2220,14 @@ export function AutomateView({
                                           />
                                           Changes ({runCps.length})
                                         </button>
+                                      ) : (
+                                        selectedAutomation.agent_mode ===
+                                          "agent" &&
+                                        run.status !== "running" && (
+                                          <span className="px-2 py-0.5 text-[0.6875rem] text-zinc-500">
+                                            No file changes
+                                          </span>
+                                        )
                                       )}
 
                                       {hasPreview && (

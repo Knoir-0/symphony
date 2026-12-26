@@ -83,6 +83,32 @@ pub fn is_git_repo_with_head(path: &Path) -> bool {
     run_git_sync(path, &["rev-parse", "--verify", "HEAD"]).is_ok()
 }
 
+/// Lists all modified, added, deleted, or untracked relative file paths inside `worktree_root`
+/// (excluding `.symphony/`). Used in isolated automation worktrees so changes made via `run_shell`
+/// are also captured in checkpoints.
+pub fn list_dirty_worktree_files(worktree_root: &Path) -> Vec<String> {
+    let Ok(raw) = run_git_sync(worktree_root, &["status", "--porcelain", "-uall"]) else {
+        return Vec::new();
+    };
+    let mut out = BTreeSet::new();
+    for line in raw.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let path_part = line[3..].trim();
+        let rel = path_part
+            .rsplit_once(" -> ")
+            .map(|(_, dst)| dst)
+            .unwrap_or(path_part)
+            .trim_matches('"')
+            .trim_start_matches("./");
+        if !rel.is_empty() && !rel.starts_with(".symphony/") {
+            out.insert(rel.to_string());
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Returns the current Git branch name (or `"HEAD"` if detached).
 pub fn current_git_branch(path: &Path) -> Result<String> {
     if let Ok(branch) = run_git_sync(path, &["symbolic-ref", "--short", "HEAD"]) {

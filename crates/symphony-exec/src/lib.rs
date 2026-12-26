@@ -21,9 +21,10 @@ pub use agent_tools::{
 };
 pub use checkpoints::{
     create_checkpoint_commit, current_git_branch, ensure_automation_worktree,
-    get_checkpoint_file_diff, is_git_repo_with_head, slugify_branch_segment,
-    undo_checkpoint_commits, CheckpointFileStat, CreateCheckpointCommitRequest,
-    CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome, UndoTargetCommit, WorktreeBranchInfo,
+    get_checkpoint_file_diff, is_git_repo_with_head, list_dirty_worktree_files,
+    slugify_branch_segment, undo_checkpoint_commits, CheckpointFileStat,
+    CreateCheckpointCommitRequest, CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome,
+    UndoTargetCommit, WorktreeBranchInfo,
 };
 pub use git::{inspect_git_repository, GitRepoMetadata};
 pub use ingest::truncate_head_tail;

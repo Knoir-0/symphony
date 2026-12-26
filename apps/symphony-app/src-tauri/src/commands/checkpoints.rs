@@ -14,8 +14,7 @@ pub async fn list_change_checkpoints(
     run_id: Option<String>,
     state: State<'_, AppCoreState>,
 ) -> Result<Vec<ChangeCheckpoint>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    let store = mesh.runtime().store();
+    let store = state.embedded_runtime.store();
     if let Some(rid) = run_id.filter(|s| !s.trim().is_empty()) {
         let parsed = Uuid::parse_str(&rid).map_err(|e| format!("invalid run UUID: {e}"))?;
         store
@@ -39,8 +38,7 @@ pub async fn get_checkpoint_file_diff(
 ) -> Result<CheckpointDiffResponse, String> {
     let parsed =
         Uuid::parse_str(&checkpoint_id).map_err(|e| format!("invalid checkpoint UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    let store = mesh.runtime().store().clone();
+    let store = state.embedded_runtime.store().clone();
     tokio::task::spawn_blocking(move || load_checkpoint_file_diff(&store, parsed, &file_path))
         .await
         .map_err(|e| {
@@ -57,8 +55,7 @@ pub async fn undo_change_checkpoint(
     scope: UndoCheckpointScope,
     state: State<'_, AppCoreState>,
 ) -> Result<UndoCheckpointResult, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    let store = mesh.runtime().store().clone();
+    let store = state.embedded_runtime.store().clone();
     tokio::task::spawn_blocking(move || execute_selective_undo(&store, scope))
         .await
         .map_err(|e| {

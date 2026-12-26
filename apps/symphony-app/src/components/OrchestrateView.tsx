@@ -1244,6 +1244,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const [goalCheckpoints, setGoalCheckpoints] = useState<ChangeCheckpoint[]>(
     [],
   );
+  const prevGeneratingCheckpointsRef = useRef(false);
 
   const refreshGoalCheckpoints = useCallback(async () => {
     if (!activeGoalId) {
@@ -1262,10 +1263,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   useEffect(() => {
     void refreshGoalCheckpoints();
-  }, [refreshGoalCheckpoints]);
+  }, [refreshGoalCheckpoints, timeline.length]);
 
   useEffect(() => {
-    const wasGenerating = prevGeneratingRef.current;
+    const wasGenerating = prevGeneratingCheckpointsRef.current;
+    prevGeneratingCheckpointsRef.current = isGenerating;
     if (!isGenerating && wasGenerating) {
       void refreshGoalCheckpoints();
     }

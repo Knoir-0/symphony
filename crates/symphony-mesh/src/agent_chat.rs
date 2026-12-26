@@ -1538,73 +1538,85 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
 
     // Commit any remaining agent-modified files as a Main Agent checkpoint and bind all
     // checkpoints created during this turn to `assistant_msg.id` and `active_run_id`.
-    if checkpointing_enabled && !res.modified_files.is_empty() {
-        let main_cp_id = Uuid::now_v7();
-        let summary = res
-            .final_content
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("Agent changes")
-            .trim()
-            .chars()
-            .take(120)
-            .collect::<String>();
-        match symphony_exec::create_checkpoint_commit(
-            std::path::Path::new(&effective_worktree_path),
-            &symphony_exec::CreateCheckpointCommitRequest {
-                checkpoint_id: main_cp_id,
-                goal_id,
-                run_id: active_run_id,
-                agent_role: "conductor".into(),
-                agent_label: "Main Agent".into(),
-                summary: summary.clone(),
-                modified_files: res.modified_files.clone(),
-            },
-        ) {
-            Ok(Some(committed)) => {
-                let cp = symphony_core::domain::ChangeCheckpoint {
-                    id: main_cp_id,
-                    workspace_id: workspace.id,
-                    goal_id,
-                    run_id: active_run_id,
-                    turn_message_id: Some(assistant_msg.id),
-                    agent_role: "conductor".into(),
-                    agent_label: "Main Agent".into(),
-                    branch_name: committed.branch_name,
-                    worktree_path: effective_worktree_path.clone(),
-                    commit_sha: committed.commit_sha,
-                    parent_sha: committed.parent_sha,
-                    summary,
-                    status: symphony_core::domain::CheckpointStatus::Active,
-                    reverted_by_sha: None,
-                    created_at: chrono::Utc::now(),
-                    reverted_at: None,
-                    files: committed
-                        .files
-                        .into_iter()
-                        .map(|f| symphony_core::domain::ChangeCheckpointFile {
-                            checkpoint_id: main_cp_id,
-                            file_path: f.file_path,
-                            additions: f.additions,
-                            deletions: f.deletions,
-                            status: symphony_core::domain::CheckpointFileStatus::Active,
-                            reverted_by_sha: None,
-                        })
-                        .collect(),
-                };
-                if runtime.store().insert_change_checkpoint(&cp).is_ok() {
-                    if let Ok(mut guard) = created_checkpoint_ids.lock() {
-                        guard.push(main_cp_id);
-                    }
+    if checkpointing_enabled {
+        let mut main_modified = res.modified_files.clone();
+        if effective_worktree_path != workspace.root_path {
+            for dirty in symphony_exec::list_dirty_worktree_files(std::path::Path::new(
+                &effective_worktree_path,
+            )) {
+                if !main_modified.contains(&dirty) {
+                    main_modified.push(dirty);
                 }
             }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::debug!(
-                    goal_id = %goal_id,
-                    error = %err,
-                    "skipped main-agent git checkpoint commit"
-                );
+        }
+        if !main_modified.is_empty() {
+            let main_cp_id = Uuid::now_v7();
+            let summary = res
+                .final_content
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("Agent changes")
+                .trim()
+                .chars()
+                .take(120)
+                .collect::<String>();
+            match symphony_exec::create_checkpoint_commit(
+                std::path::Path::new(&effective_worktree_path),
+                &symphony_exec::CreateCheckpointCommitRequest {
+                    checkpoint_id: main_cp_id,
+                    goal_id,
+                    run_id: active_run_id,
+                    agent_role: "conductor".into(),
+                    agent_label: "Main Agent".into(),
+                    summary: summary.clone(),
+                    modified_files: main_modified,
+                },
+            ) {
+                Ok(Some(committed)) => {
+                    let cp = symphony_core::domain::ChangeCheckpoint {
+                        id: main_cp_id,
+                        workspace_id: workspace.id,
+                        goal_id,
+                        run_id: active_run_id,
+                        turn_message_id: Some(assistant_msg.id),
+                        agent_role: "conductor".into(),
+                        agent_label: "Main Agent".into(),
+                        branch_name: committed.branch_name,
+                        worktree_path: effective_worktree_path.clone(),
+                        commit_sha: committed.commit_sha,
+                        parent_sha: committed.parent_sha,
+                        summary,
+                        status: symphony_core::domain::CheckpointStatus::Active,
+                        reverted_by_sha: None,
+                        created_at: chrono::Utc::now(),
+                        reverted_at: None,
+                        files: committed
+                            .files
+                            .into_iter()
+                            .map(|f| symphony_core::domain::ChangeCheckpointFile {
+                                checkpoint_id: main_cp_id,
+                                file_path: f.file_path,
+                                additions: f.additions,
+                                deletions: f.deletions,
+                                status: symphony_core::domain::CheckpointFileStatus::Active,
+                                reverted_by_sha: None,
+                            })
+                            .collect(),
+                    };
+                    if runtime.store().insert_change_checkpoint(&cp).is_ok() {
+                        if let Ok(mut guard) = created_checkpoint_ids.lock() {
+                            guard.push(main_cp_id);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::debug!(
+                        goal_id = %goal_id,
+                        error = %err,
+                        "skipped main-agent git checkpoint commit"
+                    );
+                }
             }
         }
     }
