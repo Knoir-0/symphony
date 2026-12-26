@@ -16,6 +16,7 @@ import {
   ChevronFirst,
   ChevronLast,
   FolderGit2,
+  GitCommitHorizontal,
   Loader2,
   Pencil,
   Play,
@@ -32,6 +33,7 @@ import {
   deleteAutomation,
   listAutomationRuns,
   listAutomations,
+  listChangeCheckpoints,
   recordErrorLog,
   runAutomationNow,
   subscribeAutomationEvents,
@@ -44,6 +46,7 @@ import {
   AutomationRun,
   AutomationRunStatus,
   AutomationSchedule,
+  ChangeCheckpoint,
   ChatAgentMode,
   InstalledModel,
   PairedPeerStatusView,
@@ -62,6 +65,7 @@ import { MetaTag, StatusDot, StatusPill } from "./ui/Badge";
 import { InlineConfirm } from "./ui/InlineConfirm";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { MarkdownContent } from "./MarkdownContent";
+import { ChangeCheckpointsPanel } from "./ChangeCheckpointsPanel";
 import {
   AutomationTreePanel,
   type AutomateFilter,
@@ -368,6 +372,10 @@ export function AutomateView({
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
+  const [runCheckpoints, setRunCheckpoints] = useState<
+    Record<string, ChangeCheckpoint[]>
+  >({});
+  const [openChangesRunId, setOpenChangesRunId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -578,23 +586,54 @@ export function AutomateView({
     }
   }, [daemonPort, onSummaryChange, reportError]);
 
+  const refreshRunCheckpoints = useCallback(
+    async (runList: AutomationRun[]) => {
+      const candidates = runList.filter((r) => r.tool_calls_count > 0 || r.goal_id);
+      if (candidates.length === 0) {
+        setRunCheckpoints({});
+        return;
+      }
+      const entries = await Promise.all(
+        candidates.slice(0, 20).map(async (run) => {
+          try {
+            const cps = await listChangeCheckpoints(daemonPort, {
+              runId: run.id,
+            });
+            return [run.id, cps] as const;
+          } catch {
+            return [run.id, [] as ChangeCheckpoint[]] as const;
+          }
+        }),
+      );
+      const next: Record<string, ChangeCheckpoint[]> = {};
+      for (const [id, cps] of entries) {
+        if (cps.length > 0) next[id] = cps;
+      }
+      setRunCheckpoints(next);
+    },
+    [daemonPort],
+  );
+
   const refreshRuns = useCallback(
     async (automationId: string | null) => {
       if (!automationId) {
         setRuns([]);
+        setRunCheckpoints({});
+        setOpenChangesRunId(null);
         return;
       }
       setLoadingRuns(true);
       try {
         const list = await listAutomationRuns(daemonPort, automationId, 40);
         setRuns(list);
+        void refreshRunCheckpoints(list);
       } catch (err) {
         reportError(err);
       } finally {
         setLoadingRuns(false);
       }
     },
-    [daemonPort, reportError],
+    [daemonPort, refreshRunCheckpoints, reportError],
   );
 
   useEffect(() => {
@@ -2038,6 +2077,8 @@ export function AutomateView({
                             runs.map((run) => {
                               const meta = runStatusMeta(run.status);
                               const expanded = !!expandedRunIds[run.id];
+                              const runCps = runCheckpoints[run.id] ?? [];
+                              const changesOpen = openChangesRunId === run.id;
                               const hasPreview = Boolean(
                                 run.output_preview || run.error_text,
                               );
@@ -2107,6 +2148,28 @@ export function AutomateView({
                                     </div>
 
                                     <div className="flex items-center gap-1.5 shrink-0">
+                                      {runCps.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setOpenChangesRunId((prev) =>
+                                              prev === run.id ? null : run.id,
+                                            )
+                                          }
+                                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[0.6875rem] transition ${
+                                            changesOpen
+                                              ? "border border-violet-400/35 bg-violet-500/15 text-violet-200 font-medium"
+                                              : "text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/70"
+                                          }`}
+                                        >
+                                          <GitCommitHorizontal
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                          Changes ({runCps.length})
+                                        </button>
+                                      )}
+
                                       {hasPreview && (
                                         <button
                                           type="button"
@@ -2147,6 +2210,28 @@ export function AutomateView({
                                       )}
                                     </div>
                                   </div>
+
+                                  {runCps.length > 0 && (
+                                    <ChangeCheckpointsPanel
+                                      daemonPort={daemonPort}
+                                      checkpoints={runCps}
+                                      groupUndoScope={{
+                                        kind: "run",
+                                        run_id: run.id,
+                                      }}
+                                      groupUndoLabel="Undo Run"
+                                      variant="automate"
+                                      expanded={changesOpen}
+                                      onToggleExpanded={() =>
+                                        setOpenChangesRunId((prev) =>
+                                          prev === run.id ? null : run.id,
+                                        )
+                                      }
+                                      onChanged={() =>
+                                        refreshRunCheckpoints(runs)
+                                      }
+                                    />
+                                  )}
 
                                   {expanded &&
                                     hasPreview &&

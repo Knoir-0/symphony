@@ -1,4 +1,5 @@
 mod automations;
+mod checkpoints;
 mod goals;
 mod migrations;
 mod models;

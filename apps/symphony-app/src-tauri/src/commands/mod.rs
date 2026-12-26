@@ -2,6 +2,7 @@ use symphony_core::error_log::{record_error_log, ErrorLogLevel};
 
 pub mod automations;
 pub mod chat;
+pub mod checkpoints;
 pub mod fleet;
 pub mod goals;
 pub mod models;

@@ -570,6 +570,9 @@ pub fn run() {
             commands::automations::run_automation_now,
             commands::automations::cancel_automation_run,
             commands::automations::list_automation_runs,
+            commands::checkpoints::list_change_checkpoints,
+            commands::checkpoints::get_checkpoint_file_diff,
+            commands::checkpoints::undo_change_checkpoint,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Symphony Tauri application");

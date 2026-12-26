@@ -576,6 +576,40 @@ impl AutomationScheduler {
             }
         }
 
+        // Provision a persistent per-automation Git worktree/branch for agent-mode runs so
+        // multi-hour scheduled runs build an isolated, selectively undoable commit history.
+        if automation.agent_mode.eq_ignore_ascii_case("agent") {
+            if let Some(ws_id) = automation.workspace_id {
+                if let Ok(Some(ws)) = self.inner.runtime.store().get_workspace(ws_id) {
+                    if !ws.is_android_hosted() {
+                        let ws_root = std::path::PathBuf::from(&ws.root_path);
+                        match symphony_exec::ensure_automation_worktree(
+                            &ws_root,
+                            &ws.default_branch,
+                            automation.id,
+                            &automation.name,
+                        ) {
+                            Ok(wt_info) => {
+                                let wt_str = wt_info.worktree_path.display().to_string();
+                                let _ = self.inner.runtime.store().set_goal_worktree(
+                                    goal.id,
+                                    Some(&wt_str),
+                                    Some(&wt_info.branch_name),
+                                );
+                            }
+                            Err(e) => {
+                                warn!(
+                                    automation_id = %automation.id,
+                                    error = %e,
+                                    "skipping isolated automation worktree (falling back to workspace root)"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let run = AutomationRun {
             id: run_id,
             automation_id,

@@ -8,4 +8,5 @@ export * from "./api/goals";
 export * from "./api/permissions";
 export * from "./api/skills";
 export * from "./api/automations";
+export * from "./api/checkpoints";
 export * from "./api/logs";

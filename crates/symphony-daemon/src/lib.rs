@@ -2,6 +2,7 @@
 //! and OS service installers (`launchd` on macOS, `systemd --user` on Linux) for Symphony.
 
 pub mod automations_api;
+pub mod checkpoints_api;
 pub mod error_log_layer;
 pub mod http_api;
 pub mod scheduler;

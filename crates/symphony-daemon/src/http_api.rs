@@ -47,6 +47,9 @@ use crate::automations_api::{
     handle_list_automations, handle_run_automation, handle_toggle_automation,
     handle_update_automation,
 };
+use crate::checkpoints_api::{
+    handle_get_checkpoint_diff, handle_list_checkpoints, handle_undo_checkpoint,
+};
 use crate::scheduler::AutomationScheduler;
 use crate::service::{query_service_status, DaemonServiceStatus};
 use crate::skills_api::{
@@ -63,7 +66,7 @@ use crate::skills_api::{
 /// `symphony-app` checks this so it never proxies to an older/stale external
 /// `symphony-daemon` binary that lacks newer endpoints (e.g. `/v1/skills`,
 /// `/v1/tools`, `/v1/mcp/servers`).
-pub const DAEMON_API_REVISION: u32 = 3;
+pub const DAEMON_API_REVISION: u32 = 4;
 
 /// Shared state mounted into the `symphony-daemon` loopback HTTP router (`127.0.0.1:<port>`).
 #[derive(Clone)]
@@ -527,6 +530,9 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route("/v1/automations/:id/run", post(handle_run_automation))
         .route("/v1/automations/:id/cancel", post(handle_cancel_automation))
         .route("/v1/automations/:id/runs", get(handle_list_automation_runs))
+        .route("/v1/checkpoints", get(handle_list_checkpoints))
+        .route("/v1/checkpoints/:id/diff", get(handle_get_checkpoint_diff))
+        .route("/v1/checkpoints/undo", post(handle_undo_checkpoint))
         .with_state(Arc::new(state.clone()))
         .merge({
             let skills_state = Arc::new(SkillsRouterState::from_daemon(state));

@@ -2,6 +2,7 @@
 //! for explicitly authorized `code_exec` hosts (`PLAN.md` §4.3, §6.4, §9 Phase 4).
 
 pub mod agent_tools;
+pub mod checkpoints;
 pub mod git;
 pub mod ingest;
 pub mod js_runtime;
@@ -17,6 +18,12 @@ use symphony_core::{Result, SymphonyError};
 
 pub use agent_tools::{
     detect_default_linter_command, execute_exec_tool, ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
+};
+pub use checkpoints::{
+    create_checkpoint_commit, current_git_branch, ensure_automation_worktree,
+    get_checkpoint_file_diff, is_git_repo_with_head, slugify_branch_segment,
+    undo_checkpoint_commits, CheckpointFileStat, CreateCheckpointCommitRequest,
+    CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome, UndoTargetCommit, WorktreeBranchInfo,
 };
 pub use git::{inspect_git_repository, GitRepoMetadata};
 pub use ingest::truncate_head_tail;

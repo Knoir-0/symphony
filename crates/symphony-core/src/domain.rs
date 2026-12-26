@@ -1997,3 +1997,115 @@ impl Default for ExternalProviderPolicy {
         }
     }
 }
+
+/// Lifecycle state of an atomic Git checkpoint created by an agent or subagent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointStatus {
+    #[default]
+    Active,
+    PartiallyReverted,
+    Reverted,
+}
+
+/// Lifecycle state of an individual file inside a [`ChangeCheckpoint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointFileStatus {
+    #[default]
+    Active,
+    Reverted,
+}
+
+/// Per-file diff metadata and revert state belonging to a [`ChangeCheckpoint`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeCheckpointFile {
+    pub checkpoint_id: Uuid,
+    pub file_path: String,
+    pub additions: u32,
+    pub deletions: u32,
+    #[serde(default)]
+    pub status: CheckpointFileStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted_by_sha: Option<String>,
+}
+
+/// Atomic Git commit checkpoint created for a main agent turn or delegated subagent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeCheckpoint {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub goal_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_message_id: Option<Uuid>,
+    /// `"conductor"` or `"subagent"`.
+    pub agent_role: String,
+    pub agent_label: String,
+    pub branch_name: String,
+    pub worktree_path: String,
+    pub commit_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_sha: Option<String>,
+    pub summary: String,
+    #[serde(default)]
+    pub status: CheckpointStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted_by_sha: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub files: Vec<ChangeCheckpointFile>,
+}
+
+/// Target granularity for a selective undo operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UndoCheckpointScope {
+    Run {
+        run_id: Uuid,
+    },
+    Turn {
+        goal_id: Uuid,
+        turn_message_id: Uuid,
+    },
+    Checkpoint {
+        checkpoint_id: Uuid,
+    },
+    File {
+        checkpoint_id: Uuid,
+        file_path: String,
+    },
+}
+
+/// Details of a later commit that overlaps lines being undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoConflictEntry {
+    pub file_path: String,
+    pub conflicting_commit_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_checkpoint_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_agent_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_run_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_summary: Option<String>,
+}
+
+/// Outcome of a selective undo request (clean revert or conflict report with zero mutations).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoCheckpointResult {
+    pub reverted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revert_commit_sha: Option<String>,
+    #[serde(default)]
+    pub reverted_checkpoint_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub reverted_files: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<UndoConflictEntry>,
+    pub message: String,
+}

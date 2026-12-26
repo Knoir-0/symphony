@@ -72,7 +72,8 @@ import {
   type PermissionApproval,
   type PermissionApprovalStatus,
 } from "../types";
-import { formatBytes } from "../api";
+import { formatBytes, listChangeCheckpoints } from "../api";
+import type { ChangeCheckpoint } from "../types";
 import { ProjectTreePanel } from "./orchestrate/ProjectTreePanel";
 import { StatusDot, type SemanticTone } from "./ui/Badge";
 import { useToast } from "./ui/Toast";
@@ -109,6 +110,7 @@ import {
   type HtmlPreviewItem,
 } from "./HtmlPreviewFrame";
 import { ToolCallsPanel } from "./ToolCallsPanel";
+import { ChangeCheckpointsPanel } from "./ChangeCheckpointsPanel";
 import { buildOrchestrateTimeline } from "../orchestrateTimeline";
 import {
   MemoryWorkspace,
@@ -1237,6 +1239,36 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     prevGeneratingRef.current = isGenerating;
   }, [isGenerating, liveStreamBlocks, activeSession?.status]);
 
+  const [goalCheckpoints, setGoalCheckpoints] = useState<ChangeCheckpoint[]>(
+    [],
+  );
+
+  const refreshGoalCheckpoints = useCallback(async () => {
+    if (!activeGoalId) {
+      setGoalCheckpoints([]);
+      return;
+    }
+    try {
+      const list = await listChangeCheckpoints(status.daemon_port, {
+        goalId: activeGoalId,
+      });
+      setGoalCheckpoints(list);
+    } catch {
+      // Non-fatal: older daemons or non-git sessions may not have checkpoints.
+    }
+  }, [activeGoalId, status.daemon_port]);
+
+  useEffect(() => {
+    void refreshGoalCheckpoints();
+  }, [refreshGoalCheckpoints]);
+
+  useEffect(() => {
+    const wasGenerating = prevGeneratingRef.current;
+    if (!isGenerating && wasGenerating) {
+      void refreshGoalCheckpoints();
+    }
+  }, [isGenerating, refreshGoalCheckpoints]);
+
   const hasChatContent =
     timeline.length > 0 || liveStreamBlocks.length > 0 || isGenerating;
 
@@ -2294,6 +2326,47 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             </div>
                           );
                         })}
+                        {(() => {
+                          if (!activeGoalId || goalCheckpoints.length === 0) {
+                            return null;
+                          }
+                          const msgIds = new Set(
+                            entry.blocks
+                              .filter((b) => b.kind === "text")
+                              .map((b) => b.message.id),
+                          );
+                          const turnCps = goalCheckpoints.filter((cp) => {
+                            if (cp.turn_message_id) {
+                              return msgIds.has(cp.turn_message_id);
+                            }
+                            return isLastEntry;
+                          });
+                          if (turnCps.length === 0) return null;
+                          const primaryMsgId =
+                            turnCps.find((c) => c.turn_message_id)
+                              ?.turn_message_id ??
+                            Array.from(msgIds)[msgIds.size - 1];
+                          const groupScope = primaryMsgId
+                            ? ({
+                                kind: "turn",
+                                goal_id: activeGoalId,
+                                turn_message_id: primaryMsgId,
+                              } as const)
+                            : ({
+                                kind: "checkpoint",
+                                checkpoint_id: turnCps[0].id,
+                              } as const);
+                          return (
+                            <ChangeCheckpointsPanel
+                              daemonPort={status.daemon_port}
+                              checkpoints={turnCps}
+                              groupUndoScope={groupScope}
+                              groupUndoLabel="Undo Turn"
+                              variant="orchestrate"
+                              onChanged={refreshGoalCheckpoints}
+                            />
+                          );
+                        })()}
                         {turnMarkdownText.length > 0 && (
                           <div className="flex items-center gap-2 pt-0.5 text-[0.6875rem] text-zinc-500 opacity-85 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-within:opacity-100 transition-opacity">
                             <button

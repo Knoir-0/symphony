@@ -1280,3 +1280,66 @@ export interface PermissionApproval {
   created_at: string;
   resolved_at?: string | null;
 }
+
+export type CheckpointStatus = "active" | "partially_reverted" | "reverted";
+export type CheckpointFileStatus = "active" | "reverted";
+
+export interface ChangeCheckpointFile {
+  checkpoint_id: string;
+  file_path: string;
+  additions: number;
+  deletions: number;
+  status: CheckpointFileStatus;
+  reverted_by_sha?: string | null;
+}
+
+export interface ChangeCheckpoint {
+  id: string;
+  workspace_id: string;
+  goal_id: string;
+  run_id?: string | null;
+  turn_message_id?: string | null;
+  agent_role: string;
+  agent_label: string;
+  branch_name: string;
+  worktree_path: string;
+  commit_sha: string;
+  parent_sha?: string | null;
+  summary: string;
+  status: CheckpointStatus;
+  reverted_by_sha?: string | null;
+  created_at: string;
+  reverted_at?: string | null;
+  files: ChangeCheckpointFile[];
+}
+
+export type UndoCheckpointScope =
+  | { kind: "run"; run_id: string }
+  | { kind: "turn"; goal_id: string; turn_message_id: string }
+  | { kind: "checkpoint"; checkpoint_id: string }
+  | { kind: "file"; checkpoint_id: string; file_path: string };
+
+export interface UndoConflictEntry {
+  file_path: string;
+  conflicting_commit_sha: string;
+  conflicting_checkpoint_id?: string | null;
+  conflicting_agent_label?: string | null;
+  conflicting_run_id?: string | null;
+  conflicting_summary?: string | null;
+}
+
+export interface UndoCheckpointResult {
+  reverted: boolean;
+  revert_commit_sha?: string | null;
+  reverted_checkpoint_ids: string[];
+  reverted_files: string[];
+  conflicts: UndoConflictEntry[];
+  message: string;
+}
+
+export interface CheckpointDiffResponse {
+  checkpoint_id: string;
+  file_path: string;
+  commit_sha: string;
+  diff: string;
+}

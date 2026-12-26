@@ -344,7 +344,50 @@ struct Migration {
     disable_foreign_keys: bool,
 }
 
-const MIGRATIONS: &[Migration] = &[];
+const MIGRATION_0002_CHANGE_CHECKPOINTS: &str = r#"
+CREATE TABLE IF NOT EXISTS change_checkpoints (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    run_id TEXT REFERENCES automation_runs(id) ON DELETE SET NULL,
+    turn_message_id TEXT,
+    agent_role TEXT NOT NULL,
+    agent_label TEXT NOT NULL,
+    branch_name TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    parent_sha TEXT,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    reverted_by_sha TEXT,
+    created_at TEXT NOT NULL,
+    reverted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_change_checkpoints_goal
+    ON change_checkpoints(goal_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_change_checkpoints_run
+    ON change_checkpoints(run_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_change_checkpoints_commit
+    ON change_checkpoints(commit_sha);
+
+CREATE TABLE IF NOT EXISTS change_checkpoint_files (
+    checkpoint_id TEXT NOT NULL REFERENCES change_checkpoints(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    additions INTEGER NOT NULL DEFAULT 0,
+    deletions INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    reverted_by_sha TEXT,
+    PRIMARY KEY (checkpoint_id, file_path)
+);
+CREATE INDEX IF NOT EXISTS idx_change_checkpoint_files_cp
+    ON change_checkpoint_files(checkpoint_id);
+"#;
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 2,
+    sql: MIGRATION_0002_CHANGE_CHECKPOINTS,
+    disable_foreign_keys: false,
+}];
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(
