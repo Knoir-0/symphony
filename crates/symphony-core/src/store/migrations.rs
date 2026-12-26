@@ -4,8 +4,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::Result;
 
 /// Idempotent base schema (`CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`).
-/// Squashed pre-1.0 schema; add numbered entries to `MIGRATIONS` starting at version 2
-/// for post-release `ALTER TABLE` or data migrations.
+/// Squashed pre-1.0 schema (legacy databases already record versions `1..=12` in
+/// `schema_migrations`); add new numbered entries to `MIGRATIONS` starting at version 14.
 const MIGRATION_0001_INITIAL: &str = r#"
 CREATE TABLE IF NOT EXISTS mesh_peers (
     node_id TEXT PRIMARY KEY,
@@ -344,7 +344,7 @@ struct Migration {
     disable_foreign_keys: bool,
 }
 
-const MIGRATION_0002_CHANGE_CHECKPOINTS: &str = r#"
+const MIGRATION_0013_CHANGE_CHECKPOINTS: &str = r#"
 CREATE TABLE IF NOT EXISTS change_checkpoints (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -384,8 +384,8 @@ CREATE INDEX IF NOT EXISTS idx_change_checkpoint_files_cp
 "#;
 
 const MIGRATIONS: &[Migration] = &[Migration {
-    version: 2,
-    sql: MIGRATION_0002_CHANGE_CHECKPOINTS,
+    version: 13,
+    sql: MIGRATION_0013_CHANGE_CHECKPOINTS,
     disable_foreign_keys: false,
 }];
 
@@ -484,4 +484,46 @@ fn ensure_column_exists(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_change_checkpoints_on_legacy_db_with_versions_1_to_12() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        for v in 1..=12_i64 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, '2026-12-12T00:00:00Z')",
+                params![v],
+            )
+            .unwrap();
+        }
+
+        run_migrations(&conn).unwrap();
+
+        let tables: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('change_checkpoints', 'change_checkpoint_files') ORDER BY name",
+                )
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            tables,
+            vec!["change_checkpoint_files", "change_checkpoints"]
+        );
+    }
 }

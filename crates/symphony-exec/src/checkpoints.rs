@@ -145,6 +145,24 @@ fn ensure_symphony_git_exclude(repo_root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Resolves the effective workspace directory inside a checked-out Git worktree.
+///
+/// `git worktree add` always checks out the repository root, so when `workspace_root`
+/// is a subdirectory of a Git repository (non-empty `git rev-parse --show-prefix`),
+/// the corresponding subdirectory inside `worktree_dir` must be returned.
+fn resolve_worktree_workspace_dir(worktree_dir: PathBuf, rel_prefix: &str) -> PathBuf {
+    let trimmed = rel_prefix.trim().trim_matches(|c| c == '/' || c == '\\');
+    if trimmed.is_empty() {
+        return worktree_dir;
+    }
+    let sub = worktree_dir.join(trimmed);
+    if sub.is_dir() {
+        sub
+    } else {
+        worktree_dir
+    }
+}
+
 /// Ensures a persistent per-automation Git worktree exists under `<workspace_root>/.symphony/worktrees/`
 /// checked out on a dedicated branch `symphony/auto/<slug>-<short8>`.
 pub fn ensure_automation_worktree(
@@ -161,6 +179,9 @@ pub fn ensure_automation_worktree(
     }
     ensure_symphony_git_exclude(workspace_root)?;
 
+    let rel_prefix =
+        run_git_sync(workspace_root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+
     let short_id = &automation_id.simple().to_string()[..8];
     let slug = slugify_branch_segment(automation_name);
     let branch_name = format!("symphony/auto/{slug}-{short_id}");
@@ -172,7 +193,7 @@ pub fn ensure_automation_worktree(
     if worktree_dir.exists() && is_git_repo_with_head(&worktree_dir) {
         let active_branch = current_git_branch(&worktree_dir).unwrap_or(branch_name);
         return Ok(WorktreeBranchInfo {
-            worktree_path: worktree_dir,
+            worktree_path: resolve_worktree_workspace_dir(worktree_dir, &rel_prefix),
             branch_name: active_branch,
         });
     }
@@ -210,7 +231,7 @@ pub fn ensure_automation_worktree(
     }
 
     Ok(WorktreeBranchInfo {
-        worktree_path: worktree_dir,
+        worktree_path: resolve_worktree_workspace_dir(worktree_dir, &rel_prefix),
         branch_name,
     })
 }
@@ -245,8 +266,9 @@ pub fn create_checkpoint_commit(
     }
     run_git_sync(worktree_root, &add_args)?;
 
-    // Inspect staged numstat for just those paths.
-    let mut numstat_args: Vec<&str> = vec!["diff", "--cached", "--numstat", "--"];
+    // Inspect staged numstat for just those paths (relative to worktree_root so
+    // subdirectory workspaces record workspace-relative paths).
+    let mut numstat_args: Vec<&str> = vec!["diff", "--cached", "--relative", "--numstat", "--"];
     for p in &unique_paths {
         numstat_args.push(p.as_str());
     }
@@ -428,7 +450,10 @@ fn list_commit_files(
     parent_sha: Option<&str>,
 ) -> Result<Vec<String>> {
     let raw = if let Some(parent) = parent_sha.filter(|s| !s.trim().is_empty()) {
-        run_git_sync(worktree_root, &["diff", "--name-only", parent, commit_sha])?
+        run_git_sync(
+            worktree_root,
+            &["diff", "--relative", "--name-only", parent, commit_sha],
+        )?
     } else {
         run_git_sync(
             worktree_root,
@@ -436,6 +461,7 @@ fn list_commit_files(
                 "diff-tree",
                 "--no-commit-id",
                 "--name-only",
+                "--relative",
                 "-r",
                 commit_sha,
             ],
@@ -813,6 +839,119 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(wt.worktree_path.join("auth.rs")).unwrap(),
             "fn check() -> bool {\n    false\n}\n"
+        );
+    }
+
+    #[test]
+    fn subdirectory_workspace_worktree_and_checkpoints() {
+        let tmp = tempdir().unwrap();
+        let repo_root = tmp.path();
+        run_git_sync(repo_root, &["init", "-b", "main"]).unwrap();
+        run_git_sync(repo_root, &["config", "user.name", "Test"]).unwrap();
+        run_git_sync(repo_root, &["config", "user.email", "test@local"]).unwrap();
+        std::fs::write(repo_root.join("index.html"), "<h1>Root</h1>\n").unwrap();
+        let playground = repo_root.join("playground");
+        std::fs::create_dir_all(playground.join("games/peg-panic")).unwrap();
+        std::fs::write(
+            playground.join("games/peg-panic/script.js"),
+            "let paused = false;\n",
+        )
+        .unwrap();
+        run_git_sync(repo_root, &["add", "."]).unwrap();
+        run_git_sync(repo_root, &["commit", "-m", "initial"]).unwrap();
+
+        let auto_id = Uuid::now_v7();
+        let wt = ensure_automation_worktree(&playground, "main", auto_id, "Bug Fix").unwrap();
+        assert!(
+            wt.worktree_path.ends_with("playground"),
+            "expected worktree_path to point to playground subdir, got {}",
+            wt.worktree_path.display()
+        );
+        assert!(wt.worktree_path.join("games/peg-panic/script.js").is_file());
+
+        // Second call (existing worktree path) must also resolve to the subdirectory.
+        let wt_again = ensure_automation_worktree(&playground, "main", auto_id, "Bug Fix").unwrap();
+        assert_eq!(wt_again.worktree_path, wt.worktree_path);
+
+        // Edit an existing file and add a new file using workspace-relative paths.
+        std::fs::write(
+            wt.worktree_path.join("games/peg-panic/script.js"),
+            "let paused = true;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            wt.worktree_path.join("smoke-peg.js"),
+            "console.log('ok');\n",
+        )
+        .unwrap();
+
+        let cp_id = Uuid::now_v7();
+        let cp = create_checkpoint_commit(
+            &wt.worktree_path,
+            &CreateCheckpointCommitRequest {
+                checkpoint_id: cp_id,
+                goal_id: Uuid::now_v7(),
+                run_id: None,
+                agent_role: "conductor".into(),
+                agent_label: "Main Agent".into(),
+                summary: "Pause on blur".into(),
+                modified_files: vec!["games/peg-panic/script.js".into(), "smoke-peg.js".into()],
+            },
+        )
+        .unwrap()
+        .expect("checkpoint commit should succeed in subdirectory workspace");
+
+        let recorded_paths: Vec<&str> = cp.files.iter().map(|f| f.file_path.as_str()).collect();
+        assert_eq!(
+            recorded_paths,
+            vec!["games/peg-panic/script.js", "smoke-peg.js"]
+        );
+
+        // Diff lookup must work with workspace-relative paths.
+        let diff = get_checkpoint_file_diff(
+            &wt.worktree_path,
+            &cp.commit_sha,
+            cp.parent_sha.as_deref(),
+            "games/peg-panic/script.js",
+        )
+        .unwrap();
+        assert!(diff.contains("let paused = true;"));
+
+        // Single-file undo works cleanly.
+        let single_undo = undo_checkpoint_commits(
+            &wt.worktree_path,
+            &[UndoTargetCommit {
+                checkpoint_id: cp_id,
+                commit_sha: cp.commit_sha.clone(),
+                parent_sha: cp.parent_sha.clone(),
+                file_paths: Some(vec!["smoke-peg.js".into()]),
+            }],
+            "[symphony] Revert smoke-peg.js",
+        )
+        .unwrap();
+        assert!(matches!(single_undo, GitUndoOutcome::Reverted { .. }));
+        assert!(!wt.worktree_path.join("smoke-peg.js").exists());
+        assert_eq!(
+            std::fs::read_to_string(wt.worktree_path.join("games/peg-panic/script.js")).unwrap(),
+            "let paused = true;\n"
+        );
+
+        // Undo the remaining file from the checkpoint.
+        let rest_undo = undo_checkpoint_commits(
+            &wt.worktree_path,
+            &[UndoTargetCommit {
+                checkpoint_id: cp_id,
+                commit_sha: cp.commit_sha.clone(),
+                parent_sha: cp.parent_sha.clone(),
+                file_paths: Some(vec!["games/peg-panic/script.js".into()]),
+            }],
+            "[symphony] Revert script.js",
+        )
+        .unwrap();
+        assert!(matches!(rest_undo, GitUndoOutcome::Reverted { .. }));
+        assert_eq!(
+            std::fs::read_to_string(wt.worktree_path.join("games/peg-panic/script.js")).unwrap(),
+            "let paused = false;\n"
         );
     }
 }
