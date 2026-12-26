@@ -122,6 +122,7 @@ import {
 } from "./orchestrate/SlashCommandMenu";
 import { QuestionQueueCard } from "./orchestrate/QuestionQueueCard";
 import { ApprovalQueueCard } from "./orchestrate/ApprovalQueueCard";
+import { TurnDotRail } from "./orchestrate/TurnDotRail";
 import { InlineConfirm } from "./ui/InlineConfirm";
 
 export type ProjectAddMode = "none" | "manual_folder";
@@ -1028,6 +1029,106 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     lastScrollTopRef.current = el.scrollTop;
   }, []);
 
+  const timeline = useMemo(
+    () => buildOrchestrateTimeline(messages, toolInvocations),
+    [messages, toolInvocations],
+  );
+
+  const userTurns = useMemo(
+    () =>
+      timeline
+        .filter(
+          (entry): entry is Extract<typeof entry, { kind: "user" }> =>
+            entry.kind === "user",
+        )
+        .map((entry) => {
+          const raw = entry.message.content.replace(/\s+/g, " ").trim();
+          const preview =
+            raw.length > 56
+              ? `${raw.slice(0, 56)}…`
+              : raw ||
+                (entry.message.attachments?.length
+                  ? `${entry.message.attachments.length} attachment${entry.message.attachments.length === 1 ? "" : "s"}`
+                  : "");
+          return { id: entry.id, preview };
+        }),
+    [timeline],
+  );
+
+  const [activeUserTurnIndex, setActiveUserTurnIndex] = useState(0);
+  const turnScrollRafRef = useRef<number | null>(null);
+
+  const syncActiveUserTurnFromScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el || userTurns.length < 2) return;
+
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= 8) {
+      setActiveUserTurnIndex(userTurns.length - 1);
+      return;
+    }
+
+    const turnNodes = el.querySelectorAll<HTMLElement>("[data-user-turn-id]");
+    if (turnNodes.length === 0) return;
+
+    const paneRect = el.getBoundingClientRect();
+    const anchorY = paneRect.top + paneRect.height * 0.35;
+    let activeIdx = 0;
+
+    turnNodes.forEach((node, idx) => {
+      if (node.getBoundingClientRect().top <= anchorY) {
+        activeIdx = idx;
+      }
+    });
+
+    setActiveUserTurnIndex(activeIdx);
+  }, [userTurns.length]);
+
+  const scheduleSyncActiveUserTurn = useCallback(() => {
+    if (turnScrollRafRef.current !== null) return;
+    turnScrollRafRef.current = window.requestAnimationFrame(() => {
+      turnScrollRafRef.current = null;
+      syncActiveUserTurnFromScroll();
+    });
+  }, [syncActiveUserTurnFromScroll]);
+
+  useEffect(() => {
+    return () => {
+      if (turnScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(turnScrollRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (userTurns.length < 2) {
+      setActiveUserTurnIndex(0);
+      return;
+    }
+    if (shouldAutoScrollRef.current) {
+      setActiveUserTurnIndex(userTurns.length - 1);
+    } else {
+      scheduleSyncActiveUserTurn();
+    }
+  }, [activeGoalId, userTurns.length, scheduleSyncActiveUserTurn]);
+
+  const handleJumpToTurn = useCallback(
+    (turnId: string, index: number) => {
+      const container = messagesScrollRef.current;
+      if (!container) return;
+      const target = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-user-turn-id]"),
+      ).find((node) => node.dataset.userTurnId === turnId);
+      if (!target) return;
+
+      shouldAutoScrollRef.current = index === userTurns.length - 1;
+      pendingInitialScrollRef.current = false;
+      setActiveUserTurnIndex(index);
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [userTurns.length],
+  );
+
   const handleMessagesScroll = useCallback(() => {
     const el = messagesScrollRef.current;
     if (!el) return;
@@ -1040,6 +1141,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     // Ignore bounce/overscroll at the very bottom (e.g. macOS rubber-banding).
     if (distanceFromBottom <= 8) {
       shouldAutoScrollRef.current = true;
+      scheduleSyncActiveUserTurn();
       return;
     }
 
@@ -1047,6 +1149,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     if (currentScrollTop < prevScrollTop - 2) {
       shouldAutoScrollRef.current = false;
       pendingInitialScrollRef.current = false;
+      scheduleSyncActiveUserTurn();
       return;
     }
 
@@ -1054,12 +1157,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     if (distanceFromBottom <= 32 && currentScrollTop >= prevScrollTop) {
       shouldAutoScrollRef.current = true;
     }
-  }, []);
 
-  const timeline = useMemo(
-    () => buildOrchestrateTimeline(messages, toolInvocations),
-    [messages, toolInvocations],
-  );
+    scheduleSyncActiveUserTurn();
+  }, [scheduleSyncActiveUserTurn]);
 
   const sessionPreviews = useMemo<HtmlPreviewItem[]>(() => {
     const items: HtmlPreviewItem[] = [];
@@ -2012,13 +2112,23 @@ export function OrchestrateView(props: OrchestrateViewProps) {
               onClose={() => setCanvasPreviewIndex(null)}
             />
           ) : (
-            <div
-              key={activeGoalId ?? "__new__"}
-              ref={messagesScrollRef}
-              onScroll={handleMessagesScroll}
-              className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4 sm:py-6"
-            >
-            <div className="max-w-3xl mx-auto h-full flex flex-col">
+            <div className="relative flex-1 flex min-h-0">
+              <TurnDotRail
+                turns={userTurns}
+                activeIndex={activeUserTurnIndex}
+                onJumpToTurn={handleJumpToTurn}
+              />
+              <div
+                key={activeGoalId ?? "__new__"}
+                ref={messagesScrollRef}
+                onScroll={handleMessagesScroll}
+                className={`flex-1 overflow-y-auto min-h-0 py-4 sm:py-6 ${
+                  userTurns.length >= 2
+                    ? "pl-6 pr-3.5 sm:px-8"
+                    : "px-3.5 sm:px-6"
+                }`}
+              >
+              <div className="max-w-3xl mx-auto h-full flex flex-col">
               {timeline.length === 0 &&
               liveStreamBlocks.length === 0 &&
               !isGenerating ? (
@@ -2096,7 +2206,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     if (entry.kind === "user") {
                       const msgAttachments = entry.message.attachments ?? [];
                       return (
-                        <div key={entry.id} className="flex justify-end">
+                        <div
+                          key={entry.id}
+                          data-user-turn-id={entry.id}
+                          className="flex justify-end scroll-mt-4"
+                        >
                           <div className="max-w-[85%] rounded-2xl rounded-br-md border border-violet-400/35 bg-violet-500/15 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-zinc-100 space-y-2">
                             {msgAttachments.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
@@ -2266,8 +2380,9 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                   )}
                 </div>
               )}
+              </div>
+              </div>
             </div>
-          </div>
           )}
 
           {/* Quiet Capsule Adaptive Composer */}
