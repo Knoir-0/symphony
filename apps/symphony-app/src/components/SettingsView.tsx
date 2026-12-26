@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Scale,
   ScrollText,
+  Settings,
   ShieldCheck,
   Sun,
 } from "lucide-react";
@@ -1513,11 +1514,11 @@ export function SettingsView({
 
       {/* Desktop Collapsible & Resizable Left Rail (lg+) */}
       {railOpen && (
-        <div className="hidden lg:flex shrink-0 min-h-0 relative">
+        <>
           <aside
             style={{ width: `${railWidth}px` }}
             aria-label="Settings sections"
-            className="flex flex-col min-h-0 border-r border-zinc-800/80 bg-zinc-900/35 overflow-hidden"
+            className="hidden lg:flex shrink-0 flex-col min-w-0 min-h-0 bg-zinc-900/35 overflow-hidden"
           >
             {renderRailContent(false)}
           </aside>
@@ -1525,11 +1526,12 @@ export function SettingsView({
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize settings rail"
+            aria-label="Resize settings panel"
             aria-valuemin={RAIL_MIN_WIDTH}
             aria-valuemax={RAIL_MAX_WIDTH}
             aria-valuenow={railWidth}
             tabIndex={0}
+            title="Drag to resize · Double-click to reset"
             onPointerDown={handleRailPointerDown}
             onPointerMove={handleRailPointerMove}
             onPointerUp={finishRailDrag}
@@ -1543,13 +1545,22 @@ export function SettingsView({
               persistRailWidth(next);
             }}
             onKeyDown={handleRailKeyDown}
-            className={`w-1 cursor-col-resize select-none transition-colors ${
-              isResizingRail
-                ? "bg-violet-500/60"
-                : "bg-transparent hover:bg-violet-500/40"
-            }`}
-          />
-        </div>
+            className="hidden lg:flex relative w-px shrink-0 bg-zinc-800/80 cursor-col-resize group focus:outline-none z-10"
+          >
+            <span
+              aria-hidden="true"
+              className="absolute inset-y-0 -left-1 -right-1"
+            />
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 transition-all duration-150 ${
+                isResizingRail
+                  ? "w-0.5 bg-violet-500"
+                  : "w-px bg-transparent group-hover:w-0.5 group-hover:bg-violet-500/70 group-focus-visible:w-0.5 group-focus-visible:bg-violet-500"
+              }`}
+            />
+          </div>
+        </>
       )}
 
       {/* Right Workspace Pane (desktop always visible, mobile visible when mobileDetailOpen) */}
@@ -1566,7 +1577,7 @@ export function SettingsView({
               onClick={() => setRailOpen((prev) => !prev)}
               aria-label={railOpen ? "Hide settings rail" : "Show settings rail"}
               title={railOpen ? "Hide settings rail" : "Show settings rail"}
-              className="h-7 w-7 rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+              className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition"
             >
               {railOpen ? (
                 <ChevronFirst className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1575,13 +1586,17 @@ export function SettingsView({
               )}
             </button>
 
-            <div className="flex items-center gap-1.5 text-xs min-w-0">
-              <span className="text-zinc-400">Settings</span>
-              <span className="text-zinc-700">/</span>
-              <span className="font-semibold text-zinc-100 truncate">
-                {activeMeta.label}
-              </span>
-            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+              <Settings
+                className="h-3.5 w-3.5 text-violet-400"
+                aria-hidden="true"
+              />
+              <span>Settings</span>
+            </span>
+            <span className="text-zinc-600 text-xs shrink-0">/</span>
+            <h1 className="text-sm font-semibold text-zinc-100 truncate">
+              {activeMeta.label}
+            </h1>
           </div>
 
           <div className="flex items-center gap-2 text-[0.6875rem] text-zinc-500 font-mono shrink-0">

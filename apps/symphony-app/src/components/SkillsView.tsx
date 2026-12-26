@@ -1506,36 +1506,6 @@ export function SkillsView({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {!railOpen && !isEditing && tab === "playbooks" && (
-                <button
-                  type="button"
-                  onClick={() => openCreatePlaybook()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  New
-                </button>
-              )}
-              {!railOpen && !isEditing && tab === "tools" && (
-                <button
-                  type="button"
-                  onClick={openCreateCustomTool}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  New
-                </button>
-              )}
-              {!railOpen && !isEditing && tab === "mcp" && (
-                <button
-                  type="button"
-                  onClick={openCreateMcp}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Connect
-                </button>
-              )}
               {renderHeaderStatusPill()}
             </div>
           </header>

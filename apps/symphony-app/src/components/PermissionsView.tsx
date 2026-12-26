@@ -875,7 +875,9 @@ export function PermissionsView({
                   {selectedWorkspace.root_path}
                 </span>
               )}
+            </div>
 
+            <div className="flex items-center gap-2 shrink-0">
               {isGlobalSelected ? (
                 <StatusPill tone="violet" dotColor="bg-violet-400">
                   System Baseline

@@ -1900,12 +1900,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                     title={
                       orchestrateRailOpen
-                        ? "Collapse threads rail"
+                        ? "Hide threads rail"
                         : "Show threads rail"
                     }
                     aria-label={
                       orchestrateRailOpen
-                        ? "Collapse threads rail"
+                        ? "Hide threads rail"
                         : "Show threads rail"
                     }
                   >
@@ -2052,12 +2052,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                 className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                 title={
                   orchestrateRailOpen
-                    ? "Collapse threads rail"
+                    ? "Hide threads rail"
                     : "Show threads rail"
                 }
                 aria-label={
                   orchestrateRailOpen
-                    ? "Collapse threads rail"
+                    ? "Hide threads rail"
                     : "Show threads rail"
                 }
               >

@@ -1387,12 +1387,12 @@ export function AutomateView({
                     className="h-7 w-7 rounded-full border border-transparent hover:border-zinc-800 hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
                     title={
                       railOpen
-                        ? "Collapse automations rail"
+                        ? "Hide automations rail"
                         : "Show automations rail"
                     }
                     aria-label={
                       railOpen
-                        ? "Collapse automations rail"
+                        ? "Hide automations rail"
                         : "Show automations rail"
                     }
                   >

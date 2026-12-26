@@ -1109,7 +1109,7 @@ export function ModelsView({
 
         {/* Desktop Compact h-12 Studio Header (Navigation-only) */}
         <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
-          <div className="flex items-center gap-2 min-w-0 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setRailOpen((v) => !v)}
@@ -1123,13 +1123,19 @@ export function ModelsView({
                 <ChevronLast className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </button>
-            <span className="text-zinc-500">Models</span>
-            <span className="text-zinc-700">/</span>
-            <span className="text-zinc-400">{detailGroup}</span>
-            <span className="text-zinc-700">/</span>
-            <span className="font-semibold text-zinc-100 truncate">
-              {detailTitle}
+            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+              <HardDriveDownload
+                className="h-3.5 w-3.5 text-violet-400"
+                aria-hidden="true"
+              />
+              <span>Models</span>
             </span>
+            <span className="text-zinc-600 text-xs shrink-0">/</span>
+            <span className="text-xs text-zinc-400 shrink-0">{detailGroup}</span>
+            <span className="text-zinc-600 text-xs shrink-0">/</span>
+            <h1 className="text-sm font-semibold text-zinc-100 truncate">
+              {detailTitle}
+            </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">

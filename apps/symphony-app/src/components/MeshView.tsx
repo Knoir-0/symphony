@@ -13,6 +13,7 @@ import {
   ArrowLeft,
   ChevronFirst,
   ChevronLast,
+  Cpu,
   HardDrive,
   KeyRound,
   Link2,
@@ -1646,7 +1647,7 @@ export function MeshView({
 
         {/* Desktop Navigation-Only Single-Line Studio Top Bar */}
         <header className="hidden lg:flex items-center justify-between gap-3 h-12 px-4 border-b border-zinc-800/70 bg-zinc-950 shrink-0">
-          <div className="flex items-center gap-2 min-w-0 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setRailOpen((prev) => !prev)}
@@ -1661,36 +1662,22 @@ export function MeshView({
               )}
             </button>
 
-            <span className="text-zinc-500 shrink-0">Mesh</span>
-            <span className="text-zinc-700 shrink-0">/</span>
-            <span className="text-zinc-400 shrink-0">{detailGroup}</span>
-            <span className="text-zinc-700 shrink-0">/</span>
-            <h1 className="font-semibold text-zinc-100 truncate">
+            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+              <Cpu
+                className="h-3.5 w-3.5 text-violet-400"
+                aria-hidden="true"
+              />
+              <span>Mesh</span>
+            </span>
+            <span className="text-zinc-600 text-xs shrink-0">/</span>
+            <span className="text-xs text-zinc-400 shrink-0">{detailGroup}</span>
+            <span className="text-zinc-600 text-xs shrink-0">/</span>
+            <h1 className="text-sm font-semibold text-zinc-100 truncate">
               {detailTitle}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!railOpen && selectedId !== "host" && (
-              <button
-                type="button"
-                onClick={() => handleSelectItem("host", false)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
-              >
-                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-                Add Device
-              </button>
-            )}
-            {!railOpen && selectedId !== "join" && (
-              <button
-                type="button"
-                onClick={() => handleSelectItem("join", false)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-violet-500/60 text-xs font-medium text-zinc-200 transition"
-              >
-                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                Join Mesh
-              </button>
-            )}
             {renderComputePill()}
             {renderHeaderStatusPill()}
           </div>
