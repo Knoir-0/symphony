@@ -63,6 +63,7 @@ export interface ProjectTreePanelProps {
   onSelectSession: (session: ChatSession) => void;
   onCreateSession: (projectId?: string | null) => void;
   onDeleteSession: (goalId: string) => void;
+  onClearAllUnread: () => void;
   onSyncFleet: () => void;
   onOpenNetworkSection: () => void;
 }
@@ -99,6 +100,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     onSelectSession,
     onCreateSession,
     onDeleteSession,
+    onClearAllUnread,
     onSyncFleet,
     onOpenNetworkSection,
   } = props;
@@ -127,21 +129,35 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
 
   const activeSessions = useMemo(() => {
     if (normalizedQuery) return [];
-    return sessions.filter(
-      (s) =>
-        Boolean(generatingGoalIds[s.id]) ||
-        Boolean(pendingQuestionGoalIds[s.id]) ||
-        Boolean(chatErrorByGoal[s.id]) ||
-        Boolean(unreadGoalIds[s.id]),
-    );
+    const priority = (s: ChatSession) => {
+      if (chatErrorByGoal[s.id]) return 0;
+      if (pendingQuestionGoalIds[s.id]) return 1;
+      if (generatingGoalIds[s.id]) return 2;
+      return 3;
+    };
+    return sessions
+      .filter(
+        (s) =>
+          Boolean(generatingGoalIds[s.id]) ||
+          Boolean(pendingQuestionGoalIds[s.id]) ||
+          Boolean(chatErrorByGoal[s.id]),
+      )
+      .sort((a, b) => priority(a) - priority(b));
   }, [
     normalizedQuery,
     sessions,
     generatingGoalIds,
     pendingQuestionGoalIds,
     chatErrorByGoal,
-    unreadGoalIds,
   ]);
+
+  const unreadSessions = useMemo(() => {
+    if (normalizedQuery) return [];
+    const activeIds = new Set(activeSessions.map((s) => s.id));
+    return sessions.filter(
+      (s) => Boolean(unreadGoalIds[s.id]) && !activeIds.has(s.id),
+    );
+  }, [normalizedQuery, sessions, unreadGoalIds, activeSessions]);
 
   const filteredUnassigned = useMemo(() => {
     if (!normalizedQuery) return unassignedSessions;
@@ -289,7 +305,11 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
     );
   };
 
-  const renderTruncatedSessionList = (groupKey: string, list: ChatSession[]) => {
+  const renderTruncatedSessionList = (
+    groupKey: string,
+    list: ChatSession[],
+    options?: { showProjectName?: boolean },
+  ) => {
     const isShowingAll =
       Boolean(normalizedQuery) ||
       Boolean(expandedThreadListIds[groupKey]) ||
@@ -301,7 +321,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
 
     return (
       <>
-        {displayed.map((sess) => renderSessionRow(sess))}
+        {displayed.map((sess) => renderSessionRow(sess, options))}
         {!normalizedQuery &&
           list.length > DEFAULT_VISIBLE_THREADS_PER_GROUP && (
             <button
@@ -514,9 +534,42 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                       : "space-y-0.5"
                   }
                 >
-                  {activeSessions.map((sess) =>
-                    renderSessionRow(sess, { showProjectName: true }),
-                  )}
+                  {renderTruncatedSessionList("__active__", activeSessions, {
+                    showProjectName: true,
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Pinned Unread Section */}
+            {unreadSessions.length > 0 && (
+              <div className="space-y-1">
+                <div className="px-2 flex items-center justify-between gap-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-500">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span>Unread</span>
+                    <span className="font-mono text-[0.625rem]">
+                      {unreadSessions.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClearAllUnread}
+                    aria-label="Clear all unread chats"
+                    className="touch-target normal-case tracking-normal font-medium text-[0.6875rem] text-zinc-400 hover:text-zinc-200 px-1.5 py-0.5 rounded-full hover:bg-zinc-800/70 transition shrink-0"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div
+                  className={
+                    isMobile
+                      ? "rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-1 space-y-0.5"
+                      : "space-y-0.5"
+                  }
+                >
+                  {renderTruncatedSessionList("__unread__", unreadSessions, {
+                    showProjectName: true,
+                  })}
                 </div>
               </div>
             )}

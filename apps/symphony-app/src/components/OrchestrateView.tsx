@@ -246,6 +246,7 @@ export interface OrchestrateViewProps {
   onRemoveAttachment: (localId: string) => void;
   onSetActiveGoalId: (id: string | null) => void;
   onSetActiveProjectId: (id: string | null) => void;
+  onClearAllUnread: () => void;
 
   onToggleProjectExpanded: (projectId: string) => void;
   onSelectProjectFolder: () => void;
@@ -352,6 +353,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     onRemoveAttachment,
     onSetActiveGoalId,
     onSetActiveProjectId,
+    onClearAllUnread,
     onToggleProjectExpanded,
     onSelectProjectFolder,
     onAddManualFolder,
@@ -1679,6 +1681,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
         }
       }}
       onDeleteSession={onDeleteSession}
+      onClearAllUnread={onClearAllUnread}
       onSyncFleet={onSyncFleet}
       onOpenNetworkSection={() => onSetSection("mesh")}
     />

@@ -743,6 +743,10 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const clearAllUnread = useCallback(() => {
+    setUnreadGoalIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, []);
   const [lastTurnTpsByGoal, setLastTurnTpsByGoal] = useState<
     Record<string, number>
   >({});
@@ -3308,6 +3312,7 @@ export default function App() {
             }}
             onSetActiveGoalId={handleSelectActiveGoal}
             onSetActiveProjectId={setActiveProjectId}
+            onClearAllUnread={clearAllUnread}
             onToggleProjectExpanded={toggleProjectExpanded}
             onSelectProjectFolder={() => void handleSelectProjectFolder()}
             onAddManualFolder={handleAddManualFolder}
