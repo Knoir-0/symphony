@@ -1260,15 +1260,12 @@ pub(super) fn build_live_mesh_snapshot(
     mesh_report: Option<&MeshStatusReport>,
     allowed_tool_names: &HashSet<String>,
     _read_only: bool,
-    skip_mesh_playbook_hint: bool,
 ) -> Option<String> {
     if !allowed_tool_names.contains("delegate_subtasks") {
         return None;
     }
 
     let mut lines: Vec<String> = Vec::new();
-    let mut ready_remote_count: Option<usize> = None;
-    let mut online_remote_count: Option<usize> = None;
 
     if let Some(report) = mesh_report {
         let remote_online: Vec<&MeshDeviceStatus> = report
@@ -1281,9 +1278,6 @@ pub(super) fn build_live_mesh_snapshot(
             .copied()
             .filter(|d| d.available_for_work && d.in_flight_slots < d.max_slots.max(1))
             .collect();
-
-        ready_remote_count = Some(remote_ready.len());
-        online_remote_count = Some(remote_online.len());
 
         if !remote_ready.is_empty() {
             let summary: Vec<String> = remote_ready
@@ -1371,22 +1365,6 @@ pub(super) fn build_live_mesh_snapshot(
                     .to_string(),
             );
         }
-    }
-
-    if matches!(
-        (ready_remote_count, online_remote_count),
-        (Some(0), Some(0))
-    ) {
-        lines.push(
-            "- Current Mode: Local node only — handle small reads locally and reserve `delegate_subtasks` for isolated `role: \"researcher\"` exploration.".to_string(),
-        );
-    }
-
-    if !skip_mesh_playbook_hint {
-        lines.push(
-            "- Playbook: For complex multi-step coordination, call `load_skill` with `mesh-delegation` to load the full Mesh Orchestration Playbook."
-                .to_string(),
-        );
     }
 
     if lines.is_empty() {

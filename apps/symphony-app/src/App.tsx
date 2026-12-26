@@ -2369,7 +2369,7 @@ export default function App() {
         const answerText = parts.join(" — ") || "(no reply)";
         return `${idx + 1}. **${promptTitle}**\n   ${answerText}`;
       });
-      const formattedReply = `**Answers to your questions:**\n\n${lines.join("\n\n")}`;
+      const formattedReply = lines.join("\n\n");
       await dispatchChatPrompt(goalId, formattedReply);
     } catch (err) {
       setChatErrorByGoal((prev) => ({ ...prev, [goalId]: String(err) }));

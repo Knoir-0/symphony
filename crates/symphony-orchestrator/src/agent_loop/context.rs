@@ -976,7 +976,7 @@ pub(super) fn compact_conversation_messages(
     running_jobs: &[String],
     same_turn_tool_summaries: &[String],
     before_tokens: usize,
-    openai_tools: &[Value],
+    _openai_tools: &[Value],
 ) {
     let system_msg = messages.first().cloned();
 
@@ -1051,7 +1051,6 @@ pub(super) fn compact_conversation_messages(
     if let Some(sys) = system_msg {
         rebuilt.push(sys);
     }
-    let compact_idx = rebuilt.len();
     rebuilt.push(AgentChatMessage::user(format!(
         "[Context Compacted]\nOriginal task:\n{initial_user_prompt}\n{files_section}{jobs_section}{same_turn_section}{recent_reads_section}\nWorking summary from previous turns:\n{summary}\n\nContinue the task from this compacted state."
     )));
@@ -1087,14 +1086,6 @@ pub(super) fn compact_conversation_messages(
         ));
     }
 
-    let after_tokens = estimate_messages_tokens(&rebuilt, openai_tools);
-    if let Some(compact_msg) = rebuilt.get_mut(compact_idx) {
-        if let Some(ref mut content) = compact_msg.content {
-            content.push_str(&format!(
-                "\n(Compacted estimated prompt size: ~{before_tokens} -> ~{after_tokens} tokens.)"
-            ));
-        }
-    }
     *messages = rebuilt;
 }
 
@@ -1856,4 +1847,102 @@ fn strip_surrounding_bold(s: &str) -> &str {
         }
     }
     trimmed
+}
+
+fn turn_context_section_key(section: &str) -> String {
+    let trimmed = section.trim();
+    if trimmed.starts_with("Mesh Skill Available:") {
+        "mesh_skill".to_string()
+    } else if trimmed.starts_with("Workspace Memory Notes:") {
+        "workspace_memories".to_string()
+    } else if trimmed.starts_with("Live Mesh Fleet:") {
+        "live_mesh".to_string()
+    } else if trimmed.starts_with("### Active Skill: ") {
+        trimmed.lines().next().unwrap_or(trimmed).trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_turn_context_section_header(line: &str) -> bool {
+    line.starts_with("Mesh Skill Available:")
+        || line.starts_with("Workspace Memory Notes:")
+        || line.starts_with("Live Mesh Fleet:")
+        || line.starts_with("### Active Skill: ")
+}
+
+fn parse_turn_context_block(body: &str) -> Vec<String> {
+    let mut sections: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in body.lines() {
+        if is_turn_context_section_header(line) && !current.is_empty() {
+            let joined = current.join("\n").trim().to_string();
+            if !joined.is_empty() {
+                sections.push(joined);
+            }
+            current.clear();
+        }
+        current.push(line);
+    }
+    if !current.is_empty() {
+        let joined = current.join("\n").trim().to_string();
+        if !joined.is_empty() {
+            sections.push(joined);
+        }
+    }
+    sections
+}
+
+/// Drops `<turn_context>` sections whose exact text already matches the most recent injection
+/// for that section kind in `history_messages`, avoiding redundant re-injection across turns
+/// while preserving the prior KV-cache prefix byte-for-byte.
+pub(super) fn dedupe_turn_context_sections(
+    history_messages: &[AgentChatMessage],
+    sections: Vec<String>,
+) -> Vec<String> {
+    if sections.is_empty() || history_messages.is_empty() {
+        return sections;
+    }
+
+    let mut latest_by_key: HashMap<String, String> = HashMap::new();
+    for msg in history_messages {
+        if msg.role != "user" {
+            continue;
+        }
+        let Some(content) = msg.content.as_deref() else {
+            continue;
+        };
+        let mut cursor = content;
+        while let Some(start) = cursor.find("<turn_context>") {
+            let after_open = &cursor[start + "<turn_context>".len()..];
+            let Some(end) = after_open.find("</turn_context>") else {
+                break;
+            };
+            let body = &after_open[..end];
+            for sec in parse_turn_context_block(body) {
+                let key = turn_context_section_key(&sec);
+                latest_by_key.insert(key, sec);
+            }
+            cursor = &after_open[end + "</turn_context>".len()..];
+        }
+    }
+
+    if latest_by_key.is_empty() {
+        return sections;
+    }
+
+    let mut filtered = Vec::with_capacity(sections.len());
+    for sec in sections {
+        let trimmed = sec.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = turn_context_section_key(trimmed);
+        if latest_by_key.get(&key).map(String::as_str) == Some(trimmed) {
+            continue;
+        }
+        latest_by_key.insert(key, trimmed.to_string());
+        filtered.push(sec);
+    }
+    filtered
 }

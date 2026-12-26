@@ -39,9 +39,10 @@ use background_jobs::{
 };
 use context::{
     calibrated_messages_tokens, compact_conversation_messages, compact_older_tool_outputs,
-    context_warn_trigger_tokens, extract_markdown_questions, mechanical_compact_target_tokens,
-    mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
-    strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
+    context_warn_trigger_tokens, dedupe_turn_context_sections, extract_markdown_questions,
+    mechanical_compact_target_tokens, mechanical_compact_trigger_tokens,
+    parse_context_overflow_error, push_user_notice, strip_think_blocks_for_history,
+    trim_messages_for_context_recovery, trim_messages_for_wrap_up,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
@@ -516,15 +517,6 @@ where
     let mut preferred_tools: Vec<String> = Vec::new();
     let mut turn_context_sections: Vec<String> = Vec::new();
 
-    if has_ready_remote_peer {
-        if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
-            turn_context_sections.push(format!(
-                "Mesh Skill Available:\n- `{}`: {}",
-                mesh_skill.name, mesh_skill.description
-            ));
-        }
-    }
-
     for sk in &auto_skills {
         loaded_skills.push(sk.name.clone());
         for t in &sk.recommended_tools {
@@ -540,6 +532,15 @@ where
             "### Active Skill: `{}`\n{}",
             sk.name, sk.instructions
         ));
+    }
+
+    if has_ready_remote_peer && !loaded_skills.iter().any(|s| s == "mesh-delegation") {
+        if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
+            turn_context_sections.push(format!(
+                "Mesh Skill Available:\n- `{}`: {}",
+                mesh_skill.name, mesh_skill.description
+            ));
+        }
     }
 
     // Only trim/expand `openai_tools` dynamically on small-context models (<= 16K) where every
@@ -631,15 +632,9 @@ where
             enriched_system.push_str("\n\n");
             enriched_system.push_str(&static_orch);
         }
-        let skip_mesh_playbook_hint = !has_ready_remote_peer
-            || loaded_skills.iter().any(|s| s == "mesh-delegation")
-            || skill_catalog.get_enabled("mesh-delegation").is_none();
-        if let Some(live_mesh) = build_live_mesh_snapshot(
-            mesh_report.as_ref(),
-            &allowed_tool_names,
-            config.read_only,
-            skip_mesh_playbook_hint,
-        ) {
+        if let Some(live_mesh) =
+            build_live_mesh_snapshot(mesh_report.as_ref(), &allowed_tool_names, config.read_only)
+        {
             turn_context_sections.push(live_mesh);
         }
     }
@@ -686,6 +681,7 @@ where
             messages.push(h);
         }
     }
+    let turn_context_sections = dedupe_turn_context_sections(&messages, turn_context_sections);
     let turn_context_block = if turn_context_sections.is_empty() {
         None
     } else {

@@ -2606,7 +2606,7 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         "messages[0] must remain byte-identical regardless of live mesh peer availability"
     );
     assert!(user_local.contains("No remote peers are currently online (local node only)"));
-    assert!(user_local.contains("Local node only"));
+    assert!(!user_local.contains("Current Mode:"));
 }
 
 #[tokio::test]
@@ -6838,9 +6838,9 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
     assert!(!sys_not_sharing.contains("### Active Skill: `mesh-delegation`"));
     assert!(!sys_not_sharing.contains("call `load_skill` with `mesh-delegation`"));
 
-    // 4. Remote peer online, sharing compute, and has a free slot -> shown & auto-matched.
+    // 4. Remote peer online, sharing compute, and has a free slot -> auto-matched (omits redundant index line).
     let sys_ready = run_with_devices(vec![make_peer(true, 0, 1)]).await;
-    assert!(sys_ready.contains("- `mesh-delegation`:"));
+    assert!(!sys_ready.contains("Mesh Skill Available:"));
     assert!(sys_ready.contains("### Active Skill: `mesh-delegation`"));
 }
 
@@ -8256,4 +8256,65 @@ fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
     );
     assert!(!placeholder.success);
     assert!(placeholder.output.contains("compaction placeholder"));
+}
+
+#[test]
+fn dedupe_turn_context_sections_skips_unchanged_and_reemits_changes() {
+    use super::context::dedupe_turn_context_sections;
+
+    let mem_v1 = "Workspace Memory Notes:\n- `arch`: Rust + React".to_string();
+    let mem_v2 =
+        "Workspace Memory Notes:\n- `arch`: Rust + React\n- `ui`: Quiet Studio".to_string();
+    let skill_a = "### Active Skill: `rust-dev`\nParagraph 1.\n\nParagraph 2.".to_string();
+    let fleet_solo =
+        "Live Mesh Fleet: No remote peers are currently online (local node only).".to_string();
+    let fleet_ready =
+        "Live Mesh Fleet: 1 remote peer(s) idle and ready right now (GPU Rig).".to_string();
+
+    // Turn 1: empty history keeps all sections.
+    let t1 = dedupe_turn_context_sections(
+        &[],
+        vec![mem_v1.clone(), skill_a.clone(), fleet_solo.clone()],
+    );
+    assert_eq!(
+        t1,
+        vec![mem_v1.clone(), skill_a.clone(), fleet_solo.clone()]
+    );
+
+    // Turn 2: identical sections already in prior <turn_context> are all dropped.
+    let history_t1 = vec![
+        AgentChatMessage::user(format!(
+            "<turn_context>\n{}\n</turn_context>\n\nFirst prompt",
+            t1.join("\n\n")
+        )),
+        AgentChatMessage::assistant("First reply"),
+    ];
+    let t2 = dedupe_turn_context_sections(
+        &history_t1,
+        vec![mem_v1.clone(), skill_a.clone(), fleet_solo.clone()],
+    );
+    assert!(
+        t2.is_empty(),
+        "unchanged turn_context sections should be omitted"
+    );
+
+    // Turn 3: changed memory + changed fleet are emitted; unchanged skill is skipped.
+    let t3 = dedupe_turn_context_sections(
+        &history_t1,
+        vec![mem_v2.clone(), skill_a.clone(), fleet_ready.clone()],
+    );
+    assert_eq!(t3, vec![mem_v2.clone(), fleet_ready.clone()]);
+
+    // Turn 4: fleet reverts back to solo -> must be re-emitted because latest state was fleet_ready.
+    let mut history_t3 = history_t1;
+    history_t3.push(AgentChatMessage::user(format!(
+        "<turn_context>\n{}\n</turn_context>\n\nThird prompt",
+        t3.join("\n\n")
+    )));
+    history_t3.push(AgentChatMessage::assistant("Third reply"));
+    let t4 = dedupe_turn_context_sections(
+        &history_t3,
+        vec![mem_v2.clone(), skill_a.clone(), fleet_solo.clone()],
+    );
+    assert_eq!(t4, vec![fleet_solo]);
 }
