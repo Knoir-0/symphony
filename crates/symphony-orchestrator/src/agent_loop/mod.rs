@@ -22,7 +22,9 @@ use symphony_core::permissions::{
 };
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::ToolExecutionOutput;
-use symphony_inference::{strip_xml_tool_calls, AgentChatMessage, ToolChatCompletionOutput};
+use symphony_inference::{
+    contains_tool_call_markup, strip_xml_tool_calls, AgentChatMessage, ToolChatCompletionOutput,
+};
 use symphony_skills::{McpClientManager, SkillCatalog, ToolCategory, ToolFilter, ToolRegistry};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -736,6 +738,7 @@ where
     let mut token_scale: f64 = 1.0;
     let mut overflow_recoveries = 0usize;
     let mut truncated_empty_recoveries = 0usize;
+    let mut malformed_tool_call_recoveries = 0usize;
     let mut final_content;
 
     loop {
@@ -1007,6 +1010,27 @@ where
                     push_user_notice(&mut messages, completed_notices.join("\n\n"));
                     continue;
                 }
+            }
+            if contains_tool_call_markup(&out.content) {
+                let cleaned = strip_xml_tool_calls(&out.content);
+                if can_continue && malformed_tool_call_recoveries < 2 {
+                    malformed_tool_call_recoveries += 1;
+                    if let Some(history_prose) = strip_think_blocks_for_history(&cleaned) {
+                        messages.push(AgentChatMessage::assistant(history_prose));
+                    }
+                    push_user_notice(
+                        &mut messages,
+                        "Your previous tool call was malformed or incomplete and was NOT executed. Emit a complete, properly closed <tool_call name=\"...\">{\"param\": \"value\"}</tool_call> with valid JSON (escape newlines as \\n), or provide a plain-text final answer.".to_string(),
+                    );
+                    continue;
+                }
+                final_content = if cleaned.trim().is_empty() {
+                    "[Tool call could not be parsed and was not executed. Please try again.]"
+                        .to_string()
+                } else {
+                    cleaned
+                };
+                break;
             }
             final_content = out.content;
             break;

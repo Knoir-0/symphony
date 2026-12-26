@@ -300,24 +300,28 @@ pub fn effective_context_for_hardware(
 
 /// Maximum safe context window (in tokens) for Android devices based on total and usable RAM.
 ///
-/// - `< 12 GB` RAM: up to `16K` (`16_384`)
-/// - `12 GB` tier (`>= 12_000 MB` total, `>= 3_500 MB` usable): up to `32K` (`32_768`)
-/// - `16+ GB` flagship/tablet tier (`>= 15_000 MB` total, `>= 6_000 MB` usable): up to `64K` (`65_536`)
+/// LiteRT-LM allocates unquantized GPU/NPU KV caches plus accelerator scratch buffers, so Android
+/// caps are intentionally more conservative than desktop `llama.cpp` quantized-KV tiers to prevent
+/// `lmkd` kills and GPU driver OOM reboots:
+/// - `< 12 GB` RAM: up to `8K` (`8_192`)
+/// - `12 GB` tier (`>= 12_000 MB` total, `>= 3_500 MB` usable): up to `16K` (`16_384`)
+/// - `16+ GB` flagship/tablet tier (`>= 15_000 MB` total, `>= 6_000 MB` usable): up to `32K` (`32_768`)
 pub fn android_max_context_for_ram(total_ram_mb: u64, usable_mem_mb: u64) -> u32 {
     if total_ram_mb >= 15_000 && usable_mem_mb >= 6_000 {
-        65_536
-    } else if total_ram_mb >= 12_000 && usable_mem_mb >= 3_500 {
         32_768
-    } else {
+    } else if total_ram_mb >= 12_000 && usable_mem_mb >= 3_500 {
         16_384
+    } else {
+        8_192
     }
 }
 
 /// Computes the effective `--ctx-size` for a model on the local host:
 /// - Honors explicit `context_override` directly.
-/// - Caps downward on `LinuxArm64` (`8K`) and `<= 4 GiB` discrete GPUs (`8K–16K`) to prevent OOM.
-/// - Scales upward automatically on high-RAM desktop hosts (up to `128K`–`256K`) and Android
-///   devices (up to `16K`–`64K` based on RAM tier) when usable memory leaves comfortable KV-cache headroom.
+/// - Caps downward on `LinuxArm64` (`8K`), tight-RAM Android devices (`4K–8K`), and `<= 4 GiB`
+///   discrete GPUs (`8K–16K`) to prevent OOM.
+/// - Scales upward automatically on high-RAM desktop hosts (up to `128K`–`256K`) and high-RAM
+///   Android devices (up to `16K`–`32K`) when usable memory leaves comfortable KV-cache headroom.
 pub fn effective_context_for_hardware_with_quant(
     hardware: &HardwareProfile,
     model: &InstalledModel,
@@ -336,22 +340,33 @@ pub fn effective_context_for_hardware_with_quant(
         return Some(model.recommended_context.min(8_192));
     }
     if hardware.platform == PlatformTarget::Android {
+        let max_ctx = android_max_context_for_ram(hardware.total_ram_mb, hardware.usable_mem_mb);
+        // Tight-RAM Android devices: cap downward to 4K when model + OS safety buffer exceeds
+        // usable memory so LiteRT-LM GPU/NPU KV allocation does not trigger `lmkd` or reboots.
+        if model_mb.saturating_add(1_536) > hardware.usable_mem_mb {
+            let safe_cap = model.recommended_context.min(4_096);
+            return (safe_cap < model.recommended_context).then_some(safe_cap);
+        }
+        if model.recommended_context > max_ctx {
+            return Some(max_ctx);
+        }
         if model.recommended_context < 8_192 {
             return None;
         }
-        let max_ctx = android_max_context_for_ram(hardware.total_ram_mb, hardware.usable_mem_mb);
+        // LiteRT-LM uses unquantized KV caches + GPU/NPU scratch buffers (~2.5x llama.cpp Q8/Q4),
+        // so require at least 2 GiB OS/runtime headroom before scaling above recommended_context.
         let headroom_mb = hardware
             .usable_mem_mb
             .saturating_sub(model_mb)
-            .saturating_sub(1_024);
-        if headroom_mb < 512 {
+            .saturating_sub(2_048);
+        if headroom_mb < 1_024 {
             return None;
         }
-        let kv_budget_mb = (headroom_mb.saturating_mul(55)) / 100;
-        for &tier in &[65_536u32, 32_768, 16_384] {
-            if tier <= max_ctx
-                && tier > model.recommended_context
-                && estimate_kv_cache_mib(model, tier, kv_quant) <= kv_budget_mb
+        let kv_budget_mb = (headroom_mb.saturating_mul(45)) / 100;
+        for &tier in &[32_768u32, 16_384] {
+            let litert_kv_mib =
+                (estimate_kv_cache_mib(model, tier, kv_quant).saturating_mul(5)) / 2;
+            if tier <= max_ctx && tier > model.recommended_context && litert_kv_mib <= kv_budget_mb
             {
                 return Some(tier);
             }

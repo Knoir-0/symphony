@@ -8318,3 +8318,119 @@ fn dedupe_turn_context_sections_skips_unchanged_and_reemits_changes() {
     );
     assert_eq!(t4, vec![fleet_solo]);
 }
+
+#[tokio::test]
+async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace(
+            "mobile-test",
+            tmp.path().to_string_lossy().into_owned(),
+            "main",
+        )
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Test malformed tool call recovery",
+            "Write a test script",
+            None,
+        )
+        .unwrap();
+
+    struct MalformedThenCleanLlm {
+        turns: AtomicUsize,
+    }
+
+    impl AgentLlmPort for MalformedThenCleanLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let step = self.turns.fetch_add(1, Ordering::SeqCst);
+            let saw_nudge = messages.iter().any(|m| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|c| c.contains("malformed or incomplete and was NOT executed"))
+            });
+            Box::pin(async move {
+                match step {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "I will create it now.\n<|tool_call>call:file{broken".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 12,
+                        tok_per_sec: 5.0,
+                        model_id: "gemma-4-e2b-it-litert".into(),
+                        ..Default::default()
+                    }),
+                    _ => {
+                        assert!(
+                            saw_nudge,
+                            "expected self-correction nudge after unparsed tool-call markup"
+                        );
+                        Ok(ToolChatCompletionOutput {
+                            content: "Done cleanly.".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 4,
+                            tok_per_sec: 5.0,
+                            model_id: "gemma-4-e2b-it-litert".into(),
+                            ..Default::default()
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let llm = MalformedThenCleanLlm {
+        turns: AtomicUsize::new(0),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::default();
+    let config = AgentLoopConfig {
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: ws.root_path.clone(),
+        role: AgentRole::Coder,
+        read_only: false,
+        max_turns: Some(4),
+        include_xml_tool_guide: true,
+        allow_web_tools: false,
+        allow_git_push: false,
+        trim_tools_to_skills: false,
+        context_length: Some(8_192),
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    let res = run_agent_loop(
+        &config,
+        "Base system prompt",
+        "Write a test script",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.final_content, "Done cleanly.");
+    assert!(!res.final_content.contains("<|tool_call>"));
+    assert_eq!(llm.turns.load(Ordering::SeqCst), 2);
+}

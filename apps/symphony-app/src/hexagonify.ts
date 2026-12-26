@@ -3,7 +3,9 @@
  *
  * When enabled (`html[data-hexagonify="true"]`), observes `.rounded-full`
  * elements and computes crisp 120-degree hexagonal `clip-path` polygons:
- * - Horizontal (wide, `w > h * 1.15`): flat top/bottom, pointy left/right.
+ * - Horizontal (wide, `w > h * 1.15`, `.hex-badge`, or horizontal selector
+ *   controls such as `role="tablist"` / `role="tab"` / `role="switch"`):
+ *   flat top/bottom, pointy left/right.
  * - Circular (`w ≈ h`) and vertical (tall, `h > w`): pointy top/bottom, flat left/right.
  *
  * For bordered elements, computes a padding-box `polygon(evenodd, ...)` mask
@@ -41,10 +43,27 @@ type ShapeSpec =
   | { kind: "hex"; forceHorizontal: boolean }
   | { kind: "oct"; corners: OctagonConfig };
 
+function isHorizontalSelectorControl(el: HTMLElement): boolean {
+  const role = el.getAttribute("role");
+  if (role === "switch") return true;
+  if (role === "tablist") {
+    return el.getAttribute("aria-orientation") !== "vertical";
+  }
+  if (role === "tab") {
+    const tablist = el.closest('[role="tablist"]');
+    return tablist?.getAttribute("aria-orientation") !== "vertical";
+  }
+  return false;
+}
+
 function getShapeSpec(el: HTMLElement): ShapeSpec | null {
   const cl = el.classList;
   if (cl.contains("rounded-full") || cl.contains("hex-badge")) {
-    return { kind: "hex", forceHorizontal: cl.contains("hex-badge") };
+    return {
+      kind: "hex",
+      forceHorizontal:
+        cl.contains("hex-badge") || isHorizontalSelectorControl(el),
+    };
   }
   if (cl.contains("rounded-[22px]")) {
     return { kind: "oct", corners: { tl: 14, tr: 14, br: 14, bl: 14 } };

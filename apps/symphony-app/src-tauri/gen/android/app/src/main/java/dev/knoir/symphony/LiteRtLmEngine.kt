@@ -1,5 +1,6 @@
 package dev.knoir.symphony
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
@@ -44,6 +45,9 @@ object LiteRtLmEngine {
     }
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var nativeLibraryDir: String = ""
 
     @Volatile
@@ -71,11 +75,13 @@ object LiteRtLmEngine {
     private var cachedConversation: CachedConversation? = null
 
     private val abortRequested = AtomicBoolean(false)
+    private val abortReason = AtomicReference<String?>(null)
     private val liveMinTokenIntervalMs = AtomicLong(0L)
     private val activeCancelRef = AtomicReference<(() -> Unit)?>(null)
 
     fun initialize(context: Context) {
         val appCtx = context.applicationContext
+        appContext = appCtx
         nativeLibraryDir = appCtx.applicationInfo.nativeLibraryDir ?: ""
         cacheDirPath = appCtx.cacheDir?.absolutePath
         Log.i(TAG, "LiteRT-LM initialized (nativeLibraryDir=$nativeLibraryDir)")
@@ -97,11 +103,30 @@ object LiteRtLmEngine {
 
     @JvmStatic
     fun abortActiveDecode() {
+        abortActiveDecodeWithReason(null)
+    }
+
+    fun abortActiveDecodeWithReason(reason: String?) {
+        if (!reason.isNullOrBlank()) {
+            abortReason.compareAndSet(null, reason)
+        }
         abortRequested.set(true)
         try {
             activeCancelRef.get()?.invoke()
         } catch (err: Throwable) {
             Log.w(TAG, "abortActiveDecode cancelProcess failed: ${err.message}")
+        }
+    }
+
+    private fun queryAvailMemMb(): Long? {
+        val ctx = appContext ?: return null
+        return try {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            mi.availMem / (1024L * 1024L)
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -117,18 +142,33 @@ object LiteRtLmEngine {
         }
 
         synchronized(engineLock) {
-            val requestedMaxTokens = contextLength.coerceIn(512, 65536)
+            val availMb = queryAvailMemMb()
+            val liveMemCap = when {
+                availMb == null -> 32768
+                availMb < 2048L -> 4096
+                availMb < 3072L -> 8192
+                availMb < 4608L -> 16384
+                else -> 32768
+            }
+            val requestedMaxTokens = contextLength.coerceIn(512, liveMemCap)
+            if (availMb != null && requestedMaxTokens < contextLength) {
+                Log.i(
+                    TAG,
+                    "Capping LiteRT-LM requested context from $contextLength to $requestedMaxTokens due to live availMem=${availMb}MB",
+                )
+            }
             if (loadedModelPath == modelPath && engine != null && loadedMaxTokens == requestedMaxTokens) {
                 return ""
             }
             closeEngineLocked()
             abortRequested.set(false)
+            abortReason.set(null)
 
             val threads = cpuThreads.coerceIn(1, 8)
             val candidates = buildBackendCandidates(threads)
             val tokenCandidates = buildList {
                 add(requestedMaxTokens)
-                for (tier in listOf(32768, 16384, 8192, 4096)) {
+                for (tier in listOf(32768, 16384, 8192, 4096, 2048)) {
                     if (tier < requestedMaxTokens) {
                         add(tier)
                     }
@@ -197,8 +237,8 @@ object LiteRtLmEngine {
      * Non-blocking emergency abort + async weight eviction safe to call from the Android main
      * thread (`ACTION_SCREEN_ON`, `onTrimMemory`, thermal yield) without risking ANR.
      */
-    fun emergencyAbortAndUnload() {
-        abortActiveDecode()
+    fun emergencyAbortAndUnload(reason: String = "Android preemption or memory pressure evicted the loaded model") {
+        abortActiveDecodeWithReason(reason)
         unloadExecutor.execute {
             synchronized(engineLock) {
                 closeEngineLocked()
@@ -259,11 +299,13 @@ object LiteRtLmEngine {
                     historyPairs.add("model" to normalizeModelTurnForCache(content))
                 }
                 else -> {
-                    if (lastUserPrompt != null) {
-                        historyMessages.add(Message.user(lastUserPrompt))
-                        historyPairs.add("user" to lastUserPrompt)
+                    if (content.isNotBlank()) {
+                        lastUserPrompt = if (lastUserPrompt.isNullOrBlank()) {
+                            content
+                        } else {
+                            "$lastUserPrompt\n\n$content"
+                        }
                     }
-                    lastUserPrompt = content
                 }
             }
         }
@@ -298,6 +340,7 @@ object LiteRtLmEngine {
         }
 
         abortRequested.set(false)
+        abortReason.set(null)
         liveMinTokenIntervalMs.set(minTokenIntervalMs.coerceAtLeast(0L))
 
         val startNanos = System.nanoTime()
@@ -442,6 +485,7 @@ object LiteRtLmEngine {
                 put("tokens", tokens)
                 put("tok_per_sec", tokPerSec)
                 put("aborted", true)
+                abortReason.get()?.let { put("error", it) }
             }.toString()
         } else if (errMsg != null) {
             errorJson(errMsg, aborted = false)
@@ -477,6 +521,7 @@ object LiteRtLmEngine {
             temperature = temperature.toDouble().coerceIn(0.0, 2.0),
         )
         abortRequested.set(false)
+        abortReason.set(null)
         liveMinTokenIntervalMs.set(minTokenIntervalMs.coerceAtLeast(0L))
 
         val startNanos = System.nanoTime()
@@ -555,6 +600,7 @@ object LiteRtLmEngine {
                 put("tokens", tokens)
                 put("tok_per_sec", tokPerSec)
                 put("aborted", true)
+                abortReason.get()?.let { put("error", it) }
             }.toString()
         } else if (errMsg != null) {
             errorJson(errMsg, aborted = false)

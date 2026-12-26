@@ -436,10 +436,10 @@ fn parse_gemma4_value(cur: &mut &str) -> Option<Value> {
             }
             let key = parse_gemma4_key(cur)?;
             *cur = cur.trim_start();
-            let Some(after_colon) = cur.strip_prefix(':') else {
+            let Some(after_sep) = cur.strip_prefix(':').or_else(|| cur.strip_prefix('=')) else {
                 break;
             };
-            *cur = after_colon;
+            *cur = after_sep;
             let val = parse_gemma4_value(cur)?;
             map.insert(key, val);
             *cur = cur.trim_start();
@@ -521,7 +521,7 @@ fn parse_gemma4_key(cur: &mut &str) -> Option<String> {
     if cur.starts_with('"') {
         return parse_json_quoted_string(cur);
     }
-    let end = cur.find(|c: char| c == ':' || c.is_ascii_whitespace() || c == '}')?;
+    let end = cur.find(|c: char| matches!(c, ':' | '=' | '}') || c.is_ascii_whitespace())?;
     if end == 0 {
         return None;
     }
@@ -555,6 +555,61 @@ fn parse_json_quoted_string(cur: &mut &str) -> Option<String> {
     None
 }
 
+/// Returns `true` if `content` contains an XML `<tool_call` or Gemma 4 `<|tool_call>` opening tag.
+pub fn contains_tool_call_markup(content: &str) -> bool {
+    find_next_tool_open(content).is_some()
+}
+
+/// Escapes raw unescaped control characters (`\n`, `\r`, `\t`, `< 0x20`) inside double-quoted JSON
+/// string literals so multi-line code strings emitted by small models still parse as valid JSON.
+fn escape_control_chars_in_json_strings(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else {
+                match ch {
+                    '\\' => {
+                        out.push(ch);
+                        escaped = true;
+                    }
+                    '"' => {
+                        out.push(ch);
+                        in_string = false;
+                    }
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => {
+                        out.push_str(&format!("\\u{:04x}", c as u32));
+                    }
+                    other => out.push(other),
+                }
+            }
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_json_lenient(raw: &str) -> std::result::Result<Value, serde_json::Error> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(v) => Ok(v),
+        Err(first_err) => {
+            let repaired = escape_control_chars_in_json_strings(raw);
+            serde_json::from_str::<Value>(&repaired).map_err(|_| first_err)
+        }
+    }
+}
+
 /// Parses text-embedded tool-call blocks emitted by smaller local GGUFs (3B–8B), Qwen/Hermes XML
 /// templates, or Gemma 4's native tool-call format.
 ///
@@ -575,15 +630,43 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                 };
                 let attrs = &after_open[..gt_idx];
                 let body_start = &after_open[gt_idx + 1..];
-                let Some(end_idx) = body_start.find("</tool_call>") else {
-                    break;
+                let (body, next_cursor, was_closed) = match body_start.find("</tool_call>") {
+                    Some(end_idx) => (
+                        body_start[..end_idx].trim(),
+                        &body_start[end_idx + 12..],
+                        true,
+                    ),
+                    None => {
+                        let slice_end = find_next_tool_open(body_start)
+                            .map(|(i, _)| i)
+                            .unwrap_or(body_start.len());
+                        (
+                            body_start[..slice_end].trim().trim_end_matches('>').trim(),
+                            &body_start[slice_end..],
+                            false,
+                        )
+                    }
                 };
-                let body = body_start[..end_idx].trim();
 
                 let attr_name = extract_xml_attr(attrs, "name");
                 if let Some(name) = attr_name {
-                    let args = serde_json::from_str::<Value>(body)
-                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let args = if body.is_empty() {
+                        serde_json::json!({})
+                    } else {
+                        match parse_json_lenient(body) {
+                            Ok(v) if v.is_object() => v,
+                            Ok(_) => serde_json::json!({
+                                MALFORMED_TOOL_ARGS_ERROR_KEY: "tool arguments must be a JSON object"
+                            }),
+                            Err(e) => serde_json::json!({
+                                MALFORMED_TOOL_ARGS_ERROR_KEY: if was_closed {
+                                    format!("invalid JSON arguments: {e}")
+                                } else {
+                                    format!("unclosed <tool_call> tag with invalid JSON arguments: {e}")
+                                }
+                            }),
+                        }
+                    };
                     let seq = NEXT_XML_CALL_ID.fetch_add(1, Ordering::Relaxed);
                     calls.push(ToolCallRequest {
                         id: format!("xml_call_{seq}"),
@@ -591,7 +674,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                         arguments: args,
                         thought_signature: None,
                     });
-                } else if let Ok(val) = serde_json::from_str::<Value>(body) {
+                } else if let Ok(val) = parse_json_lenient(body) {
                     if let Some(name) = val.get("name").and_then(Value::as_str) {
                         let args = val
                             .get("arguments")
@@ -599,8 +682,11 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                             .cloned()
                             .unwrap_or_else(|| serde_json::json!({}));
                         let parsed_args = match args {
-                            Value::String(s) => serde_json::from_str::<Value>(&s)
-                                .unwrap_or_else(|_| serde_json::json!({})),
+                            Value::String(s) => parse_json_lenient(&s).unwrap_or_else(|e| {
+                                serde_json::json!({
+                                    MALFORMED_TOOL_ARGS_ERROR_KEY: format!("invalid JSON arguments: {e}")
+                                })
+                            }),
                             other => other,
                         };
                         let seq = NEXT_XML_CALL_ID.fetch_add(1, Ordering::Relaxed);
@@ -613,14 +699,25 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                     }
                 }
 
-                cursor = &body_start[end_idx + 12..];
+                cursor = next_cursor;
             }
             TextToolTagKind::Gemma4 => {
                 let body_start = &cursor[start_idx + GEMMA4_TOOL_OPEN.len()..];
-                let Some(end_idx) = body_start.find(GEMMA4_TOOL_CLOSE) else {
-                    break;
+                let (body, next_cursor) = match body_start.find(GEMMA4_TOOL_CLOSE) {
+                    Some(end_idx) => (
+                        body_start[..end_idx].trim(),
+                        &body_start[end_idx + GEMMA4_TOOL_CLOSE.len()..],
+                    ),
+                    None => {
+                        let slice_end = find_next_tool_open(body_start)
+                            .map(|(i, _)| i)
+                            .unwrap_or(body_start.len());
+                        (
+                            body_start[..slice_end].trim().trim_end_matches('>').trim(),
+                            &body_start[slice_end..],
+                        )
+                    }
                 };
-                let body = body_start[..end_idx].trim();
                 if let Some((name, arguments)) = parse_gemma4_tool_call_body(body) {
                     let seq = NEXT_XML_CALL_ID.fetch_add(1, Ordering::Relaxed);
                     calls.push(ToolCallRequest {
@@ -630,7 +727,7 @@ pub fn parse_xml_tool_calls(content: &str) -> Vec<ToolCallRequest> {
                         thought_signature: None,
                     });
                 }
-                cursor = &body_start[end_idx + GEMMA4_TOOL_CLOSE.len()..];
+                cursor = next_cursor;
             }
         }
     }
@@ -889,5 +986,44 @@ Done planning."#;
         }
         out.push_str(&filter.flush());
         assert_eq!(out, "Reading file. Done!");
+    }
+
+    #[test]
+    fn parses_unclosed_xml_tool_call_with_raw_newlines_in_json() {
+        let raw = "I will start by writing test_script.py.\n\n<tool_call name=\"file\">{\"action\":\"write\", \"path\":\"test_script.py\", \"content\":\"# header\n\nimport sys\n\nprint('ok')\"}";
+        assert!(contains_tool_call_markup(raw));
+        let calls = parse_xml_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "file");
+        assert_eq!(calls[0].arguments["action"], "write");
+        assert_eq!(calls[0].arguments["path"], "test_script.py");
+        assert_eq!(
+            calls[0].arguments["content"],
+            "# header\n\nimport sys\n\nprint('ok')"
+        );
+    }
+
+    #[test]
+    fn malformed_xml_tool_call_json_reports_error_instead_of_empty_object() {
+        let raw = "<tool_call name=\"file\">{not valid json at all}</tool_call>";
+        let calls = parse_xml_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "file");
+        assert!(
+            calls[0].malformed_args_error().is_some(),
+            "malformed JSON must populate MALFORMED_TOOL_ARGS_ERROR_KEY instead of {{}}"
+        );
+    }
+
+    #[test]
+    fn parses_unclosed_gemma4_tool_call_with_equals_syntax() {
+        let raw = "<|tool_call>call:file{action=\"write\",path=\"test.py\",content=\"assert 2 + 3 == 5\\n\"\n>";
+        assert!(contains_tool_call_markup(raw));
+        let calls = parse_xml_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "file");
+        assert_eq!(calls[0].arguments["action"], "write");
+        assert_eq!(calls[0].arguments["path"], "test.py");
+        assert_eq!(calls[0].arguments["content"], "assert 2 + 3 == 5\n");
     }
 }

@@ -56,9 +56,9 @@ pub use supervisor::{
     LlamaServerSupervisor, SupervisorState, SupervisorStatus, ToolChatCompletionOutput,
 };
 pub use tool_parser::{
-    parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage, ContentPart, ImageUrlPart,
-    InputAudioPart, MessageContent, ToolCallRequest, XmlToolCallStreamFilter,
-    MALFORMED_TOOL_ARGS_ERROR_KEY,
+    contains_tool_call_markup, parse_xml_tool_calls, strip_xml_tool_calls, AgentChatMessage,
+    ContentPart, ImageUrlPart, InputAudioPart, MessageContent, ToolCallRequest,
+    XmlToolCallStreamFilter, MALFORMED_TOOL_ARGS_ERROR_KEY,
 };
 
 /// Resolved `llama-server` executable location and provenance.
@@ -638,12 +638,13 @@ CPU revision\t: 1
         );
         assert!(cache_256k < cache_64k);
 
-        // Android RAM ceilings scale by tier: 8 GB -> 16K, 12 GB -> 32K, 16+ GB -> 64K.
-        assert_eq!(android_max_context_for_ram(8_192, 3_276), 16_384);
-        assert_eq!(android_max_context_for_ram(12_288, 5_529), 32_768);
-        assert_eq!(android_max_context_for_ram(16_384, 11_264), 65_536);
+        // Android RAM ceilings scale conservatively for unquantized LiteRT-LM KV caches:
+        // 8 GB -> 8K, 12 GB -> 16K, 16+ GB -> 32K.
+        assert_eq!(android_max_context_for_ram(8_192, 3_276), 8_192);
+        assert_eq!(android_max_context_for_ram(12_288, 5_529), 16_384);
+        assert_eq!(android_max_context_for_ram(16_384, 11_264), 32_768);
 
-        // 16 GB Android flagship with generous usable RAM and an 8K Gemma 4 E2B model auto-scales to 64K.
+        // 16 GB Android flagship with generous usable RAM and an 8K Gemma 4 E2B model auto-scales to 32K.
         let android_16gb = HardwareProfile {
             os: OsFamily::Android,
             arch: CpuArch::Arm64,
@@ -681,10 +682,10 @@ CPU revision\t: 1
                 None,
                 KvCacheQuant::Balanced
             ),
-            Some(65_536)
+            Some(32_768)
         );
 
-        // 12 GB Android phone auto-scales Gemma 4 E2B up to 32K.
+        // 12 GB Android phone auto-scales Gemma 4 E2B up to 16K.
         let android_12gb = HardwareProfile {
             total_ram_mb: 12_288,
             usable_mem_mb: size_android_usable_mem_mb(12_288),
@@ -697,10 +698,10 @@ CPU revision\t: 1
                 None,
                 KvCacheQuant::Balanced
             ),
-            Some(32_768)
+            Some(16_384)
         );
 
-        // Tight-headroom 8 GB Android phone stays at model default (None).
+        // Tight-headroom 8 GB Android phone caps downward to 4K to avoid LiteRT-LM OOM/reboots.
         let android_8gb = HardwareProfile {
             total_ram_mb: 8_192,
             usable_mem_mb: 2_867,
@@ -713,7 +714,7 @@ CPU revision\t: 1
                 None,
                 KvCacheQuant::Balanced
             ),
-            None
+            Some(4_096)
         );
     }
 
@@ -1795,7 +1796,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sha256: "22".repeat(32),
             quantization: "LiteRT-LM".into(),
             param_billions: 2,
-            recommended_context: 65_536, // clamped to 32768 on 12 GB Android
+            recommended_context: 65_536, // clamped to 16384 on 12 GB Android
             source_url: None,
             bench_tok_per_sec: None,
             mmproj_path: None,
@@ -1810,7 +1811,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             .expect("load LiteRT-LM model");
         assert_eq!(loaded.state, SupervisorState::Ready);
         assert_eq!(loaded.backend, InferenceBackend::Npu);
-        assert_eq!(loaded.context_length, Some(32_768));
+        assert_eq!(loaded.context_length, Some(16_384));
 
         let mut pieces = Vec::new();
         let out = engine
@@ -2861,7 +2862,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sha256: "ef".repeat(32),
             quantization: "UD-Q4_K_XL".into(),
             param_billions: 4,
-            recommended_context: 32_768, // clamped to 16,384 on 8 GB Android
+            recommended_context: 32_768, // clamped to 8,192 on 8 GB Android
             source_url: None,
             bench_tok_per_sec: None,
             mmproj_path: None,
@@ -2871,7 +2872,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             installed_at: chrono::Utc::now(),
         };
         let loaded = engine.load_model(&model, None).await.unwrap();
-        assert_eq!(loaded.context_length, Some(16_384));
+        assert_eq!(loaded.context_length, Some(8_192));
         assert_eq!(
             driver.last_threads.load(Ordering::SeqCst),
             4,
@@ -2883,7 +2884,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             content: "scan bugs".into(),
         }];
 
-        // Default max_tokens scales to 8,192 for a 16,384-token Android context.
+        // Default max_tokens scales to 4,096 for an 8,192-token 8 GB Android context.
         engine
             .stream_chat_completion_cancellable_with_thinking(
                 &msgs,
@@ -2896,7 +2897,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             )
             .await
             .unwrap();
-        assert_eq!(driver.last_max_tokens.load(Ordering::SeqCst), 8_192);
+        assert_eq!(driver.last_max_tokens.load(Ordering::SeqCst), 4_096);
         assert!((engine.status().last_tok_per_sec.unwrap() - 9.0).abs() < 0.01);
 
         // Explicit caller max_tokens is honored, and a single 0.5 tok/s dip is smoothed via EMA.

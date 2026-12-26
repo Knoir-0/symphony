@@ -370,9 +370,14 @@ class SymphonyMeshForegroundService : Service() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-        ) {
+        // NOTE: TRIM_MEMORY_UI_HIDDEN (20) and TRIM_MEMORY_BACKGROUND (40) are numerically
+        // greater than TRIM_MEMORY_RUNNING_CRITICAL (15), so NEVER use `>=` against
+        // TRIM_MEMORY_RUNNING_CRITICAL — only treat genuine critical/complete memory trims
+        // as memory pressure.
+        val isCriticalTrim =
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        if (isCriticalTrim) {
             memoryPressure = true
             evaluateGuardsAndPublish(emergencyWake = true)
         }
@@ -516,11 +521,18 @@ class SymphonyMeshForegroundService : Service() {
         val rustRequestedEvict = publishBridgeSnapshot(freeMemMb)
 
         // 2. Enforce `<500ms` mobile RAM reclamation ONLY when Rust confirms an idle-shared
-        //    subtask or background-warmed model is being preempted (or under OS critical memory
-        //    pressure), never evicting a user's active foreground on-device chat.
-        if (rustRequestedEvict || memoryPressure) {
+        //    subtask or background-warmed model is being preempted, or under genuine OS critical
+        //    memory pressure (never evicting an active foreground on-device chat on a non-critical
+        //    trim while ample RAM remains).
+        val hardOomPressure = memoryPressure && (!isActiveLocal || memInfo.lowMemory || freeMemMb < 512L)
+        if (rustRequestedEvict || hardOomPressure) {
             if (LiteRtLmEngine.isModelLoaded()) {
-                LiteRtLmEngine.emergencyAbortAndUnload()
+                val evictReason = if (hardOomPressure) {
+                    "Android critical memory pressure (${freeMemMb} MB free) unloaded the local model"
+                } else {
+                    "Android idle preemption unloaded the shared model"
+                }
+                LiteRtLmEngine.emergencyAbortAndUnload(evictReason)
             }
         }
 

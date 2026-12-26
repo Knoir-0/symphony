@@ -1128,11 +1128,12 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
                 on_delta as *mut _,
             )
         };
+        let user_cancelled = cancel.is_cancelled();
         if let Ok(mut reg) = callback_registry().lock() {
             reg.insert(
                 handle,
                 LiteRtCallbackSlot {
-                    cancel,
+                    cancel: cancel.clone(),
                     full_content: String::new(),
                     on_delta_ptr,
                 },
@@ -1165,7 +1166,14 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
             .map(|slot| slot.full_content)
             .unwrap_or_default();
 
-        parse_litert_stream_result(&mut env, call_res, full_content, model_id)
+        parse_litert_stream_result(
+            &mut env,
+            call_res,
+            full_content,
+            model_id,
+            _max_tokens,
+            user_cancelled || cancel.is_cancelled(),
+        )
     }
 
     fn generate_chat_streaming(
@@ -1220,7 +1228,7 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
             reg.insert(
                 handle,
                 LiteRtCallbackSlot {
-                    cancel,
+                    cancel: cancel.clone(),
                     full_content: String::new(),
                     on_delta_ptr,
                 },
@@ -1255,7 +1263,14 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
             .map(|slot| slot.full_content)
             .unwrap_or_default();
 
-        parse_litert_stream_result(&mut env, call_res, full_content, model_id)
+        parse_litert_stream_result(
+            &mut env,
+            call_res,
+            full_content,
+            model_id,
+            max_tokens,
+            cancel.is_cancelled(),
+        )
     }
 }
 
@@ -1264,6 +1279,8 @@ fn parse_litert_stream_result(
     call_res: jni::errors::Result<jni::objects::JValueOwned<'_>>,
     full_content: String,
     model_id: &str,
+    max_tokens: u32,
+    user_cancelled: bool,
 ) -> Result<ChatCompletionOutput> {
     let obj = call_res
         .and_then(|v| v.l())
@@ -1288,11 +1305,17 @@ fn parse_litert_stream_result(
                 .unwrap_or_else(|| "LiteRT-LM generation failed".into()),
         ));
     }
+    if parsed.aborted && !user_cancelled {
+        return Err(SymphonyError::Inference(parsed.error.unwrap_or_else(|| {
+            "Android LiteRT-LM decode was interrupted before completion (memory pressure or preemption)".into()
+        })));
+    }
     let tps = if parsed.tok_per_sec.is_finite() && parsed.tok_per_sec > 0.0 {
         parsed.tok_per_sec
     } else {
         0.0
     };
+    let truncated = !parsed.aborted && max_tokens > 0 && parsed.tokens >= max_tokens;
     Ok(ChatCompletionOutput {
         content: full_content,
         tokens_generated: parsed.tokens,
@@ -1301,7 +1324,7 @@ fn parse_litert_stream_result(
         prompt_tokens: None,
         cached_prompt_tokens: None,
         prefill_ms: None,
-        truncated: false,
+        truncated,
     })
 }
 
