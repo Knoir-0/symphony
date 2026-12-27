@@ -1285,7 +1285,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        tracing::debug!(
+                        tracing::warn!(
                             goal_id = %self.goal_id,
                             subagent = %sub.title,
                             error = %err,
@@ -1611,7 +1611,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    tracing::debug!(
+                    tracing::warn!(
                         goal_id = %goal_id,
                         error = %err,
                         "skipped main-agent git checkpoint commit"

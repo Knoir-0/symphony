@@ -83,25 +83,51 @@ pub fn is_git_repo_with_head(path: &Path) -> bool {
     run_git_sync(path, &["rev-parse", "--verify", "HEAD"]).is_ok()
 }
 
-/// Lists all modified, added, deleted, or untracked relative file paths inside `worktree_root`
-/// (excluding `.symphony/`). Used in isolated automation worktrees so changes made via `run_shell`
-/// are also captured in checkpoints.
+/// Lists all modified, added, deleted, or untracked workspace-relative file paths inside
+/// `worktree_root` (excluding `.symphony/`). Used in isolated automation worktrees so changes
+/// made via `run_shell` are also captured in checkpoints.
 pub fn list_dirty_worktree_files(worktree_root: &Path) -> Vec<String> {
-    let Ok(raw) = run_git_sync(worktree_root, &["status", "--porcelain", "-uall"]) else {
+    let Ok(output) = Command::new("git")
+        .current_dir(worktree_root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["status", "--porcelain", "-z", "-uall", "--", "."])
+        .output()
+    else {
         return Vec::new();
     };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let rel_prefix =
+        run_git_sync(worktree_root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    let rel_prefix = rel_prefix.trim();
+
+    // With `-z`, each record is `XY <path>\0` (and renames/copies have a second `<orig>\0`
+    // entry immediately following; we skip the original path for `R`/`C` records).
     let mut out = BTreeSet::new();
-    for line in raw.lines() {
-        if line.len() < 4 {
+    let mut entries = output.stdout.split(|&b| b == 0).peekable();
+    while let Some(raw_entry) = entries.next() {
+        if raw_entry.len() < 4 {
             continue;
         }
-        let path_part = line[3..].trim();
-        let rel = path_part
-            .rsplit_once(" -> ")
-            .map(|(_, dst)| dst)
-            .unwrap_or(path_part)
-            .trim_matches('"')
-            .trim_start_matches("./");
+        let status_x = raw_entry[0];
+        let status_y = raw_entry[1];
+        let raw_rel = String::from_utf8_lossy(&raw_entry[3..]);
+        let raw_rel = raw_rel.trim_start_matches("./");
+        if matches!(status_x, b'R' | b'C') || matches!(status_y, b'R' | b'C') {
+            let _ = entries.next();
+        }
+
+        let rel = if !rel_prefix.is_empty() {
+            match raw_rel.strip_prefix(rel_prefix) {
+                Some(stripped) => stripped,
+                None => continue,
+            }
+        } else {
+            raw_rel
+        };
+
         if !rel.is_empty() && !rel.starts_with(".symphony/") {
             out.insert(rel.to_string());
         }
@@ -272,14 +298,42 @@ pub fn create_checkpoint_commit(
         return Ok(None);
     }
 
-    let mut unique_paths: Vec<String> = req
+    let rel_prefix =
+        run_git_sync(worktree_root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    let rel_prefix = rel_prefix.trim();
+
+    let candidate_paths: Vec<String> = req
         .modified_files
         .iter()
-        .map(|p| p.trim().trim_start_matches("./").to_string())
+        .map(|p| {
+            let trimmed = p.trim().trim_start_matches("./");
+            if !rel_prefix.is_empty() && !worktree_root.join(trimmed).exists() {
+                trimmed.strip_prefix(rel_prefix).unwrap_or(trimmed)
+            } else {
+                trimmed
+            }
+            .to_string()
+        })
         .filter(|p| !p.is_empty() && !p.starts_with(".symphony/"))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+
+    if candidate_paths.is_empty() {
+        return Ok(None);
+    }
+
+    // Stage only paths that exist on disk or are tracked by Git (skip ephemeral untracked files
+    // that the agent created and deleted within the same turn).
+    let mut unique_paths: Vec<String> = Vec::new();
+    for p in &candidate_paths {
+        let on_disk = worktree_root.join(p).exists();
+        let tracked = on_disk
+            || run_git_sync(worktree_root, &["ls-files", "--error-unmatch", "--", p]).is_ok();
+        if tracked {
+            unique_paths.push(p.clone());
+        }
+    }
 
     if unique_paths.is_empty() {
         return Ok(None);
@@ -911,7 +965,14 @@ mod tests {
         )
         .unwrap();
 
+        // `list_dirty_worktree_files` MUST strip the repo prefix (`playground/`) and return
+        // workspace-relative paths so staging from `wt.worktree_path` succeeds.
+        let dirty = list_dirty_worktree_files(&wt.worktree_path);
+        assert_eq!(dirty, vec!["games/peg-panic/script.js", "smoke-peg.js"]);
+
         let cp_id = Uuid::now_v7();
+        let mut modified_with_ephemeral = dirty;
+        modified_with_ephemeral.push("ephemeral-deleted-in-turn.js".into());
         let cp = create_checkpoint_commit(
             &wt.worktree_path,
             &CreateCheckpointCommitRequest {
@@ -921,7 +982,7 @@ mod tests {
                 agent_role: "conductor".into(),
                 agent_label: "Main Agent".into(),
                 summary: "Pause on blur".into(),
-                modified_files: vec!["games/peg-panic/script.js".into(), "smoke-peg.js".into()],
+                modified_files: modified_with_ephemeral,
             },
         )
         .unwrap()
