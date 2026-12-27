@@ -1592,17 +1592,17 @@ pub(super) fn execute_get_workspace_context(
         }
     };
 
+    let active_path = if !config.worktree_path.trim().is_empty() {
+        config.worktree_path.as_str()
+    } else {
+        ws.root_path.as_str()
+    };
+
     let mut out = format!(
-        "Current Workspace: {} (`{}`)\nRoot Path: `{}`\nActive Worktree Path: `{}`{}\nDefault Branch: `{}`\nConfigured Test Command: {}\ncode_exec Host: {}\n",
+        "Current Workspace: {} (`{}`)\nPath: `{}`\nDefault Branch: `{}`\nConfigured Test Command: {}\ncode_exec Host: {}\n",
         ws.name,
         ws.id,
-        ws.root_path,
-        config.worktree_path,
-        if config.worktree_path != ws.root_path {
-            " (isolated worktree)"
-        } else {
-            ""
-        },
+        active_path,
         ws.default_branch,
         ws.test_command
             .as_deref()

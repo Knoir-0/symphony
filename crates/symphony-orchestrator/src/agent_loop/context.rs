@@ -520,12 +520,19 @@ pub(super) fn compact_older_tool_outputs(
     target_tokens: usize,
     token_scale: f64,
     openai_tools: &[Value],
-    _ctx_len: u32,
+    ctx_len: u32,
     include_latest: bool,
 ) -> usize {
-    if messages.len() <= 2
-        || calibrated_messages_tokens(messages, openai_tools, token_scale) <= target_tokens
-    {
+    if messages.len() <= 2 {
+        return 0;
+    }
+    let prefix_tokens = calibrated_messages_tokens(&messages[..2], openai_tools, token_scale);
+    let effective_target = if prefix_tokens >= target_tokens {
+        prefix_tokens.saturating_add((ctx_len as usize / 16).clamp(1_024, 4_096))
+    } else {
+        target_tokens
+    };
+    if calibrated_messages_tokens(messages, openai_tools, token_scale) <= effective_target {
         return 0;
     }
 
@@ -623,7 +630,7 @@ pub(super) fn compact_older_tool_outputs(
             &segments,
             &collapsed_mask,
         );
-        if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= target_tokens {
+        if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= effective_target {
             *messages = candidate;
             return compacted_count;
         }
@@ -647,7 +654,7 @@ pub(super) fn compact_older_tool_outputs(
             &segments,
             &collapsed_mask,
         );
-        if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= target_tokens {
+        if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= effective_target {
             *messages = candidate;
             return compacted_count;
         }
@@ -1584,7 +1591,7 @@ fn split_think_blocks(raw: &str) -> (String, String) {
 /// consume parent context or UI preview budgets.
 /// If a model only emitted reasoning and no visible final answer, falls back to a clearly labelled
 /// excerpt of the reasoning so the caller is not handed an empty string.
-pub(crate) fn strip_think_blocks(raw: &str) -> String {
+pub fn strip_think_blocks(raw: &str) -> String {
     let (cleaned, fallback) = split_think_blocks(raw);
     if !cleaned.is_empty() {
         return cleaned;
@@ -1853,7 +1860,9 @@ fn turn_context_section_key(section: &str) -> String {
     let trimmed = section.trim();
     if trimmed.starts_with("Mesh Skill Available:") {
         "mesh_skill".to_string()
-    } else if trimmed.starts_with("Workspace Memory Notes:") {
+    } else if trimmed.starts_with("Workspace Memories (")
+        || trimmed.starts_with("Workspace Memory Notes:")
+    {
         "workspace_memories".to_string()
     } else if trimmed.starts_with("Live Mesh Fleet:") {
         "live_mesh".to_string()
@@ -1866,6 +1875,7 @@ fn turn_context_section_key(section: &str) -> String {
 
 fn is_turn_context_section_header(line: &str) -> bool {
     line.starts_with("Mesh Skill Available:")
+        || line.starts_with("Workspace Memories (")
         || line.starts_with("Workspace Memory Notes:")
         || line.starts_with("Live Mesh Fleet:")
         || line.starts_with("### Active Skill: ")

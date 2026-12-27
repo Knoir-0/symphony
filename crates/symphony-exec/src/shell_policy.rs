@@ -596,10 +596,12 @@ impl ShellSandboxBackend for DirectWorktreeSandbox {
             .env("CARGO_TERM_COLOR", "never")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("NO_COLOR", "1");
-        if !worktree_root.join(".git").exists() {
-            if let Some(parent) = worktree_root.parent() {
+        if let Some(git_root) = crate::find_workspace_git_root(worktree_root) {
+            if let Some(parent) = git_root.parent() {
                 cmd.env("GIT_CEILING_DIRECTORIES", parent);
             }
+        } else if let Some(parent) = worktree_root.parent() {
+            cmd.env("GIT_CEILING_DIRECTORIES", parent);
         }
         cmd
     }

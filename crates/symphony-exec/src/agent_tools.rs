@@ -644,7 +644,7 @@ fn collect_dir_entries(
 }
 
 fn is_git_workspace_root(canon_wt: &Path) -> bool {
-    canon_wt.join(".git").exists()
+    crate::find_workspace_git_root(canon_wt).is_some()
 }
 
 fn ensure_git_workspace_root(canon_wt: &Path) -> Result<()> {

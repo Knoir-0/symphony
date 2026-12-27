@@ -39,6 +39,7 @@ use background_jobs::{
     is_concurrent_safe_tool, partition_tool_batches, record_call_outcome, strip_background_arg,
     BackgroundJobManager, BatchCallOutcome, PendingResolution,
 };
+pub use context::strip_think_blocks;
 use context::{
     calibrated_messages_tokens, compact_conversation_messages, compact_older_tool_outputs,
     context_warn_trigger_tokens, dedupe_turn_context_sections, extract_markdown_questions,
@@ -49,7 +50,7 @@ use context::{
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
     normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
-    strip_think_blocks, suggested_read_chunk_lines_for_ctx,
+    suggested_read_chunk_lines_for_ctx,
 };
 use tool_dispatch::{
     await_with_subagent_progress, build_live_mesh_snapshot, build_static_orchestration_guidance,
@@ -556,9 +557,8 @@ where
 
     let is_android_hosted = config.workspace.is_android_hosted();
     let is_git_workspace = !is_android_hosted
-        && std::path::Path::new(&config.worktree_path)
-            .join(".git")
-            .exists();
+        && symphony_exec::find_workspace_git_root(std::path::Path::new(&config.worktree_path))
+            .is_some();
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         role: Some(config.role),
         read_only: config.read_only,
@@ -591,9 +591,9 @@ where
 
     if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
         if !memories.is_empty() {
-            let mut block = String::from("Workspace Memory Notes:\n");
-            for m in memories.iter().take(6) {
-                block.push_str(&format!("- `{}`: {}\n", m.key, m.content));
+            let mut block = String::from("Workspace Memories (use `memory` `recall` to read):\n");
+            for m in &memories {
+                block.push_str(&format!("- `{}`\n", m.key));
             }
             turn_context_sections.push(block.trim_end().to_string());
         }

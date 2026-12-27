@@ -601,7 +601,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "symphony_status".into(),
-            description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh') or current workspace config/branch/worktree ('workspace').".into(),
+            description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh') or current workspace config/branch/path ('workspace').".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",

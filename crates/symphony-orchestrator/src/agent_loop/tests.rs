@@ -6124,8 +6124,9 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                     .find(|m| m.role == "user")
                     .and_then(|m| m.content.as_deref())
                 {
-                    if user_turn.contains("Workspace Memory Notes:")
-                        && user_turn.contains("`active-hypothesis`: race in worker loop")
+                    if user_turn.contains("Workspace Memories (")
+                        && user_turn.contains("- `active-hypothesis`")
+                        && !user_turn.contains("race in worker loop")
                     {
                         self.saw_workspace_memory_in_turn
                             .store(true, Ordering::SeqCst);

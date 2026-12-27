@@ -687,7 +687,7 @@ impl AutomationScheduler {
             } else {
                 match turn_res {
                     Ok(resp) => {
-                        let preview = truncate_preview(&resp.assistant_message.content);
+                        let preview = format_output_preview(&resp.assistant_message.content);
                         (AutomationRunStatus::Succeeded, Some(preview), None)
                     }
                     Err(e) => {
@@ -871,6 +871,15 @@ fn normalize_upsert_request(mut req: UpsertAutomationRequest) -> Result<UpsertAu
     Ok(req)
 }
 
+fn format_output_preview(raw: &str) -> String {
+    let visible = symphony_orchestrator::strip_think_blocks(raw);
+    truncate_preview(if visible.trim().is_empty() {
+        raw
+    } else {
+        &visible
+    })
+}
+
 fn truncate_preview(raw: &str) -> String {
     let trimmed = raw.trim();
     let mut chars = trimmed.chars();
@@ -879,5 +888,16 @@ fn truncate_preview(raw: &str) -> String {
         format!("{collected}…")
     } else {
         collected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_output_preview_strips_think_blocks() {
+        let raw = "<think>long internal chain of thought that should not appear</think>\n\nImplemented FR9 blur handling.";
+        assert_eq!(format_output_preview(raw), "Implemented FR9 blur handling.");
     }
 }
