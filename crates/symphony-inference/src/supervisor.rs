@@ -2034,6 +2034,7 @@ pub fn sampling_preset_for_model(
         || id.contains("qwen-4")
         || id.contains("qwen3.8")
         || id.contains("qwen3.5")
+        || id.contains("ornith-1.5")
     {
         if thinking_off {
             // Qwen hybrid models in non-thinking mode benefit from `presence_penalty: 1.5`
@@ -2057,11 +2058,22 @@ pub fn sampling_preset_for_model(
         };
     }
 
-    if id.contains("gemma-4") || id.contains("gemma4") {
+    if id.contains("gemma-4") || id.contains("gemma4") || id.contains("nemotron-3.5-bolt-e4b") {
         return SamplingPreset {
             temperature: 1.0,
             top_p: Some(0.95),
             top_k: Some(64),
+            min_p: None,
+            presence_penalty: None,
+            repeat_penalty: None,
+        };
+    }
+
+    if id.contains("flint") {
+        return SamplingPreset {
+            temperature: 1.0,
+            top_p: Some(0.95),
+            top_k: Some(20),
             min_p: None,
             presence_penalty: None,
             repeat_penalty: None,
@@ -2149,10 +2161,13 @@ pub(crate) fn supports_ssd_ple_offload(model_id: &str, file_path: &str) -> bool 
     let path = file_path.to_ascii_lowercase();
     let matches_any = |needle: &str| id.contains(needle) || path.contains(needle);
     matches_any("qwen4")
+        || matches_any("qwen3.8-flash-next")
+        || matches_any("qwen3_8-flash-next")
         || matches_any("gemma-4-e2b")
         || matches_any("gemma4-e2b")
         || matches_any("gemma-4-e4b")
         || matches_any("gemma4-e4b")
+        || matches_any("nemotron-3.5-bolt-e4b")
 }
 
 fn allocate_loopback_port() -> Result<u16> {

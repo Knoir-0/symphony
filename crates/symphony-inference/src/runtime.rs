@@ -232,20 +232,22 @@ pub fn fallback_chat_title_from_prompt(prompt: &str) -> Option<String> {
 }
 
 /// Returns `true` for architectures with Sliding Window Attention or hybrid linear/GQA layers
-/// (Gemma 4, Qwen 3.5/3.8/4, Qwen3-Coder-Next, gpt-oss, Inkling) whose KV cache grows much more
-/// slowly with sequence length than pure full-attention transformers.
+/// (Gemma 4 / Nemotron Bolt E4B, Qwen 3.5/3.8/4, Ornith 1.5, Qwen3-Coder-Next, gpt-oss, Inkling)
+/// whose KV cache grows much more slowly with sequence length than pure full-attention transformers.
 pub fn is_lean_kv_architecture(model_id: &str, file_path: &str) -> bool {
     let id = model_id.to_ascii_lowercase();
     let fp = file_path.to_ascii_lowercase();
     let hay = |needle: &str| id.contains(needle) || fp.contains(needle);
     hay("gemma-4")
         || hay("gemma4")
+        || hay("nemotron-3.5-bolt-e4b")
         || hay("qwen3.5")
         || hay("qwen3_5")
         || hay("qwen3.8")
         || hay("qwen3_8")
         || hay("qwen4")
         || hay("qwen-4")
+        || hay("ornith-1.5")
         || hay("qwen3-coder-next")
         || hay("gpt-oss")
         || hay("inkling")

@@ -10,15 +10,6 @@ fn binary_thinking_levels() -> Option<Vec<ThinkingLevel>> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn effort_thinking_levels() -> Option<Vec<ThinkingLevel>> {
-    Some(vec![
-        ThinkingLevel::Low,
-        ThinkingLevel::Medium,
-        ThinkingLevel::High,
-    ])
-}
-
-#[cfg(not(target_os = "android"))]
 fn effort_xhigh_thinking_levels() -> Option<Vec<ThinkingLevel>> {
     Some(vec![
         ThinkingLevel::Low,
@@ -68,7 +59,7 @@ pub struct CustomCatalogModelView {
 /// - On Android (`arm64-v8a`), serves verified `.litertlm` models from Hugging Face `litert-community`
 ///   for Google LiteRT-LM (`NPU -> GPU -> CPU/XNNPACK` acceleration).
 /// - On desktop (`macOS` / `Linux`), serves verified GGUF models spanning Small (2B–4B), Medium
-///   (9B–21B), Large (24B–35B), and Workstation (80B–120B MoE) tiers (`PLAN.md` §7).
+///   (9B–12B), Large (26B–40B), and Workstation (80B–180B MoE) tiers (`PLAN.md` §7).
 pub fn curated_gguf_catalog() -> Vec<ModelCatalogEntry> {
     #[cfg(target_os = "android")]
     {
@@ -269,45 +260,45 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
-            model_id: "gemma-4-e4b-it-qat-ud-q4_k_xl".to_string(),
-            display_name: "Gemma 4 E4B Instruct (SSD PLE)".to_string(),
+            model_id: "nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl".to_string(),
+            display_name: "Nemotron 3.5 Bolt E4B (SSD PLE)".to_string(),
             quantization: "UD-Q4_K_XL".to_string(),
             param_billions: 4,
-            size_bytes: 4_215_695_776,
-            sha256: "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3".to_string(),
+            size_bytes: 5_060_482_240,
+            sha256: "84ff34f5834b929043f5ae74799e8d562d4056998f6a5923ceb44831e8ad84d6".to_string(),
             recommended_context: 32_768,
-            download_url: "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf".to_string(),
+            download_url: "https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/main/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf".to_string(),
             // 1,585,446,912-byte `per_layer_token_embd.weight` table streams lazily via CPU/mmap.
-            resident_size_bytes: Some(2_630_248_864),
+            resident_size_bytes: Some(3_475_035_328),
             primary_filename: None,
             extra_shards: Vec::new(),
             mmproj: Some(ModelShardSpec {
-                filename: "gemma-4-e4b-it-qat-ud-q4_k_xl-mmproj.gguf".to_string(),
-                size_bytes: 990_372_672,
-                sha256: "6a255159ee4b01b304f633a57f017dd7d5a69d30fff52abb2614bf0813cef034".to_string(),
-                download_url: "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+                filename: "nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 990_373_568,
+                sha256: "6bc77b7ac2b62cf61bc86757605e45e39f6345373f0a6b76cc5b1ed97f2e233e".to_string(),
+                download_url: "https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
             }),
             supports_vision: true,
             supports_audio: true,
             thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
-            model_id: "qwen3.5-9b-ud-q4_k_xl".to_string(),
-            display_name: "Qwen 3.5 9B".to_string(),
-            quantization: "UD-Q4_K_XL".to_string(),
+            model_id: "ornith-1.5-9b-q4_k_m".to_string(),
+            display_name: "Ornith 1.5 9B".to_string(),
+            quantization: "Q4_K_M".to_string(),
             param_billions: 9,
-            size_bytes: 5_966_095_584,
-            sha256: "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293".to_string(),
+            size_bytes: 5_780_090_816,
+            sha256: "70c112196e0b7023803c9762752e46d29e612a92c83f995bc3ba1ceb07e8fab6".to_string(),
             recommended_context: 32_768,
-            download_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-Q4_K_XL.gguf".to_string(),
+            download_url: "https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF/resolve/main/Ornith-1.5-9B-Q4_K_M.gguf".to_string(),
             resident_size_bytes: None,
             primary_filename: None,
             extra_shards: Vec::new(),
             mmproj: Some(ModelShardSpec {
-                filename: "qwen3.5-9b-ud-q4_k_xl-mmproj.gguf".to_string(),
-                size_bytes: 918_166_080,
-                sha256: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f".to_string(),
-                download_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+                filename: "ornith-1.5-9b-q4_k_m-mmproj.gguf".to_string(),
+                size_bytes: 921_704_672,
+                sha256: "626f9f90627402a6bf4a999111d0fbd69b5fcca7aa8ba089d69e5f10e8858e1d".to_string(),
+                download_url: "https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF/resolve/main/mmproj-Ornith-1.5-9B-BF16.gguf".to_string(),
             }),
             supports_vision: true,
             supports_audio: false,
@@ -473,6 +464,23 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: binary_thinking_levels(),
         },
         ModelCatalogEntry {
+            model_id: "flint-v1.1-ud-q4_k_xl".to_string(),
+            display_name: "Flint 1.1 (40B-A2.5B Coding MoE)".to_string(),
+            quantization: "UD-Q4_K_XL".to_string(),
+            param_billions: 40,
+            size_bytes: 25_105_479_424,
+            sha256: "22053cd4ac82aeb5b2cef4254e0d729635e0e9741796633788fbb9a06e577d59".to_string(),
+            recommended_context: 65_536,
+            download_url: "https://huggingface.co/unsloth/flint-v1.1-GGUF/resolve/main/flint-v1.1-UD-Q4_K_XL.gguf".to_string(),
+            resident_size_bytes: None,
+            primary_filename: None,
+            extra_shards: Vec::new(),
+            mmproj: None,
+            supports_vision: false,
+            supports_audio: false,
+            thinking_levels: Some(Vec::new()),
+        },
+        ModelCatalogEntry {
             model_id: "qwen4-35b-a3b-ud-q5_k_xl".to_string(),
             display_name: "Qwen 4 35B-A3B (SSD Engram)".to_string(),
             quantization: "UD-Q5_K_XL".to_string(),
@@ -499,23 +507,11 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             supports_audio: false,
             thinking_levels: binary_thinking_levels(),
         },
-        ModelCatalogEntry {
-            model_id: "qwen3-coder-next-ud-q3_k_xl".to_string(),
-            display_name: "Qwen 3 Coder Next 80B-A3B".to_string(),
-            quantization: "UD-Q3_K_XL".to_string(),
-            param_billions: 80,
-            size_bytes: 36_282_685_440,
-            sha256: "91b928f28a2f4b76a0d9147f148311bfe8716ac8e495acc33eb7aace0ad76135".to_string(),
-            recommended_context: 65_536,
-            download_url: "https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF/resolve/main/Qwen3-Coder-Next-UD-Q3_K_XL.gguf".to_string(),
-            resident_size_bytes: None,
-            primary_filename: None,
-            extra_shards: Vec::new(),
-            mmproj: None,
-            supports_vision: false,
-            supports_audio: false,
-            thinking_levels: Some(Vec::new()),
-        },
+        // TODO(catalog): Revisit swapping `qwen3-coder-next-ud-q4_k_xl` for
+        // `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` (`UD-Q4_K_XL`, 53.4 GB + vision +
+        // low/high/max reasoning effort) once `LLM_ARCH_NEMOCHONK` (llama.cpp PR #35028)
+        // ships in a stable `llama.cpp` release / Homebrew bottle beyond `v1.2.0` and
+        // Flatpak's `dev.knoir.symphony.yml` bumps to that stable tag.
         ModelCatalogEntry {
             model_id: "qwen3-coder-next-ud-q4_k_xl".to_string(),
             display_name: "Qwen 3 Coder Next 80B-A3B".to_string(),
@@ -534,26 +530,46 @@ fn curated_desktop_gguf_catalog() -> Vec<ModelCatalogEntry> {
             thinking_levels: Some(Vec::new()),
         },
         ModelCatalogEntry {
-            model_id: "gpt-oss-120b-ud-q4_k_xl".to_string(),
-            display_name: "gpt-oss 120B (MoE)".to_string(),
-            quantization: "UD-Q4_K_XL".to_string(),
-            param_billions: 117,
-            size_bytes: 49_866_326_912 + 13_149_984_480,
-            sha256: "c7b59d68c889ada280736d9b82685baeb6152f4d7423a169a369bb3492b3056e".to_string(),
+            model_id: "qwen3.8-flash-next-ud-q3_k_xl".to_string(),
+            display_name: "Qwen 3.8 Flash Next 180B (SSD Engram)".to_string(),
+            quantization: "UD-Q3_K_XL".to_string(),
+            param_billions: 180,
+            size_bytes: 10_946_618 + 49_742_117_248 + 10_911_746_208 + 28_800_138_432,
+            sha256: "7666000ba91eb5527f8e12e0414de36766dc82a082876337f7827c2caa859143".to_string(),
             recommended_context: 65_536,
-            download_url: "https://huggingface.co/unsloth/gpt-oss-120b-GGUF/resolve/main/UD-Q4_K_XL/gpt-oss-120b-UD-Q4_K_XL-00001-of-00002.gguf".to_string(),
-            resident_size_bytes: None,
-            primary_filename: Some("gpt-oss-120b-UD-Q4_K_XL-00001-of-00002.gguf".to_string()),
-            extra_shards: vec![ModelShardSpec {
-                filename: "gpt-oss-120b-UD-Q4_K_XL-00002-of-00002.gguf".to_string(),
-                size_bytes: 13_149_984_480,
-                sha256: "7c77ca781792a28565c311ace40620ef7fb1cf67d123db347aa34f30ff48ad16".to_string(),
-                download_url: "https://huggingface.co/unsloth/gpt-oss-120b-GGUF/resolve/main/UD-Q4_K_XL/gpt-oss-120b-UD-Q4_K_XL-00002-of-00002.gguf".to_string(),
-            }],
-            mmproj: None,
-            supports_vision: false,
+            download_url: "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf".to_string(),
+            // Shard 4 (28,800,138,432-byte `per_layer_token_embd.weight` Engram table) streams lazily via CPU/mmap.
+            resident_size_bytes: Some(10_946_618 + 49_742_117_248 + 10_911_746_208),
+            primary_filename: Some("Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf".to_string()),
+            extra_shards: vec![
+                ModelShardSpec {
+                    filename: "Qwen3.8-Flash-Next-UD-Q3_K_XL-00002-of-00004.gguf".to_string(),
+                    size_bytes: 49_742_117_248,
+                    sha256: "e954cb3044ae087a003ce8cc1631c9d40fe15ae64a8befcf4aa06457848c647c".to_string(),
+                    download_url: "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00002-of-00004.gguf".to_string(),
+                },
+                ModelShardSpec {
+                    filename: "Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf".to_string(),
+                    size_bytes: 10_911_746_208,
+                    sha256: "fcce26b1e5e6e54559a7e7c2f8d6e37067ec695ff1f14bce662810bde78abe1f".to_string(),
+                    download_url: "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf".to_string(),
+                },
+                ModelShardSpec {
+                    filename: "Qwen3.8-Flash-Next-UD-Q3_K_XL-00004-of-00004.gguf".to_string(),
+                    size_bytes: 28_800_138_432,
+                    sha256: "5de8b5dbf89409acc39468decafd4a4a95b13c29d88a14b0356107897829ec36".to_string(),
+                    download_url: "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00004-of-00004.gguf".to_string(),
+                },
+            ],
+            mmproj: Some(ModelShardSpec {
+                filename: "qwen3.8-flash-next-ud-q3_k_xl-mmproj.gguf".to_string(),
+                size_bytes: 904_004_000,
+                sha256: "1f7b7f0b984cf065c604360c29c8098362ed61b290db0ff12c6f360bb1a8a980".to_string(),
+                download_url: "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/mmproj-F16.gguf".to_string(),
+            }),
+            supports_vision: true,
             supports_audio: false,
-            thinking_levels: effort_thinking_levels(),
+            thinking_levels: effort_xhigh_thinking_levels(),
         },
     ]
 }

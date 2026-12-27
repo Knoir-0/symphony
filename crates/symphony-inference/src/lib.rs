@@ -336,10 +336,10 @@ CPU revision\t: 1
         );
         assert_eq!(fit_for("qwen3.5-4b-ud-q4_k_xl"), HardwareFitBadge::Fast);
         assert_eq!(
-            fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
-            HardwareFitBadge::Fast
+            fit_for("nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl"),
+            HardwareFitBadge::Balanced
         );
-        assert_eq!(fit_for("qwen3.5-9b-ud-q4_k_xl"), HardwareFitBadge::TooLarge);
+        assert_eq!(fit_for("ornith-1.5-9b-q4_k_m"), HardwareFitBadge::TooLarge);
         assert_eq!(
             fit_for("gemma-4-12b-it-qat-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
@@ -368,12 +368,9 @@ CPU revision\t: 1
             fit_for("qwen4-35b-a3b-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
         );
+        assert_eq!(fit_for("flint-v1.1-ud-q4_k_xl"), HardwareFitBadge::TooLarge);
         assert_eq!(
             fit_for("qwen4-35b-a3b-ud-q5_k_xl"),
-            HardwareFitBadge::TooLarge
-        );
-        assert_eq!(
-            fit_for("qwen3-coder-next-ud-q3_k_xl"),
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
@@ -381,7 +378,7 @@ CPU revision\t: 1
             HardwareFitBadge::TooLarge
         );
         assert_eq!(
-            fit_for("gpt-oss-120b-ud-q4_k_xl"),
+            fit_for("qwen3.8-flash-next-ud-q3_k_xl"),
             HardwareFitBadge::TooLarge
         );
 
@@ -395,14 +392,23 @@ CPU revision\t: 1
         assert_eq!(qwen4.evaluate_fit(36_000), HardwareFitBadge::Balanced);
         assert_eq!(qwen4.evaluate_fit(50_000), HardwareFitBadge::Fast);
 
-        // Verify PLE/engram SSD offload detection targets Qwen4 and Gemma 4 E2B/E4B only.
+        // Verify PLE/engram SSD offload detection targets Qwen4, Qwen 3.8 Flash Next,
+        // Gemma 4 E2B/E4B, and Nemotron 3.5 Bolt E4B only.
         assert!(crate::supervisor::supports_ssd_ple_offload(
             "qwen4-35b-a3b-ud-q4_k_xl",
             "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
         ));
         assert!(crate::supervisor::supports_ssd_ple_offload(
+            "qwen3.8-flash-next-ud-q3_k_xl",
+            "/models/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf"
+        ));
+        assert!(crate::supervisor::supports_ssd_ple_offload(
             "gemma-4-e2b-it-qat-ud-q4_k_xl",
             "/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+        ));
+        assert!(crate::supervisor::supports_ssd_ple_offload(
+            "nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl",
+            "/models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"
         ));
         assert!(crate::supervisor::supports_ssd_ple_offload(
             "gemma-4-e4b-it-qat-ud-q4_k_xl",
@@ -418,7 +424,8 @@ CPU revision\t: 1
         ));
 
         // On a 96 GB workstation (~72 GB usable RAM), Qwen 3 Coder Next (~49.6 GB) and
-        // gpt-oss 120B (~63.0 GB across 2 shards) fit as Balanced.
+        // Qwen 3.8 Flash Next (~60.7 GB resident across 4 shards with 28.8 GB SSD Engram)
+        // fit as Balanced.
         let coder_next = catalog
             .iter()
             .find(|m| m.model_id == "qwen3-coder-next-ud-q4_k_xl")
@@ -426,19 +433,14 @@ CPU revision\t: 1
         assert_eq!(coder_next.evaluate_fit(48_000), HardwareFitBadge::TooLarge);
         assert_eq!(coder_next.evaluate_fit(72_000), HardwareFitBadge::Balanced);
 
-        let gpt_oss_120b = catalog
+        let flash_next = catalog
             .iter()
-            .find(|m| m.model_id == "gpt-oss-120b-ud-q4_k_xl")
-            .expect("gpt-oss-120b catalog entry present");
-        assert_eq!(gpt_oss_120b.extra_shards.len(), 1);
-        assert_eq!(
-            gpt_oss_120b.evaluate_fit(48_000),
-            HardwareFitBadge::TooLarge
-        );
-        assert_eq!(
-            gpt_oss_120b.evaluate_fit(72_000),
-            HardwareFitBadge::Balanced
-        );
+            .find(|m| m.model_id == "qwen3.8-flash-next-ud-q3_k_xl")
+            .expect("qwen3.8-flash-next catalog entry present");
+        assert_eq!(flash_next.extra_shards.len(), 3);
+        assert!(flash_next.supports_vision && flash_next.mmproj.is_some());
+        assert_eq!(flash_next.evaluate_fit(48_000), HardwareFitBadge::TooLarge);
+        assert_eq!(flash_next.evaluate_fit(72_000), HardwareFitBadge::Balanced);
 
         // On a 24 GB machine (~18 GB usable RAM), Gemma 4 26B-A4B (~14.2 GB) and
         // Muse Glimmer 1.5 30B (~15.7 GB) fit as Balanced.
@@ -455,17 +457,17 @@ CPU revision\t: 1
         assert!(muse.supports_vision && muse.mmproj.is_some());
 
         // On a 48 GB Mac with a 40 GiB wired Metal cap, both Qwen4 Q5 (~25.9 GiB resident)
-        // and Qwen 3 Coder Next Q3 (~33.8 GiB) fit as Balanced.
+        // and Flint 1.1 (~23.4 GiB) fit as Balanced.
         let qwen4_q5 = catalog
             .iter()
             .find(|m| m.model_id == "qwen4-35b-a3b-ud-q5_k_xl")
             .expect("qwen4-35b-a3b-ud-q5_k_xl catalog entry present");
         assert_eq!(qwen4_q5.evaluate_fit(40 * 1024), HardwareFitBadge::Balanced);
-        let coder_q3 = catalog
+        let flint = catalog
             .iter()
-            .find(|m| m.model_id == "qwen3-coder-next-ud-q3_k_xl")
-            .expect("qwen3-coder-next-ud-q3_k_xl catalog entry present");
-        assert_eq!(coder_q3.evaluate_fit(40 * 1024), HardwareFitBadge::Balanced);
+            .find(|m| m.model_id == "flint-v1.1-ud-q4_k_xl")
+            .expect("flint-v1.1-ud-q4_k_xl catalog entry present");
+        assert_eq!(flint.evaluate_fit(40 * 1024), HardwareFitBadge::Balanced);
     }
 
     #[test]
@@ -494,10 +496,10 @@ CPU revision\t: 1
         );
         assert_eq!(fit_for("qwen3.5-4b-ud-q4_k_xl"), HardwareFitBadge::Balanced);
         assert_eq!(
-            fit_for("gemma-4-e4b-it-qat-ud-q4_k_xl"),
-            HardwareFitBadge::Balanced
+            fit_for("nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl"),
+            HardwareFitBadge::TooLarge
         );
-        assert_eq!(fit_for("qwen3.5-9b-ud-q4_k_xl"), HardwareFitBadge::TooLarge);
+        assert_eq!(fit_for("ornith-1.5-9b-q4_k_m"), HardwareFitBadge::TooLarge);
 
         let hw_4gb = HardwareProfile {
             os: OsFamily::Linux,
@@ -2405,6 +2407,36 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(coder["top_k"], 20);
         assert!(coder.get("presence_penalty").is_none());
 
+        // Flint 1.1 preset
+        let mut flint = serde_json::json!({});
+        apply_sampling_preset(&mut flint, "flint-v1.1-ud-q4_k_xl", None, None, true);
+        assert_eq!(flint["temperature"], 1.0);
+        assert_eq!(flint["top_p"], 0.95);
+        assert_eq!(flint["top_k"], 20);
+
+        // Ornith 1.5 (Qwen 3.5 hybrid) and Nemotron Bolt E4B (Gemma 4) presets
+        let mut ornith = serde_json::json!({});
+        apply_sampling_preset(
+            &mut ornith,
+            "ornith-1.5-9b-q4_k_m",
+            None,
+            Some(ThinkingLevel::Off),
+            false,
+        );
+        assert_eq!(ornith["temperature"], 0.7);
+        assert_eq!(ornith["presence_penalty"], 1.5);
+
+        let mut bolt = serde_json::json!({});
+        apply_sampling_preset(
+            &mut bolt,
+            "nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl",
+            None,
+            None,
+            true,
+        );
+        assert_eq!(bolt["temperature"], 1.0);
+        assert_eq!(bolt["top_k"], 64);
+
         // Unknown custom GGUF falls back to conservative defaults
         let mut custom_chat = serde_json::json!({});
         apply_sampling_preset(&mut custom_chat, "custom-llama-8b", None, None, false);
@@ -2562,7 +2594,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             gpu_name: "Adreno 750".into(),
             total_ram_mb: 8_192,
             // 3,000 MB usable + 512 MB margin = 3,512 MB ceiling:
-            // raw Gemma 4 E4B disk size (4,020 MB) would fail, but resident size (2,508 MB) fits!
+            // raw Bolt E4B disk size (4,826 MB) would fail, but resident size (3,314 MB) fits!
             usable_mem_mb: 3_000,
             discrete_vram_mb: None,
             recommended_backend: InferenceBackend::Vulkan,
@@ -2577,10 +2609,12 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         );
         let e4b = curated_gguf_catalog()
             .into_iter()
-            .find(|m| m.model_id == "gemma-4-e4b-it-qat-ud-q4_k_xl")
-            .expect("Gemma 4 E4B in catalog");
+            .find(|m| m.model_id == "nvidia-nemotron-3.5-bolt-e4b-ud-q4_k_xl")
+            .expect("Nemotron 3.5 Bolt E4B in catalog");
         let tmp = tempfile::tempdir().unwrap();
-        let gguf_path = tmp.path().join("gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf");
+        let gguf_path = tmp
+            .path()
+            .join("NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf");
         std::fs::write(&gguf_path, b"GGUF\x03\x00\x00\x00").unwrap();
         let installed = InstalledModel {
             model_id: e4b.model_id,
@@ -2602,7 +2636,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         let status = engine
             .load_model(&installed, None)
             .await
-            .expect("Gemma 4 E4B should fit Android 3GB usable RAM via SSD PLE resident size");
+            .expect("Nemotron 3.5 Bolt E4B should fit 3GB usable RAM via SSD PLE resident size");
         assert_eq!(status.state, SupervisorState::Ready);
     }
 

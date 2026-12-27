@@ -472,9 +472,12 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
             let cmd = canon_args
                 .get("command")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            format!("run_shell: {cmd}")
+                .unwrap_or("");
+            let preview = symphony_exec::runner::format_command_preview(
+                cmd,
+                symphony_exec::runner::SUMMARY_COMMAND_PREVIEW_CHARS,
+            );
+            format!("run_shell: {preview}")
         }
         "file" => {
             let action = canon_args
@@ -2015,5 +2018,25 @@ pub(super) async fn execute_delegate_subtasks(
             e.to_string(),
             started.elapsed().as_millis() as u64,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn summarize_run_shell_for_approval_caps_long_multiline_commands() {
+        let long_cmd = format!("python3 -c '\n{}\n'", "x".repeat(500));
+        let summary =
+            summarize_tool_call_for_approval("run_shell", &json!({ "command": long_cmd }));
+        assert!(summary.starts_with("run_shell: python3 -c "));
+        assert!(!summary.contains('\n'));
+        assert!(summary.ends_with('…'));
+        assert!(
+            summary.chars().count()
+                <= "run_shell: ".len() + symphony_exec::runner::SUMMARY_COMMAND_PREVIEW_CHARS
+        );
     }
 }

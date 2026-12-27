@@ -169,16 +169,16 @@ export const FALLBACK_INVENTORY: ModelsInventorySnapshot = {
     },
     {
       entry: {
-        model_id: "qwen3.5-9b-ud-q4_k_xl",
-        display_name: "Qwen 3.5 9B",
-        quantization: "UD-Q4_K_XL",
+        model_id: "ornith-1.5-9b-q4_k_m",
+        display_name: "Ornith 1.5 9B",
+        quantization: "Q4_K_M",
         param_billions: 9,
-        size_bytes: 5_966_095_584,
+        size_bytes: 5_780_090_816,
         sha256:
-          "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293",
+          "70c112196e0b7023803c9762752e46d29e612a92c83f995bc3ba1ceb07e8fab6",
         recommended_context: 32768,
         download_url:
-          "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+          "https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF/resolve/main/Ornith-1.5-9B-Q4_K_M.gguf",
       },
       fit_badge: "fast",
       is_installed: false,

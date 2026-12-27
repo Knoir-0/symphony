@@ -14,6 +14,26 @@ use crate::shell_policy::{parse_shell_command, DirectWorktreeSandbox, ShellSandb
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const HEAD_CAPTURE_BYTES: usize = 16 * 1024;
 const TAIL_CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES - HEAD_CAPTURE_BYTES;
+/// Maximum allowed byte length for a `run_shell` / verification command string.
+pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
+/// Maximum character length for single-line command previews in reports and approval headers.
+pub const SUMMARY_COMMAND_PREVIEW_CHARS: usize = 160;
+
+/// Formats a shell command into a compact single-line preview capped at `max_chars` Unicode scalar values.
+pub fn format_command_preview(cmd: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let single_line = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single_line.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let clipped: String = prefix.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{}…", clipped.trim_end())
+    } else {
+        prefix
+    }
+}
 
 /// Drains an async pipe into a bounded head + rolling-tail buffer so long command
 /// outputs never block the child process and always preserve the final error/summary lines.
@@ -171,10 +191,10 @@ pub fn validate_verification_command(cmd: &str) -> Result<String> {
             "verification command cannot be empty".into(),
         ));
     }
-    if trimmed.len() > 512 {
-        return Err(SymphonyError::Validation(
-            "verification command exceeds 512 character limit".into(),
-        ));
+    if trimmed.len() > MAX_COMMAND_BYTES {
+        return Err(SymphonyError::Validation(format!(
+            "verification command exceeds {MAX_COMMAND_BYTES} byte limit"
+        )));
     }
 
     let forbidden = [
@@ -361,17 +381,18 @@ pub async fn run_sandboxed_verification(
     let stdout = read_stdout.await.unwrap_or_default();
     let stderr = read_stderr.await.unwrap_or_default();
 
+    let cmd_preview = format_command_preview(&safe_cmd, SUMMARY_COMMAND_PREVIEW_CHARS);
     let summary = if timed_out {
-        format!("TIMED OUT after {}ms running `{safe_cmd}`", duration_ms)
+        format!("TIMED OUT after {}ms running `{cmd_preview}`", duration_ms)
     } else if passed {
         format!(
-            "PASSED in {}ms (`{safe_cmd}`, exit {})",
+            "PASSED in {}ms (`{cmd_preview}`, exit {})",
             duration_ms,
             exit_code.unwrap_or(0)
         )
     } else {
         format!(
-            "FAILED in {}ms (`{safe_cmd}`, exit {:?})",
+            "FAILED in {}ms (`{cmd_preview}`, exit {:?})",
             duration_ms, exit_code
         )
     };
@@ -406,5 +427,36 @@ mod tests {
         assert!(captured.starts_with("START_MARKER"));
         assert!(captured.contains("omitted"));
         assert!(captured.ends_with("END_ERROR_MARKER: assertion failed\n"));
+    }
+
+    #[test]
+    fn validate_verification_command_allows_up_to_16kb_and_rejects_over_limit() {
+        let prefix = "echo ";
+        let medium = format!("{prefix}{}", "a".repeat(2_000));
+        assert!(validate_verification_command(&medium).is_ok());
+
+        let exact_limit = format!("{prefix}{}", "a".repeat(MAX_COMMAND_BYTES - prefix.len()));
+        assert_eq!(exact_limit.len(), MAX_COMMAND_BYTES);
+        assert!(validate_verification_command(&exact_limit).is_ok());
+
+        let over_limit = format!("{exact_limit}a");
+        assert_eq!(over_limit.len(), MAX_COMMAND_BYTES + 1);
+        let err = validate_verification_command(&over_limit).unwrap_err();
+        assert!(err.to_string().contains(&MAX_COMMAND_BYTES.to_string()));
+    }
+
+    #[test]
+    fn format_command_preview_collapses_newlines_and_caps_length() {
+        assert_eq!(format_command_preview("cargo test", 160), "cargo test");
+        assert_eq!(
+            format_command_preview("python3 -c '\nprint(1)\n  print(2)\n'", 160),
+            "python3 -c ' print(1) print(2) '"
+        );
+
+        let long_unicode = format!("echo {}", "é".repeat(300));
+        let preview = format_command_preview(&long_unicode, SUMMARY_COMMAND_PREVIEW_CHARS);
+        assert!(preview.chars().count() <= SUMMARY_COMMAND_PREVIEW_CHARS);
+        assert!(preview.ends_with('…'));
+        assert!(preview.starts_with("echo é"));
     }
 }
