@@ -8471,3 +8471,238 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
     assert!(!res.final_content.contains("<|tool_call>"));
     assert_eq!(llm.turns.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("snake.js"), "function stepTick() {}\n").unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace(
+            "InterjectTest",
+            tmp.path().to_string_lossy().into_owned(),
+            "main",
+        )
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Snake lag", "Fix snake controls", None)
+        .unwrap();
+
+    struct CancelMidStreamLlm {
+        step: AtomicUsize,
+        cancel_token: CancellationToken,
+        seen: Arc<std::sync::Mutex<Vec<Vec<AgentChatMessage>>>>,
+    }
+
+    impl AgentLlmPort for CancelMidStreamLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let step = self.step.fetch_add(1, Ordering::SeqCst);
+            self.seen.lock().unwrap().push(messages);
+            let cancel = self.cancel_token.clone();
+            Box::pin(async move {
+                match step {
+                    0 => Ok(ToolChatCompletionOutput {
+                        content: "<think>WRONG_ASSUMPTION: add a turn buffer.</think>".into(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "read_snake_1".into(),
+                            name: "file".into(),
+                            arguments: json!({ "action": "read", "path": "snake.js" }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 20,
+                        tok_per_sec: 40.0,
+                        model_id: "qwen4-35b".into(),
+                        ..Default::default()
+                    }),
+                    1 => {
+                        // Simulate user interjecting mid-stream on step 2; supervisor unwinds
+                        // and returns the partial reasoning emitted before cancellation.
+                        cancel.cancel();
+                        Ok(ToolChatCompletionOutput {
+                            content: "<think>INTERRUPTED_PARTIAL_THOUGHT</think>".into(),
+                            tool_calls: vec![],
+                            tokens_generated: 10,
+                            tok_per_sec: 40.0,
+                            model_id: "qwen4-35b".into(),
+                            ..Default::default()
+                        })
+                    }
+                    _ => Ok(ToolChatCompletionOutput {
+                        content: "Got it — snapping to the closest tile instead of buffering."
+                            .into(),
+                        tool_calls: vec![],
+                        tokens_generated: 12,
+                        tok_per_sec: 40.0,
+                        model_id: "qwen4-35b".into(),
+                        ..Default::default()
+                    }),
+                }
+            })
+        }
+    }
+
+    let cancel_turn1 = CancellationToken::new();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let llm = CancelMidStreamLlm {
+        step: AtomicUsize::new(0),
+        cancel_token: cancel_turn1.clone(),
+        seen: Arc::clone(&seen),
+    };
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::default();
+    let config = AgentLoopConfig {
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: ws.root_path.clone(),
+        role: AgentRole::Coder,
+        read_only: false,
+        max_turns: Some(6),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        context_length: Some(65_536),
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    // Turn 1 gets cancelled mid-stream after executing `file(read snake.js)`.
+    let res1 = run_agent_loop(
+        &config,
+        "Base system prompt",
+        "the snake controls feel laggy",
+        Vec::new(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: Some(cancel_turn1),
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    // Partial transcript must keep: user1, assistant(reasoning+tool_call), tool(result),
+    // and the partial interrupted assistant reasoning.
+    assert_eq!(res1.transcript.len(), 4);
+    assert_eq!(
+        res1.transcript[1].reasoning_content.as_deref(),
+        Some("WRONG_ASSUMPTION: add a turn buffer.")
+    );
+    assert!(res1.transcript[1].tool_calls.is_some());
+    assert_eq!(res1.transcript[2].role, "tool");
+    assert_eq!(
+        res1.transcript[3].reasoning_content.as_deref(),
+        Some("INTERRUPTED_PARTIAL_THOUGHT")
+    );
+    assert!(res1.transcript[3].content.is_none());
+
+    // Turn 2 interjects using `res1.transcript`.
+    let res2 = run_agent_loop(
+        &config,
+        "Base system prompt",
+        "you misinterpreted the exact opposite way",
+        res1.transcript.clone(),
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(res2.final_content.contains("closest tile"));
+
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    let turn1_step2 = &calls[1];
+    let turn2_step1 = &calls[2];
+
+    // Exact byte-for-byte KV prefix preserved across interjection!
+    assert_eq!(
+        serde_json::to_value(&turn2_step1[..turn1_step2.len()]).unwrap(),
+        serde_json::to_value(turn1_step2).unwrap(),
+        "interjection must preserve exact prior KV prefix including reasoning_content and tool results"
+    );
+    // Interrupted reasoning is preserved as its own assistant turn (not dropped!), and the
+    // interjected user correction is a separate user turn (not merged into user 1!).
+    assert_eq!(turn2_step1[turn1_step2.len()].role, "assistant");
+    assert_eq!(
+        turn2_step1[turn1_step2.len()].reasoning_content.as_deref(),
+        Some("INTERRUPTED_PARTIAL_THOUGHT")
+    );
+    let last_user = turn2_step1.last().unwrap();
+    assert_eq!(last_user.role, "user");
+    assert_eq!(
+        last_user.content.as_deref(),
+        Some("you misinterpreted the exact opposite way")
+    );
+}
+
+#[test]
+fn compaction_sheds_older_reasoning_content_before_collapsing_tool_turns() {
+    let huge_reasoning = "deep_thought ".repeat(500);
+    let mut messages = vec![
+        AgentChatMessage::system("System prompt"),
+        AgentChatMessage::user("Fix the bug"),
+        AgentChatMessage::assistant_with_tool_calls_and_reasoning(
+            Some("Reading file.".into()),
+            Some(huge_reasoning.clone()),
+            &[ToolCallRequest {
+                id: "c1".into(),
+                name: "file".into(),
+                arguments: json!({ "action": "read", "path": "a.rs" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("c1", "fn a() {}\n"),
+        AgentChatMessage::assistant_with_tool_calls_and_reasoning(
+            Some("Reading second file.".into()),
+            Some("keep newest reasoning".into()),
+            &[ToolCallRequest {
+                id: "c2".into(),
+                name: "file".into(),
+                arguments: json!({ "action": "read", "path": "b.rs" }),
+                thought_signature: None,
+            }],
+        ),
+        AgentChatMessage::tool_result("c2", "fn b() {}\n"),
+    ];
+
+    let before = estimate_messages_tokens(&messages, &[]);
+    // Target comfortably above the tool outputs themselves, but below total with huge_reasoning.
+    let target = before.saturating_sub(estimate_text_tokens(&huge_reasoning) / 2);
+    let compacted = compact_older_tool_outputs(&mut messages, target, 1.0, &[], 8_192, false);
+    assert!(compacted >= 1);
+    // Pass 0 stripped older reasoning_content while keeping the actual tool call & result intact!
+    assert!(messages[2].reasoning_content.is_none());
+    assert!(messages[2].tool_calls.is_some());
+    assert_eq!(messages[3].role, "tool");
+    assert_eq!(messages[3].content.as_deref(), Some("fn a() {}\n"));
+    // Protected newest tool turn keeps its reasoning_content untouched.
+    assert_eq!(
+        messages[4].reasoning_content.as_deref(),
+        Some("keep newest reasoning")
+    );
+}

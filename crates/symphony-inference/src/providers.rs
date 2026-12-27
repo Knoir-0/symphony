@@ -1224,6 +1224,20 @@ fn convert_messages_to_anthropic(messages: &[AgentChatMessage]) -> (String, Vec<
             }
         }
 
+        if blocks.is_empty() && role == "assistant" {
+            if let Some(rc) = msg
+                .reasoning_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                blocks.push(json!({
+                    "type": "text",
+                    "text": format!("[Interrupted reasoning]\n{rc}"),
+                }));
+            }
+        }
+
         push_anthropic_turn(&mut out, role, blocks);
     }
 
@@ -1877,6 +1891,17 @@ fn convert_messages_to_gemini(messages: &[AgentChatMessage]) -> (String, Vec<Val
                     part["thoughtSignature"] = Value::String(sig.to_string());
                 }
                 parts.push(part);
+            }
+        }
+
+        if parts.is_empty() && role == "model" {
+            if let Some(rc) = msg
+                .reasoning_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(json!({ "text": format!("[Interrupted reasoning]\n{rc}") }));
             }
         }
 

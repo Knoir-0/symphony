@@ -1380,6 +1380,20 @@ pub struct GoalQuestionAnswerInput {
     pub custom_answer: Option<String>,
 }
 
+/// Persisted canonical LLM chat transcript for a goal so follow-up turns, interjections,
+/// and app restarts replay the exact prior prompt prefix (including `<turn_context>`,
+/// `reasoning_content`, and tool call/result turns) without dropping context or busting KV cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalTranscriptRecord {
+    pub goal_id: Uuid,
+    pub last_persisted_msg_count: usize,
+    pub last_persisted_msg_id: Option<Uuid>,
+    pub read_only: bool,
+    pub include_media: bool,
+    pub transcript_json: String,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// Complete hydrated state of an autonomous coding goal (Task DAG, leases, runs, messages, tool invocations, questions, and review artifacts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalDetailBundle {

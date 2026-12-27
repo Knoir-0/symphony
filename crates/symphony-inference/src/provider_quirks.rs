@@ -87,6 +87,27 @@ fn expects_deepseek_reasoning_content(upstream_model: &str) -> bool {
     lower.contains("deepseek-reasoner")
 }
 
+/// Returns true for OpenAI-compatible endpoints/models that accept `reasoning_content` on
+/// assistant messages (DeepSeek, OpenRouter, Qwen/DashScope, and local/LAN servers such as
+/// llama-server, vLLM, Ollama, or LM Studio). Strict cloud endpoints like `api.openai.com`
+/// reject unknown fields on `messages[]`.
+fn supports_openai_reasoning_content(base_url: &str, upstream_model: &str) -> bool {
+    let model_lower = upstream_model.to_ascii_lowercase();
+    let url_lower = base_url.to_ascii_lowercase();
+    expects_deepseek_reasoning_content(upstream_model)
+        || model_lower.contains("deepseek")
+        || model_lower.contains("qwen")
+        || url_lower.contains("deepseek.com")
+        || url_lower.contains("openrouter.ai")
+        || url_lower.contains("dashscope")
+        || url_lower.contains("localhost")
+        || url_lower.contains("127.0.0.1")
+        || url_lower.contains("[::1]")
+        || url_lower.contains(".local")
+        || url_lower.contains("192.168.")
+        || url_lower.contains("10.")
+}
+
 /// Splits `<think>...</think>` blocks out of assistant content for providers
 /// (such as DeepSeek Reasoner) that require `reasoning_content` as a separate field.
 fn split_think_blocks(content: &str) -> (Option<String>, String) {
@@ -136,6 +157,7 @@ pub(crate) fn prepare_openai_messages(
 ) -> Vec<Value> {
     let attach_gemini_sig = expects_gemini_extra_content(base_url, upstream_model);
     let needs_deepseek_reasoning = expects_deepseek_reasoning_content(upstream_model);
+    let accepts_reasoning_field = supports_openai_reasoning_content(base_url, upstream_model);
 
     messages
         .iter()
@@ -173,17 +195,47 @@ pub(crate) fn prepare_openai_messages(
                 }
             }
 
+            if is_assistant && !accepts_reasoning_field {
+                if let Some(rc) = obj
+                    .remove("reasoning_content")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let has_content = obj
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                        || obj
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                    if !has_content && !has_tool_calls {
+                        obj.insert(
+                            "content".into(),
+                            Value::String(format!("[Interrupted reasoning]\n{rc}")),
+                        );
+                    }
+                }
+            }
+
             if is_assistant && has_tool_calls && needs_deepseek_reasoning {
+                let existing_rc = obj
+                    .get("reasoning_content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 if let Some(text) = obj
                     .get("content")
                     .and_then(Value::as_str)
                     .map(str::to_string)
                 {
                     let (reasoning, visible) = split_think_blocks(&text);
-                    obj.insert(
-                        "reasoning_content".into(),
-                        Value::String(reasoning.unwrap_or_default()),
-                    );
+                    let merged_rc = match (existing_rc, reasoning) {
+                        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!("{a}\n{b}"),
+                        (Some(a), _) if !a.is_empty() => a,
+                        (_, Some(b)) => b,
+                        _ => String::new(),
+                    };
+                    obj.insert("reasoning_content".into(), Value::String(merged_rc));
                     if visible.is_empty() {
                         obj.remove("content");
                     } else {
@@ -323,6 +375,41 @@ mod tests {
             prepare_openai_messages("https://api.deepseek.com/v1", "deepseek-reasoner", &msgs);
         assert_eq!(ds_msgs[0]["reasoning_content"], "Need to inspect README");
         assert_eq!(ds_msgs[0]["content"], "Checking file.");
+    }
+
+    #[test]
+    fn prepares_reasoning_content_safely_for_strict_openai_vs_reasoning_endpoints() {
+        let msgs = vec![
+            AgentChatMessage::assistant_with_reasoning(
+                Some("Visible answer.".into()),
+                Some("Internal chain of thought".into()),
+            ),
+            AgentChatMessage::assistant_with_reasoning(
+                None,
+                Some("Partial thought before user interrupted".into()),
+            ),
+        ];
+
+        // Local/OpenRouter/Qwen endpoints keep `reasoning_content` intact.
+        let local = prepare_openai_messages("http://127.0.0.1:8080/v1", "qwen4-35b", &msgs);
+        assert_eq!(local[0]["reasoning_content"], "Internal chain of thought");
+        assert_eq!(local[0]["content"], "Visible answer.");
+        assert_eq!(
+            local[1]["reasoning_content"],
+            "Partial thought before user interrupted"
+        );
+        assert!(local[1].get("content").is_none());
+
+        // Strict OpenAI strips `reasoning_content` when content exists, and preserves
+        // think-only interrupted turns in `content` so the turn is never dropped or empty.
+        let strict = prepare_openai_messages("https://api.openai.com/v1", "gpt-4o", &msgs);
+        assert!(strict[0].get("reasoning_content").is_none());
+        assert_eq!(strict[0]["content"], "Visible answer.");
+        assert!(strict[1].get("reasoning_content").is_none());
+        assert_eq!(
+            strict[1]["content"],
+            "[Interrupted reasoning]\nPartial thought before user interrupted"
+        );
     }
 
     #[test]

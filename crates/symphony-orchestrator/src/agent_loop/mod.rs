@@ -43,7 +43,8 @@ use context::{
     dedupe_turn_context_sections, effective_prompt_text_for_skill_match, estimate_text_tokens,
     extract_markdown_questions, mechanical_compact_target_tokens,
     mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
-    strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
+    split_think_for_history, strip_think_blocks_for_history, trim_messages_for_context_recovery,
+    trim_messages_for_wrap_up,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
@@ -555,30 +556,53 @@ where
                 push_user_notice(&mut messages, content);
             }
         } else if h.role == "assistant" && h.content_parts.is_none() {
-            let cleaned = h
+            let (visible, extracted_reasoning) = h
                 .content
                 .as_deref()
-                .and_then(strip_think_blocks_for_history);
+                .map(split_think_for_history)
+                .unwrap_or((None, None));
+            let merged_reasoning = match (h.reasoning_content.take(), extracted_reasoning) {
+                (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => Some(format!("{a}\n{b}")),
+                (Some(a), _) if !a.is_empty() => Some(a),
+                (_, Some(b)) if !b.is_empty() => Some(b),
+                _ => None,
+            };
             if h.tool_calls.is_none() {
-                if let Some(text) = cleaned {
+                if visible.is_some() || merged_reasoning.is_some() {
                     if let Some(last) = messages
                         .last_mut()
                         .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
                     {
-                        if let Some(ref mut existing) = last.content {
-                            if !existing.is_empty() {
-                                existing.push_str("\n\n");
+                        if let Some(text) = visible {
+                            if let Some(ref mut existing) = last.content {
+                                if !existing.is_empty() {
+                                    existing.push_str("\n\n");
+                                }
+                                existing.push_str(&text);
+                            } else {
+                                last.content = Some(text);
                             }
-                            existing.push_str(&text);
-                        } else {
-                            last.content = Some(text);
+                        }
+                        if let Some(rc) = merged_reasoning {
+                            if let Some(ref mut existing_rc) = last.reasoning_content {
+                                if !existing_rc.is_empty() {
+                                    existing_rc.push('\n');
+                                }
+                                existing_rc.push_str(&rc);
+                            } else {
+                                last.reasoning_content = Some(rc);
+                            }
                         }
                     } else {
-                        messages.push(AgentChatMessage::assistant(text));
+                        messages.push(AgentChatMessage::assistant_with_reasoning(
+                            visible,
+                            merged_reasoning,
+                        ));
                     }
                 }
             } else {
-                h.content = cleaned;
+                h.content = visible;
+                h.reasoning_content = merged_reasoning;
                 messages.push(h);
             }
         } else {
@@ -745,20 +769,24 @@ where
         let pre_turn_est = estimate_messages_tokens(&messages, &openai_tools);
         turns_used += 1;
         let turn = turns_used;
-        let out = match tokio::select! {
-            biased;
-            _ = cancel_token.cancelled() => {
+        let llm_attempt = await_cancellable_llm_turn(
+            llm_port.complete_turn(messages.clone(), openai_tools.clone()),
+            &mut subagent_progress_rx,
+            &cancel_token,
+            &mut on_event,
+        )
+        .await;
+        let out = match llm_attempt {
+            None => {
                 final_content = String::new();
                 break;
             }
-            res = await_with_subagent_progress(
-                llm_port.complete_turn(messages.clone(), openai_tools.clone()),
-                &mut subagent_progress_rx,
-                &mut on_event,
-            ) => res,
-        } {
-            Ok(out) => out,
-            Err(err) => {
+            Some(Ok(out)) => out,
+            Some(Err(err)) => {
+                if cancel_token.is_cancelled() {
+                    final_content = String::new();
+                    break;
+                }
                 if let Some((reported_prompt, reported_ctx)) =
                     parse_context_overflow_error(&err.to_string())
                 {
@@ -971,9 +999,13 @@ where
                         delta: format!("{prose}\n"),
                     });
                 }
-                let history_prose = strip_think_blocks_for_history(&prose)
-                    .unwrap_or_else(|| "[Waiting for background jobs to finish.]".to_string());
-                messages.push(AgentChatMessage::assistant(history_prose));
+                let (visible_prose, reasoning_prose) = split_think_for_history(&prose);
+                let history_msg = if visible_prose.is_some() || reasoning_prose.is_some() {
+                    AgentChatMessage::assistant_with_reasoning(visible_prose, reasoning_prose)
+                } else {
+                    AgentChatMessage::assistant("[Waiting for background jobs to finish.]")
+                };
+                messages.push(history_msg);
 
                 let completed_notices = tokio::select! {
                     biased;
@@ -999,8 +1031,12 @@ where
                 let cleaned = strip_xml_tool_calls(&out.content);
                 if can_continue && malformed_tool_call_recoveries < 2 {
                     malformed_tool_call_recoveries += 1;
-                    if let Some(history_prose) = strip_think_blocks_for_history(&cleaned) {
-                        messages.push(AgentChatMessage::assistant(history_prose));
+                    let (visible_prose, reasoning_prose) = split_think_for_history(&cleaned);
+                    if visible_prose.is_some() || reasoning_prose.is_some() {
+                        messages.push(AgentChatMessage::assistant_with_reasoning(
+                            visible_prose,
+                            reasoning_prose,
+                        ));
                     }
                     push_user_notice(
                         &mut messages,
@@ -1028,9 +1064,10 @@ where
         }
 
         let messages_len_before_turn = messages.len();
-        let history_prose = strip_think_blocks_for_history(&prose);
-        messages.push(AgentChatMessage::assistant_with_tool_calls(
+        let (history_prose, history_reasoning) = split_think_for_history(&prose);
+        messages.push(AgentChatMessage::assistant_with_tool_calls_and_reasoning(
             history_prose,
+            history_reasoning,
             &out.tool_calls,
         ));
 
@@ -1781,6 +1818,26 @@ where
         }
 
         if cancelled_in_tools || cancel_token.is_cancelled() {
+            // Ensure every tool call emitted in this turn's assistant message has a matching
+            // `role: "tool"` result so the persisted transcript remains schema-valid for all
+            // LLM backends when the user resumes or interjects.
+            if let Some(assistant_msg) = messages.get(messages_len_before_turn) {
+                if assistant_msg.role == "assistant" && assistant_msg.tool_calls.is_some() {
+                    let answered_ids: HashSet<String> = messages[messages_len_before_turn + 1..]
+                        .iter()
+                        .filter(|m| m.role == "tool")
+                        .filter_map(|m| m.tool_call_id.clone())
+                        .collect();
+                    for call in &out.tool_calls {
+                        if !answered_ids.contains(&call.id) {
+                            messages.push(AgentChatMessage::tool_result(
+                                call.id.clone(),
+                                "[Tool call cancelled by user.]",
+                            ));
+                        }
+                    }
+                }
+            }
             final_content = String::new();
             break;
         }
@@ -2030,21 +2087,24 @@ where
                 ),
             );
 
-            let wrap_attempt = tokio::select! {
-                biased;
-                _ = cancel_token.cancelled() => {
+            let wrap_attempt = await_cancellable_llm_turn(
+                llm_port.complete_turn(messages.clone(), vec![]),
+                &mut subagent_progress_rx,
+                &cancel_token,
+                &mut on_event,
+            )
+            .await;
+            let wrap_out = match wrap_attempt {
+                None => {
                     final_content = String::new();
                     break;
                 }
-                res = await_with_subagent_progress(
-                    llm_port.complete_turn(messages.clone(), vec![]),
-                    &mut subagent_progress_rx,
-                    &mut on_event,
-                ) => res,
-            };
-            let wrap_out = match wrap_attempt {
-                Ok(out) => out,
-                Err(err) => {
+                Some(Ok(out)) => out,
+                Some(Err(err)) => {
+                    if cancel_token.is_cancelled() {
+                        final_content = String::new();
+                        break;
+                    }
                     if let Some((reported_prompt, reported_ctx)) =
                         parse_context_overflow_error(&err.to_string())
                     {
@@ -2200,23 +2260,37 @@ where
     } else {
         Vec::new()
     };
-    if !cancel_token.is_cancelled() {
-        if let Some(clean_final) = strip_think_blocks_for_history(&raw_final_for_transcript) {
-            if let Some(last) = transcript
-                .last_mut()
-                .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
-            {
+    let (clean_final, final_reasoning) = split_think_for_history(&raw_final_for_transcript);
+    if clean_final.is_some() || final_reasoning.is_some() {
+        if let Some(last) = transcript
+            .last_mut()
+            .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
+        {
+            if let Some(text) = clean_final {
                 if let Some(ref mut existing) = last.content {
                     if !existing.is_empty() {
                         existing.push_str("\n\n");
                     }
-                    existing.push_str(&clean_final);
+                    existing.push_str(&text);
                 } else {
-                    last.content = Some(clean_final);
+                    last.content = Some(text);
                 }
-            } else {
-                transcript.push(AgentChatMessage::assistant(clean_final));
             }
+            if let Some(rc) = final_reasoning {
+                if let Some(ref mut existing_rc) = last.reasoning_content {
+                    if !existing_rc.is_empty() {
+                        existing_rc.push('\n');
+                    }
+                    existing_rc.push_str(&rc);
+                } else {
+                    last.reasoning_content = Some(rc);
+                }
+            }
+        } else {
+            transcript.push(AgentChatMessage::assistant_with_reasoning(
+                clean_final,
+                final_reasoning,
+            ));
         }
     }
 
@@ -2231,4 +2305,32 @@ where
         modified_files,
         transcript,
     })
+}
+
+/// Awaits an LLM turn while racing against `cancel_token`. When cancellation fires, grants the
+/// in-flight future a brief grace window (`150ms`) to unwind its SSE stream and return any partial
+/// reasoning/prose already emitted so interjections never lose mid-stream context.
+async fn await_cancellable_llm_turn<F>(
+    fut: BoxFuture<'_, Result<ToolChatCompletionOutput>>,
+    subagent_progress_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SubagentProgressUpdate>,
+    cancel_token: &CancellationToken,
+    on_event: &mut F,
+) -> Option<Result<ToolChatCompletionOutput>>
+where
+    F: FnMut(AgentLoopEvent) + Send,
+{
+    let mut llm_fut = Box::pin(await_with_subagent_progress(
+        fut,
+        subagent_progress_rx,
+        on_event,
+    ));
+    tokio::select! {
+        biased;
+        res = &mut llm_fut => Some(res),
+        _ = cancel_token.cancelled() => {
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut llm_fut)
+                .await
+                .ok()
+        }
+    }
 }

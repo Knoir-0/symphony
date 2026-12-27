@@ -272,6 +272,9 @@ pub(crate) fn estimate_messages_tokens(
         if let Some(ref c) = msg.content {
             total += estimate_text_tokens(c);
         }
+        if let Some(ref rc) = msg.reasoning_content {
+            total += estimate_text_tokens(rc);
+        }
         if let Some(ref id) = msg.tool_call_id {
             total += estimate_text_tokens(id);
         }
@@ -481,16 +484,26 @@ fn rebuild_with_ledger(
                 })
                 .unwrap_or(false);
             if can_coalesce {
-                if let (Some(prev), Some(next_content)) =
-                    (rebuilt.last_mut(), msg.content.as_deref())
-                {
-                    if let Some(ref mut prev_content) = prev.content {
-                        if !prev_content.is_empty() && !next_content.is_empty() {
-                            prev_content.push_str("\n\n");
+                if let Some(prev) = rebuilt.last_mut() {
+                    if let Some(next_content) = msg.content.as_deref() {
+                        if let Some(ref mut prev_content) = prev.content {
+                            if !prev_content.is_empty() && !next_content.is_empty() {
+                                prev_content.push_str("\n\n");
+                            }
+                            prev_content.push_str(next_content);
+                        } else {
+                            prev.content = Some(next_content.to_string());
                         }
-                        prev_content.push_str(next_content);
-                    } else {
-                        prev.content = Some(next_content.to_string());
+                    }
+                    if let Some(next_rc) = msg.reasoning_content.as_deref() {
+                        if let Some(ref mut prev_rc) = prev.reasoning_content {
+                            if !prev_rc.is_empty() && !next_rc.is_empty() {
+                                prev_rc.push('\n');
+                            }
+                            prev_rc.push_str(next_rc);
+                        } else {
+                            prev.reasoning_content = Some(next_rc.to_string());
+                        }
                     }
                 }
             } else {
@@ -573,7 +586,7 @@ pub(super) fn compact_older_tool_outputs(
         }
     }
 
-    let segments = partition_segments(&messages[content_start..]);
+    let mut segments = partition_segments(&messages[content_start..]);
     if segments.is_empty() {
         return 0;
     }
@@ -590,6 +603,40 @@ pub(super) fn compact_older_tool_outputs(
     let mut collapsed_mask = vec![false; segments.len()];
     let mut compacted_count = 0usize;
     let prefix = &messages[..2];
+
+    // Pass 0: Shed older `reasoning_content` blocks first (before collapsing actual tool
+    // outputs or prose turns) when context usage crosses the compaction threshold. Only clear
+    // reasoning on assistant messages that still carry visible content or tool calls so an
+    // interrupted think-only turn is never reduced to an empty message.
+    for idx in 0..protected_start {
+        let mut stripped_any = false;
+        for msg in &mut segments[idx].messages {
+            if msg.role == "assistant"
+                && msg.reasoning_content.is_some()
+                && (msg.content.as_deref().is_some_and(|s| !s.is_empty())
+                    || msg.tool_calls.as_ref().is_some_and(|c| !c.is_empty()))
+            {
+                msg.reasoning_content = None;
+                stripped_any = true;
+            }
+        }
+        if stripped_any {
+            compacted_count += 1;
+            let candidate = rebuild_with_ledger(
+                prefix,
+                collapsed_turns,
+                omitted_actions,
+                &ledger_entries,
+                &segments,
+                &collapsed_mask,
+            );
+            if calibrated_messages_tokens(&candidate, openai_tools, token_scale) <= effective_target
+            {
+                *messages = candidate;
+                return compacted_count;
+            }
+        }
+    }
 
     // Pass 1: Collapse oldest-first middle ToolTurn segments (plus stale SystemNotice /
     // OrphanTool messages) until under `target_tokens`.
@@ -1599,10 +1646,21 @@ pub fn strip_think_blocks(raw: &str) -> String {
     String::new()
 }
 
-/// Strips `<think>...</think>` and `<|channel>thought...<channel|>` reasoning blocks from
-/// assistant messages retained in multi-turn LLM `messages` history. Unlike [`strip_think_blocks`],
-/// returns `None` when the turn only contained chain-of-thought so huge prior reasoning blocks
-/// are never re-fed into subsequent prompts.
+/// Splits `<think>...</think>` and `<|channel>thought...<channel|>` reasoning blocks out of an
+/// assistant message into `(visible_content, reasoning_content)` so both can be retained cleanly
+/// on [`AgentChatMessage`] (preserving exact KV prefixes for Jinja templates like Qwen4 and
+/// keeping interrupted reasoning visible to subsequent turns).
+pub(super) fn split_think_for_history(raw: &str) -> (Option<String>, Option<String>) {
+    let (cleaned, reasoning) = split_think_blocks(raw);
+    (
+        (!cleaned.is_empty()).then_some(cleaned),
+        (!reasoning.is_empty()).then_some(reasoning),
+    )
+}
+
+/// Returns only the visible (non-reasoning) portion of an assistant message, or `None` when the
+/// turn only contained chain-of-thought. Used for semantic checks (e.g. detecting whether a final
+/// turn emitted visible prose or question blocks).
 pub(super) fn strip_think_blocks_for_history(raw: &str) -> Option<String> {
     let (cleaned, _) = split_think_blocks(raw);
     (!cleaned.is_empty()).then_some(cleaned)

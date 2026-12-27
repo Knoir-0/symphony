@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::domain::{
     AgentMessage, Artifact, ArtifactKind, ChatAttachment, Goal, GoalDetailBundle, GoalQuestion,
-    GoalQuestionAnswerInput, GoalQuestionInput, GoalStatus, MessageRole, NodeId, QuestionOption,
-    QuestionStatus,
+    GoalQuestionAnswerInput, GoalQuestionInput, GoalStatus, GoalTranscriptRecord, MessageRole,
+    NodeId, QuestionOption, QuestionStatus,
 };
 use crate::error::{Result, SymphonyError};
 
@@ -1034,6 +1034,86 @@ fn map_goal_question_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalQuesti
     })
 }
 
+impl SymphonyStore {
+    /// Persists or updates the canonical non-system LLM transcript for `goal_id`.
+    /// Silently ignores foreign-key failures if the goal was deleted concurrently.
+    pub fn upsert_goal_transcript(&self, rec: &GoalTranscriptRecord) -> Result<()> {
+        let conn = self.lock()?;
+        let goal_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM goals WHERE id = ?1",
+                params![rec.goal_id.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !goal_exists {
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO goal_transcripts (
+                goal_id, last_persisted_msg_count, last_persisted_msg_id,
+                read_only, include_media, transcript_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(goal_id) DO UPDATE SET
+                last_persisted_msg_count = excluded.last_persisted_msg_count,
+                last_persisted_msg_id = excluded.last_persisted_msg_id,
+                read_only = excluded.read_only,
+                include_media = excluded.include_media,
+                transcript_json = excluded.transcript_json,
+                updated_at = excluded.updated_at",
+            params![
+                rec.goal_id.to_string(),
+                rec.last_persisted_msg_count as i64,
+                rec.last_persisted_msg_id.map(|id| id.to_string()),
+                if rec.read_only { 1i64 } else { 0i64 },
+                if rec.include_media { 1i64 } else { 0i64 },
+                &rec.transcript_json,
+                rec.updated_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Loads the persisted canonical LLM transcript for `goal_id`, if present.
+    pub fn get_goal_transcript(&self, goal_id: Uuid) -> Result<Option<GoalTranscriptRecord>> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                "SELECT goal_id, last_persisted_msg_count, last_persisted_msg_id,
+                        read_only, include_media, transcript_json, updated_at
+                 FROM goal_transcripts
+                 WHERE goal_id = ?1",
+                params![goal_id.to_string()],
+                |row| {
+                    let count_i64: i64 = row.get(1)?;
+                    let last_id_raw: Option<String> = row.get(2)?;
+                    Ok(GoalTranscriptRecord {
+                        goal_id: parse_uuid(&row.get::<_, String>(0)?),
+                        last_persisted_msg_count: count_i64.max(0) as usize,
+                        last_persisted_msg_id: last_id_raw.as_deref().map(parse_uuid),
+                        read_only: row.get::<_, i64>(3)? != 0,
+                        include_media: row.get::<_, i64>(4)? != 0,
+                        transcript_json: row.get(5)?,
+                        updated_at: parse_dt(&row.get::<_, String>(6)?),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Removes the persisted canonical LLM transcript for `goal_id`.
+    pub fn delete_goal_transcript(&self, goal_id: Uuid) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM goal_transcripts WHERE goal_id = ?1",
+            params![goal_id.to_string()],
+        )?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1233,5 +1313,53 @@ mod tests {
         assert_eq!(store_a.dismiss_goal_questions(goal.id).unwrap(), 1);
         let after_dismiss = store_a.get_goal(goal.id).unwrap().unwrap().updated_at;
         assert!(after_dismiss > after_q);
+    }
+
+    #[test]
+    fn goal_transcript_upsert_get_delete_and_cascade() {
+        let store = SymphonyStore::open_in_memory().unwrap();
+        let goal = store
+            .create_goal(None, "Transcript test", "hello", None)
+            .unwrap();
+        let last_msg_id = Uuid::now_v7();
+        let rec = GoalTranscriptRecord {
+            goal_id: goal.id,
+            last_persisted_msg_count: 3,
+            last_persisted_msg_id: Some(last_msg_id),
+            read_only: false,
+            include_media: true,
+            transcript_json: r#"[{"role":"user","content":"hi"},{"role":"assistant","reasoning_content":"thinking"}]"#.into(),
+            updated_at: Utc::now(),
+        };
+
+        store.upsert_goal_transcript(&rec).unwrap();
+        let loaded = store.get_goal_transcript(goal.id).unwrap().unwrap();
+        assert_eq!(loaded.goal_id, goal.id);
+        assert_eq!(loaded.last_persisted_msg_count, 3);
+        assert_eq!(loaded.last_persisted_msg_id, Some(last_msg_id));
+        assert!(!loaded.read_only);
+        assert!(loaded.include_media);
+        assert_eq!(loaded.transcript_json, rec.transcript_json);
+
+        // Upsert updates existing row in place.
+        let mut updated = rec.clone();
+        updated.last_persisted_msg_count = 4;
+        store.upsert_goal_transcript(&updated).unwrap();
+        assert_eq!(
+            store
+                .get_goal_transcript(goal.id)
+                .unwrap()
+                .unwrap()
+                .last_persisted_msg_count,
+            4
+        );
+
+        // Deleting the goal cascades to goal_transcripts.
+        store.delete_goal(goal.id).unwrap();
+        assert!(store.get_goal_transcript(goal.id).unwrap().is_none());
+
+        // Upserting for a non-existent goal is a safe no-op.
+        store.upsert_goal_transcript(&updated).unwrap();
+        assert!(store.get_goal_transcript(goal.id).unwrap().is_none());
     }
 }

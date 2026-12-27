@@ -2433,6 +2433,7 @@ impl LocalInferenceRuntime {
                 role: m.role,
                 content: Some(m.content.as_text_lossy()),
                 content_parts: None,
+                reasoning_content: None,
                 tool_call_id: None,
                 tool_calls: None,
             })

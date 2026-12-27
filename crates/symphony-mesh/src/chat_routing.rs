@@ -654,6 +654,7 @@ impl MeshManager {
             role: "system".into(),
             content: Some(DEFAULT_SYSTEM_PROMPT.into()),
             content_parts: None,
+            reasoning_content: None,
             tool_call_id: None,
             tool_calls: None,
         }];
@@ -677,6 +678,7 @@ impl MeshManager {
                 role: role.into(),
                 content,
                 content_parts,
+                reasoning_content: None,
                 tool_call_id: None,
                 tool_calls: None,
             });

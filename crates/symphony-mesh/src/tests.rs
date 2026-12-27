@@ -1881,6 +1881,35 @@ async fn cached_agent_transcript_reuses_exact_history_and_invalidates_on_mismatc
         .get_cached_agent_transcript(goal_id, 2, Some(last_msg_id), false, false)
         .is_none());
 
+    // Persisted SQLite fallback survives RAM cache clear (e.g. app restart).
+    let persisted_goal = node
+        .inner
+        .runtime
+        .store()
+        .create_goal(None, "Restart Persist", "Hi", None)
+        .unwrap();
+    let rich_transcript = vec![
+        symphony_inference::AgentChatMessage::user("<turn_context>mem</turn_context>\n\nHi"),
+        symphony_inference::AgentChatMessage::assistant_with_reasoning(
+            Some("Hello!".into()),
+            Some("Persisted reasoning".into()),
+        ),
+    ];
+    node.inner.put_cached_agent_transcript(
+        persisted_goal.id,
+        2,
+        Some(last_msg_id),
+        false,
+        false,
+        rich_transcript.clone(),
+    );
+    node.inner.cached_agent_transcripts.lock().unwrap().clear();
+    let recovered = node
+        .inner
+        .get_cached_agent_transcript(persisted_goal.id, 2, Some(last_msg_id), false, false)
+        .expect("should recover canonical transcript from SQLite after RAM eviction");
+    assert_eq!(recovered, rich_transcript);
+
     node.shutdown();
 }
 

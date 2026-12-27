@@ -147,14 +147,15 @@ impl MessageContent {
     }
 }
 
-/// OpenAI-compatible multi-turn message supporting `system`, `user`, `assistant` (with `tool_calls`),
-/// and `tool` (with `tool_call_id`), plus optional multimodal `content_parts` that serialize as
-/// OpenAI-compatible `"content": [...]` arrays when present.
+/// OpenAI-compatible multi-turn message supporting `system`, `user`, `assistant` (with `tool_calls`
+/// and optional `reasoning_content`), and `tool` (with `tool_call_id`), plus optional multimodal
+/// `content_parts` that serialize as OpenAI-compatible `"content": [...]` arrays when present.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentChatMessage {
     pub role: String,
     pub content: Option<String>,
     pub content_parts: Option<Vec<ContentPart>>,
+    pub reasoning_content: Option<String>,
     pub tool_call_id: Option<String>,
     pub tool_calls: Option<Vec<Value>>,
 }
@@ -164,6 +165,8 @@ struct AgentChatMessageWire {
     role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content: Option<MessageContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,9 +183,15 @@ impl Serialize for AgentChatMessage {
             (_, Some(text)) => Some(MessageContent::Text(text.clone())),
             _ => None,
         };
+        let reasoning_content = self
+            .reasoning_content
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         AgentChatMessageWire {
             role: self.role.clone(),
             content,
+            reasoning_content,
             tool_call_id: self.tool_call_id.clone(),
             tool_calls: self.tool_calls.clone(),
         }
@@ -208,6 +217,7 @@ impl<'de> Deserialize<'de> for AgentChatMessage {
             role: wire.role,
             content,
             content_parts,
+            reasoning_content: wire.reasoning_content.filter(|s| !s.is_empty()),
             tool_call_id: wire.tool_call_id,
             tool_calls: wire.tool_calls,
         })
@@ -220,6 +230,7 @@ impl AgentChatMessage {
             role: "system".into(),
             content: Some(content.into()),
             content_parts: None,
+            reasoning_content: None,
             tool_call_id: None,
             tool_calls: None,
         }
@@ -230,6 +241,7 @@ impl AgentChatMessage {
             role: "user".into(),
             content: Some(content.into()),
             content_parts: None,
+            reasoning_content: None,
             tool_call_id: None,
             tool_calls: None,
         }
@@ -244,6 +256,7 @@ impl AgentChatMessage {
                     role: "user".into(),
                     content: Some(text),
                     content_parts: Some(parts),
+                    reasoning_content: None,
                     tool_call_id: None,
                     tool_calls: None,
                 }
@@ -256,12 +269,35 @@ impl AgentChatMessage {
             role: "assistant".into(),
             content: Some(content.into()),
             content_parts: None,
+            reasoning_content: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn assistant_with_reasoning(
+        content: Option<String>,
+        reasoning_content: Option<String>,
+    ) -> Self {
+        Self {
+            role: "assistant".into(),
+            content: content.filter(|s| !s.is_empty()),
+            content_parts: None,
+            reasoning_content: reasoning_content.filter(|s| !s.is_empty()),
             tool_call_id: None,
             tool_calls: None,
         }
     }
 
     pub fn assistant_with_tool_calls(content: Option<String>, calls: &[ToolCallRequest]) -> Self {
+        Self::assistant_with_tool_calls_and_reasoning(content, None, calls)
+    }
+
+    pub fn assistant_with_tool_calls_and_reasoning(
+        content: Option<String>,
+        reasoning_content: Option<String>,
+        calls: &[ToolCallRequest],
+    ) -> Self {
         let serialized_calls: Vec<Value> = calls
             .iter()
             .map(|c| {
@@ -286,8 +322,9 @@ impl AgentChatMessage {
             .collect();
         Self {
             role: "assistant".into(),
-            content,
+            content: content.filter(|s| !s.is_empty()),
             content_parts: None,
+            reasoning_content: reasoning_content.filter(|s| !s.is_empty()),
             tool_call_id: None,
             tool_calls: Some(serialized_calls),
         }
@@ -298,6 +335,7 @@ impl AgentChatMessage {
             role: "tool".into(),
             content: Some(output.into()),
             content_parts: None,
+            reasoning_content: None,
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: None,
         }

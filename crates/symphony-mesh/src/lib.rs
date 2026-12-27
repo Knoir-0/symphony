@@ -389,19 +389,58 @@ impl MeshInner {
         read_only: bool,
         include_media: bool,
     ) -> Option<Vec<symphony_inference::AgentChatMessage>> {
-        let mut guard = self.cached_agent_transcripts.lock().ok()?;
-        let entry = guard.get_mut(&goal_id)?;
-        if entry.last_persisted_msg_count == persisted_msg_count
-            && entry.last_persisted_msg_id == last_persisted_msg_id
-            && entry.read_only == read_only
-            && entry.include_media == include_media
-            && !entry.messages.is_empty()
-        {
-            entry.last_used_at = Instant::now();
-            Some(entry.messages.clone())
-        } else {
-            None
+        if let Ok(mut guard) = self.cached_agent_transcripts.lock() {
+            if let Some(entry) = guard.get_mut(&goal_id) {
+                if entry.last_persisted_msg_count == persisted_msg_count
+                    && entry.last_persisted_msg_id == last_persisted_msg_id
+                    && entry.read_only == read_only
+                    && entry.include_media == include_media
+                    && !entry.messages.is_empty()
+                {
+                    entry.last_used_at = Instant::now();
+                    return Some(entry.messages.clone());
+                }
+            }
         }
+
+        // Fall back to SQLite-persisted canonical transcript (survives app restarts and RAM evictions).
+        let persisted = self.runtime.store().get_goal_transcript(goal_id).ok()??;
+        if persisted.last_persisted_msg_count != persisted_msg_count
+            || persisted.last_persisted_msg_id != last_persisted_msg_id
+            || persisted.read_only != read_only
+            || persisted.include_media != include_media
+        {
+            return None;
+        }
+        let messages: Vec<symphony_inference::AgentChatMessage> =
+            serde_json::from_str(&persisted.transcript_json).ok()?;
+        if messages.is_empty() {
+            return None;
+        }
+
+        if let Ok(mut guard) = self.cached_agent_transcripts.lock() {
+            if !guard.contains_key(&goal_id) && guard.len() >= MAX_CACHED_AGENT_TRANSCRIPTS {
+                if let Some(oldest_id) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_used_at)
+                    .map(|(k, _)| *k)
+                {
+                    guard.remove(&oldest_id);
+                }
+            }
+            guard.insert(
+                goal_id,
+                CachedAgentTranscript {
+                    last_persisted_msg_count: persisted_msg_count,
+                    last_persisted_msg_id,
+                    read_only,
+                    include_media,
+                    last_used_at: Instant::now(),
+                    messages: messages.clone(),
+                },
+            );
+        }
+        Some(messages)
     }
 
     pub(crate) fn put_cached_agent_transcript(
@@ -415,6 +454,18 @@ impl MeshInner {
     ) {
         if messages.is_empty() {
             return;
+        }
+        if let Ok(transcript_json) = serde_json::to_string(&messages) {
+            let rec = symphony_core::domain::GoalTranscriptRecord {
+                goal_id,
+                last_persisted_msg_count: persisted_msg_count,
+                last_persisted_msg_id,
+                read_only,
+                include_media,
+                transcript_json,
+                updated_at: Utc::now(),
+            };
+            let _ = self.runtime.store().upsert_goal_transcript(&rec);
         }
         if let Ok(mut guard) = self.cached_agent_transcripts.lock() {
             if !guard.contains_key(&goal_id) && guard.len() >= MAX_CACHED_AGENT_TRANSCRIPTS {
@@ -444,6 +495,7 @@ impl MeshInner {
         if let Ok(mut guard) = self.cached_agent_transcripts.lock() {
             guard.remove(&goal_id);
         }
+        let _ = self.runtime.store().delete_goal_transcript(goal_id);
     }
 
     pub(crate) fn mesh_port(&self) -> u16 {

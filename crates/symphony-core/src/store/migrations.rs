@@ -383,11 +383,30 @@ CREATE INDEX IF NOT EXISTS idx_change_checkpoint_files_cp
     ON change_checkpoint_files(checkpoint_id);
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 13,
-    sql: MIGRATION_0013_CHANGE_CHECKPOINTS,
-    disable_foreign_keys: false,
-}];
+const MIGRATION_0014_GOAL_TRANSCRIPTS: &str = r#"
+CREATE TABLE IF NOT EXISTS goal_transcripts (
+    goal_id TEXT PRIMARY KEY REFERENCES goals(id) ON DELETE CASCADE,
+    last_persisted_msg_count INTEGER NOT NULL,
+    last_persisted_msg_id TEXT,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    include_media INTEGER NOT NULL DEFAULT 0,
+    transcript_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"#;
+
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 13,
+        sql: MIGRATION_0013_CHANGE_CHECKPOINTS,
+        disable_foreign_keys: false,
+    },
+    Migration {
+        version: 14,
+        sql: MIGRATION_0014_GOAL_TRANSCRIPTS,
+        disable_foreign_keys: false,
+    },
+];
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(

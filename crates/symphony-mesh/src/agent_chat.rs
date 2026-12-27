@@ -389,6 +389,20 @@ fn flatten_agent_messages_for_compat(messages: &[AgentChatMessage]) -> Vec<ChatM
             continue;
         }
         let mut content = m.content.clone().unwrap_or_default();
+        if role == "assistant" {
+            if let Some(rc) = m
+                .reasoning_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if content.is_empty() {
+                    content = format!("<think>{rc}</think>");
+                } else {
+                    content = format!("<think>{rc}</think>\n{content}");
+                }
+            }
+        }
         if m.role == "tool" {
             let tool_label = m.tool_call_id.as_deref().unwrap_or("tool");
             content = format!("[Tool Result: {tool_label}]\n{content}");
@@ -1716,7 +1730,12 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 mesh.broadcast_goal_bundle(goal_id).await;
             }
             let err_msg = err.to_string();
-            let is_cancelled = err_msg.eq_ignore_ascii_case("generation cancelled");
+            let is_cancelled = matches!(
+                &err,
+                SymphonyError::Inference(m) if m.eq_ignore_ascii_case("generation cancelled")
+            ) || err_msg
+                .to_ascii_lowercase()
+                .ends_with("generation cancelled");
             if !is_cancelled {
                 // `run_agent_loop` and the top-level caller (HTTP/scheduler) already log the failure.
                 tracing::debug!(goal_id = %goal_id, "{err_msg}");
@@ -1762,7 +1781,25 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         }
     };
 
-    if cancel_token.is_cancelled() && res.final_content.trim().is_empty() {
+    if cancel_token.is_cancelled() {
+        let mut partial_transcript = res.transcript;
+        if !res.final_content.trim().is_empty() {
+            let (routed_node_id, _) = last_responder
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .unwrap_or_else(|| (cfg.node_id.to_string(), cfg.display_name.clone()));
+            let responder_node_id =
+                NodeId::new(&routed_node_id).unwrap_or_else(|_| cfg.node_id.clone());
+            let _ = runtime.store().append_message(
+                goal_id,
+                None,
+                MessageRole::Conductor,
+                Some(responder_node_id),
+                &res.final_content,
+            );
+        }
+
         let count = finalize_turn_checkpoints(
             &res.modified_files,
             "Main Agent (cancelled)",
@@ -1770,12 +1807,13 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             None,
         );
         if count > 0 && active_run_id.is_none() {
+            let notice = "Generation was cancelled. Partial file edits from this turn were saved as a checkpoint for selective undo.";
             if let Ok(sys_msg) = runtime.store().append_message(
                 goal_id,
                 None,
                 MessageRole::System,
                 Some(cfg.node_id.clone()),
-                "Generation was cancelled. Partial file edits from this turn were saved as a checkpoint for selective undo.",
+                notice,
             ) {
                 if let Ok(ids) = created_checkpoint_ids.lock() {
                     let _ = runtime.store().bind_checkpoints_to_turn(
@@ -1784,8 +1822,25 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                         active_run_id,
                     );
                 }
+                partial_transcript.push(symphony_inference::AgentChatMessage::user(format!(
+                    "[System Notice] {notice}"
+                )));
             }
         }
+
+        if !partial_transcript.is_empty() {
+            if let Ok(persisted_after) = runtime.store().list_messages_for_goal(goal_id) {
+                mesh.inner.put_cached_agent_transcript(
+                    goal_id,
+                    persisted_after.len(),
+                    persisted_after.last().map(|m| m.id),
+                    read_only,
+                    include_media,
+                    partial_transcript,
+                );
+            }
+        }
+
         live_turn_guard.finish(Some("generation cancelled".into()));
         mesh.broadcast_goal_bundle(goal_id).await;
         return Err(SymphonyError::Inference("generation cancelled".into()));
