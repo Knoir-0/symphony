@@ -11,7 +11,6 @@ use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 
 use crate::authorize_workspace_access;
-use crate::git::run_git_sync;
 use crate::ingest::{
     cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
 };
@@ -83,9 +82,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `git`, `web`, plus
+/// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `web`, plus
 /// legacy aliases `list_dir`, `find_files`, `grep_search`, `grep`, `read_file`, `write_file`,
-/// `edit_file`, `delete_file`, `move_file`, `git_read`, `web_search`, `fetch_url`) strictly
+/// `edit_file`, `delete_file`, `move_file`, `web_search`, `fetch_url`) strictly
 /// confined to `worktree_root` on an authorized `code_exec` host.
 pub async fn execute_exec_tool(
     host_manifest: &CapabilityManifest,
@@ -97,9 +96,9 @@ pub async fn execute_exec_tool(
     let started = Instant::now();
 
     // Normalize legacy split tool names (`list_dir`, `find_files`, `grep_search`, `grep`,
-    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, `git_read`,
+    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`,
     // `web_search`, `fetch_url`) and `file`/`files` singular-plural mixups into canonical
-    // `files` / `file` / `git` / `web` calls.
+    // `files` / `file` / `web` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
         "list_dir" => with_default_action("files", "list", arguments),
         "find_files" => with_default_action("files", "find", arguments),
@@ -529,24 +528,7 @@ fn collect_dir_entries(
     Ok(())
 }
 
-fn is_git_workspace_root(canon_wt: &Path) -> bool {
-    crate::find_workspace_git_root(canon_wt).is_some()
-}
-
 fn collect_workspace_files(canon_wt: &Path) -> Result<Vec<String>> {
-    if is_git_workspace_root(canon_wt) {
-        if let Ok(tracked) = run_git_sync(
-            canon_wt,
-            &["ls-files", "--cached", "--others", "--exclude-standard"],
-        ) {
-            return Ok(tracked
-                .lines()
-                .map(str::trim)
-                .filter(|p| !p.is_empty() && !should_skip_repo_path(p))
-                .map(ToString::to_string)
-                .collect());
-        }
-    }
     let mut files = Vec::new();
     collect_files_recursive(canon_wt, canon_wt, &mut files, 10_000)?;
     files.sort();
@@ -937,13 +919,6 @@ async fn execute_saf_tool(
                 ))),
             }
         }
-        "git" => {
-            return Ok(ToolExecutionOutput::err(
-                tool_name,
-                "Git tools are unavailable for Android scoped folder workspaces.",
-                started.elapsed().as_millis() as u64,
-            ));
-        }
         "run_shell" => {
             return Ok(ToolExecutionOutput::err(
                 tool_name,
@@ -1152,7 +1127,9 @@ fn tool_grep_search_sync(
         let mut builder = WalkBuilder::new(search_root);
         builder
             .standard_filters(true)
-            .parents(is_git_workspace_root(canon_wt))
+            .parents(false)
+            .git_global(false)
+            .git_exclude(false)
             .follow_links(false)
             .sort_by_file_path(|a, b| a.cmp(b));
 

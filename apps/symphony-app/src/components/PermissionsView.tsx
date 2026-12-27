@@ -84,15 +84,14 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Strict",
     tag: "Default",
     tagline:
-      "Ask before deletes, web, MCP, remote git, and non-build shell commands.",
+      "Ask before deletes, web, MCP, and non-build shell commands. External git is always blocked.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "ask" },
-      { domain: "Local git (commit)", decision: "allow" },
-      { domain: "Remote git (push / PR)", decision: "ask" },
+      { domain: "External git (CLI & tools)", decision: "deny" },
       { domain: "Build & test shell", decision: "allow" },
       {
-        domain: "Dev shell (mkdir, cp, git add/stash, install)",
+        domain: "Dev shell (mkdir, cp, mv, rm, install)",
         decision: "ask",
       },
       { domain: "Web search", decision: "ask" },
@@ -104,15 +103,14 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Standard Dev",
     tag: "Low friction",
     tagline:
-      "Auto-allows workspace refactoring, web search, and common local dev commands.",
+      "Auto-allows workspace refactoring, web search, and local dev commands. External git stays blocked.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "allow" },
-      { domain: "Local git (commit)", decision: "allow" },
-      { domain: "Remote git (push / PR)", decision: "ask" },
+      { domain: "External git (CLI & tools)", decision: "deny" },
       { domain: "Build & test shell", decision: "allow" },
       {
-        domain: "Dev shell (mkdir, cp, git add/stash, install)",
+        domain: "Dev shell (mkdir, cp, mv, rm, install)",
         decision: "allow",
       },
       { domain: "Web search", decision: "allow" },
@@ -124,15 +122,14 @@ const TRUST_PROFILE_OPTIONS: TrustProfileOption[] = [
     name: "Trusted",
     tag: "High autonomy",
     tagline:
-      "Auto-allows workspace files, local shell, web, and MCP. Still asks before git push/PR.",
+      "Auto-allows workspace files, local shell, web, and MCP. External git and hard-safety blocks still apply.",
     matrix: [
       { domain: "File read / write / edit", decision: "allow" },
       { domain: "File delete / move", decision: "allow" },
-      { domain: "Local git (commit)", decision: "allow" },
-      { domain: "Remote git (push / PR)", decision: "ask" },
+      { domain: "External git (CLI & tools)", decision: "deny" },
       { domain: "Build & test shell", decision: "allow" },
       {
-        domain: "Dev shell (mkdir, cp, git add/stash, install)",
+        domain: "Dev shell (mkdir, cp, mv, rm, install)",
         decision: "allow",
       },
       { domain: "Web search", decision: "allow" },

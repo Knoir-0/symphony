@@ -1394,6 +1394,8 @@ pub struct GoalDetailBundle {
     pub tool_invocations: Vec<ToolInvocationRecord>,
     #[serde(default)]
     pub questions: Vec<GoalQuestion>,
+    #[serde(default)]
+    pub checkpoints: Vec<ChangeCheckpoint>,
 }
 
 /// Hardware compatibility badge displayed in the Models Library (PLAN.md §8.3).
@@ -1787,6 +1789,8 @@ pub struct AutomationSyncBundle {
     pub workspace: Option<RegisteredWorkspace>,
     #[serde(default)]
     pub runs: Vec<AutomationRun>,
+    #[serde(default)]
+    pub checkpoints: Vec<ChangeCheckpoint>,
 }
 
 /// Compact digest exchanged in mesh peer announcements to reconcile [`Automation`] records.
@@ -2093,6 +2097,15 @@ pub struct UndoConflictEntry {
     pub conflicting_run_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflicting_summary: Option<String>,
+}
+
+/// Unified diff payload for a single file inside a [`ChangeCheckpoint`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointDiffResponse {
+    pub checkpoint_id: Uuid,
+    pub file_path: String,
+    pub commit_sha: String,
+    pub diff: String,
 }
 
 /// Outcome of a selective undo request (clean revert or conflict report with zero mutations).

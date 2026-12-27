@@ -596,11 +596,7 @@ impl ShellSandboxBackend for DirectWorktreeSandbox {
             .env("CARGO_TERM_COLOR", "never")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("NO_COLOR", "1");
-        if let Some(git_root) = crate::find_workspace_git_root(worktree_root) {
-            if let Some(parent) = git_root.parent() {
-                cmd.env("GIT_CEILING_DIRECTORIES", parent);
-            }
-        } else if let Some(parent) = worktree_root.parent() {
+        if let Some(parent) = worktree_root.parent() {
             cmd.env("GIT_CEILING_DIRECTORIES", parent);
         }
         cmd
@@ -672,33 +668,52 @@ mod tests {
     }
 
     #[test]
-    fn git_push_via_run_shell_respects_git_policy() {
+    fn all_git_commands_via_run_shell_are_hard_denied() {
         let agent = PermissionPolicy::from_preset(PolicyPreset::Agent);
-        assert_eq!(
-            evaluate_shell_command(&agent, "cargo test && git push origin main").decision,
-            PermissionDecision::Ask
-        );
+        let standard = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(symphony_core::permissions::TrustProfile::StandardDev);
+        let trusted = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(symphony_core::permissions::TrustProfile::Trusted);
 
-        let deny_push = PermissionRule {
+        for policy in [&agent, &standard, &trusted] {
+            assert_eq!(
+                evaluate_shell_command(policy, "git status").decision,
+                PermissionDecision::Deny
+            );
+            assert_eq!(
+                evaluate_shell_command(policy, "git diff").decision,
+                PermissionDecision::Deny
+            );
+            assert_eq!(
+                evaluate_shell_command(policy, "git add . && git commit -m x").decision,
+                PermissionDecision::Deny
+            );
+            assert_eq!(
+                evaluate_shell_command(policy, "cargo test && git push origin main").decision,
+                PermissionDecision::Deny
+            );
+            assert_eq!(
+                evaluate_shell_command(policy, "echo $(/usr/bin/git rev-parse HEAD)").decision,
+                PermissionDecision::Deny
+            );
+        }
+
+        // Even an explicit Allow rule cannot bypass hard-denied external git.
+        let allow_git = PermissionRule {
             id: Uuid::new_v4(),
             scope: PermissionScopeLevel::Workspace,
             workspace_id: None,
-            matcher: PermissionMatcher::Git {
-                actions: vec![GitAction::Push],
-                target_glob: None,
+            matcher: PermissionMatcher::Shell {
+                pattern: "git *".into(),
             },
-            decision: PermissionDecision::Deny,
-            description: Some("No git push".into()),
+            decision: PermissionDecision::Allow,
+            description: Some("Attempt to allow git".into()),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
-        let strict_agent = PermissionPolicy::from_preset(PolicyPreset::Agent).with_rules(
-            vec![],
-            vec![deny_push],
-            vec![],
-        );
+        let overridden = trusted.with_rules(vec![], vec![allow_git], vec![]);
         assert_eq!(
-            evaluate_shell_command(&strict_agent, "git push origin main").decision,
+            evaluate_shell_command(&overridden, "git status").decision,
             PermissionDecision::Deny
         );
     }

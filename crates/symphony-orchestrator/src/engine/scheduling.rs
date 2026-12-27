@@ -1320,12 +1320,7 @@ impl OrchestratorEngine {
                         canon_args.get("action").and_then(|v| v.as_str()),
                         Some("edit" | "write")
                     );
-                let is_git_read = canon_name == "git"
-                    && matches!(
-                        canon_args.get("action").and_then(|v| v.as_str()),
-                        Some("status" | "diff" | "show" | "log" | "blame")
-                    );
-                let is_read_only = is_file_read || is_git_read || canon_name == "files";
+                let is_read_only = is_file_read || canon_name == "files";
                 let is_scoped_write = writes_enabled && is_file_write;
 
                 let mut clipped_by_ctx = false;

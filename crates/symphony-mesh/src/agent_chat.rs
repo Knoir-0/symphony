@@ -1220,18 +1220,145 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     }
 
     impl CheckpointingDelegationPort {
+        fn record_single_checkpoint(
+            &self,
+            agent_role: &str,
+            agent_label: String,
+            summary: String,
+            modified_files: Vec<String>,
+        ) {
+            if !self.enabled || modified_files.is_empty() {
+                return;
+            }
+            let cp_id = Uuid::now_v7();
+            match symphony_exec::create_checkpoint_commit(
+                &self.store_git_dir,
+                std::path::Path::new(&self.workspace_root),
+                &symphony_exec::CreateCheckpointCommitRequest {
+                    checkpoint_id: cp_id,
+                    goal_id: self.goal_id,
+                    run_id: self.run_id,
+                    agent_role: agent_role.to_string(),
+                    agent_label: agent_label.clone(),
+                    summary: summary.clone(),
+                    modified_files,
+                },
+            ) {
+                Ok(Some(committed)) => {
+                    let cp = symphony_core::domain::ChangeCheckpoint {
+                        id: cp_id,
+                        workspace_id: self.workspace_id,
+                        goal_id: self.goal_id,
+                        run_id: self.run_id,
+                        turn_message_id: None,
+                        agent_role: agent_role.to_string(),
+                        agent_label,
+                        branch_name: "internal".into(),
+                        worktree_path: self.workspace_root.clone(),
+                        commit_sha: committed.commit_sha,
+                        parent_sha: committed.parent_sha,
+                        summary,
+                        status: symphony_core::domain::CheckpointStatus::Active,
+                        reverted_by_sha: None,
+                        created_at: chrono::Utc::now(),
+                        reverted_at: None,
+                        files: committed
+                            .files
+                            .into_iter()
+                            .map(|f| symphony_core::domain::ChangeCheckpointFile {
+                                checkpoint_id: cp_id,
+                                file_path: f.file_path,
+                                additions: f.additions,
+                                deletions: f.deletions,
+                                status: symphony_core::domain::CheckpointFileStatus::Active,
+                                reverted_by_sha: None,
+                            })
+                            .collect(),
+                    };
+                    if self.store.insert_change_checkpoint(&cp).is_ok() {
+                        if let Ok(mut guard) = self.created_ids.lock() {
+                            guard.push(cp_id);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        goal_id = %self.goal_id,
+                        agent_role = %agent_role,
+                        error = %err,
+                        "skipped internal checkpoint commit"
+                    );
+                }
+            }
+        }
+
+        /// Flushes any dirty edits already made by the Main Agent before write-enabled subagents
+        /// execute, so subagent checkpoints never steal prior Main Agent changes.
+        fn flush_main_agent_dirty_before_delegation(&self) {
+            if !self.enabled {
+                return;
+            }
+            let dirty = symphony_exec::list_dirty_internal_files(
+                &self.store_git_dir,
+                std::path::Path::new(&self.workspace_root),
+            );
+            if !dirty.is_empty() {
+                self.record_single_checkpoint(
+                    "conductor",
+                    "Main Agent".into(),
+                    "Edits before subagent delegation".into(),
+                    dirty,
+                );
+            }
+        }
+
+        fn subtasks_have_overlapping_writes(
+            subtasks: &[symphony_orchestrator::SubagentTaskSpec],
+        ) -> bool {
+            let writers: Vec<&symphony_orchestrator::SubagentTaskSpec> =
+                subtasks.iter().filter(|s| s.allow_writes).collect();
+            if writers.len() <= 1 {
+                return false;
+            }
+            let mut seen = std::collections::HashSet::new();
+            for w in writers {
+                if w.owned_target_files.is_empty() {
+                    return true;
+                }
+                for f in &w.owned_target_files {
+                    let norm = f.trim().trim_start_matches("./").replace('\\', "/");
+                    if !seen.insert(norm) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+
         fn record_subagent_checkpoints(
             &self,
             results: &[symphony_orchestrator::SubagentTaskResult],
+            include_dirty_fallback: bool,
         ) {
             if !self.enabled {
                 return;
             }
             for sub in results {
-                if sub.modified_files.is_empty() {
+                let mut files = sub.modified_files.clone();
+                if include_dirty_fallback {
+                    for dirty in symphony_exec::list_dirty_internal_files(
+                        &self.store_git_dir,
+                        std::path::Path::new(&self.workspace_root),
+                    ) {
+                        if !files.contains(&dirty) {
+                            files.push(dirty);
+                        }
+                    }
+                }
+                if files.is_empty() {
                     continue;
                 }
-                let cp_id = Uuid::now_v7();
                 let label = format!("Subagent · {}", sub.title.trim());
                 let summary = sub
                     .content
@@ -1242,66 +1369,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     .chars()
                     .take(120)
                     .collect::<String>();
-                match symphony_exec::create_checkpoint_commit(
-                    &self.store_git_dir,
-                    std::path::Path::new(&self.workspace_root),
-                    &symphony_exec::CreateCheckpointCommitRequest {
-                        checkpoint_id: cp_id,
-                        goal_id: self.goal_id,
-                        run_id: self.run_id,
-                        agent_role: "subagent".into(),
-                        agent_label: label.clone(),
-                        summary: summary.clone(),
-                        modified_files: sub.modified_files.clone(),
-                    },
-                ) {
-                    Ok(Some(committed)) => {
-                        let cp = symphony_core::domain::ChangeCheckpoint {
-                            id: cp_id,
-                            workspace_id: self.workspace_id,
-                            goal_id: self.goal_id,
-                            run_id: self.run_id,
-                            turn_message_id: None,
-                            agent_role: "subagent".into(),
-                            agent_label: label,
-                            branch_name: "internal".into(),
-                            worktree_path: self.workspace_root.clone(),
-                            commit_sha: committed.commit_sha,
-                            parent_sha: committed.parent_sha,
-                            summary,
-                            status: symphony_core::domain::CheckpointStatus::Active,
-                            reverted_by_sha: None,
-                            created_at: chrono::Utc::now(),
-                            reverted_at: None,
-                            files: committed
-                                .files
-                                .into_iter()
-                                .map(|f| symphony_core::domain::ChangeCheckpointFile {
-                                    checkpoint_id: cp_id,
-                                    file_path: f.file_path,
-                                    additions: f.additions,
-                                    deletions: f.deletions,
-                                    status: symphony_core::domain::CheckpointFileStatus::Active,
-                                    reverted_by_sha: None,
-                                })
-                                .collect(),
-                        };
-                        if self.store.insert_change_checkpoint(&cp).is_ok() {
-                            if let Ok(mut guard) = self.created_ids.lock() {
-                                guard.push(cp_id);
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        tracing::warn!(
-                            goal_id = %self.goal_id,
-                            subagent = %sub.title,
-                            error = %err,
-                            "skipped subagent internal checkpoint commit"
-                        );
-                    }
-                }
+                self.record_single_checkpoint("subagent", label, summary, files);
             }
         }
     }
@@ -1312,8 +1380,24 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             subtasks: Vec<symphony_orchestrator::SubagentTaskSpec>,
         ) -> BoxFuture<'_, Result<Vec<symphony_orchestrator::SubagentTaskResult>>> {
             Box::pin(async move {
+                let has_writers = subtasks.iter().any(|s| s.allow_writes);
+                if has_writers {
+                    self.flush_main_agent_dirty_before_delegation();
+                }
+                if has_writers && Self::subtasks_have_overlapping_writes(&subtasks) {
+                    let mut all_results = Vec::with_capacity(subtasks.len());
+                    for spec in subtasks {
+                        let is_writer = spec.allow_writes;
+                        let batch = self.inner.delegate_subtasks(vec![spec]).await?;
+                        self.record_subagent_checkpoints(&batch, is_writer);
+                        all_results.extend(batch);
+                    }
+                    return Ok(all_results);
+                }
+                let single_writer =
+                    subtasks.iter().filter(|s| s.allow_writes).count() == 1 && subtasks.len() == 1;
                 let results = self.inner.delegate_subtasks(subtasks).await?;
-                self.record_subagent_checkpoints(&results);
+                self.record_subagent_checkpoints(&results, single_writer);
                 Ok(results)
             })
         }
@@ -1327,11 +1411,34 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             >,
         ) -> BoxFuture<'_, Result<Vec<symphony_orchestrator::SubagentTaskResult>>> {
             Box::pin(async move {
+                let has_writers = subtasks.iter().any(|s| s.allow_writes);
+                if has_writers {
+                    self.flush_main_agent_dirty_before_delegation();
+                }
+                if has_writers && Self::subtasks_have_overlapping_writes(&subtasks) {
+                    let mut all_results = Vec::with_capacity(subtasks.len());
+                    for spec in subtasks {
+                        let is_writer = spec.allow_writes;
+                        let batch = self
+                            .inner
+                            .delegate_subtasks_with_progress(
+                                vec![spec],
+                                call_id.clone(),
+                                progress_tx.clone(),
+                            )
+                            .await?;
+                        self.record_subagent_checkpoints(&batch, is_writer);
+                        all_results.extend(batch);
+                    }
+                    return Ok(all_results);
+                }
+                let single_writer =
+                    subtasks.iter().filter(|s| s.allow_writes).count() == 1 && subtasks.len() == 1;
                 let results = self
                     .inner
                     .delegate_subtasks_with_progress(subtasks, call_id, progress_tx)
                     .await?;
-                self.record_subagent_checkpoints(&results);
+                self.record_subagent_checkpoints(&results, single_writer);
                 Ok(results)
             })
         }
@@ -1492,6 +1599,108 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     )
     .await;
 
+    // Helper that records any remaining dirty/modified files into Symphony's isolated internal
+    // checkpoint store and binds all turn checkpoints — invoked on success, error, AND cancellation
+    // so failed or interrupted agent runs never leave un-undoable workspace mutations.
+    let finalize_turn_checkpoints = |explicit_modified: &[String],
+                                     agent_label: &str,
+                                     summary: &str,
+                                     turn_msg_id: Option<Uuid>|
+     -> usize {
+        if checkpointing_enabled {
+            let mut main_modified = explicit_modified.to_vec();
+            for dirty in symphony_exec::list_dirty_internal_files(
+                &checkpoint_store_dir,
+                std::path::Path::new(&workspace.root_path),
+            ) {
+                if !main_modified.contains(&dirty) {
+                    main_modified.push(dirty);
+                }
+            }
+            if !main_modified.is_empty() {
+                let main_cp_id = Uuid::now_v7();
+                let clean_summary: String = summary
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("Agent changes")
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect();
+                match symphony_exec::create_checkpoint_commit(
+                    &checkpoint_store_dir,
+                    std::path::Path::new(&workspace.root_path),
+                    &symphony_exec::CreateCheckpointCommitRequest {
+                        checkpoint_id: main_cp_id,
+                        goal_id,
+                        run_id: active_run_id,
+                        agent_role: "conductor".into(),
+                        agent_label: agent_label.to_string(),
+                        summary: clean_summary.clone(),
+                        modified_files: main_modified,
+                    },
+                ) {
+                    Ok(Some(committed)) => {
+                        let cp = symphony_core::domain::ChangeCheckpoint {
+                            id: main_cp_id,
+                            workspace_id: workspace.id,
+                            goal_id,
+                            run_id: active_run_id,
+                            turn_message_id: turn_msg_id,
+                            agent_role: "conductor".into(),
+                            agent_label: agent_label.to_string(),
+                            branch_name: "internal".into(),
+                            worktree_path: workspace.root_path.clone(),
+                            commit_sha: committed.commit_sha,
+                            parent_sha: committed.parent_sha,
+                            summary: clean_summary,
+                            status: symphony_core::domain::CheckpointStatus::Active,
+                            reverted_by_sha: None,
+                            created_at: chrono::Utc::now(),
+                            reverted_at: None,
+                            files: committed
+                                .files
+                                .into_iter()
+                                .map(|f| symphony_core::domain::ChangeCheckpointFile {
+                                    checkpoint_id: main_cp_id,
+                                    file_path: f.file_path,
+                                    additions: f.additions,
+                                    deletions: f.deletions,
+                                    status: symphony_core::domain::CheckpointFileStatus::Active,
+                                    reverted_by_sha: None,
+                                })
+                                .collect(),
+                        };
+                        if runtime.store().insert_change_checkpoint(&cp).is_ok() {
+                            if let Ok(mut guard) = created_checkpoint_ids.lock() {
+                                guard.push(main_cp_id);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            goal_id = %goal_id,
+                            error = %err,
+                            "skipped main-agent internal checkpoint commit"
+                        );
+                    }
+                }
+            }
+        }
+
+        let ids: Vec<Uuid> = created_checkpoint_ids
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if !ids.is_empty() {
+            let _ = runtime
+                .store()
+                .bind_checkpoints_to_turn(&ids, turn_msg_id, active_run_id);
+        }
+        ids.len()
+    };
+
     let res = match loop_res {
         Ok(r) => {
             if runtime
@@ -1514,9 +1723,46 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 mesh.broadcast_goal_bundle(goal_id).await;
             }
             let err_msg = err.to_string();
-            if !err_msg.eq_ignore_ascii_case("generation cancelled") {
+            let is_cancelled = err_msg.eq_ignore_ascii_case("generation cancelled");
+            if !is_cancelled {
                 // `run_agent_loop` and the top-level caller (HTTP/scheduler) already log the failure.
                 tracing::debug!(goal_id = %goal_id, "{err_msg}");
+            }
+            let cp_label = if is_cancelled {
+                "Main Agent (cancelled)"
+            } else {
+                "Main Agent (failed)"
+            };
+            let cp_summary = if is_cancelled {
+                "Partial edits before turn cancellation"
+            } else {
+                "Partial edits before turn failure"
+            };
+            let count = finalize_turn_checkpoints(&[], cp_label, cp_summary, None);
+            if count > 0 {
+                if active_run_id.is_none() {
+                    let notice = if is_cancelled {
+                        "Generation was cancelled. Partial file edits from this turn were saved as a checkpoint for selective undo."
+                    } else {
+                        "Turn ended with an error. Partial file edits from this turn were saved as a checkpoint for selective undo."
+                    };
+                    if let Ok(sys_msg) = runtime.store().append_message(
+                        goal_id,
+                        None,
+                        MessageRole::System,
+                        Some(cfg.node_id.clone()),
+                        notice,
+                    ) {
+                        if let Ok(ids) = created_checkpoint_ids.lock() {
+                            let _ = runtime.store().bind_checkpoints_to_turn(
+                                &ids,
+                                Some(sys_msg.id),
+                                active_run_id,
+                            );
+                        }
+                    }
+                }
+                mesh.broadcast_goal_bundle(goal_id).await;
             }
             live_turn_guard.finish(Some(err_msg));
             return Err(err);
@@ -1524,6 +1770,29 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     };
 
     if cancel_token.is_cancelled() && res.final_content.trim().is_empty() {
+        let count = finalize_turn_checkpoints(
+            &res.modified_files,
+            "Main Agent (cancelled)",
+            "Partial edits before turn cancellation",
+            None,
+        );
+        if count > 0 && active_run_id.is_none() {
+            if let Ok(sys_msg) = runtime.store().append_message(
+                goal_id,
+                None,
+                MessageRole::System,
+                Some(cfg.node_id.clone()),
+                "Generation was cancelled. Partial file edits from this turn were saved as a checkpoint for selective undo.",
+            ) {
+                if let Ok(ids) = created_checkpoint_ids.lock() {
+                    let _ = runtime.store().bind_checkpoints_to_turn(
+                        &ids,
+                        Some(sys_msg.id),
+                        active_run_id,
+                    );
+                }
+            }
+        }
         live_turn_guard.finish(Some("generation cancelled".into()));
         mesh.broadcast_goal_bundle(goal_id).await;
         return Err(SymphonyError::Inference("generation cancelled".into()));
@@ -1545,96 +1814,12 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         &res.final_content,
     )?;
 
-    // Commit any remaining agent-modified files into Symphony's isolated internal checkpoint
-    // store (never touching any external `.git` repository) and bind all turn checkpoints.
-    if checkpointing_enabled {
-        let mut main_modified = res.modified_files.clone();
-        for dirty in symphony_exec::list_dirty_internal_files(
-            &checkpoint_store_dir,
-            std::path::Path::new(&workspace.root_path),
-        ) {
-            if !main_modified.contains(&dirty) {
-                main_modified.push(dirty);
-            }
-        }
-        if !main_modified.is_empty() {
-            let main_cp_id = Uuid::now_v7();
-            let summary = res
-                .final_content
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("Agent changes")
-                .trim()
-                .chars()
-                .take(120)
-                .collect::<String>();
-            match symphony_exec::create_checkpoint_commit(
-                &checkpoint_store_dir,
-                std::path::Path::new(&workspace.root_path),
-                &symphony_exec::CreateCheckpointCommitRequest {
-                    checkpoint_id: main_cp_id,
-                    goal_id,
-                    run_id: active_run_id,
-                    agent_role: "conductor".into(),
-                    agent_label: "Main Agent".into(),
-                    summary: summary.clone(),
-                    modified_files: main_modified,
-                },
-            ) {
-                Ok(Some(committed)) => {
-                    let cp = symphony_core::domain::ChangeCheckpoint {
-                        id: main_cp_id,
-                        workspace_id: workspace.id,
-                        goal_id,
-                        run_id: active_run_id,
-                        turn_message_id: Some(assistant_msg.id),
-                        agent_role: "conductor".into(),
-                        agent_label: "Main Agent".into(),
-                        branch_name: "internal".into(),
-                        worktree_path: workspace.root_path.clone(),
-                        commit_sha: committed.commit_sha,
-                        parent_sha: committed.parent_sha,
-                        summary,
-                        status: symphony_core::domain::CheckpointStatus::Active,
-                        reverted_by_sha: None,
-                        created_at: chrono::Utc::now(),
-                        reverted_at: None,
-                        files: committed
-                            .files
-                            .into_iter()
-                            .map(|f| symphony_core::domain::ChangeCheckpointFile {
-                                checkpoint_id: main_cp_id,
-                                file_path: f.file_path,
-                                additions: f.additions,
-                                deletions: f.deletions,
-                                status: symphony_core::domain::CheckpointFileStatus::Active,
-                                reverted_by_sha: None,
-                            })
-                            .collect(),
-                    };
-                    if runtime.store().insert_change_checkpoint(&cp).is_ok() {
-                        if let Ok(mut guard) = created_checkpoint_ids.lock() {
-                            guard.push(main_cp_id);
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::warn!(
-                        goal_id = %goal_id,
-                        error = %err,
-                        "skipped main-agent internal checkpoint commit"
-                    );
-                }
-            }
-        }
-    }
-    if let Ok(ids) = created_checkpoint_ids.lock() {
-        let _ =
-            runtime
-                .store()
-                .bind_checkpoints_to_turn(&ids, Some(assistant_msg.id), active_run_id);
-    }
+    let _ = finalize_turn_checkpoints(
+        &res.modified_files,
+        "Main Agent",
+        &res.final_content,
+        Some(assistant_msg.id),
+    );
 
     if !res.transcript.is_empty() {
         if let Ok(persisted_after) = runtime.store().list_messages_for_goal(goal_id) {

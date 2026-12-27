@@ -257,9 +257,9 @@ mod tests {
     use symphony_core::protocol::YieldEvent;
     use symphony_core::{Result, SymphonyStore};
     use symphony_exec::{
-        apply_coder_llm_output, inspect_git_repository, read_confined_files,
-        run_sandboxed_verification, snapshot_workspace_files, ApplyChangesResult,
-        VerificationReport, WorkspaceFileContent, WorkspaceSnapshot,
+        apply_coder_llm_output, read_confined_files, run_sandboxed_verification,
+        snapshot_workspace_files, ApplyChangesResult, VerificationReport, WorkspaceFileContent,
+        WorkspaceSnapshot,
     };
     use uuid::Uuid;
 
@@ -576,13 +576,18 @@ if __name__ == "__main__":
         git(&["commit", "-m", "Initial auth module"]);
 
         let store = SymphonyStore::open_in_memory().unwrap();
-        let meta = inspect_git_repository(&repo_dir).unwrap();
+        let canon_repo = repo_dir.canonicalize().unwrap();
+        let repo_name = canon_repo
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("auth-service")
+            .to_string();
         let conductor_id = NodeId::new("node_macos").unwrap();
         let ws = store
             .register_workspace_with_meta(
-                &meta.repo_name,
-                &meta.root_path,
-                &meta.default_branch,
+                &repo_name,
+                canon_repo.to_string_lossy().as_ref(),
+                "main",
                 Some("python3 -m unittest -v".into()),
                 Some(conductor_id.clone()),
                 Some("macOS Conductor".into()),

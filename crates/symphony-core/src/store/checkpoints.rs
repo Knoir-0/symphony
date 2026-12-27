@@ -317,6 +317,130 @@ impl SymphonyStore {
         tx.commit()?;
         Ok(())
     }
+
+    /// Resolves the owning `automation_id` for a given `automation_runs.id`.
+    pub fn find_automation_id_by_run_id(&self, run_id: Uuid) -> Result<Option<Uuid>> {
+        let guard = self.lock()?;
+        let id_str: Option<String> = guard
+            .query_row(
+                "SELECT automation_id FROM automation_runs WHERE id = ?1",
+                params![run_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(id_str.as_deref().map(parse_uuid))
+    }
+}
+
+/// Idempotently upserts a synced [`ChangeCheckpoint`] and its file rows inside an active
+/// SQLite transaction (used by `sync_goal_bundle` and `sync_automation_bundle`).
+///
+/// Validates FK presence (`workspace_id`, `goal_id`, optional `run_id`) so out-of-order
+/// bundle sync never triggers foreign-key errors, and merges revert statuses monotonically.
+pub(super) fn upsert_change_checkpoint_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    cp: &ChangeCheckpoint,
+) -> Result<bool> {
+    let ws_exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM workspaces WHERE id = ?1",
+            params![cp.workspace_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if ws_exists.is_none() {
+        return Ok(false);
+    }
+
+    let goal_exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM goals WHERE id = ?1",
+            params![cp.goal_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if goal_exists.is_none() {
+        return Ok(false);
+    }
+
+    let valid_run_id = match cp.run_id {
+        Some(rid) => {
+            let run_exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM automation_runs WHERE id = ?1",
+                    params![rid.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            run_exists.map(|_| rid.to_string())
+        }
+        None => None,
+    };
+
+    let status_s = to_json_enum(cp.status)?;
+    let rows = tx.execute(
+        "INSERT INTO change_checkpoints (
+            id, workspace_id, goal_id, run_id, turn_message_id,
+            agent_role, agent_label, branch_name, worktree_path,
+            commit_sha, parent_sha, summary, status, reverted_by_sha,
+            created_at, reverted_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+        ON CONFLICT(id) DO UPDATE SET
+            run_id = COALESCE(excluded.run_id, change_checkpoints.run_id),
+            turn_message_id = COALESCE(excluded.turn_message_id, change_checkpoints.turn_message_id),
+            status = CASE
+                WHEN change_checkpoints.status = 'reverted' THEN 'reverted'
+                WHEN excluded.status = 'reverted' THEN 'reverted'
+                WHEN excluded.status = 'partially_reverted' THEN 'partially_reverted'
+                ELSE change_checkpoints.status
+            END,
+            reverted_by_sha = COALESCE(excluded.reverted_by_sha, change_checkpoints.reverted_by_sha),
+            reverted_at = COALESCE(excluded.reverted_at, change_checkpoints.reverted_at)",
+        params![
+            cp.id.to_string(),
+            cp.workspace_id.to_string(),
+            cp.goal_id.to_string(),
+            valid_run_id,
+            cp.turn_message_id.map(|u| u.to_string()),
+            &cp.agent_role,
+            &cp.agent_label,
+            &cp.branch_name,
+            &cp.worktree_path,
+            &cp.commit_sha,
+            &cp.parent_sha,
+            &cp.summary,
+            status_s,
+            &cp.reverted_by_sha,
+            cp.created_at.to_rfc3339(),
+            cp.reverted_at.map(|dt| dt.to_rfc3339()),
+        ],
+    )?;
+
+    for file in &cp.files {
+        let f_status = to_json_enum(file.status)?;
+        tx.execute(
+            "INSERT INTO change_checkpoint_files (
+                checkpoint_id, file_path, additions, deletions, status, reverted_by_sha
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(checkpoint_id, file_path) DO UPDATE SET
+                status = CASE
+                    WHEN change_checkpoint_files.status = 'reverted' OR excluded.status = 'reverted'
+                    THEN 'reverted'
+                    ELSE change_checkpoint_files.status
+                END,
+                reverted_by_sha = COALESCE(excluded.reverted_by_sha, change_checkpoint_files.reverted_by_sha)",
+            params![
+                cp.id.to_string(),
+                &file.file_path,
+                file.additions as i64,
+                file.deletions as i64,
+                f_status,
+                &file.reverted_by_sha,
+            ],
+        )?;
+    }
+
+    Ok(rows > 0)
 }
 
 fn load_checkpoint_files(
@@ -375,4 +499,118 @@ fn decode_checkpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeChec
         reverted_at: reverted_str.as_deref().map(parse_dt),
         files: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        Automation, AutomationRun, AutomationRunStatus, AutomationTriggerSource, ThinkingLevel,
+    };
+    use crate::schedule::AutomationSchedule;
+
+    #[test]
+    fn goal_and_automation_bundles_sync_checkpoints_and_reverts_monotonically() {
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+
+        let ws = store_a
+            .register_workspace("demo", "/tmp/demo", "main")
+            .unwrap();
+        let goal = store_a
+            .create_goal(Some(ws.id), "Chat", "Fix bug", None)
+            .unwrap();
+        let now = Utc::now();
+        let auto = Automation {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Run checks".into(),
+            workspace_id: Some(ws.id),
+            agent_mode: "agent".into(),
+            thinking_level: ThinkingLevel::Auto,
+            model_id: None,
+            owner_node_id: "node_a".into(),
+            target_node_id: None,
+            schedule: AutomationSchedule::Interval {
+                every_minutes: 60,
+                start_at: None,
+            },
+            enabled: true,
+            next_run_at: Some(now),
+            last_run_at: None,
+            last_run_status: None,
+            created_at: now,
+            updated_at: now,
+            trust_profile: None,
+            approval_timeout_secs: None,
+        };
+        store_a.insert_automation(&auto).unwrap();
+        let run = AutomationRun {
+            id: Uuid::now_v7(),
+            automation_id: auto.id,
+            goal_id: Some(goal.id),
+            trigger: AutomationTriggerSource::Manual,
+            status: AutomationRunStatus::Succeeded,
+            output_preview: Some("ok".into()),
+            error_text: None,
+            tool_calls_count: 1,
+            started_at: now,
+            ended_at: Some(now),
+        };
+        store_a.insert_automation_run(&run).unwrap();
+
+        let cp_id = Uuid::now_v7();
+        let cp = ChangeCheckpoint {
+            id: cp_id,
+            workspace_id: ws.id,
+            goal_id: goal.id,
+            run_id: Some(run.id),
+            turn_message_id: None,
+            agent_role: "conductor".into(),
+            agent_label: "Main Agent".into(),
+            branch_name: "internal".into(),
+            worktree_path: "/tmp/demo".into(),
+            commit_sha: "abc1234".into(),
+            parent_sha: Some("0000000".into()),
+            summary: "Fix bug".into(),
+            status: CheckpointStatus::Active,
+            reverted_by_sha: None,
+            created_at: now,
+            reverted_at: None,
+            files: vec![ChangeCheckpointFile {
+                checkpoint_id: cp_id,
+                file_path: "src/lib.rs".into(),
+                additions: 5,
+                deletions: 2,
+                status: CheckpointFileStatus::Active,
+                reverted_by_sha: None,
+            }],
+        };
+        store_a.insert_change_checkpoint(&cp).unwrap();
+
+        // Sync goal bundle then automation bundle to peer B.
+        let goal_bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        assert_eq!(goal_bundle.checkpoints.len(), 1);
+        store_b.sync_goal_bundle(&goal_bundle).unwrap();
+
+        let auto_bundle = store_a.get_automation_bundle(auto.id).unwrap().unwrap();
+        assert_eq!(auto_bundle.checkpoints.len(), 1);
+        store_b.sync_automation_bundle(&auto_bundle).unwrap();
+
+        let synced = store_b.list_change_checkpoints_for_run(run.id).unwrap();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].status, CheckpointStatus::Active);
+
+        // Revert on A and re-sync — peer B transitions monotonically to Reverted.
+        store_a
+            .mark_change_checkpoint_reverted(cp_id, "rev9999")
+            .unwrap();
+        let updated_bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        store_b.sync_goal_bundle(&updated_bundle).unwrap();
+
+        let after = store_b.get_change_checkpoint(cp_id).unwrap().unwrap();
+        assert_eq!(after.status, CheckpointStatus::Reverted);
+        assert_eq!(after.reverted_by_sha.as_deref(), Some("rev9999"));
+        assert_eq!(after.files[0].status, CheckpointFileStatus::Reverted);
+    }
 }

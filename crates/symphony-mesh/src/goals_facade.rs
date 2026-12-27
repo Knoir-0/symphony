@@ -10,7 +10,6 @@ use symphony_core::permissions::{
     PermissionRuleInput, PermissionScopeLevel, TrustProfile, TrustProfileState,
 };
 use symphony_core::{Result, SymphonyError};
-use symphony_exec::inspect_git_repository;
 use symphony_orchestrator::{
     ActiveDelegationView, OrchestratorEngine, RequestGoalRevision, SubmitCodingGoalRequest,
 };
@@ -104,33 +103,14 @@ impl MeshManager {
         }
 
         let canon = candidate.canonicalize()?;
-        let (root_path, repo_name, default_branch, suggested_test) =
-            match inspect_git_repository(&canon) {
-                // Only treat the folder as a Git repository workspace if the user
-                // selected the repository root itself. Selecting a subdirectory
-                // inside a parent Git repo must stay confined to that subdirectory
-                // rather than silently climbing up to the parent repository root.
-                Ok(meta) if Path::new(&meta.root_path) == canon.as_path() => (
-                    meta.root_path,
-                    meta.repo_name,
-                    meta.default_branch,
-                    meta.suggested_test_command,
-                ),
-                _ => {
-                    let dir_name = canon
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("project")
-                        .to_string();
-                    let suggested = symphony_exec::detect_default_test_command(&canon);
-                    (
-                        canon.display().to_string(),
-                        dir_name,
-                        "main".to_string(),
-                        suggested,
-                    )
-                }
-            };
+        let repo_name = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string();
+        let root_path = canon.display().to_string();
+        let default_branch = "main".to_string();
+        let suggested_test = symphony_exec::detect_default_test_command(&canon);
 
         let final_name = name_override
             .map(|s| s.trim().to_string())

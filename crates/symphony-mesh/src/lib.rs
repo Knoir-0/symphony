@@ -3,6 +3,7 @@
 
 pub mod agent_chat;
 mod chat_routing;
+pub mod checkpoints;
 pub mod discovery;
 mod goals_facade;
 pub mod orchestrator_bridge;

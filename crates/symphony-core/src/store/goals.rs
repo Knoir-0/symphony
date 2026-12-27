@@ -506,6 +506,7 @@ impl SymphonyStore {
         let artifacts = self.list_artifacts_for_goal(goal_id)?;
         let tool_invocations = self.list_tool_invocations_for_goal(goal_id)?;
         let questions = self.list_questions_for_goal(goal_id)?;
+        let checkpoints = self.list_change_checkpoints_for_goal(goal_id)?;
         Ok(Some(GoalDetailBundle {
             goal,
             workspace,
@@ -516,6 +517,7 @@ impl SymphonyStore {
             artifacts,
             tool_invocations,
             questions,
+            checkpoints,
         }))
     }
 
@@ -940,6 +942,10 @@ impl SymphonyStore {
                     q.answered_at.map(|dt| dt.to_rfc3339()),
                 ],
             )?;
+        }
+
+        for cp in &bundle.checkpoints {
+            let _ = super::checkpoints::upsert_change_checkpoint_in_tx(&tx, cp)?;
         }
 
         tx.commit()?;

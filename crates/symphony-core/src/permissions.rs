@@ -817,27 +817,7 @@ impl PermissionPolicy {
                         .decision
                         != PermissionDecision::Deny
             }
-            "git" | "git_read" => true,
-            "git_commit" => {
-                matches!(role, AgentRole::Conductor | AgentRole::Coder)
-                    && self
-                        .evaluate(&ToolInvocation::Git {
-                            action: GitAction::Commit,
-                            target: None,
-                        })
-                        .decision
-                        != PermissionDecision::Deny
-            }
-            "git_remote" => {
-                matches!(role, AgentRole::Conductor | AgentRole::Coder)
-                    && self
-                        .evaluate(&ToolInvocation::Git {
-                            action: GitAction::Push,
-                            target: Some("origin".into()),
-                        })
-                        .decision
-                        != PermissionDecision::Deny
-            }
+            "git" | "git_read" | "git_commit" | "git_remote" => false,
             "run_shell" => {
                 !matches!(self.preset, PolicyPreset::Subagent { .. })
                     && self
@@ -920,6 +900,10 @@ pub fn hard_safety_deny(invocation: &ToolInvocation) -> Option<String> {
             }
             None
         }
+        ToolInvocation::Git { .. } => Some(
+            "external git operations are disabled by hard sandbox policy; manage git directly outside Symphony"
+                .into(),
+        ),
         ToolInvocation::ShellSegment {
             command,
             write_targets,
@@ -989,7 +973,8 @@ pub fn hard_denied_shell_segment(command: &str) -> Option<String> {
 
     if matches!(
         bin,
-        "sudo"
+        "git"
+            | "sudo"
             | "su"
             | "doas"
             | "mkfs"
@@ -1065,13 +1050,9 @@ fn evaluate_plan_preset(invocation: &ToolInvocation) -> PolicyEvaluation {
             "file {} on `{path}` is not permitted in read-only Plan mode",
             action.as_str()
         )),
-        ToolInvocation::Git { action, .. } if action.is_read_only() => {
-            allow("allowed in Plan mode")
+        ToolInvocation::Git { .. } => {
+            deny("external git operations are disabled by sandbox policy")
         }
-        ToolInvocation::Git { action, .. } => deny(format!(
-            "git {} is not permitted in read-only Plan mode",
-            action.as_str()
-        )),
         ToolInvocation::ShellSegment {
             command,
             write_targets,
@@ -1133,18 +1114,9 @@ fn evaluate_agent_preset(
                 )),
             },
         },
-        ToolInvocation::Git { action, .. } => match action {
-            GitAction::Status
-            | GitAction::Diff
-            | GitAction::Show
-            | GitAction::Log
-            | GitAction::Blame
-            | GitAction::Commit => allow("local git operation allowed in Agent mode"),
-            GitAction::Push | GitAction::CreatePr => ask(
-                format!("remote git `{}` requires user approval", action.as_str()),
-                suggest_grant_rule(invocation),
-            ),
-        },
+        ToolInvocation::Git { .. } => {
+            deny("external git operations are disabled by sandbox policy")
+        }
         ToolInvocation::ShellSegment { command, .. } => match trust_profile {
             TrustProfile::Strict => {
                 if is_safe_readonly_shell_command(command) || is_safe_build_or_test_command(command)
@@ -1233,9 +1205,6 @@ fn evaluate_subagent_preset(
                     "path `{norm}` is outside this subagent's owned_target_files"
                 ))
             }
-        }
-        ToolInvocation::Git { action, .. } if action.is_read_only() => {
-            allow("read-only git inspection allowed for subagent")
         }
         ToolInvocation::Tool { name } if name == "load_skill" || name == "compact_context" => {
             allow("utility tool allowed for subagent")
@@ -1370,27 +1339,6 @@ pub fn is_safe_readonly_shell_command(command: &str) -> bool {
         return true;
     }
 
-    if bin == "git" {
-        if let Some(sub) = tokens.get(1).copied() {
-            return matches!(
-                sub,
-                "status"
-                    | "diff"
-                    | "log"
-                    | "show"
-                    | "blame"
-                    | "rev-parse"
-                    | "ls-files"
-                    | "describe"
-                    | "shortlog"
-            ) || (sub == "branch"
-                && !tokens
-                    .iter()
-                    .skip(2)
-                    .any(|t| matches!(*t, "-d" | "-D" | "-m" | "-M" | "--delete" | "--move")));
-        }
-    }
-
     if matches!(
         bin,
         "cargo" | "rustc" | "node" | "npm" | "python3" | "python" | "go" | "swift" | "dotnet"
@@ -1461,23 +1409,6 @@ pub fn is_safe_dev_shell_command(command: &str) -> bool {
 
     match bin {
         "mkdir" | "touch" | "cp" | "mv" | "rm" => true,
-        "git" => matches!(
-            sub,
-            "add"
-                | "checkout"
-                | "switch"
-                | "branch"
-                | "stash"
-                | "restore"
-                | "mv"
-                | "rm"
-                | "tag"
-                | "commit"
-                | "merge"
-                | "rebase"
-                | "cherry-pick"
-                | "fetch"
-        ),
         "cargo" => matches!(
             sub,
             "add" | "remove" | "update" | "fetch" | "run" | "install" | "clean"
@@ -1740,11 +1671,21 @@ mod tests {
         assert_eq!(
             policy
                 .evaluate(&ToolInvocation::ShellSegment {
-                    command: "git status --short".into(),
+                    command: "ls -la".into(),
                     write_targets: vec![],
                 })
                 .decision,
             PermissionDecision::Allow
+        );
+        // External git commands are hard-denied across all modes, including Plan.
+        assert_eq!(
+            policy
+                .evaluate(&ToolInvocation::ShellSegment {
+                    command: "git status --short".into(),
+                    write_targets: vec![],
+                })
+                .decision,
+            PermissionDecision::Deny
         );
         assert_eq!(
             policy
@@ -1824,7 +1765,15 @@ mod tests {
             path: "src/old.rs".into(),
         };
         let dev_shell = ToolInvocation::ShellSegment {
-            command: "git switch -c feat/test".into(),
+            command: "mkdir -p tmp/out".into(),
+            write_targets: vec![],
+        };
+        let git_shell_status = ToolInvocation::ShellSegment {
+            command: "git status".into(),
+            write_targets: vec![],
+        };
+        let git_shell_commit = ToolInvocation::ShellSegment {
+            command: "git commit -m test".into(),
             write_targets: vec![],
         };
         let web_search = ToolInvocation::Web {
@@ -1880,7 +1829,15 @@ mod tests {
         assert_eq!(standard.evaluate(&mcp).decision, PermissionDecision::Ask);
         assert_eq!(
             standard.evaluate(&git_push).decision,
-            PermissionDecision::Ask
+            PermissionDecision::Deny
+        );
+        assert_eq!(
+            standard.evaluate(&git_shell_status).decision,
+            PermissionDecision::Deny
+        );
+        assert_eq!(
+            standard.evaluate(&git_shell_commit).decision,
+            PermissionDecision::Deny
         );
         assert_eq!(
             standard.evaluate(&sudo_cmd).decision,
@@ -1901,10 +1858,18 @@ mod tests {
             PermissionDecision::Allow
         );
         assert_eq!(trusted.evaluate(&mcp).decision, PermissionDecision::Allow);
-        // Remote git push still asks even in Trusted
+        // External git is hard-denied even in Trusted
         assert_eq!(
             trusted.evaluate(&git_push).decision,
-            PermissionDecision::Ask
+            PermissionDecision::Deny
+        );
+        assert_eq!(
+            trusted.evaluate(&git_shell_status).decision,
+            PermissionDecision::Deny
+        );
+        assert_eq!(
+            trusted.evaluate(&git_shell_commit).decision,
+            PermissionDecision::Deny
         );
         // Hard safety still denies
         assert_eq!(

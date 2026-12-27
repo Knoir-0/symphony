@@ -830,6 +830,7 @@ export interface GoalDetailBundle {
   artifacts: Artifact[];
   tool_invocations?: ToolInvocationRecord[];
   questions?: GoalQuestion[];
+  checkpoints?: ChangeCheckpoint[];
 }
 
 export interface ActiveDelegationView {

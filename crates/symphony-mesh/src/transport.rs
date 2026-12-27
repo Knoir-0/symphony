@@ -28,8 +28,9 @@ use symphony_core::crypto::{
 };
 use symphony_core::domain::{
     ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle, AutomationSyncDigest,
-    AutomationTriggerSource, ChatAttachmentInput, CustomCatalogEntry, Goal, GoalDetailBundle,
-    NodeCapability, NodeId, NodeLifecycleState, PlatformTarget, RegisteredWorkspace, ThinkingLevel,
+    AutomationTriggerSource, ChatAttachmentInput, CheckpointDiffResponse, CustomCatalogEntry, Goal,
+    GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
+    RegisteredWorkspace, ThinkingLevel, UndoCheckpointResult, UndoCheckpointScope,
     WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
 };
 use symphony_core::permissions::{PermissionSyncBundle, PermissionSyncDigest};
@@ -558,6 +559,14 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         .route(
             "/mesh/v1/permissions/sync",
             post(handle_mesh_sync_permissions),
+        )
+        .route(
+            "/mesh/v1/checkpoints/:checkpoint_id/diff",
+            get(handle_mesh_get_checkpoint_diff),
+        )
+        .route(
+            "/mesh/v1/checkpoints/undo",
+            post(handle_mesh_undo_checkpoint),
         )
         .layer(middleware::from_fn_with_state(
             inner.clone(),
@@ -1931,6 +1940,61 @@ async fn handle_mesh_sync_permissions(
         inner.notify_permissions_updated(bundle.workspace_id);
     }
     Ok(Json(BundleSyncAck { synced: merged > 0 }))
+}
+
+#[derive(Debug, Deserialize)]
+struct MeshCheckpointDiffQuery {
+    file_path: String,
+}
+
+async fn handle_mesh_get_checkpoint_diff(
+    State(inner): State<Arc<MeshInner>>,
+    Path(checkpoint_id): Path<Uuid>,
+    Query(query): Query<MeshCheckpointDiffQuery>,
+) -> MeshApiResult<CheckpointDiffResponse> {
+    let store = inner.runtime.store().clone();
+    let data_dir = inner.runtime.paths().data_dir.clone();
+    let file_path = query.file_path;
+    let res = tokio::task::spawn_blocking(move || {
+        crate::checkpoints::load_local_checkpoint_file_diff(
+            &store,
+            &data_dir,
+            checkpoint_id,
+            &file_path,
+        )
+    })
+    .await
+    .map_err(|e| {
+        mesh_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("diff task panicked: {e}"),
+        )
+    })?
+    .map_err(|e| match e {
+        SymphonyError::NotFound(_) => mesh_err(StatusCode::NOT_FOUND, e),
+        SymphonyError::Validation(_) => mesh_err(StatusCode::BAD_REQUEST, e),
+        other => mesh_err(StatusCode::INTERNAL_SERVER_ERROR, other),
+    })?;
+    Ok(Json(res))
+}
+
+async fn handle_mesh_undo_checkpoint(
+    State(inner): State<Arc<MeshInner>>,
+    Json(scope): Json<UndoCheckpointScope>,
+) -> MeshApiResult<UndoCheckpointResult> {
+    let mesh = crate::MeshManager {
+        inner: Arc::clone(&inner),
+    };
+    let res = mesh
+        .undo_change_checkpoint(scope)
+        .await
+        .map_err(|e| match e {
+            SymphonyError::NotFound(_) => mesh_err(StatusCode::NOT_FOUND, e),
+            SymphonyError::Validation(_) => mesh_err(StatusCode::BAD_REQUEST, e),
+            SymphonyError::Network(_) => mesh_err(StatusCode::SERVICE_UNAVAILABLE, e),
+            other => mesh_err(StatusCode::INTERNAL_SERVER_ERROR, other),
+        })?;
+    Ok(Json(res))
 }
 
 async fn handle_get_model_blob(

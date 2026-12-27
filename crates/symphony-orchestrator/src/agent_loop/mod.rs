@@ -556,14 +556,11 @@ where
         tool_dispatch::build_session_permission_policy(config, store);
 
     let is_android_hosted = config.workspace.is_android_hosted();
-    let is_git_workspace = !is_android_hosted
-        && symphony_exec::find_workspace_git_root(std::path::Path::new(&config.worktree_path))
-            .is_some();
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
         role: Some(config.role),
         read_only: config.read_only,
         allow_web_tools: config.allow_web_tools,
-        allow_git_push: config.allow_git_push,
+        allow_git_push: false,
         allow_delegation: delegation_port.is_some(),
         allowed_permissions: None,
         preferred_tools: if allow_dynamic_tool_trim && !preferred_tools.is_empty() {
@@ -572,9 +569,7 @@ where
             None
         },
     });
-    if !is_git_workspace {
-        role_tools.retain(|t| t.category != ToolCategory::Git);
-    }
+    role_tools.retain(|t| t.category != ToolCategory::Git);
     if is_android_hosted {
         role_tools.retain(|t| t.category != ToolCategory::Shell && t.category != ToolCategory::Mcp);
     }
@@ -1759,14 +1754,12 @@ where
                                             role: Some(config.role),
                                             read_only: config.read_only,
                                             allow_web_tools: config.allow_web_tools,
-                                            allow_git_push: config.allow_git_push,
+                                            allow_git_push: false,
                                             allow_delegation: delegation_port.is_some(),
                                             allowed_permissions: None,
                                             preferred_tools: Some(preferred_tools.clone()),
                                         });
-                                    if !is_git_workspace {
-                                        updated_tools.retain(|t| t.category != ToolCategory::Git);
-                                    }
+                                    updated_tools.retain(|t| t.category != ToolCategory::Git);
                                     if is_android_hosted {
                                         updated_tools.retain(|t| {
                                             t.category != ToolCategory::Shell

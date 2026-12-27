@@ -6,7 +6,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use symphony_core::domain::{AgentRole, NodeCapability, RegisteredWorkspace};
 use symphony_core::permissions::{
-    FileAction, GitAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
+    FileAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
     PermissionApprovalStatus, PermissionDecision, PermissionMatcher, PermissionPolicy,
     PermissionRule, PermissionScopeLevel, PolicyEvaluation, PolicyPreset, ToolInvocation,
     WebAction,
@@ -412,22 +412,6 @@ pub(super) fn build_session_permission_policy(
             updated_at: now,
         });
     }
-    if config.allow_git_push && !config.read_only {
-        session_rules.push(PermissionRule {
-            id: Uuid::nil(),
-            scope: PermissionScopeLevel::Session,
-            workspace_id: Some(config.workspace.id),
-            matcher: PermissionMatcher::Git {
-                actions: vec![GitAction::Push, GitAction::CreatePr],
-                target_glob: None,
-            },
-            decision: PermissionDecision::Allow,
-            description: Some("git remote push/PR enabled for this session".into()),
-            created_at: now,
-            updated_at: now,
-        });
-    }
-
     let mut approved_once_calls = HashSet::new();
     if let Ok(approvals) = store.list_permission_approvals(config.goal_id) {
         for appr in approvals {
@@ -637,41 +621,13 @@ pub(super) fn evaluate_tool_call(
                 .to_string();
             policy.evaluate(&ToolInvocation::File { action, path })
         }
-        "git" => {
-            let action_str = canon_args
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("status");
-            let action = match action_str {
-                "status" => GitAction::Status,
-                "diff" => GitAction::Diff,
-                "show" => GitAction::Show,
-                "log" => GitAction::Log,
-                "blame" => GitAction::Blame,
-                other => {
-                    return PolicyEvaluation {
-                        decision: PermissionDecision::Deny,
-                        matched_rule_id: None,
-                        reason: format!("unsupported git action '{other}' (only read-only git actions are enabled)"),
-                        suggested_rule: None,
-                    };
-                }
-            };
-            if !action.is_read_only() && !is_writer_role {
-                return PolicyEvaluation {
-                    decision: PermissionDecision::Deny,
-                    matched_rule_id: None,
-                    reason: format!("git {} is not permitted for role {role:?}", action.as_str()),
-                    suggested_rule: None,
-                };
-            }
-            let target = canon_args
-                .get("remote")
-                .or_else(|| canon_args.get("branch"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            policy.evaluate(&ToolInvocation::Git { action, target })
-        }
+        "git" => PolicyEvaluation {
+            decision: PermissionDecision::Deny,
+            matched_rule_id: None,
+            reason: "external git tools are disabled by sandbox policy; manage git directly outside Symphony"
+                .into(),
+            suggested_rule: None,
+        },
         "web" => {
             let action_str = canon_args
                 .get("action")

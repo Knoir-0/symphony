@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 
-use crate::git::run_git_sync;
-
 /// Compact summary of a tracked source file inside a registered workspace, used by the
 /// Researcher agent and `TaskPacket` Context Packer (`PLAN.md` §6.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,21 +345,14 @@ pub fn snapshot_workspace_files(
     }
 
     let canon_root = repo_or_worktree_root.canonicalize()?;
-    let tracked = run_git_sync(
-        &canon_root,
-        &["ls-files", "--cached", "--others", "--exclude-standard"],
-    )?;
-
-    let all_candidates: Vec<&str> = tracked
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !should_skip_repo_path(s))
-        .collect();
+    let mut all_candidates = Vec::new();
+    collect_snapshot_files_recursive(&canon_root, &canon_root, &mut all_candidates, 10_000)?;
+    all_candidates.sort();
     let total_tracked_files = all_candidates.len();
 
     let mut files = Vec::new();
     for rel in all_candidates.into_iter().take(max_files.max(1)) {
-        let Ok(full_path) = resolve_confined_relative_path(&canon_root, rel) else {
+        let Ok(full_path) = resolve_confined_relative_path(&canon_root, &rel) else {
             continue;
         };
         let Ok(meta) = std::fs::metadata(&full_path) else {
@@ -383,7 +374,7 @@ pub fn snapshot_workspace_files(
         let excerpt: String = text.chars().take(max_excerpt_bytes.max(128)).collect();
 
         files.push(WorkspaceFileSummary {
-            path: rel.to_string(),
+            path: rel,
             size_bytes: meta.len(),
             line_count,
             interface_hints,
@@ -398,6 +389,45 @@ pub fn snapshot_workspace_files(
         files,
         suggested_test_command,
     })
+}
+
+fn collect_snapshot_files_recursive(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+    limit: usize,
+) -> Result<()> {
+    if out.len() >= limit {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.is_empty() || should_skip_repo_path(&rel) {
+            continue;
+        }
+        if file_type.is_dir() {
+            collect_snapshot_files_recursive(root, &path, out, limit)?;
+        } else if file_type.is_file() {
+            out.push(rel);
+        }
+    }
+    Ok(())
 }
 
 /// Reads full or bounded contents of specific relative files inside `confined_root`.

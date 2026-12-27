@@ -1,9 +1,8 @@
-//! `symphony-exec` — Scoped file/shell/test/read-only git tools
+//! `symphony-exec` — Scoped file/shell/test tools and isolated internal checkpoints
 //! for explicitly authorized `code_exec` hosts (`PLAN.md` §4.3, §6.4, §9 Phase 4).
 
 pub mod agent_tools;
 pub mod checkpoints;
-pub mod git;
 pub mod ingest;
 pub mod js_runtime;
 pub mod runner;
@@ -22,10 +21,10 @@ pub use agent_tools::{
 pub use checkpoints::{
     checkpoint_store_dir, create_checkpoint_commit, ensure_internal_checkpoint_repo,
     get_checkpoint_file_diff, list_dirty_internal_files, sync_turn_baseline,
-    undo_checkpoint_commits, CheckpointFileStat, CreateCheckpointCommitRequest,
-    CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome, UndoTargetCommit,
+    undo_checkpoint_commits, validate_confined_checkpoint_path, CheckpointFileStat,
+    CreateCheckpointCommitRequest, CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome,
+    UndoTargetCommit, MAX_BASELINE_FILE_BYTES,
 };
-pub use git::{inspect_git_repository, GitRepoMetadata};
 pub use ingest::truncate_head_tail;
 pub use js_runtime::{
     execute_custom_js_tool, JsToolCapabilities, JsToolExecutionResult, JsToolRunRequest,
@@ -48,35 +47,6 @@ pub use tools::{
     resolve_confined_relative_path, snapshot_workspace_files, ApplyChangesResult, FileChangeSpec,
     WorkspaceFileContent, WorkspaceFileSummary, WorkspaceSnapshot,
 };
-
-/// Resolves the Git repository root for a workspace or isolated Symphony worktree path.
-///
-/// Returns `Some(path)` directly when `path/.git` exists. When `path` is a subdirectory
-/// inside a Symphony-managed worktree (`<ws>/.symphony/worktrees/<id>/<rel>`), walks up
-/// only to that worktree's checkout root so subdirectory worktrees retain full Git support
-/// without ever escaping into an unrelated parent repository.
-pub fn find_workspace_git_root(path: &Path) -> Option<PathBuf> {
-    if path.join(".git").exists() {
-        return Some(path.to_path_buf());
-    }
-    let mut cur = path.parent();
-    while let Some(dir) = cur {
-        let is_symphony_worktree_checkout = dir
-            .parent()
-            .and_then(|p| p.file_name())
-            .is_some_and(|n| n == "worktrees")
-            && dir
-                .parent()
-                .and_then(|p| p.parent())
-                .and_then(|p| p.file_name())
-                .is_some_and(|n| n == ".symphony");
-        if is_symphony_worktree_checkout {
-            return dir.join(".git").exists().then(|| dir.to_path_buf());
-        }
-        cur = dir.parent();
-    }
-    None
-}
 
 /// Ensures the target host explicitly advertises the opt-in `code_exec` capability
 /// and that `requested_path` stays strictly inside `workspace_root`.
@@ -103,7 +73,6 @@ pub fn authorize_workspace_access(
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
     use std::time::Duration;
 
     use chrono::Utc;
@@ -148,7 +117,7 @@ mod tests {
         }
     }
 
-    fn init_temp_git_repo(dir: &Path) -> RegisteredWorkspace {
+    fn init_temp_workspace(dir: &Path) -> RegisteredWorkspace {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("src/math.py"),
@@ -161,26 +130,17 @@ mod tests {
         )
         .unwrap();
 
-        let run = |args: &[&str]| {
-            let st = Command::new("git")
-                .current_dir(dir)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(st.success(), "git {:?} failed", args);
-        };
-        run(&["init", "-b", "main"]);
-        run(&["config", "user.name", "Test User"]);
-        run(&["config", "user.email", "test@example.com"]);
-        run(&["add", "."]);
-        run(&["commit", "-m", "Initial commit"]);
-
-        let meta = inspect_git_repository(dir).unwrap();
+        let canon = dir.canonicalize().unwrap();
+        let name = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace")
+            .to_string();
         RegisteredWorkspace {
             id: Uuid::now_v7(),
-            name: meta.repo_name,
-            root_path: meta.root_path,
-            default_branch: meta.default_branch,
+            name,
+            root_path: canon.display().to_string(),
+            default_branch: "main".into(),
             test_command: Some("python3 -m unittest -v".into()),
             owner_node_id: Some(NodeId::new("node_dev_host").unwrap()),
             owner_display_name: Some("Dev Host".into()),
@@ -214,7 +174,7 @@ mod tests {
     async fn workspace_snapshot_edit_and_verification_lifecycle() {
         let tmp = tempfile::tempdir().unwrap();
         let repo_dir = tmp.path().join("sample-service");
-        let ws = init_temp_git_repo(&repo_dir);
+        let ws = init_temp_workspace(&repo_dir);
         let manifest = test_manifest(true);
         let ws_root = PathBuf::from(&ws.root_path);
 
@@ -482,32 +442,5 @@ class RingBuffer {
             exited,
             "grandchild process {pid} should be killed when verification runner is dropped"
         );
-    }
-
-    #[test]
-    fn find_workspace_git_root_handles_root_and_subdir_worktrees_without_escaping() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        // Plain repo root with `.git`
-        let repo = root.join("repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        assert_eq!(find_workspace_git_root(&repo), Some(repo.clone()));
-
-        // Arbitrary subdirectory of a parent repo must NOT escape to parent `.git`
-        let subdir = repo.join("sub");
-        std::fs::create_dir_all(&subdir).unwrap();
-        assert_eq!(find_workspace_git_root(&subdir), None);
-
-        // Subdirectory inside a Symphony-managed worktree resolves to that worktree's checkout root
-        let wt_checkout = root
-            .join("ws")
-            .join(".symphony")
-            .join("worktrees")
-            .join("auto-12345678");
-        let wt_subdir = wt_checkout.join("playground").join("games");
-        std::fs::create_dir_all(&wt_subdir).unwrap();
-        std::fs::write(wt_checkout.join(".git"), "gitdir: /tmp/fake\n").unwrap();
-        assert_eq!(find_workspace_git_root(&wt_subdir), Some(wt_checkout));
     }
 }

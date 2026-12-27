@@ -295,10 +295,17 @@ impl SymphonyStore {
             None => None,
         };
         let runs = self.list_automation_runs(Some(id), 50)?;
+        let mut checkpoints = Vec::new();
+        for r in &runs {
+            if let Ok(mut run_cps) = self.list_change_checkpoints_for_run(r.id) {
+                checkpoints.append(&mut run_cps);
+            }
+        }
         Ok(Some(AutomationSyncBundle {
             automation,
             workspace,
             runs,
+            checkpoints,
         }))
     }
 
@@ -517,6 +524,12 @@ impl SymphonyStore {
                         changed = true;
                     }
                 }
+            }
+        }
+
+        for cp in &bundle.checkpoints {
+            if super::checkpoints::upsert_change_checkpoint_in_tx(&tx, cp)? {
+                changed = true;
             }
         }
 
