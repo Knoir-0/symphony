@@ -373,10 +373,11 @@ mod imp {
                         }
                         if let Some(chg_k) = charging_key {
                             let chg_v = CFDictionaryGetValue(desc, chg_k);
-                            if !chg_v.is_null() && CFGetTypeID(chg_v) == CFBooleanGetTypeID() {
-                                if CFBooleanGetValue(chg_v) != 0 {
-                                    on_ac = true;
-                                }
+                            if !chg_v.is_null()
+                                && CFGetTypeID(chg_v) == CFBooleanGetTypeID()
+                                && CFBooleanGetValue(chg_v) != 0
+                            {
+                                on_ac = true;
                             }
                             CFRelease(chg_k);
                         }

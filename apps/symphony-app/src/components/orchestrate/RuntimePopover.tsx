@@ -41,18 +41,6 @@ export const THINKING_SHORT_BADGE_LABELS: Record<ThinkingLevel, string | null> =
   max: "Max",
 };
 
-export const THINKING_OPTIONS: ReadonlyArray<ThinkingOption> = [
-  { id: "auto", label: "Auto" },
-  { id: "off", label: "Off" },
-  { id: "on", label: "On" },
-  { id: "minimal", label: "Min" },
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Med" },
-  { id: "high", label: "High" },
-  { id: "xhigh", label: "XHigh" },
-  { id: "max", label: "Max" },
-];
-
 export interface ResolvedThinkingCapabilities {
   options: ReadonlyArray<ThinkingOption>;
   unprobed: boolean;

@@ -690,7 +690,7 @@ async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Daem
         secret_backend: st.mesh.secret_backend(),
         daemon_port: cfg.daemon_port,
         hardware: st.runtime.hardware_profile().clone(),
-        supervisor: supervisor,
+        supervisor,
         llama_server: st.runtime.resolve_llama_binary(),
         service: query_service_status(),
         paired_peers_count: fleet.paired_peers.len(),
@@ -1004,11 +1004,7 @@ async fn handle_delete_model(
         .delete_installed_model(&model_id)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(
-        deleted
-            .then_some(DeleteResponse { deleted: true })
-            .unwrap_or(DeleteResponse { deleted: false }),
-    ))
+    Ok(Json(DeleteResponse { deleted }))
 }
 
 async fn handle_load_model(

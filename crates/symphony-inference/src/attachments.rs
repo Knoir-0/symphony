@@ -319,13 +319,11 @@ fn build_text_preview(text: &str, max_chars: usize) -> String {
 
 fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
     let mut out = String::new();
-    let mut count = 0;
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             return (out, true);
         }
         out.push(ch);
-        count += 1;
     }
     (out, false)
 }

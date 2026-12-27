@@ -996,9 +996,8 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
 
     fn backend_description(&self) -> String {
         let raw = self.probe_tag_raw();
-        raw.splitn(2, ':')
-            .nth(1)
-            .map(str::trim)
+        raw.split_once(':')
+            .map(|(_, v)| v.trim())
             .filter(|s| !s.is_empty())
             .unwrap_or("LiteRT-LM")
             .to_string()

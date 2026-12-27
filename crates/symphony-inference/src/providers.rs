@@ -234,8 +234,9 @@ fn parse_discovered_models(
                     let methods = item
                         .get("supportedGenerationMethods")
                         .and_then(Value::as_array);
-                    let supports_chat = methods
-                        .is_none_or(|m| m.iter().any(|v| v.as_str() == Some("generateContent")));
+                    let supports_chat = methods.map_or(true, |m| {
+                        m.iter().any(|v| v.as_str() == Some("generateContent"))
+                    });
                     if !supports_chat {
                         continue;
                     }

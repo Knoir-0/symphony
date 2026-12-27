@@ -1043,7 +1043,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     let is_local_ws = workspace
         .owner_node_id
         .as_ref()
-        .is_none_or(|owner| *owner == cfg.node_id);
+        .map_or(true, |owner| *owner == cfg.node_id);
     let catalog = SkillCatalog::discover(
         Some(&gdir),
         (is_local_ws && !workspace.is_android_hosted())
@@ -1909,7 +1909,7 @@ pub(crate) async fn run_remote_workspace_agent_turn(
         .read()
         .ok()
         .and_then(|g| g.get(owner_id).cloned());
-    if peer_entry.as_ref().is_none_or(|p| !p.online) {
+    if peer_entry.as_ref().map_or(true, |p| !p.online) {
         let _ = mesh.sync_peers_now().await;
         peer_entry = mesh
             .inner
@@ -2140,8 +2140,8 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                 if let Ok(evt) = serde_json::from_str::<RemoteAgentChatSseEvent>(payload) {
                     match evt {
                         RemoteAgentChatSseEvent::Done { response, bundle } => {
-                            final_response = Some(response);
-                            final_bundle = bundle;
+                            final_response = Some(*response);
+                            final_bundle = bundle.map(|b| *b);
                         }
                         RemoteAgentChatSseEvent::Error { error } => {
                             if let Ok(mut active) = mesh.inner.active_remote_chat_peers.lock() {

@@ -1847,7 +1847,12 @@ impl MeshManager {
 
         let issuer_endpoint = SocketAddr::new(target_addr.ip(), joined.issuer_mesh_port);
         // Ensure `static_peers` remembers direct IP endpoints for routers with multicast isolation.
-        let _ = self.add_static_peer(&issuer_endpoint.to_string());
+        let issuer_endpoint_str = issuer_endpoint.to_string();
+        let _ = self.inner.runtime.update_node_config(|cfg| {
+            if !cfg.static_peers.contains(&issuer_endpoint_str) {
+                cfg.static_peers.push(issuer_endpoint_str.clone());
+            }
+        });
 
         let issuer_ca_hash = sha256_hex(joined.issued_identity.ca_cert_pem.as_bytes());
         let accepted_issuer_workspaces = if joiner_sync_scope.allows_workspaces() {

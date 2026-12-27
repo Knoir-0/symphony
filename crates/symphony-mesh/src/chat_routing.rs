@@ -1202,13 +1202,13 @@ impl MeshManager {
 
         // Attempt up to 4 worker handoffs across idle LAN peers before falling back to local Conductor execution.
         for _attempt in 0..4 {
-            let candidate_peer = if let Some(ref pref) = req
+            let candidate_peer = if let Some(pref) = req
                 .preferred_worker_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && *s != "auto")
             {
-                let pid = NodeId::new(*pref)?;
+                let pid = NodeId::new(pref)?;
                 (!excluded.contains(&pid) && pid != local_cfg.node_id).then_some(pid)
             } else {
                 let remote_candidates: Vec<ElectionCandidate> = self

@@ -212,10 +212,11 @@ impl SubagentDelegationPort for OrchestratorEngine {
                 }
             });
 
-            let mut indexed_results: Vec<(
+            type IndexedSubagentOutcome = (
                 usize,
                 std::result::Result<SubagentTaskResult, (String, AgentRole, SymphonyError)>,
-            )> = stream::iter(futs)
+            );
+            let mut indexed_results: Vec<IndexedSubagentOutcome> = stream::iter(futs)
                 .buffer_unordered(max_concurrency)
                 .collect()
                 .await;

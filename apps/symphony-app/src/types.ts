@@ -662,16 +662,6 @@ export type LiveStreamBlock =
 
 export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";
 
-export type GoalStatus =
-  | "idle"
-  | "queued"
-  | "planning"
-  | "running"
-  | "ready_for_review"
-  | "merged"
-  | "discarded"
-  | "failed";
-
 export interface RegisteredWorkspace {
   id: string;
   name: string;

@@ -828,7 +828,7 @@ impl SecretStore for OsKeychainSecretStore {
                     "macOS Keychain rejected add-generic-password".into(),
                 ));
             }
-            return Ok(());
+            Ok(())
         }
         #[cfg(target_os = "linux")]
         {
@@ -858,7 +858,7 @@ impl SecretStore for OsKeychainSecretStore {
                     "Linux Secret Service rejected secret-tool store".into(),
                 ));
             }
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -892,7 +892,7 @@ impl SecretStore for OsKeychainSecretStore {
             }
             let decoded = hex::decode(&raw)
                 .map_err(|e| SymphonyError::Crypto(format!("invalid keychain hex secret: {e}")))?;
-            return Ok(Some(decoded));
+            Ok(Some(decoded))
         }
         #[cfg(target_os = "linux")]
         {
@@ -915,7 +915,7 @@ impl SecretStore for OsKeychainSecretStore {
             }
             let decoded = hex::decode(&raw)
                 .map_err(|e| SymphonyError::Crypto(format!("invalid secret-tool hex: {e}")))?;
-            return Ok(Some(decoded));
+            Ok(Some(decoded))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -938,7 +938,7 @@ impl SecretStore for OsKeychainSecretStore {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
-            return Ok(());
+            Ok(())
         }
         #[cfg(target_os = "linux")]
         {
@@ -953,7 +953,7 @@ impl SecretStore for OsKeychainSecretStore {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {

@@ -88,7 +88,7 @@ pub fn sanitize_chat_title(raw: &str) -> Option<String> {
 
     // Strip leading markdown heading / list markers.
     title = title
-        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '•' | '>' | ' '))
+        .trim_start_matches(['#', '-', '*', '•', '>', ' '])
         .trim()
         .to_string();
 
@@ -103,7 +103,7 @@ pub fn sanitize_chat_title(raw: &str) -> Option<String> {
     loop {
         let before = title.clone();
         title = title
-            .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | ','))
+            .trim_end_matches(['.', ':', ';', ','])
             .trim()
             .to_string();
         if title.starts_with("**") && title.ends_with("**") && title.len() > 4 {
@@ -155,8 +155,7 @@ pub fn fallback_chat_title_from_prompt(prompt: &str) -> Option<String> {
         .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~"))?;
 
     // Strip leading markdown heading / list / blockquote markers and collapse whitespace.
-    let stripped =
-        first_line.trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '•' | '>' | ' '));
+    let stripped = first_line.trim_start_matches(['#', '-', '*', '•', '>', ' ']);
     let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
@@ -210,7 +209,7 @@ pub fn fallback_chat_title_from_prompt(prompt: &str) -> Option<String> {
     loop {
         let before = title.clone();
         title = title
-            .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | ','))
+            .trim_end_matches(['.', ':', ';', ','])
             .trim()
             .to_string();
         if title.starts_with("**") && title.ends_with("**") && title.len() > 4 {
@@ -399,14 +398,10 @@ pub fn effective_context_for_hardware_with_quant(
         &[131_072, 65_536]
     };
 
-    for &tier in candidates {
-        if tier > model.recommended_context
+    candidates.iter().copied().find(|&tier| {
+        tier > model.recommended_context
             && estimate_kv_cache_mib(model, tier, kv_quant) <= kv_budget_mb
-        {
-            return Some(tier);
-        }
-    }
-    None
+    })
 }
 
 /// Computes a conservative `--cache-ram` ceiling (in MiB) for `llama-server`'s in-RAM prompt
@@ -2228,9 +2223,11 @@ impl LocalInferenceRuntime {
         let status = if !req.enabled {
             ExternalProviderStatus::Disabled
         } else if let Some(ref ex) = existing {
-            if ex.base_url != base_url || req.api_key.is_some() || req.clear_api_key {
-                ExternalProviderStatus::Untested
-            } else if ex.status == ExternalProviderStatus::Disabled {
+            if ex.base_url != base_url
+                || req.api_key.is_some()
+                || req.clear_api_key
+                || ex.status == ExternalProviderStatus::Disabled
+            {
                 ExternalProviderStatus::Untested
             } else {
                 ex.status

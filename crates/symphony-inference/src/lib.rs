@@ -1677,7 +1677,11 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             ]),
         };
         let mm_out = sup
-            .stream_chat_completion(&[mm_msg.clone()], ChatCompletionOptions::new(), |_| {})
+            .stream_chat_completion(
+                std::slice::from_ref(&mm_msg),
+                ChatCompletionOptions::new(),
+                |_| {},
+            )
             .await
             .expect("multimodal completion");
         assert_eq!(mm_out.content, "ok");
@@ -2001,9 +2005,11 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         struct StaticMonitor;
         impl PlatformIdleMonitor for StaticMonitor {
             fn sample(&self) -> symphony_core::Result<HostActivitySnapshot> {
-                let mut snap = HostActivitySnapshot::default();
-                snap.screen_interactive = false;
-                snap.user_idle_secs = 600;
+                let mut snap = HostActivitySnapshot {
+                    screen_interactive: false,
+                    user_idle_secs: 600,
+                    ..Default::default()
+                };
                 snap.power.on_ac = true;
                 snap.power.battery_pct = 95;
                 snap.power.battery_temp_c = Some(33.0);

@@ -382,6 +382,7 @@ impl SymphonyStore {
             .map_err(Into::into)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_artifact(
         &self,
         goal_id: Uuid,

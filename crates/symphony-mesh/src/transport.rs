@@ -334,9 +334,9 @@ pub enum RemoteAgentChatSseEvent {
         update: symphony_orchestrator::SubagentProgressUpdate,
     },
     Done {
-        response: symphony_inference::ChatTurnResponse,
+        response: Box<symphony_inference::ChatTurnResponse>,
         #[serde(default)]
-        bundle: Option<GoalDetailBundle>,
+        bundle: Option<Box<GoalDetailBundle>>,
     },
     Error {
         error: String,
@@ -1392,7 +1392,10 @@ async fn handle_remote_agent_chat(
                     .get_goal_bundle(req.goal_id)
                     .ok()
                     .flatten();
-                let _ = tx.send(RemoteAgentChatSseEvent::Done { response, bundle });
+                let _ = tx.send(RemoteAgentChatSseEvent::Done {
+                    response: Box::new(response),
+                    bundle: bundle.map(Box::new),
+                });
             }
             Err(err) => {
                 let _ = tx.send(RemoteAgentChatSseEvent::Error {
@@ -2211,7 +2214,7 @@ pub async fn probe_mtls_websocket_roundtrip(
     let announce_json =
         serde_json::to_string(&MeshRpcMessage::AnnounceCapabilities(local_manifest))?;
     ws_stream
-        .send(ClientWsMessage::Text(announce_json.into()))
+        .send(ClientWsMessage::Text(announce_json))
         .await
         .map_err(|e| SymphonyError::Network(format!("WebSocket send announce failed: {e}")))?;
 
@@ -2220,7 +2223,7 @@ pub async fn probe_mtls_websocket_roundtrip(
         sent_at: Utc::now(),
     })?;
     ws_stream
-        .send(ClientWsMessage::Text(ping_json.into()))
+        .send(ClientWsMessage::Text(ping_json))
         .await
         .map_err(|e| SymphonyError::Network(format!("WebSocket send ping failed: {e}")))?;
 

@@ -48,14 +48,6 @@ export function sessionStatusIndicator(
   return null;
 }
 
-export function sessionStatusDot(status: string): string | null {
-  if (status === "ready_for_review") return "bg-amber-400";
-  if (status === "planning") return "bg-violet-400 animate-pulse";
-  if (status === "merged") return "bg-emerald-400";
-  if (status === "failed") return "bg-rose-400";
-  return null;
-}
-
 export function formatShortTime(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return "";

@@ -727,7 +727,7 @@ impl IdlePreemptionEngine {
             } else {
                 let timer_done = guard
                     .thermal_cooldown_until
-                    .is_none_or(|until| now >= until);
+                    .map_or(true, |until| now >= until);
                 if timer_done {
                     guard.thermal_cooldown_until = None;
                 }

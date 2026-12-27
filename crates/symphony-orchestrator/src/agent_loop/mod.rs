@@ -2183,30 +2183,29 @@ where
                     "Agent wrap-up turn was truncated by the model's context/output limit"
                 );
             }
-            final_content = if wrap_visible.is_some() {
-                cleaned
-            } else if !cleaned.trim().is_empty() && !wrap_out.truncated {
-                cleaned
-            } else if !wrap_out.content.trim().is_empty() {
-                if wrap_out.truncated {
-                    let mut content = wrap_out.content;
-                    if !content.ends_with("\n\n") {
-                        content.push_str("\n\n");
+            final_content =
+                if wrap_visible.is_some() || (!cleaned.trim().is_empty() && !wrap_out.truncated) {
+                    cleaned
+                } else if !wrap_out.content.trim().is_empty() {
+                    if wrap_out.truncated {
+                        let mut content = wrap_out.content;
+                        if !content.ends_with("\n\n") {
+                            content.push_str("\n\n");
+                        }
+                        content.push_str(&format!(
+                            "Completed {} tool call(s) across {} turn(s). {}",
+                            tool_calls_executed, turns_used, reason
+                        ));
+                        content
+                    } else {
+                        wrap_out.content
                     }
-                    content.push_str(&format!(
+                } else {
+                    format!(
                         "Completed {} tool call(s) across {} turn(s). {}",
                         tool_calls_executed, turns_used, reason
-                    ));
-                    content
-                } else {
-                    wrap_out.content
-                }
-            } else {
-                format!(
-                    "Completed {} tool call(s) across {} turn(s). {}",
-                    tool_calls_executed, turns_used, reason
-                )
-            };
+                    )
+                };
             break;
         }
 

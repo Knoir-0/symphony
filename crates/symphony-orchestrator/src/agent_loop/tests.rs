@@ -4192,21 +4192,22 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
         out.output
     );
 
-    let specs = port.captured.lock().unwrap();
-    assert_eq!(specs.len(), 1);
-    assert!(specs[0].user_prompt.contains("const line_151 = 151;"));
-    assert!(specs[0].user_prompt.contains("const line_220 = 220;"));
-    assert!(!specs[0].user_prompt.contains("const line_150 = 150;"));
-    assert!(!specs[0].user_prompt.contains("const line_221 = 221;"));
-    assert!(!specs[0].user_prompt.contains("partially truncated"));
-    assert!(
-        specs[0]
-            .system_prompt
-            .contains("quote the exact verbatim source line(s)"),
-        "expected verbatim-line grounding instruction in researcher prompt: {}",
-        specs[0].system_prompt
-    );
-    drop(specs);
+    {
+        let specs = port.captured.lock().unwrap();
+        assert_eq!(specs.len(), 1);
+        assert!(specs[0].user_prompt.contains("const line_151 = 151;"));
+        assert!(specs[0].user_prompt.contains("const line_220 = 220;"));
+        assert!(!specs[0].user_prompt.contains("const line_150 = 150;"));
+        assert!(!specs[0].user_prompt.contains("const line_221 = 221;"));
+        assert!(!specs[0].user_prompt.contains("partially truncated"));
+        assert!(
+            specs[0]
+                .system_prompt
+                .contains("quote the exact verbatim source line(s)"),
+            "expected verbatim-line grounding instruction in researcher prompt: {}",
+            specs[0].system_prompt
+        );
+    }
 
     // 2. Write-enabled coders claiming two ranges of the same file must still be rejected as overlapping.
     let overlap = execute_delegate_subtasks(
@@ -6733,7 +6734,7 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
     std::fs::create_dir_all(&repo).unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
-        .register_workspace("cache-test", &repo.display().to_string(), "main")
+        .register_workspace("cache-test", repo.display().to_string(), "main")
         .unwrap();
     let goal = store
         .create_goal(
@@ -6911,7 +6912,7 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
     let tmp = tempfile::tempdir().unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
-        .register_workspace("ask-user-repo", &tmp.path().display().to_string(), "main")
+        .register_workspace("ask-user-repo", tmp.path().display().to_string(), "main")
         .unwrap();
     let goal = store
         .create_goal(Some(ws.id), "Markdown questions test", "help me", None)

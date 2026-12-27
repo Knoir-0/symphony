@@ -85,6 +85,7 @@ pub trait EmbeddedLlamaDriver: Send + Sync {
     ) -> Option<String> {
         None
     }
+    #[allow(clippy::too_many_arguments)]
     fn generate_streaming(
         &self,
         prompt: &str,

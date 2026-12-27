@@ -260,17 +260,13 @@ fn evaluate_idle_guardrails_at_with_debounce(
     {
         return Err(YieldReason::ThermalSpike);
     }
-    if !snapshot.power.on_ac {
-        if policy.require_ac_power
-            || snapshot.power.battery_pct < policy.min_battery_pct_when_unplugged
-        {
-            return Err(YieldReason::Unplugged);
-        }
+    if !snapshot.power.on_ac
+        && (policy.require_ac_power
+            || snapshot.power.battery_pct < policy.min_battery_pct_when_unplugged)
+    {
+        return Err(YieldReason::Unplugged);
     }
-    if !policy.share_while_active && snapshot.user_idle_secs < policy.idle_delay_secs {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(policy.share_while_active || snapshot.user_idle_secs >= policy.idle_delay_secs)
 }
 
 /// Evaluates whether an already-idle or computing node (`IDLE_ELIGIBLE`, `MODEL_WARM`, `COMPUTING`)

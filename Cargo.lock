@@ -4879,7 +4879,6 @@ dependencies = [
  "symphony-skills",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -4893,13 +4892,11 @@ dependencies = [
  "chrono",
  "grep-regex",
  "grep-searcher",
- "hex",
  "ignore",
  "libc",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "symphony-core",
  "tempfile",
  "tokio",
@@ -4950,7 +4947,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "directories",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -5000,7 +4996,6 @@ name = "symphony-skills"
 version = "0.1.0"
 dependencies = [
  "boa_engine",
- "chrono",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -5008,7 +5003,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]

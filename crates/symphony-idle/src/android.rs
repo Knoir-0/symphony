@@ -213,14 +213,11 @@ where
     let now_ms = current_epoch_ms();
     let globals = bridge_globals();
     let snapshot = if let Ok(mut guard) = globals.state.write() {
-        let was_interactive = guard.screen_interactive;
         mutator(&mut guard);
         guard.bridge_connected = true;
         guard.updated_at_epoch_ms = now_ms;
         if guard.screen_interactive {
             guard.screen_off_since_epoch_ms = None;
-        } else if was_interactive && guard.screen_off_since_epoch_ms.is_none() {
-            guard.screen_off_since_epoch_ms = Some(now_ms);
         } else if guard.screen_off_since_epoch_ms.is_none() {
             guard.screen_off_since_epoch_ms = Some(now_ms);
         }

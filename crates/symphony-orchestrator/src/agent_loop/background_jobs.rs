@@ -308,7 +308,8 @@ impl BackgroundJobManager {
         let running_ids: Vec<String> = self
             .jobs
             .iter()
-            .filter_map(|(id, job)| matches!(job, ManagedJob::Running { .. }).then(|| id.clone()))
+            .filter(|(_, job)| matches!(job, ManagedJob::Running { .. }))
+            .map(|(id, _)| id.clone())
             .collect();
 
         for job_id in running_ids {

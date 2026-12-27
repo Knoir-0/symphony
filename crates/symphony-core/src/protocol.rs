@@ -120,9 +120,9 @@ pub enum MeshRpcMessage {
         bundle: Box<GoalDetailBundle>,
     },
     DispatchSubtask {
-        task: TaskNode,
+        task: Box<TaskNode>,
         lease_id: Uuid,
-        packet: TaskPacket,
+        packet: Box<TaskPacket>,
     },
     SubtaskProgress {
         task_id: Uuid,

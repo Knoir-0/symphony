@@ -258,7 +258,7 @@ pub(super) fn estimate_text_tokens(text: &str) -> usize {
         return 0;
     }
     let chars = text.chars().count();
-    (chars * 2 + 6) / 7
+    (chars * 2).div_ceil(7)
 }
 
 /// Estimates total prompt tokens across all messages and OpenAI tool definitions.
@@ -1399,10 +1399,7 @@ pub(crate) fn render_subagent_user_prompt_with_summary(
     let mut out = base_prompt.to_string();
     let mut attachment_summaries = Vec::with_capacity(attached_files.len());
     let mut all_attachments_complete = true;
-    for (file, (need, budget)) in attached_files
-        .iter()
-        .zip(needs.into_iter().zip(budgets.into_iter()))
-    {
+    for (file, (need, budget)) in attached_files.iter().zip(needs.into_iter().zip(budgets)) {
         if let Some(ref content) = file.content {
             let (snippet, clipped_by_budget) = if need > budget {
                 clip_chars_at_line_boundary(content, budget)
