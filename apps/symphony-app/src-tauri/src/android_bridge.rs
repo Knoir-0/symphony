@@ -438,6 +438,37 @@ pub fn launch_android_battery_exemption_prompt() -> bool {
         .unwrap_or(false)
 }
 
+/// Launches Android's system browser (`Intent.ACTION_VIEW`) for an external `http`/`https` URL.
+pub fn open_android_external_url(url: &str) -> Result<()> {
+    let handles = JVM_HANDLES
+        .get()
+        .ok_or_else(|| SymphonyError::Validation("Android JVM bridge not attached".into()))?;
+    let mut env = handles
+        .vm
+        .attach_current_thread()
+        .map_err(|e| SymphonyError::Validation(format!("JNI attach failed: {e}")))?;
+    let j_url = env
+        .new_string(url)
+        .map_err(|e| SymphonyError::Validation(format!("JNI string failed: {e}")))?;
+    let cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let opened = env
+        .call_static_method(
+            cls,
+            "openExternalUrl",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&j_url)],
+        )
+        .and_then(|v| v.z())
+        .map_err(|e| SymphonyError::Validation(format!("openExternalUrl JNI failed: {e}")))?;
+    if opened {
+        Ok(())
+    } else {
+        Err(SymphonyError::Validation(
+            "Android could not open an external browser for this link.".into(),
+        ))
+    }
+}
+
 /// Opens Android's Storage Access Framework document picker for a `.litertlm` / `.task` file,
 /// copies the selected file into app-private `models/` storage, and returns its local path.
 /// Returns `Ok(None)` when the user cancels the picker.

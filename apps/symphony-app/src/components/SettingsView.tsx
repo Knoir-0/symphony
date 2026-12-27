@@ -12,7 +12,9 @@ import {
   ChevronFirst,
   ChevronLast,
   ChevronRight,
+  Coffee,
   Cpu,
+  ExternalLink,
   HardDrive,
   Monitor,
   Moon,
@@ -29,6 +31,7 @@ import {
   copyTextToClipboard,
   fetchStorageBreakdown,
   formatBytes,
+  openExternalUrl,
 } from "../api";
 import type { FoundationStatus, StorageBreakdown } from "../types";
 import {
@@ -86,6 +89,7 @@ interface SettingsViewProps {
 
 const SETTINGS_RAIL_WIDTH_KEY = "symphony.settingsRailWidth";
 const SETTINGS_RAIL_OPEN_KEY = "symphony.settingsRailOpen";
+const DONATE_URL = "https://buymeacoffee.com/knoir.0";
 const RAIL_DEFAULT_WIDTH = 264;
 const RAIL_MIN_WIDTH = 200;
 const RAIL_MAX_WIDTH = 480;
@@ -535,6 +539,14 @@ export function SettingsView({
     }
   };
 
+  const handleOpenDonate = useCallback(async () => {
+    try {
+      await openExternalUrl(DONATE_URL);
+    } catch (err) {
+      toast.error(`Unable to open browser: ${String(err)}`);
+    }
+  }, [toast]);
+
   const renderRailContent = (isMobile: boolean) => {
     const groups: Array<{
       eyebrow: string;
@@ -586,64 +598,97 @@ export function SettingsView({
     };
 
     return (
-      <div
-        className={`${isMobile ? "px-3 py-3 safe-bottom" : "p-3"} flex-1 min-h-0 overflow-y-auto space-y-4`}
-      >
-        {groups.map((group) => (
-          <div key={group.eyebrow} className="space-y-1">
-            <div className="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-wider text-zinc-500">
-              {group.eyebrow}
-            </div>
-            {group.items.map((id) => {
-              const meta = SECTION_META[id];
-              const Icon = meta.icon;
-              const active = selectedSection === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => handleSelectSection(id, isMobile)}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition ${
-                    active && !isMobile
-                      ? "bg-violet-500/15 text-violet-100 border border-violet-400/35"
-                      : "border border-transparent text-zinc-300 hover:bg-zinc-800/60 hover:text-zinc-100"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        active && !isMobile
-                          ? "text-violet-300"
-                          : "text-zinc-400"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium truncate">
-                        {meta.label}
-                      </div>
-                      {isMobile && (
-                        <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
-                          {meta.subtitle}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {renderBadge(id)}
-                    {isMobile && (
-                      <ChevronRight
-                        className="h-3.5 w-3.5 text-zinc-500"
+      <>
+        <div
+          className={`${isMobile ? "px-3 py-3" : "p-3"} flex-1 min-h-0 overflow-y-auto space-y-4`}
+        >
+          {groups.map((group) => (
+            <div key={group.eyebrow} className="space-y-1">
+              <div className="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-wider text-zinc-500">
+                {group.eyebrow}
+              </div>
+              {group.items.map((id) => {
+                const meta = SECTION_META[id];
+                const Icon = meta.icon;
+                const active = selectedSection === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleSelectSection(id, isMobile)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition ${
+                      active && !isMobile
+                        ? "bg-violet-500/15 text-violet-100 border border-violet-400/35"
+                        : "border border-transparent text-zinc-300 hover:bg-zinc-800/60 hover:text-zinc-100"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          active && !isMobile
+                            ? "text-violet-300"
+                            : "text-zinc-400"
+                        }`}
                         aria-hidden="true"
                       />
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ))}
-      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">
+                          {meta.label}
+                        </div>
+                        {isMobile && (
+                          <div className="text-[0.6875rem] text-zinc-400 truncate mt-0.5">
+                            {meta.subtitle}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {renderBadge(id)}
+                      {isMobile && (
+                        <ChevronRight
+                          className="h-3.5 w-3.5 text-zinc-500"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+
+        <div
+          className={`shrink-0 border-t border-zinc-800/80 ${
+            isMobile ? "px-3 pt-3 safe-bottom" : "p-3"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => void handleOpenDonate()}
+            title="Support Symphony on Buy Me a Coffee (buymeacoffee.com/knoir.0)"
+            className="w-full min-h-10 flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-violet-500/50 hover:bg-violet-500/10 text-left transition group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-7 w-7 rounded-lg bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+                <Coffee className="h-3.5 w-3.5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-zinc-100 group-hover:text-violet-100 truncate">
+                  Buy Me a Coffee
+                </div>
+                <div className="text-[0.6875rem] text-zinc-400 truncate">
+                  Support Symphony
+                </div>
+              </div>
+            </div>
+            <ExternalLink
+              className="h-3.5 w-3.5 text-zinc-500 group-hover:text-violet-300 shrink-0 transition"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </>
     );
   };
 

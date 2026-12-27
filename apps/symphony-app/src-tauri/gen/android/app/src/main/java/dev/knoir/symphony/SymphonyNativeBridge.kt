@@ -254,4 +254,20 @@ object SymphonyNativeBridge {
             false
         }
     }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`open_android_external_url`)
+    fun openExternalUrl(url: String): Boolean {
+        val ctx = activityRef?.get() ?: appContext ?: return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true
+        } catch (err: Throwable) {
+            Log.w(TAG, "Opening external URL failed: ${err.message}")
+            false
+        }
+    }
 }

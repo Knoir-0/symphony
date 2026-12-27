@@ -455,3 +455,116 @@ pub fn open_devtools(window: tauri::WebviewWindow) {
         let _ = window;
     }
 }
+
+fn validate_external_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("External URL cannot be empty.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("External URL contains invalid whitespace or control characters.".to_string());
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| "Only http:// and https:// URLs can be opened externally.".to_string())?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("External URL must include a host.".to_string());
+    }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let validated =
+        validate_external_url(&url).map_err(|e| log_cmd_err("symphony_app::system", e))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(validated)
+            .spawn()
+            .map_err(|e| {
+                log_cmd_err(
+                    "symphony_app::system",
+                    format!("failed to open external URL: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(validated)
+            .spawn()
+            .map_err(|e| {
+                log_cmd_err(
+                    "symphony_app::system",
+                    format!("failed to open external URL via xdg-open: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", validated])
+            .spawn()
+            .map_err(|e| {
+                log_cmd_err(
+                    "symphony_app::system",
+                    format!("failed to open external URL: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        crate::android_bridge::open_android_external_url(validated)
+            .map_err(|e| log_cmd_err("symphony_app::system", e))
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "android"
+    )))]
+    {
+        let _ = validated;
+        Err(log_cmd_err(
+            "symphony_app::system",
+            "Opening external URLs is not supported on this platform.",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validate_external_url_accepts_http_and_https() {
+        assert_eq!(
+            validate_external_url("https://buymeacoffee.com/knoir.0").unwrap(),
+            "https://buymeacoffee.com/knoir.0"
+        );
+        assert_eq!(
+            validate_external_url("  http://example.com/path?a=1  ").unwrap(),
+            "http://example.com/path?a=1"
+        );
+    }
+
+    #[test]
+    fn validate_external_url_rejects_unsafe_or_malformed_urls() {
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https:///no-host").is_err());
+        assert!(validate_external_url("https://example.com/bad url").is_err());
+    }
+}
