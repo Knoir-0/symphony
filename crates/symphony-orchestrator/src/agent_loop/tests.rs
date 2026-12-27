@@ -341,7 +341,7 @@ async fn compact_context_tool_compacts_history_and_continues() {
     let cfg = AgentLoopConfig {
         role: AgentRole::Researcher,
         max_turns: None,
-        context_length: Some(3_800),
+        context_length: Some(3_950),
         read_only: true,
         goal_id: goal.id,
         task_id: None,
@@ -8704,5 +8704,125 @@ fn compaction_sheds_older_reasoning_content_before_collapsing_tool_turns() {
     assert_eq!(
         messages[4].reasoning_content.as_deref(),
         Some("keep newest reasoning")
+    );
+}
+
+#[tokio::test]
+async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
+    struct CaptureSystemLlm {
+        system: Arc<std::sync::Mutex<Option<String>>>,
+    }
+    impl AgentLlmPort for CaptureSystemLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let sys = messages.first().and_then(|m| m.content.clone());
+            *self.system.lock().unwrap() = sys;
+            Box::pin(async {
+                Ok(ToolChatCompletionOutput {
+                    content: "done".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 10.0,
+                    model_id: "test".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("mem-guide-ws", "/tmp/mem-guide-ws", "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Guide test", "Check prompt gating", None)
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let catalog = SkillCatalog::discover(None, None);
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(2),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: "/tmp/mem-guide-ws".into(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    // Enabled: system prompt includes Workspace Memory guidance.
+    let sys_enabled = Arc::new(std::sync::Mutex::new(None));
+    let llm_enabled = CaptureSystemLlm {
+        system: Arc::clone(&sys_enabled),
+    };
+    let reg_enabled = ToolRegistry::with_builtins();
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "hello",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_enabled,
+            tool_registry: &reg_enabled,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let enabled_prompt = sys_enabled.lock().unwrap().clone().unwrap();
+    assert!(
+        enabled_prompt.contains("Workspace Memory:"),
+        "expected Workspace Memory guidance when memory tool is enabled"
+    );
+
+    // Disabled: system prompt omits Workspace Memory guidance.
+    let sys_disabled = Arc::new(std::sync::Mutex::new(None));
+    let llm_disabled = CaptureSystemLlm {
+        system: Arc::clone(&sys_disabled),
+    };
+    let mut disabled = std::collections::BTreeSet::new();
+    disabled.insert("memory".to_string());
+    let reg_disabled = ToolRegistry::with_builtins_and_disabled(&disabled);
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "hello",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_disabled,
+            tool_registry: &reg_disabled,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let disabled_prompt = sys_disabled.lock().unwrap().clone().unwrap();
+    assert!(
+        !disabled_prompt.contains("Workspace Memory:"),
+        "expected Workspace Memory guidance to be omitted when memory tool is disabled"
     );
 }

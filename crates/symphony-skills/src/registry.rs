@@ -475,7 +475,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memory".into(),
-            description: "Manage persistent workspace memory entries in SQLite (shared across all chats and scheduled runs in this project). Use action 'recall' (by exact 'key' or keyword 'query'), 'append' (add to an existing entry or create if missing), 'edit' (surgical target/replacement or atomic edits array on an existing entry), 'save' (create a new entry, or pass overwrite=true to replace an existing entry), or 'delete'.".into(),
+            description: "Manage compact, durable workspace memory in SQLite (shared across chats and scheduled runs; no task logs or ephemeral notes). Actions: 'recall' (by exact 'key' or targeted 'query'), 'edit' (update in place), 'save' (new key, or overwrite=true to condense/replace), 'append' (use sparingly—avoid growing logs), or 'delete' (prune stale/duplicate entries).".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
@@ -486,9 +486,9 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                         "enum": ["recall", "save", "append", "edit", "delete"],
                         "description": "Memory operation to perform."
                     },
-                    "key": { "type": "string", "description": "Short unique memory key (required for 'save', 'append', 'edit', 'delete'; optional exact lookup for 'recall')." },
-                    "content": { "type": "string", "description": "Concise Markdown note text (required for 'save' and 'append'; headings, bullet lists, and code blocks are supported)." },
-                    "overwrite": { "type": "boolean", "description": "For 'save': set true only when intentionally replacing an entire existing entry (default false; prefer 'append' or 'edit' to avoid losing prior notes)." },
+                    "key": { "type": "string", "description": "Short reusable topic key (required except 'recall'; reuse existing keys rather than duplicating)." },
+                    "content": { "type": "string", "description": "Brief distilled Markdown bullets for 'save'/'append' (no session logs or raw output)." },
+                    "overwrite": { "type": "boolean", "description": "For 'save': true to replace/condense an existing entry (default false; prefer 'edit' for small updates)." },
                     "target": { "type": "string", "description": "For 'edit': exact existing text to replace." },
                     "replacement": { "type": "string", "description": "For 'edit': replacement text." },
                     "edits": {
@@ -503,7 +503,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                             }
                         }
                     },
-                    "query": { "type": "string", "description": "Optional keyword filter for 'recall' when 'key' is not specified." },
+                    "query": { "type": "string", "description": "Targeted keyword filter for 'recall' when 'key' is omitted (avoid omitting both)." },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save', 'append' (merged with existing tags), or 'edit' (replaces tags only if provided)." }
                 }
             }),

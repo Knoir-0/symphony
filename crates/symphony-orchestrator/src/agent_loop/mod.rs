@@ -520,6 +520,12 @@ where
         }
     }
 
+    if allowed_tool_names.contains("memory") {
+        enriched_system.push_str(
+            "\n\nWorkspace Memory: Save only durable cross-session facts (preferences, decisions, gotchas)—never task logs, progress, or code-readable facts. Reuse keys, condense with `edit`/`save` (`overwrite: true`) instead of endlessly appending, `delete` stale notes, and `recall` selectively by `key`.",
+        );
+    }
+
     if allowed_tool_names
         .iter()
         .any(|name| is_background_eligible(name, &Value::Null, true, 0))
@@ -666,7 +672,9 @@ where
 
     if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
         if !memories.is_empty() {
-            let mut block = String::from("Workspace Memories (use `memory` `recall` to read):\n");
+            let mut block = String::from(
+                "Workspace Memories (recall selectively by `key`; keep concise and prune stale entries):\n",
+            );
             for m in &memories {
                 block.push_str(&format!("- `{}`\n", m.key));
             }
