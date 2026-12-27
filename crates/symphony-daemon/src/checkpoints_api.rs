@@ -12,7 +12,8 @@ use symphony_core::domain::{
 };
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::{
-    get_checkpoint_file_diff, undo_checkpoint_commits, GitUndoOutcome, UndoTargetCommit,
+    checkpoint_store_dir, get_checkpoint_file_diff, undo_checkpoint_commits, GitUndoOutcome,
+    UndoTargetCommit,
 };
 use uuid::Uuid;
 
@@ -55,13 +56,16 @@ pub struct CheckpointDiffResponse {
 /// Fetches the unified diff for a specific file inside a [`ChangeCheckpoint`].
 pub fn load_checkpoint_file_diff(
     store: &SymphonyStore,
+    data_dir: &Path,
     checkpoint_id: Uuid,
     file_path: &str,
 ) -> Result<CheckpointDiffResponse> {
     let cp = store
         .get_change_checkpoint(checkpoint_id)?
         .ok_or_else(|| SymphonyError::NotFound(format!("checkpoint {checkpoint_id} not found")))?;
+    let store_git_dir = checkpoint_store_dir(data_dir, cp.workspace_id);
     let diff = get_checkpoint_file_diff(
+        &store_git_dir,
         Path::new(&cp.worktree_path),
         &cp.commit_sha,
         cp.parent_sha.as_deref(),
@@ -78,6 +82,7 @@ pub fn load_checkpoint_file_diff(
 /// Executes a conflict-aware selective undo for a Run, Turn, single Agent Checkpoint, or single File.
 pub fn execute_selective_undo(
     store: &SymphonyStore,
+    data_dir: &Path,
     scope: UndoCheckpointScope,
 ) -> Result<UndoCheckpointResult> {
     match scope {
@@ -92,6 +97,7 @@ pub fn execute_selective_undo(
             cps.reverse(); // reverse chronological order
             undo_checkpoint_batch(
                 store,
+                data_dir,
                 &cps,
                 None,
                 &format!("[symphony] Revert automation run {run_id}"),
@@ -111,6 +117,7 @@ pub fn execute_selective_undo(
             cps.reverse();
             undo_checkpoint_batch(
                 store,
+                data_dir,
                 &cps,
                 None,
                 &format!("[symphony] Revert turn {turn_message_id}"),
@@ -130,7 +137,7 @@ pub fn execute_selective_undo(
                 cp.agent_label,
                 &cp.commit_sha[..7.min(cp.commit_sha.len())]
             );
-            undo_checkpoint_batch(store, &[cp], None, &msg)
+            undo_checkpoint_batch(store, data_dir, &[cp], None, &msg)
         }
         UndoCheckpointScope::File {
             checkpoint_id,
@@ -159,21 +166,23 @@ pub fn execute_selective_undo(
                 cp.agent_label,
                 &cp.commit_sha[..7.min(cp.commit_sha.len())]
             );
-            undo_checkpoint_batch(store, &[cp], Some(file_path), &msg)
+            undo_checkpoint_batch(store, data_dir, &[cp], Some(file_path), &msg)
         }
     }
 }
 
 fn undo_checkpoint_batch(
     store: &SymphonyStore,
+    data_dir: &Path,
     checkpoints: &[ChangeCheckpoint],
     single_file: Option<String>,
     commit_message: &str,
 ) -> Result<UndoCheckpointResult> {
-    let worktree_path = checkpoints
+    let first = checkpoints
         .first()
-        .map(|c| c.worktree_path.as_str())
         .ok_or_else(|| SymphonyError::Validation("no checkpoints to undo".into()))?;
+    let worktree_path = first.worktree_path.as_str();
+    let store_git_dir = checkpoint_store_dir(data_dir, first.workspace_id);
 
     let mut targets = Vec::with_capacity(checkpoints.len());
     for cp in checkpoints {
@@ -203,7 +212,12 @@ fn undo_checkpoint_batch(
         ));
     }
 
-    match undo_checkpoint_commits(Path::new(worktree_path), &targets, commit_message)? {
+    match undo_checkpoint_commits(
+        &store_git_dir,
+        Path::new(worktree_path),
+        &targets,
+        commit_message,
+    )? {
         GitUndoOutcome::Reverted {
             revert_commit_sha,
             reverted_files,
@@ -228,7 +242,7 @@ fn undo_checkpoint_batch(
                 reverted_checkpoint_ids,
                 reverted_files,
                 conflicts: Vec::new(),
-                message: format!("Reverted cleanly in commit {short_sha}"),
+                message: format!("Reverted cleanly ({short_sha})"),
             })
         }
         GitUndoOutcome::Conflict { conflicts, detail } => {
@@ -290,9 +304,10 @@ pub async fn handle_get_checkpoint_diff(
     Query(query): Query<CheckpointDiffQuery>,
 ) -> ApiResult<CheckpointDiffResponse> {
     let store = st.runtime.store().clone();
+    let data_dir = st.runtime.paths().data_dir.clone();
     let file_path = query.file_path;
     let res = tokio::task::spawn_blocking(move || {
-        load_checkpoint_file_diff(&store, checkpoint_id, &file_path)
+        load_checkpoint_file_diff(&store, &data_dir, checkpoint_id, &file_path)
     })
     .await
     .map_err(|e| map_err(SymphonyError::Exec(format!("diff task panicked: {e}"))))?
@@ -305,7 +320,8 @@ pub async fn handle_undo_checkpoint(
     Json(scope): Json<UndoCheckpointScope>,
 ) -> ApiResult<UndoCheckpointResult> {
     let store = st.runtime.store().clone();
-    let res = tokio::task::spawn_blocking(move || execute_selective_undo(&store, scope))
+    let data_dir = st.runtime.paths().data_dir.clone();
+    let res = tokio::task::spawn_blocking(move || execute_selective_undo(&store, &data_dir, scope))
         .await
         .map_err(|e| map_err(SymphonyError::Exec(format!("undo task panicked: {e}"))))?
         .map_err(map_err)?;

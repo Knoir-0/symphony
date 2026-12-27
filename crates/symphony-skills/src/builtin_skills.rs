@@ -9,7 +9,7 @@ name: codebase-explorer
 description: Rapidly map an unfamiliar repository's architecture, entrypoints, data flow, and test harness.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [files, file, git, memory]
+tools: [files, file, memory]
 auto_match: [explore, architecture, understand codebase, overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
 ---
@@ -29,7 +29,7 @@ name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
 roles: [researcher, conductor, coder]
-tools: [files, file, git]
+tools: [files, file]
 auto_match: [plan, design, architect, proposal, spec, breakdown, implementation plan, architecture plan]
 min_model_tier: small
 ---
@@ -76,7 +76,7 @@ name: bug-hunter-debugger
 description: Systematically reproduce, root-cause, and fix software bugs, CI build/compile failures, lint errors, and regressions.
 domain: core_engineering
 roles: [researcher, coder, conductor, verifier]
-tools: [files, file, git, run_shell]
+tools: [files, file, run_shell]
 auto_match: [bug, fix, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
@@ -117,7 +117,7 @@ name: safe-refactor
 description: Refactor code structure without changing external behavior, verified at every step by tests and diffs.
 domain: core_engineering
 roles: [conductor, coder, verifier]
-tools: [files, file, run_shell, git]
+tools: [files, file, run_shell]
 auto_match: [refactor, clean up, simplify, extract, rename, deduplicate, modularize]
 min_model_tier: small
 ---
@@ -361,7 +361,7 @@ name: pr-code-reviewer
 description: Conduct a thorough, actionable code review of diffs focusing on correctness, edge cases, and maintainability.
 domain: quality_security
 roles: [verifier, conductor, researcher]
-tools: [git, file, files, run_shell]
+tools: [file, files, run_shell]
 auto_match: [code review, review diff, review pr, audit diff, check pr, inspect changes, review changes]
 min_model_tier: small
 ---
@@ -380,7 +380,7 @@ name: security-auditor
 description: Audit code and diffs for injection, path traversal, auth bypass, secret leaks, and unsafe command execution.
 domain: quality_security
 roles: [verifier, researcher, conductor]
-tools: [files, file, git]
+tools: [files, file]
 auto_match: [security, vulnerability, security audit, auth bypass, injection, path traversal, tls, secret leak, cve, xss, csrf]
 min_model_tier: small
 ---

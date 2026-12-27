@@ -39,15 +39,18 @@ pub async fn get_checkpoint_file_diff(
     let parsed =
         Uuid::parse_str(&checkpoint_id).map_err(|e| format!("invalid checkpoint UUID: {e}"))?;
     let store = state.embedded_runtime.store().clone();
-    tokio::task::spawn_blocking(move || load_checkpoint_file_diff(&store, parsed, &file_path))
-        .await
-        .map_err(|e| {
-            log_cmd_err(
-                "symphony_app::checkpoints",
-                format!("diff task failed: {e}"),
-            )
-        })?
-        .map_err(|e| log_cmd_err("symphony_app::checkpoints", e))
+    let data_dir = state.embedded_runtime.paths().data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        load_checkpoint_file_diff(&store, &data_dir, parsed, &file_path)
+    })
+    .await
+    .map_err(|e| {
+        log_cmd_err(
+            "symphony_app::checkpoints",
+            format!("diff task failed: {e}"),
+        )
+    })?
+    .map_err(|e| log_cmd_err("symphony_app::checkpoints", e))
 }
 
 #[tauri::command]
@@ -56,7 +59,8 @@ pub async fn undo_change_checkpoint(
     state: State<'_, AppCoreState>,
 ) -> Result<UndoCheckpointResult, String> {
     let store = state.embedded_runtime.store().clone();
-    tokio::task::spawn_blocking(move || execute_selective_undo(&store, scope))
+    let data_dir = state.embedded_runtime.paths().data_dir.clone();
+    tokio::task::spawn_blocking(move || execute_selective_undo(&store, &data_dir, scope))
         .await
         .map_err(|e| {
             log_cmd_err(

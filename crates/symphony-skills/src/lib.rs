@@ -125,7 +125,7 @@ mod tests {
         assert!(reg.get("web").is_some());
         assert!(reg.get("files").is_some());
         assert!(reg.get("file").is_some());
-        assert!(reg.get("git").is_some());
+        assert!(reg.get("git").is_none());
         assert!(reg.get("memory").is_some());
         assert!(reg.get("symphony_status").is_some());
         assert!(reg.get("manage_goal").is_none());
@@ -135,14 +135,14 @@ mod tests {
         assert!(researcher_tools.iter().any(|t| t.name == "memory"));
         assert!(researcher_tools.iter().any(|t| t.name == "files"));
         assert!(researcher_tools.iter().any(|t| t.name == "file"));
-        assert!(researcher_tools.iter().any(|t| t.name == "git"));
+        assert!(!researcher_tools.iter().any(|t| t.name == "git"));
         assert!(!researcher_tools.iter().any(|t| t.name == "run_shell"));
         // Web tools are hidden by default.
         assert!(!researcher_tools.iter().any(|t| t.name == "web"));
 
         let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
         assert!(coder_tools.iter().any(|t| t.name == "file"));
-        assert!(coder_tools.iter().any(|t| t.name == "git"));
+        assert!(!coder_tools.iter().any(|t| t.name == "git"));
         assert!(coder_tools.iter().any(|t| t.name == "run_shell"));
         // manage_goal is restricted to Conductor only.
         assert!(!coder_tools.iter().any(|t| t.name == "manage_goal"));
@@ -164,7 +164,7 @@ mod tests {
             preferred_tools: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web"));
-        assert!(opted_in.iter().any(|t| t.name == "git"));
+        assert!(!opted_in.iter().any(|t| t.name == "git"));
         assert!(!opted_in.iter().any(|t| t.name == "delegate_subtasks"));
         assert!(!opted_in.iter().any(|t| t.name == "symphony_status"));
         assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
@@ -566,7 +566,7 @@ mod tests {
         });
         assert!(strict_read.iter().any(|t| t.name == "file"));
         assert!(strict_read.iter().any(|t| t.name == "memory"));
-        assert!(strict_read.iter().any(|t| t.name == "git"));
+        assert!(!strict_read.iter().any(|t| t.name == "git"));
         assert!(strict_read.iter().any(|t| t.name == "symphony_status"));
         assert!(!strict_read.iter().any(|t| t.name == "run_shell"));
         assert!(!strict_read.iter().any(|t| t.name == "manage_goal"));
@@ -587,7 +587,7 @@ mod tests {
             preferred_tools: None,
         });
         assert!(no_delete.iter().any(|t| t.name == "file"));
-        assert!(no_delete.iter().any(|t| t.name == "git"));
+        assert!(!no_delete.iter().any(|t| t.name == "git"));
         assert!(!no_delete.iter().any(|t| t.name == "run_shell"));
         assert!(!no_delete.iter().any(|t| t.name == "web"));
     }

@@ -109,7 +109,6 @@ pub async fn execute_exec_tool(
         "edit_file" => with_default_action("file", "edit", arguments),
         "delete_file" => with_default_action("file", "delete", arguments),
         "move_file" => with_default_action("file", "move", arguments),
-        "git_read" => ("git".to_string(), arguments.clone()),
         "web_search" => with_default_action("web", "search", arguments),
         "fetch_url" => with_default_action("web", "fetch", arguments),
         "web" => match arguments.get("action").and_then(Value::as_str) {
@@ -349,119 +348,6 @@ pub async fn execute_exec_tool(
                 modified_files: vec![],
             });
         }
-        "git" => {
-            if let Err(e) = ensure_git_workspace_root(&canon_wt) {
-                return Ok(ToolExecutionOutput::err(
-                    tool_name,
-                    e.to_string(),
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            let action = req_str(canon_args, "action")?;
-            match action {
-                "status" => {
-                    let out = run_git_sync(&canon_wt, &["status", "--short", "--branch"])?;
-                    Ok((
-                        if out.trim().is_empty() {
-                            "Working tree clean.".to_string()
-                        } else {
-                            out
-                        },
-                        vec![],
-                    ))
-                }
-                "diff" => {
-                    let staged = canon_args
-                        .get("staged")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let path = opt_str(canon_args, "path");
-                    let base_ref = opt_str(canon_args, "base_ref");
-                    let mut args: Vec<&str> = vec!["diff", "--no-color"];
-                    if staged {
-                        args.push("--cached");
-                    }
-                    if let Some(r) = base_ref {
-                        if r.starts_with('-') {
-                            return Ok(ToolExecutionOutput::err(
-                                tool_name,
-                                "base_ref cannot start with '-'",
-                                started.elapsed().as_millis() as u64,
-                            ));
-                        }
-                        args.push(r);
-                    }
-                    if let Some(p) = path {
-                        let _ = resolve_confined_relative_path(&canon_wt, p)?;
-                        args.push("--");
-                        args.push(p);
-                    }
-                    let out = run_git_sync(&canon_wt, &args)?;
-                    Ok((
-                        if out.trim().is_empty() {
-                            "(no diff)".to_string()
-                        } else {
-                            out
-                        },
-                        vec![],
-                    ))
-                }
-                "show" => {
-                    let rev = req_str(canon_args, "rev")?;
-                    if rev.starts_with('-') {
-                        return Ok(ToolExecutionOutput::err(
-                            tool_name,
-                            "rev cannot start with '-'",
-                            started.elapsed().as_millis() as u64,
-                        ));
-                    }
-                    let stat_only = canon_args
-                        .get("stat_only")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let args: Vec<&str> = if stat_only {
-                        vec!["show", "--no-color", "--stat", rev]
-                    } else {
-                        vec!["show", "--no-color", "--stat", "--patch", rev]
-                    };
-                    let out = run_git_sync(&canon_wt, &args)?;
-                    Ok((out, vec![]))
-                }
-                "log" => {
-                    let limit = opt_usize(canon_args, "limit").unwrap_or(15).clamp(1, 50);
-                    let limit_arg = format!("-n{limit}");
-                    let path = opt_str(canon_args, "path");
-                    let mut args: Vec<&str> = vec![
-                        "log",
-                        &limit_arg,
-                        "--pretty=format:%h %ad %an | %s",
-                        "--date=short",
-                    ];
-                    if let Some(p) = path {
-                        let _ = resolve_confined_relative_path(&canon_wt, p)?;
-                        args.push("--");
-                        args.push(p);
-                    }
-                    let out = run_git_sync(&canon_wt, &args)?;
-                    Ok((out, vec![]))
-                }
-                "blame" => {
-                    let path = req_str(canon_args, "path")?;
-                    let _ = resolve_confined_relative_path(&canon_wt, path)?;
-                    let start = opt_usize(canon_args, "start_line").unwrap_or(1).max(1);
-                    let end = opt_usize(canon_args, "end_line")
-                        .unwrap_or(start + 60)
-                        .max(start);
-                    let range = format!("{start},{end}");
-                    let out =
-                        run_git_sync(&canon_wt, &["blame", "-L", &range, "--date=short", path])?;
-                    Ok((out, vec![]))
-                }
-                other => Err(SymphonyError::Validation(format!(
-                    "unsupported git action '{other}'; use status, diff, show, log, or blame"
-                ))),
-            }
-        }
         other => {
             return Ok(ToolExecutionOutput::err(
                 other,
@@ -645,16 +531,6 @@ fn collect_dir_entries(
 
 fn is_git_workspace_root(canon_wt: &Path) -> bool {
     crate::find_workspace_git_root(canon_wt).is_some()
-}
-
-fn ensure_git_workspace_root(canon_wt: &Path) -> Result<()> {
-    if is_git_workspace_root(canon_wt) {
-        Ok(())
-    } else {
-        Err(SymphonyError::Validation(
-            "this workspace is not a Git repository root; git tools are disabled to prevent accessing parent repositories".into(),
-        ))
-    }
 }
 
 fn collect_workspace_files(canon_wt: &Path) -> Result<Vec<String>> {
@@ -1863,26 +1739,22 @@ mod tests {
         assert!(edited.success);
         assert_eq!(edited.modified_files, vec!["src/lib.rs".to_string()]);
 
-        let diff = execute_exec_tool(&m, &repo, &repo, "git_read", &json!({"action": "diff"}))
+        // External git tools are completely removed from built-in agent tools.
+        let git_removed = execute_exec_tool(&m, &repo, &repo, "git", &json!({"action": "status"}))
             .await
             .unwrap();
-        assert!(diff.success && diff.output.contains("+    format!(\"Welcome, {name}!\")"));
+        assert!(!git_removed.success && git_removed.output.contains("unknown built-in exec tool"));
 
-        let show = execute_exec_tool(
-            &m,
-            &repo,
-            &repo,
-            "git_read",
-            &json!({"action": "show", "rev": "HEAD", "stat_only": true}),
-        )
-        .await
-        .unwrap();
-        assert!(show.success && show.output.contains("init"));
-
-        let status = execute_exec_tool(&m, &repo, &repo, "git_read", &json!({"action": "status"}))
-            .await
-            .unwrap();
-        assert!(status.success && status.output.contains("src/lib.rs"));
+        let git_read_removed =
+            execute_exec_tool(&m, &repo, &repo, "git_read", &json!({"action": "diff"}))
+                .await
+                .unwrap();
+        assert!(
+            !git_read_removed.success
+                && git_read_removed
+                    .output
+                    .contains("unknown built-in exec tool")
+        );
 
         let ssrf = execute_exec_tool(
             &m,
@@ -1972,17 +1844,17 @@ mod tests {
         .unwrap();
         assert!(!parent_grep.output.contains("secret.txt"));
 
-        // Git tools must be rejected so they cannot inspect or mutate the parent repo
+        // Git tools are completely removed so they cannot inspect or mutate the parent repo
         let status = execute_exec_tool(
             &m,
             &subfolder,
             &subfolder,
-            "git_read",
+            "git",
             &json!({"action": "status"}),
         )
         .await
         .unwrap();
-        assert!(!status.success && status.output.contains("not a Git repository root"));
+        assert!(!status.success && status.output.contains("unknown built-in exec tool"));
 
         let diff = execute_exec_tool(
             &m,
@@ -1993,7 +1865,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!diff.success && diff.output.contains("not a Git repository root"));
+        assert!(!diff.success && diff.output.contains("unknown built-in exec tool"));
     }
 
     #[tokio::test]

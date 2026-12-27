@@ -356,7 +356,7 @@ pub(super) const DEFAULT_MAX_SLOTS_PER_WORKER: usize = 1;
 pub(super) const MAX_SUBAGENT_TOOL_TURNS: usize = 6;
 pub(super) const MAX_SUBAGENT_TOOL_CALLS_PER_TURN: usize = 6;
 pub(super) const SUBAGENT_TOOL_RESULT_MAX_CHARS: usize = 16_000;
-pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &["file", "files", "git"];
+pub(super) const SUBAGENT_READ_ONLY_TOOLS: &[&str] = &["file", "files"];
 pub(super) const SUBAGENT_SCOPED_WRITE_TOOLS: &[&str] = &["file"];
 
 /// RAII guard that releases an in-flight worker slot when a subtask turn finishes, yields, or errors.

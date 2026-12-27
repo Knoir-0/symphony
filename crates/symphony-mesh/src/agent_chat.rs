@@ -1102,19 +1102,26 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         }
     };
 
-    let effective_worktree_path = runtime
-        .store()
-        .get_goal(goal_id)
-        .ok()
-        .flatten()
-        .and_then(|g| g.worktree_path)
-        .filter(|p| std::path::Path::new(p).exists())
-        .unwrap_or_else(|| workspace.root_path.clone());
     let active_run_id = runtime
         .store()
         .find_automation_run_id_by_goal(goal_id)
         .ok()
         .flatten();
+    let checkpoint_store_dir =
+        symphony_exec::checkpoint_store_dir(&runtime.paths().data_dir, workspace.id);
+    let checkpointing_enabled = !read_only && !workspace.is_android_hosted();
+    if checkpointing_enabled {
+        if let Err(err) = symphony_exec::sync_turn_baseline(
+            &checkpoint_store_dir,
+            std::path::Path::new(&workspace.root_path),
+        ) {
+            tracing::warn!(
+                goal_id = %goal_id,
+                error = %err,
+                "failed syncing isolated checkpoint baseline before turn"
+            );
+        }
+    }
 
     let loop_cfg = AgentLoopConfig {
         role: if read_only {
@@ -1129,7 +1136,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         goal_id,
         task_id: None,
         workspace: workspace.clone(),
-        worktree_path: effective_worktree_path.clone(),
+        worktree_path: workspace.root_path.clone(),
         include_xml_tool_guide: false,
         allow_web_tools: cfg.allow_web_tools,
         allow_git_push: cfg.allow_git_push,
@@ -1206,7 +1213,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         workspace_id: Uuid,
         goal_id: Uuid,
         run_id: Option<Uuid>,
-        worktree_path: String,
+        store_git_dir: std::path::PathBuf,
+        workspace_root: String,
         enabled: bool,
         created_ids: Arc<Mutex<Vec<Uuid>>>,
     }
@@ -1235,7 +1243,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     .take(120)
                     .collect::<String>();
                 match symphony_exec::create_checkpoint_commit(
-                    std::path::Path::new(&self.worktree_path),
+                    &self.store_git_dir,
+                    std::path::Path::new(&self.workspace_root),
                     &symphony_exec::CreateCheckpointCommitRequest {
                         checkpoint_id: cp_id,
                         goal_id: self.goal_id,
@@ -1255,8 +1264,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                             turn_message_id: None,
                             agent_role: "subagent".into(),
                             agent_label: label,
-                            branch_name: committed.branch_name,
-                            worktree_path: self.worktree_path.clone(),
+                            branch_name: "internal".into(),
+                            worktree_path: self.workspace_root.clone(),
                             commit_sha: committed.commit_sha,
                             parent_sha: committed.parent_sha,
                             summary,
@@ -1289,7 +1298,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                             goal_id = %self.goal_id,
                             subagent = %sub.title,
                             error = %err,
-                            "skipped subagent git checkpoint commit"
+                            "skipped subagent internal checkpoint commit"
                         );
                     }
                 }
@@ -1343,14 +1352,14 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         }
     }
 
-    let checkpointing_enabled = !read_only && !workspace.is_android_hosted();
     let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(CheckpointingDelegationPort {
         inner: Arc::new(mesh.orchestrator()),
         store: runtime.store().clone(),
         workspace_id: workspace.id,
         goal_id,
         run_id: active_run_id,
-        worktree_path: effective_worktree_path.clone(),
+        store_git_dir: checkpoint_store_dir.clone(),
+        workspace_root: workspace.root_path.clone(),
         enabled: checkpointing_enabled,
         created_ids: Arc::clone(&created_checkpoint_ids),
     });
@@ -1536,17 +1545,16 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         &res.final_content,
     )?;
 
-    // Commit any remaining agent-modified files as a Main Agent checkpoint and bind all
-    // checkpoints created during this turn to `assistant_msg.id` and `active_run_id`.
+    // Commit any remaining agent-modified files into Symphony's isolated internal checkpoint
+    // store (never touching any external `.git` repository) and bind all turn checkpoints.
     if checkpointing_enabled {
         let mut main_modified = res.modified_files.clone();
-        if effective_worktree_path != workspace.root_path {
-            for dirty in symphony_exec::list_dirty_worktree_files(std::path::Path::new(
-                &effective_worktree_path,
-            )) {
-                if !main_modified.contains(&dirty) {
-                    main_modified.push(dirty);
-                }
+        for dirty in symphony_exec::list_dirty_internal_files(
+            &checkpoint_store_dir,
+            std::path::Path::new(&workspace.root_path),
+        ) {
+            if !main_modified.contains(&dirty) {
+                main_modified.push(dirty);
             }
         }
         if !main_modified.is_empty() {
@@ -1561,7 +1569,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                 .take(120)
                 .collect::<String>();
             match symphony_exec::create_checkpoint_commit(
-                std::path::Path::new(&effective_worktree_path),
+                &checkpoint_store_dir,
+                std::path::Path::new(&workspace.root_path),
                 &symphony_exec::CreateCheckpointCommitRequest {
                     checkpoint_id: main_cp_id,
                     goal_id,
@@ -1581,8 +1590,8 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                         turn_message_id: Some(assistant_msg.id),
                         agent_role: "conductor".into(),
                         agent_label: "Main Agent".into(),
-                        branch_name: committed.branch_name,
-                        worktree_path: effective_worktree_path.clone(),
+                        branch_name: "internal".into(),
+                        worktree_path: workspace.root_path.clone(),
                         commit_sha: committed.commit_sha,
                         parent_sha: committed.parent_sha,
                         summary,
@@ -1614,7 +1623,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     tracing::warn!(
                         goal_id = %goal_id,
                         error = %err,
-                        "skipped main-agent git checkpoint commit"
+                        "skipped main-agent internal checkpoint commit"
                     );
                 }
             }

@@ -87,7 +87,10 @@ export function ChangeCheckpointsPanel({
     (sum, c) => sum + c.files.reduce((d, f) => d + f.deletions, 0),
     0,
   );
-  const branchName = checkpoints[0]?.branch_name;
+  const branchName =
+    checkpoints[0]?.branch_name && checkpoints[0].branch_name !== "internal"
+      ? checkpoints[0].branch_name
+      : null;
 
   const runUndo = async (
     key: string,
@@ -440,22 +443,23 @@ export function ChangeCheckpointsPanel({
     if (!isExpanded) return null;
     return (
       <div className="space-y-2 pt-1">
-        {branchName && (
-          <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-zinc-500 px-0.5">
-            <span className="inline-flex items-center gap-1.5 font-mono truncate">
-              <GitBranch className="h-3 w-3 text-violet-400 shrink-0" aria-hidden="true" />
-              {branchName}
-            </span>
-            {!allReverted &&
-              renderConfirmUndo(
-                `group-${JSON.stringify(groupUndoScope)}`,
-                groupUndoLabel,
-                groupUndoLabel,
-                groupUndoScope,
-                false,
-              )}
-          </div>
-        )}
+        <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-zinc-500 px-0.5">
+          <span className="inline-flex items-center gap-1.5 font-mono truncate">
+            <GitBranch
+              className="h-3 w-3 text-violet-400 shrink-0"
+              aria-hidden="true"
+            />
+            {branchName ?? "Isolated internal checkpoints"}
+          </span>
+          {!allReverted &&
+            renderConfirmUndo(
+              `group-${JSON.stringify(groupUndoScope)}`,
+              groupUndoLabel,
+              groupUndoLabel,
+              groupUndoScope,
+              false,
+            )}
+        </div>
         {renderAccordionBody()}
       </div>
     );

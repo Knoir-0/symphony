@@ -294,7 +294,6 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "edit_file" => with_action("file", "edit"),
         "delete_file" => with_action("file", "delete"),
         "move_file" => with_action("file", "move"),
-        "git_read" => ("git".to_string(), arguments.clone()),
         "web_search" => with_action("web", "search"),
         "fetch_url" => with_action("web", "fetch"),
         "web" => match arguments.get("action").and_then(Value::as_str) {
@@ -449,37 +448,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 ToolPermission::Delete,
             ],
             read_only: false,
-            requires_code_exec: true,
-            enabled: true,
-            mcp_server: None,
-            custom_tool_path: None,
-        },
-        ToolDefinition {
-            name: "git".into(),
-            description: "Read-only Git inspection for the workspace: 'status', 'diff', 'show', 'log', or 'blame'.".into(),
-            category: ToolCategory::Git,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["status", "diff", "show", "log", "blame"],
-                        "description": "Read-only Git inspection operation to perform."
-                    },
-                    "path": { "type": "string", "description": "Relative file path (required for 'blame'; optional filter for 'diff'/'log')." },
-                    "staged": { "type": "boolean", "description": "For 'diff': show staged changes (default false)." },
-                    "base_ref": { "type": "string", "description": "For 'diff': git ref to diff against (e.g. 'HEAD~1', 'main')." },
-                    "rev": { "type": "string", "description": "For 'show': commit hash or git ref (e.g. 'HEAD', 'abc1234')." },
-                    "stat_only": { "type": "boolean", "description": "For 'show': return only commit message and --stat summary (default false)." },
-                    "limit": { "type": "integer", "description": "For 'log': number of commits (1-50, default 15)." },
-                    "start_line": { "type": "integer", "description": "For 'blame': 1-based start line (default 1)." },
-                    "end_line": { "type": "integer", "description": "For 'blame': 1-based end line (default start_line + 60)." }
-                }
-            }),
-            allowed_roles: all_roles(),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
             requires_code_exec: true,
             enabled: true,
             mcp_server: None,
