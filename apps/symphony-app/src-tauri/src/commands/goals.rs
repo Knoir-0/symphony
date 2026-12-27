@@ -1,11 +1,8 @@
-use symphony_core::domain::{
-    Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput, RegisteredWorkspace,
-};
+use symphony_core::domain::{GoalQuestion, GoalQuestionAnswerInput, RegisteredWorkspace};
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalStatus, PermissionRule, PermissionRuleInput,
     TrustProfile, TrustProfileState,
 };
-use symphony_orchestrator::{RequestGoalRevision, SubmitCodingGoalRequest};
 use tauri::State;
 use uuid::Uuid;
 
@@ -132,81 +129,6 @@ pub async fn remove_workspace(
 }
 
 #[tauri::command]
-pub async fn list_coding_goals(state: State<'_, AppCoreState>) -> Result<Vec<Goal>, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.list_coding_goals()
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
-pub async fn submit_coding_goal(
-    req: SubmitCodingGoalRequest,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.submit_coding_goal(req)
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
-pub async fn run_queued_coding_goals(state: State<'_, AppCoreState>) -> Result<usize, String> {
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.start_queued_coding_goals()
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
-pub async fn get_coding_goal_detail(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.get_coding_goal_detail(parsed)
-        .await
-        .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
-pub async fn request_goal_revision(
-    goal_id: String,
-    revision_prompt: String,
-    test_command_override: Option<String>,
-    state: State<'_, AppCoreState>,
-) -> Result<GoalDetailBundle, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    let mesh = state.ensure_embedded_mesh().await?;
-    mesh.request_goal_revision(RequestGoalRevision {
-        goal_id: parsed,
-        revision_prompt,
-        test_command_override,
-    })
-    .await
-    .map_err(|e| log_cmd_err("symphony_app::goals", e))
-}
-
-#[tauri::command]
-pub async fn delete_coding_goal(
-    goal_id: String,
-    state: State<'_, AppCoreState>,
-) -> Result<bool, String> {
-    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
-    match state.ensure_embedded_mesh().await {
-        Ok(mesh) => mesh
-            .delete_chat_session(parsed)
-            .await
-            .map_err(|e| log_cmd_err("symphony_app::goals", e)),
-        Err(_) => state
-            .embedded_runtime
-            .delete_chat_session(parsed)
-            .map_err(|e| log_cmd_err("symphony_app::goals", e)),
-    }
-}
-
-#[tauri::command]
 pub async fn list_goal_questions(
     goal_id: String,
     state: State<'_, AppCoreState>,
@@ -237,6 +159,7 @@ pub async fn answer_goal_questions(
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.answer_goal_questions(parsed, &answers)
+        .await
         .map_err(|e| log_cmd_err("symphony_app::goals", e))
 }
 
@@ -248,6 +171,7 @@ pub async fn dismiss_goal_questions(
     let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.dismiss_goal_questions(parsed)
+        .await
         .map_err(|e| log_cmd_err("symphony_app::goals", e))
 }
 
@@ -324,6 +248,7 @@ pub async fn resolve_permission_approval(
         Uuid::parse_str(&approval_id).map_err(|e| format!("invalid approval UUID: {e}"))?;
     let mesh = state.ensure_embedded_mesh().await?;
     mesh.resolve_permission_approval(parsed, status)
+        .await
         .map_err(|e| log_cmd_err("symphony_app::permissions", e))
 }
 

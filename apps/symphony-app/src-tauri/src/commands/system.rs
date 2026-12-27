@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::Serialize;
 use symphony_core::config::{detect_system_display_name, sanitize_display_name};
 use symphony_core::domain::{
-    CpuArch, GoalStatus, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
+    CpuArch, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
 };
 use symphony_core::error_log::{
     clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
@@ -55,7 +55,6 @@ pub struct FoundationStatusDto {
     pub goals_count: usize,
     pub code_exec_enabled: bool,
     pub workspaces_count: usize,
-    pub ready_for_review_count: usize,
     pub active_delegations: Vec<ActiveDelegationView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android_runtime: Option<AndroidForegroundServiceState>,
@@ -112,10 +111,6 @@ async fn build_foundation_status(
         .or_else(|| supervisor.loaded_model_id.clone());
     update_android_notification_runtime_cache(online_peers_count, loaded_model_name);
     let workspaces_count = mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
-    let ready_for_review_count = goals
-        .iter()
-        .filter(|g| g.workspace_id.is_some() && g.status == GoalStatus::ReadyForReview)
-        .count();
     let active_delegations = mesh.list_active_delegations().await;
     let code_exec_enabled = rt.code_exec_enabled();
 
@@ -148,7 +143,6 @@ async fn build_foundation_status(
         goals_count: goals.len(),
         code_exec_enabled,
         workspaces_count,
-        ready_for_review_count,
         active_delegations,
         android_runtime: current_android_runtime_dto(),
     })

@@ -14,8 +14,8 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::domain::{
-    AgentRole, GoalDetailBundle, ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget,
-    RegisteredWorkspace, ThermalStatus,
+    AgentRole, ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget, RegisteredWorkspace,
+    ThermalStatus,
 };
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalInput, PermissionApprovalStatus, PermissionDecision,
@@ -29,10 +29,7 @@ use symphony_skills::{McpClientManager, SkillCatalog, ToolCategory, ToolFilter, 
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::engine::{
-    ActiveDelegationView, BoxFuture, RequestGoalRevision, SubmitCodingGoalRequest,
-    WorkspaceExecPort,
-};
+use crate::engine::{ActiveDelegationView, BoxFuture, WorkspaceExecPort};
 
 use background_jobs::{
     build_backgroundable_tool_future, extract_background_flag, is_background_eligible,
@@ -370,11 +367,6 @@ pub trait SubagentDelegationPort: Send + Sync {
         self.delegate_subtasks(subtasks)
     }
 
-    fn escalate_to_coding_goal(
-        &self,
-        req: SubmitCodingGoalRequest,
-    ) -> BoxFuture<'_, Result<GoalDetailBundle>>;
-
     /// Returns a live snapshot of connected/paired mesh devices, telemetry, slot load, and active delegations.
     fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
         Box::pin(async {
@@ -392,27 +384,6 @@ pub trait SubagentDelegationPort: Send + Sync {
     /// Returns the local node identity `(node_id, display_name)` if available.
     fn local_node_identity(&self) -> Option<(String, String)> {
         None
-    }
-
-    /// Requests an iterative revision cycle inside an existing coding goal's isolated git worktree.
-    fn revise_coding_goal(
-        &self,
-        _req: RequestGoalRevision,
-    ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-        Box::pin(async {
-            Err(SymphonyError::Orchestration(
-                "revise_coding_goal is not implemented on this SubagentDelegationPort".into(),
-            ))
-        })
-    }
-
-    /// Starts executing any coding goals currently in `Queued` status, returning the number launched.
-    fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
-        Box::pin(async {
-            Err(SymphonyError::Orchestration(
-                "run_queued_goals is not implemented on this SubagentDelegationPort".into(),
-            ))
-        })
     }
 }
 

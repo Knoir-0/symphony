@@ -1,11 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  CodingGoal,
-  GoalDetailBundle,
   GoalQuestion,
   GoalQuestionAnswerInput,
   RegisteredWorkspace,
-  SubmitCodingGoalRequest,
 } from "../types";
 import { isTauriRuntime } from "./core";
 import { FALLBACK_STATUS } from "./mocks";
@@ -56,47 +53,6 @@ export async function pickProjectFolder(): Promise<string | null> {
 export async function removeWorkspace(workspaceId: string): Promise<boolean> {
   if (!isTauriRuntime()) return true;
   return invoke<boolean>("remove_workspace", { workspaceId });
-}
-
-export async function listCodingGoals(): Promise<CodingGoal[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<CodingGoal[]>("list_coding_goals");
-}
-
-export async function submitCodingGoal(
-  req: SubmitCodingGoalRequest,
-): Promise<GoalDetailBundle> {
-  return invoke<GoalDetailBundle>("submit_coding_goal", { req });
-}
-
-export async function runQueuedCodingGoals(): Promise<number> {
-  if (!isTauriRuntime()) return 0;
-  return invoke<number>("run_queued_coding_goals");
-}
-
-export async function getCodingGoalDetail(
-  goalId: string,
-): Promise<GoalDetailBundle> {
-  return invoke<GoalDetailBundle>("get_coding_goal_detail", { goalId });
-}
-
-export async function requestGoalRevision(
-  goalId: string,
-  revisionPrompt: string,
-  testCommandOverride?: string,
-): Promise<GoalDetailBundle> {
-  return invoke<GoalDetailBundle>("request_goal_revision", {
-    goalId,
-    revisionPrompt,
-    testCommandOverride: testCommandOverride?.trim()
-      ? testCommandOverride.trim()
-      : null,
-  });
-}
-
-export async function deleteCodingGoal(goalId: string): Promise<boolean> {
-  if (!isTauriRuntime()) return true;
-  return invoke<boolean>("delete_coding_goal", { goalId });
 }
 
 export async function listGoalQuestions(

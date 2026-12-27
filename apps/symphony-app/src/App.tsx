@@ -698,6 +698,9 @@ export default function App() {
   const [resolvingApprovalGoalIds, setResolvingApprovalGoalIds] = useState<
     Record<string, boolean>
   >({});
+  const [bundleSyncNonceByGoal, setBundleSyncNonceByGoal] = useState<
+    Record<string, number>
+  >({});
   const [liveStreamBlocksByGoal, setLiveStreamBlocksByGoal] = useState<
     Record<string, LiveStreamBlock[]>
   >({});
@@ -1570,6 +1573,10 @@ export default function App() {
             .catch(() => {});
         }
       } else if (payload.kind === "bundle_synced") {
+        setBundleSyncNonceByGoal((prev) => ({
+          ...prev,
+          [gid]: (prev[gid] ?? 0) + 1,
+        }));
         void refreshSessions();
         if (!generatingGoalIdsRef.current[gid]) {
           void refreshGoalHistory(gid);
@@ -3261,6 +3268,9 @@ export default function App() {
             resolvingApproval={Boolean(
               activeGoalId && resolvingApprovalGoalIds[activeGoalId],
             )}
+            bundleSyncNonce={
+              activeGoalId ? (bundleSyncNonceByGoal[activeGoalId] ?? 0) : 0
+            }
             isGenerating={isGenerating}
             generatingGoalIds={generatingGoalIds}
             unreadGoalIds={unreadGoalIds}

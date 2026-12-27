@@ -2,21 +2,17 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use symphony_core::domain::{
-    Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput, NodeId, RegisteredWorkspace,
-};
+use symphony_core::domain::{GoalQuestion, GoalQuestionAnswerInput, NodeId, RegisteredWorkspace};
 use symphony_core::permissions::{
     PermissionApproval, PermissionApprovalStatus, PermissionDecision, PermissionRule,
     PermissionRuleInput, PermissionScopeLevel, TrustProfile, TrustProfileState,
 };
 use symphony_core::{Result, SymphonyError};
-use symphony_orchestrator::{
-    ActiveDelegationView, OrchestratorEngine, RequestGoalRevision, SubmitCodingGoalRequest,
-};
+use symphony_orchestrator::{ActiveDelegationView, OrchestratorEngine};
 use uuid::Uuid;
 
-use crate::transport::format_reqwest_error;
-use crate::{build_mtls_http_client, MeshManager, QueuedGoalsRunResponse};
+use crate::transport::{format_reqwest_error, ResolvePermissionApprovalMeshRequest};
+use crate::{build_mtls_http_client, MeshManager};
 
 impl MeshManager {
     /// Returns the local node's `OrchestratorEngine` instance.
@@ -183,217 +179,6 @@ impl MeshManager {
         Ok(addr.map(|ep| (remote_id, ep)))
     }
 
-    async fn resolve_goal_conductor_peer(
-        &self,
-        goal_id: Uuid,
-    ) -> Result<Option<(NodeId, SocketAddr)>> {
-        let local_cfg = self.inner.runtime.node_config()?;
-        if let Some(goal) = self.inner.runtime.store().get_goal(goal_id)? {
-            if let Some(cid) = goal.conductor_node_id {
-                if cid == local_cfg.node_id {
-                    return Ok(None);
-                }
-                if !self.inner.peer_allows_workspace_sync(&cid) {
-                    return Ok(None);
-                }
-                let addr = self.inner.live_peers.read().ok().and_then(|g| {
-                    g.get(&cid)
-                        .filter(|p| p.online && p.remote_sync_scope.allows_workspaces())
-                        .map(|p| p.endpoint)
-                });
-                if let Some(ep) = addr {
-                    return Ok(Some((cid, ep)));
-                }
-            }
-        }
-        self.resolve_remote_conductor_peer().await
-    }
-
-    /// Submits an autonomous coding goal from *any* device: executes locally if this node is the elected Conductor,
-    /// or forwards over mTLS 1.3 (`POST /mesh/v1/goals/submit`) to the remote Conductor (`PLAN.md` §6.2).
-    pub async fn submit_coding_goal(
-        &self,
-        req: SubmitCodingGoalRequest,
-    ) -> Result<GoalDetailBundle> {
-        if let Ok(Some(ws)) = self.inner.runtime.store().get_workspace(req.workspace_id) {
-            if ws.is_android_hosted() {
-                return Err(SymphonyError::Validation(
-                    "Autonomous coding goals are unavailable for Android-hosted workspaces (Chat & Plan only).".into(),
-                ));
-            }
-        }
-        if let Some((conductor_id, addr)) = self.resolve_remote_conductor_peer().await? {
-            let ident = self.inner.current_identity()?;
-            let (client, base_url) = build_mtls_http_client(&ident, Some(&conductor_id), addr)?;
-            let resp = client
-                .post(format!("{base_url}/mesh/v1/goals/submit"))
-                .json(&req)
-                .send()
-                .await
-                .map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "remote Conductor goal submit to {addr} failed: {}",
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-            if !resp.status().is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                return Err(SymphonyError::Orchestration(format!(
-                    "Conductor rejected goal submission: {raw}"
-                )));
-            }
-            let bundle: GoalDetailBundle = resp
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let _ = self.inner.runtime.store().sync_goal_bundle(&bundle);
-            return Ok(bundle);
-        }
-
-        self.inner
-            .ensure_orchestrator()
-            .submit_coding_goal(req)
-            .await
-    }
-
-    /// Lists autonomous coding goals across local SQLite + elected remote Conductor.
-    pub async fn list_coding_goals(&self) -> Result<Vec<Goal>> {
-        if let Some((conductor_id, addr)) = self.resolve_remote_conductor_peer().await? {
-            if let Ok(ident) = self.inner.current_identity() {
-                if let Ok((client, base_url)) =
-                    build_mtls_http_client(&ident, Some(&conductor_id), addr)
-                {
-                    if let Ok(resp) = client
-                        .get(format!("{base_url}/mesh/v1/goals"))
-                        .timeout(Duration::from_secs(3))
-                        .send()
-                        .await
-                    {
-                        if let Ok(remote_goals) = resp.json::<Vec<Goal>>().await {
-                            for g in &remote_goals {
-                                if self.inner.runtime.store().get_goal(g.id)?.is_none()
-                                    || self
-                                        .inner
-                                        .runtime
-                                        .store()
-                                        .get_goal(g.id)?
-                                        .map(|loc| loc.updated_at < g.updated_at)
-                                        .unwrap_or(false)
-                                {
-                                    // Pull fresh bundle for newly updated remote goal!
-                                    if let Ok(b_resp) = client
-                                        .get(format!("{base_url}/mesh/v1/goals/{}", g.id))
-                                        .timeout(Duration::from_secs(3))
-                                        .send()
-                                        .await
-                                    {
-                                        if let Ok(bundle) = b_resp.json::<GoalDetailBundle>().await
-                                        {
-                                            let _ = self
-                                                .inner
-                                                .runtime
-                                                .store()
-                                                .sync_goal_bundle(&bundle);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.inner.runtime.store().list_coding_goals()
-    }
-
-    /// Fetches the full `GoalDetailBundle` (Task DAG, leases, runs, messages, TestReport, UnifiedDiff) for `goal_id`.
-    pub async fn get_coding_goal_detail(&self, goal_id: Uuid) -> Result<GoalDetailBundle> {
-        if let Some((conductor_id, addr)) = self.resolve_goal_conductor_peer(goal_id).await? {
-            if let Ok(ident) = self.inner.current_identity() {
-                if let Ok((client, base_url)) =
-                    build_mtls_http_client(&ident, Some(&conductor_id), addr)
-                {
-                    if let Ok(resp) = client
-                        .get(format!("{base_url}/mesh/v1/goals/{goal_id}"))
-                        .timeout(Duration::from_secs(4))
-                        .send()
-                        .await
-                    {
-                        if resp.status().is_success() {
-                            if let Ok(bundle) = resp.json::<GoalDetailBundle>().await {
-                                let _ = self.inner.runtime.store().sync_goal_bundle(&bundle);
-                                return Ok(bundle);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        self.inner
-            .runtime
-            .store()
-            .get_goal_bundle(goal_id)?
-            .ok_or_else(|| SymphonyError::NotFound(format!("coding goal {goal_id}")))
-    }
-
-    pub async fn request_goal_revision(
-        &self,
-        req: RequestGoalRevision,
-    ) -> Result<GoalDetailBundle> {
-        if let Some((conductor_id, addr)) = self.resolve_goal_conductor_peer(req.goal_id).await? {
-            let ident = self.inner.current_identity()?;
-            let (client, base_url) = build_mtls_http_client(&ident, Some(&conductor_id), addr)?;
-            let resp = client
-                .post(format!("{base_url}/mesh/v1/goals/{}/revise", req.goal_id))
-                .json(&req)
-                .send()
-                .await
-                .map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "remote revise RPC to {addr} failed: {}",
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-            if !resp.status().is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                return Err(SymphonyError::Orchestration(raw));
-            }
-            let bundle: GoalDetailBundle = resp
-                .json()
-                .await
-                .map_err(|e| SymphonyError::Network(e.to_string()))?;
-            let _ = self.inner.runtime.store().sync_goal_bundle(&bundle);
-            return Ok(bundle);
-        }
-
-        self.inner.ensure_orchestrator().request_revision(req).await
-    }
-
-    pub async fn start_queued_coding_goals(&self) -> Result<usize> {
-        if let Some((conductor_id, addr)) = self.resolve_remote_conductor_peer().await? {
-            let ident = self.inner.current_identity()?;
-            let (client, base_url) = build_mtls_http_client(&ident, Some(&conductor_id), addr)?;
-            let resp = client
-                .post(format!("{base_url}/mesh/v1/goals/run-queued"))
-                .json(&serde_json::json!({}))
-                .send()
-                .await
-                .map_err(|e| {
-                    SymphonyError::Network(format!(
-                        "remote run-queued RPC to {addr} failed: {}",
-                        format_reqwest_error(&e)
-                    ))
-                })?;
-            if resp.status().is_success() {
-                if let Ok(r) = resp.json::<QueuedGoalsRunResponse>().await {
-                    return Ok(r.launched_count);
-                }
-            }
-        }
-        self.inner.ensure_orchestrator().start_queued_goals().await
-    }
-
     /// Lists active worker delegations across local orchestrator or remote elected Conductor (`PLAN.md` §8.1).
     pub async fn list_active_delegations(&self) -> Vec<ActiveDelegationView> {
         let mut out = self.inner.ensure_orchestrator().list_active_delegations();
@@ -430,7 +215,7 @@ impl MeshManager {
         self.inner.runtime.store().list_pending_question_goal_ids()
     }
 
-    pub fn answer_goal_questions(
+    pub async fn answer_goal_questions(
         &self,
         goal_id: Uuid,
         answers: &[GoalQuestionAnswerInput],
@@ -444,16 +229,18 @@ impl MeshManager {
             crate::transport::MeshLiveChatEvent::BundleSynced { goal_id },
             false,
         );
+        self.inner.broadcast_goal_bundle(goal_id).await;
         Ok(updated)
     }
 
-    pub fn dismiss_goal_questions(&self, goal_id: Uuid) -> Result<usize> {
+    pub async fn dismiss_goal_questions(&self, goal_id: Uuid) -> Result<usize> {
         let dismissed = self.inner.runtime.store().dismiss_goal_questions(goal_id)?;
         if dismissed > 0 {
             self.inner.publish_live_chat_event(
                 crate::transport::MeshLiveChatEvent::BundleSynced { goal_id },
                 false,
             );
+            self.inner.broadcast_goal_bundle(goal_id).await;
         }
         Ok(dismissed)
     }
@@ -560,7 +347,53 @@ impl MeshManager {
         self.inner.runtime.store().list_pending_approval_goal_ids()
     }
 
-    pub fn resolve_permission_approval(
+    fn resolve_remote_approval_peer(&self, goal_id: Uuid) -> Option<NodeId> {
+        let local_id = self.inner.runtime.node_config().ok().map(|c| c.node_id);
+        let local_str = local_id.as_ref().map(|n| n.as_str());
+
+        if let Some(origin_peer) = self
+            .inner
+            .active_chat_streams
+            .read()
+            .ok()
+            .and_then(|g| g.get(&goal_id).map(|s| s.origin_node_id.clone()))
+            .filter(|origin| local_str != Some(origin.as_str()))
+            .and_then(|origin| NodeId::new(origin).ok())
+        {
+            return Some(origin_peer);
+        }
+
+        if let Some(active_peer) = self
+            .inner
+            .active_remote_chat_peers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&goal_id).cloned())
+            .filter(|pid| local_id.as_ref() != Some(pid))
+        {
+            return Some(active_peer);
+        }
+
+        self.inner
+            .runtime
+            .store()
+            .get_goal(goal_id)
+            .ok()
+            .flatten()
+            .and_then(|g| g.workspace_id)
+            .and_then(|ws_id| {
+                self.inner
+                    .runtime
+                    .store()
+                    .get_workspace(ws_id)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|ws| ws.owner_node_id)
+            .filter(|owner| local_id.as_ref() != Some(owner))
+    }
+
+    pub(crate) async fn resolve_permission_approval_local(
         &self,
         approval_id: Uuid,
         status: PermissionApprovalStatus,
@@ -607,6 +440,101 @@ impl MeshManager {
             },
             false,
         );
+        self.inner.broadcast_goal_bundle(resolved.goal_id).await;
         Ok(resolved)
+    }
+
+    pub async fn resolve_permission_approval(
+        &self,
+        approval_id: Uuid,
+        status: PermissionApprovalStatus,
+    ) -> Result<PermissionApproval> {
+        let has_local_waiter = self
+            .inner
+            .pending_approval_waiters
+            .lock()
+            .ok()
+            .is_some_and(|w| w.contains_key(&approval_id));
+
+        if !has_local_waiter {
+            if let Some(existing) = self
+                .inner
+                .runtime
+                .store()
+                .get_permission_approval(approval_id)?
+            {
+                if let Some(remote_peer) = self.resolve_remote_approval_peer(existing.goal_id) {
+                    let mut peer_addr =
+                        self.inner.live_peers.read().ok().and_then(|g| {
+                            g.get(&remote_peer).filter(|p| p.online).map(|p| p.endpoint)
+                        });
+                    if peer_addr.is_none() {
+                        let _ = self.sync_peers_now().await;
+                        peer_addr = self.inner.live_peers.read().ok().and_then(|g| {
+                            g.get(&remote_peer).filter(|p| p.online).map(|p| p.endpoint)
+                        });
+                    }
+                    let peer_addr = peer_addr.ok_or_else(|| {
+                        SymphonyError::Network(format!(
+                            "executing peer '{remote_peer}' is currently offline"
+                        ))
+                    })?;
+                    let ident = self.inner.current_identity()?;
+                    let (client, base_url) =
+                        build_mtls_http_client(&ident, Some(&remote_peer), peer_addr)?;
+                    let resp = client
+                        .post(format!(
+                            "{base_url}/mesh/v1/approvals/{approval_id}/resolve"
+                        ))
+                        .json(&ResolvePermissionApprovalMeshRequest { status })
+                        .timeout(Duration::from_secs(10))
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            SymphonyError::Network(format!(
+                                "remote approval resolution to '{remote_peer}' failed: {}",
+                                format_reqwest_error(&e)
+                            ))
+                        })?;
+                    if !resp.status().is_success() {
+                        let http_status = resp.status();
+                        let raw = resp.text().await.unwrap_or_default();
+                        let err_msg = serde_json::from_str::<serde_json::Value>(&raw)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("error").and_then(|s| s.as_str()).map(str::to_string)
+                            })
+                            .unwrap_or_else(|| {
+                                format!("remote peer returned HTTP {http_status}: {raw}")
+                            });
+                        return Err(if http_status == reqwest::StatusCode::NOT_FOUND {
+                            SymphonyError::NotFound(err_msg)
+                        } else if http_status == reqwest::StatusCode::BAD_REQUEST {
+                            SymphonyError::Validation(err_msg)
+                        } else {
+                            SymphonyError::Network(err_msg)
+                        });
+                    }
+                    let resolved = resp.json::<PermissionApproval>().await.map_err(|e| {
+                        SymphonyError::Network(format!("invalid remote approval response: {e}"))
+                    })?;
+                    let _ = self
+                        .inner
+                        .runtime
+                        .store()
+                        .resolve_permission_approval(approval_id, status);
+                    self.inner.publish_live_chat_event(
+                        crate::transport::MeshLiveChatEvent::BundleSynced {
+                            goal_id: resolved.goal_id,
+                        },
+                        false,
+                    );
+                    return Ok(resolved);
+                }
+            }
+        }
+
+        self.resolve_permission_approval_local(approval_id, status)
+            .await
     }
 }

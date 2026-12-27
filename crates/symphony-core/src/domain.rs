@@ -1395,6 +1395,8 @@ pub struct GoalDetailBundle {
     #[serde(default)]
     pub questions: Vec<GoalQuestion>,
     #[serde(default)]
+    pub permission_approvals: Vec<crate::permissions::PermissionApproval>,
+    #[serde(default)]
     pub checkpoints: Vec<ChangeCheckpoint>,
 }
 

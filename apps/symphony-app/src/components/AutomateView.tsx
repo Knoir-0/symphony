@@ -1020,15 +1020,70 @@ export function AutomateView({
         selectedAutomation.owner_node_id || selectedAutomation.target_node_id,
       )
     : null;
+  const draftOwnerModels = useMemo(() => {
+    const ownerId = (draft.ownerNodeId || "").trim() || localNodeId;
+    const options: Array<{ model_id: string; label: string }> = [];
+    const seen = new Set<string>();
+    if (!ownerId || ownerId === localNodeId) {
+      for (const m of installedModels) {
+        if (seen.has(m.model_id)) continue;
+        seen.add(m.model_id);
+        options.push({
+          model_id: m.model_id,
+          label: `${m.display_name} (${m.quantization})`,
+        });
+      }
+    } else {
+      const peer = pairedPeers.find((p) => p.node_id === ownerId);
+      if (peer) {
+        for (const m of peer.cached_models) {
+          if (seen.has(m.model_id)) continue;
+          seen.add(m.model_id);
+          options.push({
+            model_id: m.model_id,
+            label: `${m.display_name} (${m.quantization})`,
+          });
+        }
+        const loaded = peer.manifest?.compute.loaded_model;
+        if (loaded && !seen.has(loaded)) {
+          seen.add(loaded);
+          options.push({ model_id: loaded, label: loaded });
+        }
+      }
+    }
+    if (draft.modelId && !seen.has(draft.modelId)) {
+      options.push({
+        model_id: draft.modelId,
+        label: `${draft.modelId} (saved)`,
+      });
+    }
+    return options;
+  }, [draft.ownerNodeId, draft.modelId, localNodeId, installedModels, pairedPeers]);
+
   const selectedModelLabel = useMemo(() => {
     if (!selectedAutomation?.model_id) return "Loaded model";
-    const found = installedModels.find(
+    const ownerId =
+      (selectedAutomation.owner_node_id || selectedAutomation.target_node_id || "").trim() ||
+      localNodeId;
+    if (!ownerId || ownerId === localNodeId) {
+      const found = installedModels.find(
+        (m) => m.model_id === selectedAutomation.model_id,
+      );
+      if (found) return `${found.display_name} (${found.quantization})`;
+    } else {
+      const peer = pairedPeers.find((p) => p.node_id === ownerId);
+      const found = peer?.cached_models.find(
+        (m) => m.model_id === selectedAutomation.model_id,
+      );
+      if (found) return `${found.display_name} (${found.quantization})`;
+    }
+    const fallback = installedModels.find(
       (m) => m.model_id === selectedAutomation.model_id,
     );
-    return found
-      ? `${found.display_name} (${found.quantization})`
+    return fallback
+      ? `${fallback.display_name} (${fallback.quantization})`
       : selectedAutomation.model_id;
-  }, [installedModels, selectedAutomation]);
+  }, [installedModels, pairedPeers, localNodeId, selectedAutomation]);
 
   const mobileListSubtitle = useMemo(() => {
     const parts: string[] = [`${activeCount}/${automations.length} armed`];
@@ -1910,7 +1965,7 @@ export function AutomateView({
                       >
                         {selectedModelLabel}
                       </span>,
-                      installedModels.length > 0 ? (
+                      draftOwnerModels.length > 0 ? (
                         <select
                           id="automation-model-override"
                           value={draft.modelId}
@@ -1923,9 +1978,9 @@ export function AutomateView({
                           className={selectInputClass}
                         >
                           <option value="">Use currently loaded model</option>
-                          {installedModels.map((m) => (
+                          {draftOwnerModels.map((m) => (
                             <option key={m.model_id} value={m.model_id}>
-                              {m.display_name} ({m.quantization})
+                              {m.label}
                             </option>
                           ))}
                         </select>
@@ -1934,7 +1989,7 @@ export function AutomateView({
                           Use currently loaded model
                         </span>
                       ),
-                      installedModels.length > 0
+                      draftOwnerModels.length > 0
                         ? "automation-model-override"
                         : undefined,
                     )}

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
-    GoalDetailBundle, NodeCapability, NodeId, OsFamily, PeerModelProfile, PeerModelTurnSample,
-    RegisteredWorkspace, ThinkingLevel,
+    NodeCapability, NodeId, OsFamily, PeerModelProfile, PeerModelTurnSample, RegisteredWorkspace,
+    ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
@@ -816,44 +816,6 @@ impl InferenceMeshPort for MeshOrchestratorInferenceAdapter {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             self.execute_on_local_conductor(sys, user).await
-        })
-    }
-
-    fn on_goal_bundle_updated(&self, bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            let Ok(identity) = self.inner.current_identity() else {
-                return;
-            };
-            let peers: Vec<(NodeId, SocketAddr)> = self
-                .inner
-                .live_peers
-                .read()
-                .map(|g| {
-                    g.values()
-                        .filter(|p| p.online)
-                        .map(|p| (p.node_id.clone(), p.endpoint))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            if peers.is_empty() {
-                return;
-            }
-
-            tokio::spawn(async move {
-                for (pid, addr) in peers {
-                    if let Ok((client, base_url)) =
-                        build_mtls_http_client(&identity, Some(&pid), addr)
-                    {
-                        let _ = client
-                            .post(format!("{base_url}/mesh/v1/goals/sync-bundle"))
-                            .timeout(Duration::from_secs(3))
-                            .json(&bundle)
-                            .send()
-                            .await;
-                    }
-                }
-            });
         })
     }
 }

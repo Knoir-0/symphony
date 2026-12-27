@@ -259,6 +259,7 @@ impl SymphonyStore {
                 checkpoint_id.to_string(),
             ],
         )?;
+        touch_checkpoint_parents_in_tx(&tx, checkpoint_id, &now)?;
         tx.commit()?;
         Ok(())
     }
@@ -295,8 +296,9 @@ impl SymphonyStore {
         } else {
             CheckpointStatus::PartiallyReverted
         };
+        let now_str = Utc::now().to_rfc3339();
         let reverted_at = if active_remaining == 0 {
-            Some(Utc::now().to_rfc3339())
+            Some(now_str.clone())
         } else {
             None
         };
@@ -314,6 +316,7 @@ impl SymphonyStore {
                 checkpoint_id.to_string(),
             ],
         )?;
+        touch_checkpoint_parents_in_tx(&tx, checkpoint_id, &now_str)?;
         tx.commit()?;
         Ok(())
     }
@@ -330,6 +333,38 @@ impl SymphonyStore {
             .optional()?;
         Ok(id_str.as_deref().map(parse_uuid))
     }
+}
+
+/// Bumps `goals.updated_at` (and `automations.updated_at` when linked to an automation run)
+/// so mesh sync digests (`ChatSyncDigest` / `AutomationSyncDigest`) detect checkpoint reverts
+/// after offline peers reconnect.
+fn touch_checkpoint_parents_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    checkpoint_id: Uuid,
+    now_rfc3339: &str,
+) -> Result<()> {
+    let parent: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT goal_id, run_id FROM change_checkpoints WHERE id = ?1",
+            params![checkpoint_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((goal_id, run_id)) = parent {
+        tx.execute(
+            "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+            params![now_rfc3339, goal_id],
+        )?;
+        if let Some(rid) = run_id {
+            tx.execute(
+                "UPDATE automations
+                 SET updated_at = ?1
+                 WHERE id IN (SELECT automation_id FROM automation_runs WHERE id = ?2)",
+                params![now_rfc3339, rid],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Idempotently upserts a synced [`ChangeCheckpoint`] and its file rows inside an active
@@ -601,10 +636,18 @@ mod tests {
         assert_eq!(synced.len(), 1);
         assert_eq!(synced[0].status, CheckpointStatus::Active);
 
-        // Revert on A and re-sync — peer B transitions monotonically to Reverted.
+        let goal_before_revert = store_a.get_goal(goal.id).unwrap().unwrap().updated_at;
+        let auto_before_revert = store_a.get_automation(auto.id).unwrap().unwrap().updated_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        // Revert on A and re-sync — peer B transitions monotonically to Reverted
+        // and parent updated_at timestamps advance so offline peers detect the change.
         store_a
             .mark_change_checkpoint_reverted(cp_id, "rev9999")
             .unwrap();
+        assert!(store_a.get_goal(goal.id).unwrap().unwrap().updated_at > goal_before_revert);
+        assert!(store_a.get_automation(auto.id).unwrap().unwrap().updated_at > auto_before_revert);
+
         let updated_bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
         store_b.sync_goal_bundle(&updated_bundle).unwrap();
 

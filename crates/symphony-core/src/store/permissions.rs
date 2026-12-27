@@ -199,6 +199,10 @@ impl SymphonyStore {
                 now.to_rfc3339(),
             ],
         )?;
+        guard.execute(
+            "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+            params![now.to_rfc3339(), goal_id.to_string()],
+        )?;
 
         Ok(PermissionApproval {
             id,
@@ -213,6 +217,22 @@ impl SymphonyStore {
             created_at: now,
             resolved_at: None,
         })
+    }
+
+    /// Fetches a single permission approval record by ID.
+    pub fn get_permission_approval(&self, approval_id: Uuid) -> Result<Option<PermissionApproval>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT id, goal_id, call_id, tool_name, arguments_json, summary, reason,
+                        suggested_rule_json, status, created_at, resolved_at
+                 FROM permission_approvals
+                 WHERE id = ?1",
+                params![approval_id.to_string()],
+                map_permission_approval_row,
+            )
+            .optional()?;
+        Ok(row)
     }
 
     /// Lists permission approval requests for a goal (ordered chronologically).
@@ -282,6 +302,10 @@ impl SymphonyStore {
             params![approval_id.to_string()],
             map_permission_approval_row,
         )?;
+        guard.execute(
+            "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+            params![now.to_rfc3339(), rec.goal_id.to_string()],
+        )?;
         Ok(rec)
     }
 
@@ -297,6 +321,12 @@ impl SymphonyStore {
              WHERE goal_id = ?3 AND status = 'pending'",
             params![status_str, now.to_rfc3339(), goal_id.to_string()],
         )?;
+        if updated > 0 {
+            guard.execute(
+                "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+                params![now.to_rfc3339(), goal_id.to_string()],
+            )?;
+        }
         Ok(updated)
     }
 

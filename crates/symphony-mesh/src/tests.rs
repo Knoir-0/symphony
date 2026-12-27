@@ -2198,7 +2198,7 @@ async fn compute_only_peer_sync_scope_enforces_isolation_and_prunes_on_downgrade
         .register_workspace(&ws_dir_a.display().to_string(), Some("Repo A".into()), None)
         .await
         .unwrap();
-    let _goal_a = host_a
+    let goal_a = host_a
         .runtime()
         .store()
         .create_goal(Some(ws_a.id), "Private Chat", "Keep private", None)
@@ -2264,7 +2264,7 @@ async fn compute_only_peer_sync_scope_enforces_isolation_and_prunes_on_downgrade
     assert_eq!(blobs_resp.status(), reqwest::StatusCode::OK);
 
     let goals_resp = client_b
-        .get(format!("{base_a}/mesh/v1/goals"))
+        .get(format!("{base_a}/mesh/v1/goals/{}", goal_a.id))
         .send()
         .await
         .unwrap();
@@ -2299,7 +2299,7 @@ async fn compute_only_peer_sync_scope_enforces_isolation_and_prunes_on_downgrade
         .iter()
         .any(|w| w.id == ws_a.id));
     let goals_after_upgrade = client_b
-        .get(format!("{base_a}/mesh/v1/goals"))
+        .get(format!("{base_a}/mesh/v1/goals/{}", goal_a.id))
         .send()
         .await
         .unwrap();
@@ -2316,13 +2316,13 @@ async fn compute_only_peer_sync_scope_enforces_isolation_and_prunes_on_downgrade
         "downgrading a peer to ComputeOnly must immediately prune its remote workspaces"
     );
 
-    // And Host A downgrading Worker B re-blocks /mesh/v1/goals with 403 Forbidden.
+    // And Host A downgrading Worker B re-blocks /mesh/v1/goals/:id with 403 Forbidden.
     host_a
         .set_peer_sync_scope(worker_b_id.as_str(), PeerSyncScope::ComputeOnly)
         .await
         .unwrap();
     let goals_after_downgrade = client_b
-        .get(format!("{base_a}/mesh/v1/goals"))
+        .get(format!("{base_a}/mesh/v1/goals/{}", goal_a.id))
         .send()
         .await
         .unwrap();
@@ -2333,4 +2333,142 @@ async fn compute_only_peer_sync_scope_enforces_isolation_and_prunes_on_downgrade
 
     host_a.shutdown();
     worker_b.shutdown();
+}
+
+#[tokio::test]
+async fn permission_approval_remote_resolution_and_question_dismissal_sync_across_mesh() {
+    use symphony_core::domain::GoalQuestionInput;
+    use symphony_core::permissions::{
+        PermissionApprovalInput, PermissionApprovalStatus, PermissionMatcher,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir_a = tmp.path().join("repo_a");
+    std::fs::create_dir_all(&ws_dir_a).unwrap();
+
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "Host A",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let peer_b = spawn_test_mesh_node(
+        &tmp.path().join("peer_b"),
+        "Peer B",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    let ticket = host_a.generate_pairing_ticket().await.unwrap();
+    peer_b
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: PeerSyncScope::ComputeAndWorkspaces,
+        })
+        .await
+        .unwrap();
+
+    let ws_a = host_a
+        .register_workspace(&ws_dir_a.display().to_string(), Some("Repo A".into()), None)
+        .await
+        .unwrap();
+    let goal = host_a
+        .create_chat_session(Some(ws_a.id), Some("Approval Test".into()))
+        .await
+        .unwrap();
+
+    // 1. Queue a pending permission approval + waiter on Host A and broadcast it to Peer B.
+    let approval = host_a
+        .runtime()
+        .store()
+        .insert_permission_approval(
+            goal.id,
+            &PermissionApprovalInput {
+                call_id: "call_sync_1".into(),
+                tool_name: "run_shell".into(),
+                arguments: serde_json::json!({ "command": "cargo check" }),
+                summary: "Run `cargo check`".into(),
+                reason: "Strict profile requires approval".into(),
+                suggested_rule: Some(PermissionMatcher::Shell {
+                    pattern: "cargo check".into(),
+                }),
+            },
+        )
+        .unwrap();
+    let (waiter_tx, waiter_rx) = tokio::sync::oneshot::channel();
+    host_a
+        .inner
+        .pending_approval_waiters
+        .lock()
+        .unwrap()
+        .insert(approval.id, waiter_tx);
+
+    host_a.broadcast_goal_bundle(goal.id).await;
+    peer_b.sync_peers_now().await.unwrap();
+
+    assert_eq!(
+        peer_b.list_pending_approval_goal_ids().unwrap(),
+        vec![goal.id],
+        "Peer B should receive pending permission approval from Host A"
+    );
+
+    // 2. Peer B approves with ApprovedWorkspace -> forwards over mTLS to Host A, wakes waiter,
+    //    and creates the workspace permission rule on Host A!
+    let resolved = peer_b
+        .resolve_permission_approval(approval.id, PermissionApprovalStatus::ApprovedWorkspace)
+        .await
+        .unwrap();
+    assert_eq!(resolved.status, PermissionApprovalStatus::ApprovedWorkspace);
+
+    let woken_status = tokio::time::timeout(Duration::from_secs(3), waiter_rx)
+        .await
+        .expect("Host A approval waiter should wake promptly")
+        .expect("waiter channel should receive decision");
+    assert_eq!(woken_status, PermissionApprovalStatus::ApprovedWorkspace);
+    assert!(host_a.list_pending_approval_goal_ids().unwrap().is_empty());
+    assert!(peer_b.list_pending_approval_goal_ids().unwrap().is_empty());
+    assert!(
+        host_a
+            .list_permission_rules(Some(ws_a.id))
+            .unwrap()
+            .iter()
+            .any(|r| r.workspace_id == Some(ws_a.id)),
+        "ApprovedWorkspace from remote peer should create workspace rule on owner Host A"
+    );
+
+    // 3. Queue a goal question on Host A, sync to Peer B, then dismiss on Peer B -> syncs back to Host A.
+    host_a
+        .runtime()
+        .store()
+        .insert_goal_questions(
+            goal.id,
+            &[GoalQuestionInput {
+                question: "Target branch?".into(),
+                multi_select: false,
+                options: vec![],
+            }],
+        )
+        .unwrap();
+    host_a.broadcast_goal_bundle(goal.id).await;
+    peer_b.sync_peers_now().await.unwrap();
+    assert_eq!(
+        peer_b.list_pending_question_goal_ids().unwrap(),
+        vec![goal.id]
+    );
+
+    assert_eq!(peer_b.dismiss_goal_questions(goal.id).await.unwrap(), 1);
+    // Allow async broadcast to deliver (or reconcile).
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    host_a.sync_peers_now().await.unwrap();
+    assert!(
+        host_a.list_pending_question_goal_ids().unwrap().is_empty(),
+        "Question dismissal on Peer B must propagate to Host A"
+    );
+
+    host_a.shutdown();
+    peer_b.shutdown();
 }

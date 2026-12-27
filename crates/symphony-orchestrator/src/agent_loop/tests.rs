@@ -1314,13 +1314,6 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                     .collect())
             })
         }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            unimplemented!()
-        }
     }
 
     struct BgDelegationLlm {
@@ -1485,12 +1478,6 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                     })
                     .collect())
             })
-        }
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            unimplemented!()
         }
     }
 
@@ -2121,11 +2108,7 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         )
         .unwrap();
 
-    struct FullOrchestrationMockPort {
-        store: SymphonyStore,
-        revised_calls: Arc<std::sync::Mutex<Vec<RequestGoalRevision>>>,
-        run_queued_count: Arc<AtomicUsize>,
-    }
+    struct FullOrchestrationMockPort;
 
     impl SubagentDelegationPort for FullOrchestrationMockPort {
         fn delegate_subtasks(
@@ -2133,13 +2116,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
             _subtasks: Vec<SubagentTaskSpec>,
         ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
             Box::pin(async { Ok(vec![]) })
-        }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
         }
 
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
@@ -2205,30 +2181,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         fn local_node_identity(&self) -> Option<(String, String)> {
             Some(("node_local_mac".into(), "Mac Studio".into()))
         }
-
-        fn revise_coding_goal(
-            &self,
-            req: RequestGoalRevision,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            let store = self.store.clone();
-            let calls = Arc::clone(&self.revised_calls);
-            Box::pin(async move {
-                let goal_id = req.goal_id;
-                calls.lock().unwrap().push(req);
-                store.update_goal_status(goal_id, symphony_core::domain::GoalStatus::Planning)?;
-                store
-                    .get_goal_bundle(goal_id)?
-                    .ok_or_else(|| SymphonyError::NotFound("goal".into()))
-            })
-        }
-
-        fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
-            let counter = Arc::clone(&self.run_queued_count);
-            Box::pin(async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Ok(2)
-            })
-        }
     }
 
     struct OrchestrationTestLlm {
@@ -2288,14 +2240,8 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         }
     }
 
-    let revised_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let run_queued_count = Arc::new(AtomicUsize::new(0));
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FullOrchestrationMockPort {
-        store: store.clone(),
-        revised_calls: Arc::clone(&revised_calls),
-        run_queued_count: Arc::clone(&run_queued_count),
-    });
+    let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FullOrchestrationMockPort);
     let cfg = AgentLoopConfig {
         role: AgentRole::Conductor,
         max_turns: Some(6),
@@ -2384,13 +2330,6 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
             _subtasks: Vec<SubagentTaskSpec>,
         ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
             Box::pin(async { Ok(vec![]) })
-        }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
         }
 
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
@@ -2651,13 +2590,6 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
                     .collect())
             })
         }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
-        }
     }
 
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
@@ -2839,12 +2771,6 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
                 Ok(results)
             })
         }
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
-        }
     }
 
     let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2913,12 +2839,6 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
             _subtasks: Vec<SubagentTaskSpec>,
         ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
             panic!("validation should fail before dispatching to workers")
-        }
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            unimplemented!()
         }
     }
 
@@ -3048,12 +2968,6 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
                     })
                     .collect())
             })
-        }
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            unimplemented!()
         }
     }
 
@@ -3536,13 +3450,6 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
             })
         }
 
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
-        }
-
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
             Box::pin(async {
                 Ok(MeshStatusReport {
@@ -3715,13 +3622,6 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
                     })
                     .collect())
             })
-        }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Orchestration("unused".into())) })
         }
     }
 
@@ -3927,13 +3827,6 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
                     active_delegations: Vec::new(),
                 })
             })
-        }
-
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Orchestration("unused".into())) })
         }
     }
 
@@ -4263,12 +4156,6 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
                 });
             }
             Box::pin(async move { Ok(results) })
-        }
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
         }
     }
 
@@ -6719,12 +6606,6 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
             _subtasks: Vec<SubagentTaskSpec>,
         ) -> BoxFuture<'_, Result<Vec<SubagentTaskResult>>> {
             Box::pin(async { Ok(vec![]) })
-        }
-        fn escalate_to_coding_goal(
-            &self,
-            _req: SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-            Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
         }
         fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
             let devices = self.devices.clone();

@@ -1,10 +1,8 @@
-//! `symphony-orchestrator` — Conductor election, Task DAG planner, Context Packet
-//! builder, worker scheduler, and preemption handoff (`PLAN.md` §6 & §9 Phase 4).
+//! `symphony-orchestrator` — Conductor election, interactive agent loop,
+//! subagent delegation, worker scheduling, and preemption handoff.
 
 pub mod agent_loop;
 pub mod engine;
-pub mod packer;
-pub mod planner;
 
 use std::collections::HashMap;
 
@@ -21,15 +19,8 @@ pub use agent_loop::{
 };
 pub use engine::{
     ActiveDelegationView, BoxFuture, InferenceMeshPort, LocalWorkspaceExecPort, OrchestratorEngine,
-    RequestGoalRevision, SubmitCodingGoalRequest, WorkerCompletionPayload, WorkerSubtaskStep,
-    WorkspaceExecPort,
+    WorkerCompletionPayload, WorkerSubtaskStep, WorkspaceExecPort,
 };
-pub use packer::{
-    build_task_packet, format_coder_prompts, format_planner_prompts, format_repair_prompts,
-    format_researcher_prompts, select_relevant_files, summarize_workspace_interfaces,
-    token_budget_for_role,
-};
-pub use planner::{parse_or_synthesize_plan, PlannedCoderSubtask};
 
 /// Candidate peer input for deterministic Conductor election and worker scheduling across the LAN mesh.
 #[derive(Debug, Clone)]
@@ -242,17 +233,15 @@ pub fn rank_workers_for_role_with_load(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     use chrono::Utc;
     use symphony_core::domain::{
-        ArtifactKind, CapabilityManifest, ComputeTelemetry, CpuArch, GoalDetailBundle, GoalStatus,
-        NodeCapability, NodeId, NodeLifecycleState, OsFamily, PowerTelemetry, RegisteredWorkspace,
-        TaskStatus, ThermalStatus, YieldReason,
+        CapabilityManifest, ComputeTelemetry, CpuArch, NodeCapability, NodeId, NodeLifecycleState,
+        OsFamily, PowerTelemetry, RegisteredWorkspace, ThermalStatus, YieldReason,
     };
     use symphony_core::protocol::YieldEvent;
     use symphony_core::{Result, SymphonyStore};
@@ -384,261 +373,6 @@ mod tests {
                 .await
             })
         }
-    }
-
-    struct MockMeshAdapter {
-        conductor_id: NodeId,
-        deck_id: NodeId,
-        pop_id: NodeId,
-        deck_yielded_once: AtomicBool,
-    }
-
-    impl InferenceMeshPort for MockMeshAdapter {
-        fn local_node_identity(&self) -> Result<(NodeId, String)> {
-            Ok((self.conductor_id.clone(), "MacBook Conductor".into()))
-        }
-
-        fn list_worker_candidates(&self) -> BoxFuture<'_, Result<Vec<ElectionCandidate>>> {
-            Box::pin(async move {
-                let deck_state = if self.deck_yielded_once.load(Ordering::SeqCst) {
-                    NodeLifecycleState::ActiveUser
-                } else {
-                    NodeLifecycleState::ModelWarm
-                };
-                Ok(vec![
-                    ElectionCandidate::new(
-                        make_manifest(
-                            self.deck_id.as_str(),
-                            "Linux (x86_64) Worker A",
-                            14,
-                            deck_state,
-                            false,
-                        ),
-                        PlatformTarget::LinuxX86_64,
-                    ),
-                    ElectionCandidate::new(
-                        make_manifest(
-                            self.pop_id.as_str(),
-                            "Linux (x86_64) Worker B",
-                            14,
-                            NodeLifecycleState::ModelWarm,
-                            true,
-                        ),
-                        PlatformTarget::LinuxX86_64,
-                    ),
-                ])
-            })
-        }
-
-        fn execute_on_remote_worker(
-            &self,
-            worker_id: NodeId,
-            task_id: Uuid,
-            lease_id: Uuid,
-            _system_prompt: String,
-            user_prompt: String,
-        ) -> BoxFuture<'_, Result<WorkerSubtaskStep>> {
-            Box::pin(async move {
-                // Simulate Steam Deck waking on game launch during its first Coder subtask (<500ms yield)!
-                if worker_id == self.deck_id
-                    && user_prompt.contains("Subtask Instructions:")
-                    && !self.deck_yielded_once.swap(true, Ordering::SeqCst)
-                {
-                    return Ok(WorkerSubtaskStep::Yielded(YieldEvent {
-                        task_id,
-                        lease_id,
-                        worker_node_id: worker_id,
-                        reason: YieldReason::GameStarted,
-                        generated_tokens: 12,
-                        partial_output: Some("<file path=\"auth.py\">".into()),
-                        abort_latency_ms: 84,
-                        occurred_at: Utc::now(),
-                    }));
-                }
-
-                let content = if user_prompt.contains("Target Files: auth.py") {
-                    r#"<file path="auth.py">
-def verify_token(tok: str) -> bool:
-    return tok.startswith("sym_")
-
-def refresh_token(tok: str) -> str:
-    if not verify_token(tok):
-        raise ValueError("invalid token")
-    return tok + "_refreshed"
-</file>"#
-                        .to_string()
-                } else if user_prompt.contains("Target Files: test_auth.py") {
-                    r#"<file path="test_auth.py">
-import unittest
-from auth import verify_token, refresh_token
-
-class AuthTest(unittest.TestCase):
-    def test_refresh_valid(self):
-        self.assertEqual(refresh_token("sym_abc"), "sym_abc_refreshed")
-
-    def test_refresh_invalid_raises(self):
-        with self.assertRaises(ValueError):
-            refresh_token("bad")
-
-if __name__ == "__main__":
-    unittest.main()
-</file>"#
-                        .to_string()
-                } else {
-                    "Repository has `auth.py` and `test_auth.py`. Add `refresh_token` and unit tests.".to_string()
-                };
-
-                Ok(WorkerSubtaskStep::Completed(WorkerCompletionPayload {
-                    content,
-                    tokens_generated: 64,
-                    tok_per_sec: 31.5,
-                    model_id: "qwen2.5-coder-14b-q4_k_m".into(),
-                    responder_node_id: worker_id,
-                    responder_display_name: "Idle Mesh Worker".into(),
-                    tool_calls: Vec::new(),
-                    prompt_tokens: None,
-                    prefill_ms: None,
-                    truncated: false,
-                }))
-            })
-        }
-
-        fn execute_on_local_conductor(
-            &self,
-            _system_prompt: String,
-            _user_prompt: String,
-        ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
-            Box::pin(async move {
-                let plan_json = r#"{
-                    "subtasks": [
-                        {
-                            "title": "Implement refresh_token in auth.py",
-                            "target_files": ["auth.py"],
-                            "instructions": "Add refresh_token(tok: str) -> str to auth.py",
-                            "depends_on_indices": []
-                        },
-                        {
-                            "title": "Add unit tests in test_auth.py",
-                            "target_files": ["test_auth.py"],
-                            "instructions": "Test valid and invalid token refresh in test_auth.py",
-                            "depends_on_indices": []
-                        }
-                    ]
-                }"#;
-                Ok(WorkerCompletionPayload {
-                    content: plan_json.to_string(),
-                    tokens_generated: 90,
-                    tok_per_sec: 34.0,
-                    model_id: "qwen2.5-coder-32b-q4_k_m".into(),
-                    responder_node_id: self.conductor_id.clone(),
-                    responder_display_name: "MacBook Conductor".into(),
-                    tool_calls: Vec::new(),
-                    prompt_tokens: None,
-                    prefill_ms: None,
-                    truncated: false,
-                })
-            })
-        }
-
-        fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-            Box::pin(async move {})
-        }
-    }
-
-    #[tokio::test]
-    async fn orchestrates_parallel_dag_handles_worker_yield_verifies_tests_and_merges() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo_dir = tmp.path().join("auth-repo");
-        std::fs::create_dir_all(&repo_dir).unwrap();
-        std::fs::write(
-            repo_dir.join("auth.py"),
-            "def verify_token(tok: str) -> bool:\n    return tok.startswith(\"sym_\")\n",
-        )
-        .unwrap();
-        std::fs::write(
-            repo_dir.join("test_auth.py"),
-            "import unittest\nfrom auth import verify_token\n\nclass AuthTest(unittest.TestCase):\n    def test_verify(self):\n        self.assertTrue(verify_token(\"sym_1\"))\n",
-        )
-        .unwrap();
-
-        let git = |args: &[&str]| {
-            assert!(Command::new("git")
-                .current_dir(&repo_dir)
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
-        };
-        git(&["init", "-b", "main"]);
-        git(&["config", "user.name", "Dev"]);
-        git(&["config", "user.email", "dev@example.com"]);
-        git(&["add", "."]);
-        git(&["commit", "-m", "Initial auth module"]);
-
-        let store = SymphonyStore::open_in_memory().unwrap();
-        let canon_repo = repo_dir.canonicalize().unwrap();
-        let repo_name = canon_repo
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("auth-service")
-            .to_string();
-        let conductor_id = NodeId::new("node_macos").unwrap();
-        let ws = store
-            .register_workspace_with_meta(
-                &repo_name,
-                canon_repo.to_string_lossy().as_ref(),
-                "main",
-                Some("python3 -m unittest -v".into()),
-                Some(conductor_id.clone()),
-                Some("macOS Conductor".into()),
-            )
-            .unwrap();
-
-        let mesh_port = Arc::new(MockMeshAdapter {
-            conductor_id: conductor_id.clone(),
-            deck_id: NodeId::new("node_linux_a").unwrap(),
-            pop_id: NodeId::new("node_linux_b").unwrap(),
-            deck_yielded_once: AtomicBool::new(false),
-        });
-        let exec_port = Arc::new(LocalTestExecAdapter {
-            host_manifest: make_manifest(
-                conductor_id.as_str(),
-                "macOS Conductor",
-                32,
-                NodeLifecycleState::IdleEligible,
-                true,
-            ),
-        });
-
-        let engine = OrchestratorEngine::new(store.clone(), mesh_port, exec_port);
-        let initial = engine
-            .submit_coding_goal(SubmitCodingGoalRequest {
-                workspace_id: ws.id,
-                title: "Add OAuth token refresh".into(),
-                prompt: "Implement refresh_token in auth.py and unit tests in test_auth.py".into(),
-                test_command_override: None,
-                queue_only: true,
-            })
-            .await
-            .unwrap();
-
-        let finished = engine.execute_goal_blocking(initial.goal.id).await.unwrap();
-        assert_eq!(finished.goal.status, GoalStatus::ReadyForReview);
-        assert!(finished
-            .tasks
-            .iter()
-            .all(|t| t.status == TaskStatus::Completed));
-
-        // Verify the read-only pipeline produced a plan brief and left workspace files untouched.
-        assert!(finished
-            .artifacts
-            .iter()
-            .any(|a| a.kind == ArtifactKind::SummaryBrief
-                && a.content_preview.contains("Read-Only Goal Plan")));
-
-        let main_after =
-            std::fs::read_to_string(PathBuf::from(&ws.root_path).join("auth.py")).unwrap();
-        assert!(!main_after.contains("refresh_token"));
     }
 
     #[test]
@@ -876,10 +610,6 @@ if __name__ == "__main__":
                     })
                 })
             }
-
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async move {})
-            }
         }
 
         let store = SymphonyStore::open_in_memory().unwrap();
@@ -1054,10 +784,6 @@ if __name__ == "__main__":
                     ))
                 })
             }
-
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async move {})
-            }
         }
 
         let store = SymphonyStore::open_in_memory().unwrap();
@@ -1159,10 +885,6 @@ if __name__ == "__main__":
                 _user_prompt: String,
             ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
                 Box::pin(async { Err(SymphonyError::Validation("unused".into())) })
-            }
-
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -1322,9 +1044,6 @@ if __name__ == "__main__":
                         "unexpected local fallback".into(),
                     ))
                 })
-            }
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
             fn execute_on_remote_worker_with_tools(
                 &self,
@@ -1532,9 +1251,6 @@ if __name__ == "__main__":
                         "unexpected local fallback".into(),
                     ))
                 })
-            }
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
             fn execute_on_remote_worker_with_tools(
                 &self,
@@ -1827,9 +1543,6 @@ if __name__ == "__main__":
                     })
                 })
             }
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
-            }
         }
 
         let mesh = Arc::new(EmptyRemoteMesh {
@@ -1968,9 +1681,6 @@ if __name__ == "__main__":
                         truncated: false,
                     })
                 })
-            }
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -2174,9 +1884,6 @@ if __name__ == "__main__":
                         truncated: false,
                     })
                 })
-            }
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -2389,10 +2096,6 @@ if __name__ == "__main__":
                         truncated: false,
                     })
                 })
-            }
-
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -2640,10 +2343,6 @@ if __name__ == "__main__":
                         truncated: false,
                     })
                 })
-            }
-
-            fn on_goal_bundle_updated(&self, _bundle: GoalDetailBundle) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -2958,13 +2657,6 @@ if __name__ == "__main__":
             ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
                 Box::pin(async { Err(symphony_core::SymphonyError::Inference("unused".into())) })
             }
-
-            fn on_goal_bundle_updated(
-                &self,
-                _bundle: symphony_core::domain::GoalDetailBundle,
-            ) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
-            }
         }
 
         let exec_port: Arc<dyn WorkspaceExecPort> =
@@ -3181,13 +2873,6 @@ if __name__ == "__main__":
                 _user_prompt: String,
             ) -> BoxFuture<'_, Result<WorkerCompletionPayload>> {
                 Box::pin(async { Err(symphony_core::SymphonyError::Inference("unused".into())) })
-            }
-
-            fn on_goal_bundle_updated(
-                &self,
-                _bundle: symphony_core::domain::GoalDetailBundle,
-            ) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 

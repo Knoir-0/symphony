@@ -13,9 +13,9 @@ use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
-    AgentMessage, CpuArch, Goal, GoalDetailBundle, GoalQuestion, GoalQuestionAnswerInput,
-    GoalStatus, IdlePolicyConfig, InstalledModel, NodeLifecycleState, OsFamily, PeerSyncScope,
-    PlatformTarget, RegisteredWorkspace, YieldReason,
+    AgentMessage, CpuArch, Goal, GoalQuestion, GoalQuestionAnswerInput, IdlePolicyConfig,
+    InstalledModel, NodeLifecycleState, OsFamily, PeerSyncScope, PlatformTarget,
+    RegisteredWorkspace, YieldReason,
 };
 use symphony_core::error_log::{
     clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
@@ -34,10 +34,9 @@ use symphony_inference::{
 use symphony_mesh::{
     ActiveChatStreamSnapshot, ElectedConductorView, FleetOverviewSnapshot, IdleSharePreset,
     JoinMeshRequest, MeshManager, PairedPeerStatusView, PairingTicketWithQr,
-    QueuedGoalsRunResponse, RemoteAgentChatSseEvent, SendChatTurnRequest, SubtaskDispatchRequest,
-    SubtaskDispatchResult,
+    RemoteAgentChatSseEvent, SendChatTurnRequest, SubtaskDispatchRequest, SubtaskDispatchResult,
 };
-use symphony_orchestrator::{ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest};
+use symphony_orchestrator::ActiveDelegationView;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -171,8 +170,6 @@ pub struct DaemonStatusResponse {
     #[serde(default)]
     pub workspaces_count: usize,
     #[serde(default)]
-    pub ready_for_review_count: usize,
-    #[serde(default)]
     pub active_delegations: Vec<ActiveDelegationView>,
 }
 
@@ -193,13 +190,6 @@ pub struct RegisterWorkspaceRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub test_command: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ReviseGoalHttpRequest {
-    pub revision_prompt: String,
-    #[serde(default)]
-    pub test_command_override: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -395,17 +385,8 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             delete(handle_remove_workspace),
         )
         .route(
-            "/v1/goals",
-            get(handle_list_coding_goals).post(handle_submit_coding_goal),
-        )
-        .route("/v1/goals/run-queued", post(handle_run_queued_goals))
-        .route(
             "/v1/goals/pending-questions",
             get(handle_list_pending_question_goal_ids),
-        )
-        .route(
-            "/v1/goals/:goal_id",
-            get(handle_get_coding_goal).delete(handle_delete_coding_goal),
         )
         .route(
             "/v1/goals/:goal_id/questions",
@@ -443,7 +424,6 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/approvals/:approval_id/resolve",
             post(handle_resolve_permission_approval),
         )
-        .route("/v1/goals/:goal_id/revise", post(handle_revise_coding_goal))
         .route("/v1/orchestrator/delegations", get(handle_list_delegations))
         .route("/v1/mesh/fleet", get(handle_mesh_fleet))
         .route("/v1/mesh/sync", post(handle_mesh_sync))
@@ -686,10 +666,6 @@ async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Daem
 
     let online_peers_count = fleet.paired_peers.iter().filter(|p| p.online).count();
     let workspaces_count = st.mesh.list_workspaces().map(|w| w.len()).unwrap_or(0);
-    let ready_for_review_count = goals
-        .iter()
-        .filter(|g| g.workspace_id.is_some() && g.status == GoalStatus::ReadyForReview)
-        .count();
     let active_delegations = st.mesh.list_active_delegations().await;
     let code_exec_enabled = st.runtime.code_exec_enabled();
 
@@ -723,7 +699,6 @@ async fn handle_status(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Daem
         goals_count: goals.len(),
         code_exec_enabled,
         workspaces_count,
-        ready_for_review_count,
         active_delegations,
     }))
 }
@@ -784,79 +759,6 @@ async fn handle_remove_workspace(
     let deleted = st
         .mesh
         .remove_workspace(workspace_id)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(DeleteResponse { deleted }))
-}
-
-async fn handle_list_coding_goals(State(st): State<Arc<DaemonHttpState>>) -> ApiResult<Vec<Goal>> {
-    let goals = st
-        .mesh
-        .list_coding_goals()
-        .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(goals))
-}
-
-async fn handle_submit_coding_goal(
-    State(st): State<Arc<DaemonHttpState>>,
-    Json(req): Json<SubmitCodingGoalRequest>,
-) -> ApiResult<GoalDetailBundle> {
-    let bundle = st
-        .mesh
-        .submit_coding_goal(req)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
-async fn handle_run_queued_goals(
-    State(st): State<Arc<DaemonHttpState>>,
-) -> ApiResult<QueuedGoalsRunResponse> {
-    let launched_count = st
-        .mesh
-        .start_queued_coding_goals()
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(QueuedGoalsRunResponse { launched_count }))
-}
-
-async fn handle_get_coding_goal(
-    State(st): State<Arc<DaemonHttpState>>,
-    Path(goal_id): Path<Uuid>,
-) -> ApiResult<GoalDetailBundle> {
-    let bundle = st
-        .mesh
-        .get_coding_goal_detail(goal_id)
-        .await
-        .map_err(|e| api_err(StatusCode::NOT_FOUND, e))?;
-    Ok(Json(bundle))
-}
-
-async fn handle_revise_coding_goal(
-    State(st): State<Arc<DaemonHttpState>>,
-    Path(goal_id): Path<Uuid>,
-    Json(req): Json<ReviseGoalHttpRequest>,
-) -> ApiResult<GoalDetailBundle> {
-    let bundle = st
-        .mesh
-        .request_goal_revision(RequestGoalRevision {
-            goal_id,
-            revision_prompt: req.revision_prompt,
-            test_command_override: req.test_command_override,
-        })
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
-async fn handle_delete_coding_goal(
-    State(st): State<Arc<DaemonHttpState>>,
-    Path(goal_id): Path<Uuid>,
-) -> ApiResult<DeleteResponse> {
-    let deleted = st
-        .mesh
-        .delete_chat_session(goal_id)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(DeleteResponse { deleted }))
@@ -1526,6 +1428,7 @@ async fn handle_answer_goal_questions(
 ) -> std::result::Result<Json<Vec<GoalQuestion>>, (StatusCode, Json<serde_json::Value>)> {
     st.mesh
         .answer_goal_questions(goal_id, &req.answers)
+        .await
         .map(Json)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }
@@ -1536,6 +1439,7 @@ async fn handle_dismiss_goal_questions(
 ) -> std::result::Result<Json<usize>, (StatusCode, Json<serde_json::Value>)> {
     st.mesh
         .dismiss_goal_questions(goal_id)
+        .await
         .map(Json)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }
@@ -1634,6 +1538,7 @@ async fn handle_resolve_permission_approval(
 ) -> std::result::Result<Json<PermissionApproval>, (StatusCode, Json<serde_json::Value>)> {
     st.mesh
         .resolve_permission_approval(approval_id, req.status)
+        .await
         .map(Json)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }

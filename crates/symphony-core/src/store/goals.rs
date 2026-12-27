@@ -125,18 +125,6 @@ impl SymphonyStore {
             .map_err(Into::into)
     }
 
-    pub fn list_coding_goals(&self) -> Result<Vec<Goal>> {
-        let guard = self.lock()?;
-        let mut stmt = guard.prepare(
-            "SELECT id, workspace_id, title, prompt, status, worktree_path,
-                    branch_name, conductor_node_id, created_at, updated_at
-             FROM goals WHERE workspace_id IS NOT NULL ORDER BY created_at DESC",
-        )?;
-        let rows = stmt.query_map([], map_goal_row)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
-    }
-
     pub fn set_goal_worktree(
         &self,
         goal_id: Uuid,
@@ -506,6 +494,7 @@ impl SymphonyStore {
         let artifacts = self.list_artifacts_for_goal(goal_id)?;
         let tool_invocations = self.list_tool_invocations_for_goal(goal_id)?;
         let questions = self.list_questions_for_goal(goal_id)?;
+        let permission_approvals = self.list_permission_approvals(goal_id)?;
         let checkpoints = self.list_change_checkpoints_for_goal(goal_id)?;
         Ok(Some(GoalDetailBundle {
             goal,
@@ -517,6 +506,7 @@ impl SymphonyStore {
             artifacts,
             tool_invocations,
             questions,
+            permission_approvals,
             checkpoints,
         }))
     }
@@ -571,6 +561,10 @@ impl SymphonyStore {
             )?;
             created.push(q);
         }
+        tx.execute(
+            "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+            params![now.to_rfc3339(), goal_id.to_string()],
+        )?;
         append_event_tx(
             &tx,
             "goal.questions_queued",
@@ -648,6 +642,10 @@ impl SymphonyStore {
                 ],
             )?;
         }
+        tx.execute(
+            "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+            params![&now_str, goal_id.to_string()],
+        )?;
         append_event_tx(
             &tx,
             "goal.questions_answered",
@@ -681,6 +679,10 @@ impl SymphonyStore {
             ],
         )?;
         if changed > 0 {
+            tx.execute(
+                "UPDATE goals SET updated_at = ?1 WHERE id = ?2",
+                params![&now_str, goal_id.to_string()],
+            )?;
             append_event_tx(
                 &tx,
                 "goal.questions_dismissed",
@@ -944,6 +946,46 @@ impl SymphonyStore {
             )?;
         }
 
+        for a in &bundle.permission_approvals {
+            let args_json = serde_json::to_string(&a.arguments)?;
+            let suggested_json = a
+                .suggested_rule
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            let status_s = to_json_enum(a.status)?;
+            tx.execute(
+                "INSERT INTO permission_approvals (
+                    id, goal_id, call_id, tool_name, arguments_json, summary, reason,
+                    suggested_rule_json, status, created_at, resolved_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(id) DO UPDATE SET
+                    status = CASE
+                        WHEN permission_approvals.status = 'pending' AND excluded.status != 'pending'
+                        THEN excluded.status
+                        ELSE permission_approvals.status
+                    END,
+                    resolved_at = CASE
+                        WHEN permission_approvals.status = 'pending' AND excluded.status != 'pending'
+                        THEN COALESCE(excluded.resolved_at, permission_approvals.resolved_at)
+                        ELSE permission_approvals.resolved_at
+                    END",
+                params![
+                    a.id.to_string(),
+                    a.goal_id.to_string(),
+                    &a.call_id,
+                    &a.tool_name,
+                    args_json,
+                    &a.summary,
+                    &a.reason,
+                    suggested_json,
+                    status_s,
+                    a.created_at.to_rfc3339(),
+                    a.resolved_at.map(|dt| dt.to_rfc3339()),
+                ],
+            )?;
+        }
+
         for cp in &bundle.checkpoints {
             let _ = super::checkpoints::upsert_change_checkpoint_in_tx(&tx, cp)?;
         }
@@ -1095,5 +1137,100 @@ mod tests {
             .unwrap();
         assert_eq!(store.dismiss_goal_questions(goal.id).unwrap(), 1);
         assert!(store.list_pending_question_goal_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn goal_bundle_syncs_permission_approvals_monotonically_and_bumps_updated_at() {
+        use crate::permissions::{
+            PermissionApprovalInput, PermissionApprovalStatus, PermissionMatcher,
+        };
+
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+
+        let goal = store_a
+            .create_goal(None, "Approve edit", "edit file", None)
+            .unwrap();
+        let initial_updated = goal.updated_at;
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let approval = store_a
+            .insert_permission_approval(
+                goal.id,
+                &PermissionApprovalInput {
+                    call_id: "call_1".into(),
+                    tool_name: "run_shell".into(),
+                    arguments: serde_json::json!({ "command": "cargo test" }),
+                    summary: "Run `cargo test`".into(),
+                    reason: "Shell execution requires approval".into(),
+                    suggested_rule: Some(PermissionMatcher::Shell {
+                        pattern: "cargo test".into(),
+                    }),
+                },
+            )
+            .unwrap();
+
+        let after_insert = store_a.get_goal(goal.id).unwrap().unwrap().updated_at;
+        assert!(after_insert > initial_updated);
+
+        // Sync pending approval to peer B.
+        let pending_bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        assert_eq!(pending_bundle.permission_approvals.len(), 1);
+        store_b.sync_goal_bundle(&pending_bundle).unwrap();
+        assert_eq!(
+            store_b.list_pending_approval_goal_ids().unwrap(),
+            vec![goal.id]
+        );
+
+        // Resolve on A, sync to B, and verify a stale pending bundle never regresses B.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        store_a
+            .resolve_permission_approval(approval.id, PermissionApprovalStatus::ApprovedOnce)
+            .unwrap();
+        let after_resolve = store_a.get_goal(goal.id).unwrap().unwrap().updated_at;
+        assert!(after_resolve > after_insert);
+
+        let resolved_bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        store_b.sync_goal_bundle(&resolved_bundle).unwrap();
+        assert!(store_b.list_pending_approval_goal_ids().unwrap().is_empty());
+        assert_eq!(
+            store_b
+                .get_permission_approval(approval.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            PermissionApprovalStatus::ApprovedOnce
+        );
+
+        // Re-applying stale pending bundle must not revert resolved status back to pending.
+        store_b.sync_goal_bundle(&pending_bundle).unwrap();
+        assert_eq!(
+            store_b
+                .get_permission_approval(approval.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            PermissionApprovalStatus::ApprovedOnce
+        );
+
+        // Dismissing questions also bumps goals.updated_at for offline reconciliation.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        store_a
+            .insert_goal_questions(
+                goal.id,
+                &[GoalQuestionInput {
+                    question: "Proceed?".into(),
+                    multi_select: false,
+                    options: vec![],
+                }],
+            )
+            .unwrap();
+        let after_q = store_a.get_goal(goal.id).unwrap().unwrap().updated_at;
+        assert!(after_q > after_resolve);
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(store_a.dismiss_goal_questions(goal.id).unwrap(), 1);
+        let after_dismiss = store_a.get_goal(goal.id).unwrap().unwrap().updated_at;
+        assert!(after_dismiss > after_q);
     }
 }

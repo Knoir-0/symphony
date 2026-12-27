@@ -28,19 +28,22 @@ use symphony_core::crypto::{
 };
 use symphony_core::domain::{
     ActiveAutomationRunSnapshot, AutomationRun, AutomationSyncBundle, AutomationSyncDigest,
-    AutomationTriggerSource, ChatAttachmentInput, CheckpointDiffResponse, CustomCatalogEntry, Goal,
+    AutomationTriggerSource, ChatAttachmentInput, CheckpointDiffResponse, CustomCatalogEntry,
     GoalDetailBundle, NodeCapability, NodeId, NodeLifecycleState, PlatformTarget,
     RegisteredWorkspace, ThinkingLevel, UndoCheckpointResult, UndoCheckpointScope,
     WorkspaceMemorySyncBundle, WorkspaceMemorySyncDigest,
 };
-use symphony_core::permissions::{PermissionSyncBundle, PermissionSyncDigest};
+use symphony_core::permissions::{
+    PermissionApproval, PermissionApprovalStatus, PermissionSyncBundle, PermissionSyncDigest,
+    TrustProfile,
+};
 use symphony_core::protocol::{MeshRpcMessage, SignedCapabilityManifest, YieldEvent};
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
     AgentChatMessage, ChatCompletionOptions, ChatMessageInput, PreemptibleCompletionOutcome,
     PreemptibleToolCompletionOutcome, ToolCallRequest, DEFAULT_SYSTEM_PROMPT,
 };
-use symphony_orchestrator::{ActiveDelegationView, RequestGoalRevision, SubmitCodingGoalRequest};
+use symphony_orchestrator::ActiveDelegationView;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -272,6 +275,17 @@ pub struct RemoteAgentChatRequest {
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatAttachmentInput>,
+    #[serde(default)]
+    pub trust_profile_override: Option<TrustProfile>,
+    #[serde(default)]
+    pub approval_timeout_secs: Option<u64>,
+}
+
+/// Request payload sent to `POST /mesh/v1/approvals/:approval_id/resolve` to unblock a paused
+/// agent tool approval on the peer running the turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvePermissionApprovalMeshRequest {
+    pub status: PermissionApprovalStatus,
 }
 
 /// Live streaming SSE event emitted by `POST /mesh/v1/chat/agent` and the unified chat pipeline.
@@ -505,12 +519,6 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             get(handle_get_attachment_blob),
         )
         .route("/mesh/v1/exec/rpc", post(handle_remote_exec_rpc))
-        .route("/mesh/v1/goals", get(handle_mesh_list_goals))
-        .route("/mesh/v1/goals/submit", post(handle_mesh_submit_goal))
-        .route(
-            "/mesh/v1/goals/run-queued",
-            post(handle_mesh_run_queued_goals),
-        )
         .route(
             "/mesh/v1/goals/sync-bundle",
             post(handle_mesh_sync_goal_bundle),
@@ -520,8 +528,8 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
             get(handle_mesh_get_goal_bundle).delete(handle_mesh_delete_goal),
         )
         .route(
-            "/mesh/v1/goals/:goal_id/revise",
-            post(handle_mesh_revise_goal),
+            "/mesh/v1/approvals/:approval_id/resolve",
+            post(handle_mesh_resolve_permission_approval),
         )
         .route(
             "/mesh/v1/orchestrator/delegations",
@@ -847,20 +855,15 @@ async fn handle_post_announce(
     );
 
     if allow_workspace_sync {
-        if !incoming_digests.is_empty() || !incoming_deleted.is_empty() {
-            let sync_inner = inner.clone();
-            let sync_peer_id = peer.node_id.clone();
-            tokio::spawn(async move {
-                sync_inner
-                    .reconcile_peer_chats(
-                        sync_peer_id,
-                        endpoint,
-                        incoming_digests,
-                        incoming_deleted,
-                    )
-                    .await;
-            });
-        }
+        let has_local_chats = !inner.build_local_chat_digests().is_empty()
+            || !inner
+                .runtime
+                .store()
+                .list_deleted_goal_ids()
+                .unwrap_or_default()
+                .is_empty();
+        let should_sync_chats =
+            !incoming_digests.is_empty() || !incoming_deleted.is_empty() || has_local_chats;
 
         let has_local_autos = !inner.build_local_automation_digests().is_empty()
             || !inner
@@ -869,21 +872,36 @@ async fn handle_post_announce(
                 .list_deleted_automation_ids()
                 .unwrap_or_default()
                 .is_empty();
-        if !incoming_auto_digests.is_empty()
+        let should_sync_autos = !incoming_auto_digests.is_empty()
             || !incoming_deleted_autos.is_empty()
-            || has_local_autos
-        {
+            || has_local_autos;
+
+        // Reconcile chats BEFORE automations sequentially so automation runs and checkpoints
+        // always find their referenced `goal_id` rows already synced.
+        if should_sync_chats || should_sync_autos {
             let sync_inner = inner.clone();
             let sync_peer_id = peer.node_id.clone();
             tokio::spawn(async move {
-                sync_inner
-                    .reconcile_peer_automations(
-                        sync_peer_id,
-                        endpoint,
-                        incoming_auto_digests,
-                        incoming_deleted_autos,
-                    )
-                    .await;
+                if should_sync_chats {
+                    sync_inner
+                        .reconcile_peer_chats(
+                            sync_peer_id.clone(),
+                            endpoint,
+                            incoming_digests,
+                            incoming_deleted,
+                        )
+                        .await;
+                }
+                if should_sync_autos {
+                    sync_inner
+                        .reconcile_peer_automations(
+                            sync_peer_id,
+                            endpoint,
+                            incoming_auto_digests,
+                            incoming_deleted_autos,
+                        )
+                        .await;
+                }
             });
         }
 
@@ -1360,8 +1378,8 @@ async fn handle_remote_agent_chat(
             Some(tx.clone()),
             None,
             Some(cancel_token),
-            None,
-            None,
+            req.trust_profile_override,
+            req.approval_timeout_secs,
         )
         .await;
 
@@ -1638,11 +1656,6 @@ async fn handle_list_model_blobs(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QueuedGoalsRunResponse {
-    pub launched_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleSyncAck {
     pub synced: bool,
 }
@@ -1655,15 +1668,6 @@ async fn handle_remote_exec_rpc(
         .await
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(out))
-}
-
-async fn handle_mesh_list_goals(State(inner): State<Arc<MeshInner>>) -> MeshApiResult<Vec<Goal>> {
-    let goals = inner
-        .runtime
-        .store()
-        .list_coding_goals()
-        .map_err(|e| mesh_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(goals))
 }
 
 async fn handle_mesh_get_goal_bundle(
@@ -1679,40 +1683,10 @@ async fn handle_mesh_get_goal_bundle(
     Ok(Json(bundle))
 }
 
-async fn handle_mesh_submit_goal(
-    State(inner): State<Arc<MeshInner>>,
-    Json(req): Json<SubmitCodingGoalRequest>,
-) -> MeshApiResult<GoalDetailBundle> {
-    let orch = inner.ensure_orchestrator();
-    let bundle = orch
-        .submit_coding_goal(req)
-        .await
-        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
-}
-
-async fn handle_mesh_run_queued_goals(
-    State(inner): State<Arc<MeshInner>>,
-) -> MeshApiResult<QueuedGoalsRunResponse> {
-    let orch = inner.ensure_orchestrator();
-    let launched_count = orch
-        .start_queued_goals()
-        .await
-        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(QueuedGoalsRunResponse { launched_count }))
-}
-
 async fn handle_mesh_sync_goal_bundle(
     State(inner): State<Arc<MeshInner>>,
     Json(bundle): Json<GoalDetailBundle>,
 ) -> MeshApiResult<BundleSyncAck> {
-    if inner
-        .orchestrator
-        .get()
-        .is_some_and(|orch| orch.is_goal_running(bundle.goal.id))
-    {
-        return Ok(Json(BundleSyncAck { synced: false }));
-    }
     let goal_id = bundle.goal.id;
     inner
         .runtime
@@ -1725,29 +1699,42 @@ async fn handle_mesh_sync_goal_bundle(
 
 async fn handle_mesh_delete_goal(
     State(inner): State<Arc<MeshInner>>,
+    Extension(peer): Extension<AuthenticatedPeer>,
     Path(goal_id): Path<Uuid>,
 ) -> MeshApiResult<BundleSyncAck> {
-    let _ = inner
+    let mesh = crate::MeshManager {
+        inner: Arc::clone(&inner),
+    };
+    let _ = mesh
+        .abort_chat_for_goal_from_peer(Some(goal_id), Some(&peer.node_id))
+        .await;
+    let deleted = inner
         .runtime
         .store()
         .delete_goal(goal_id)
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
     inner.invalidate_cached_agent_transcript(goal_id);
+    if deleted {
+        inner.publish_live_chat_event(MeshLiveChatEvent::BundleSynced { goal_id }, false);
+    }
     Ok(Json(BundleSyncAck { synced: true }))
 }
 
-async fn handle_mesh_revise_goal(
+async fn handle_mesh_resolve_permission_approval(
     State(inner): State<Arc<MeshInner>>,
-    Path(goal_id): Path<Uuid>,
-    Json(mut req): Json<RequestGoalRevision>,
-) -> MeshApiResult<GoalDetailBundle> {
-    req.goal_id = goal_id;
-    let orch = inner.ensure_orchestrator();
-    let bundle = orch
-        .request_revision(req)
+    Path(approval_id): Path<Uuid>,
+    Json(req): Json<ResolvePermissionApprovalMeshRequest>,
+) -> MeshApiResult<PermissionApproval> {
+    let mesh = crate::MeshManager { inner };
+    let resolved = mesh
+        .resolve_permission_approval_local(approval_id, req.status)
         .await
-        .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(bundle))
+        .map_err(|e| match e {
+            SymphonyError::NotFound(_) => mesh_err(StatusCode::NOT_FOUND, e),
+            SymphonyError::Validation(_) => mesh_err(StatusCode::BAD_REQUEST, e),
+            other => mesh_err(StatusCode::INTERNAL_SERVER_ERROR, other),
+        })?;
+    Ok(Json(resolved))
 }
 
 async fn handle_mesh_list_delegations(

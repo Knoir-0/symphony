@@ -182,7 +182,6 @@ export interface FoundationStatus {
   goals_count: number;
   code_exec_enabled: boolean;
   workspaces_count: number;
-  ready_for_review_count: number;
   active_delegations: ActiveDelegationView[];
   android_runtime?: AndroidForegroundServiceState | null;
 }
@@ -673,28 +672,6 @@ export type GoalStatus =
   | "discarded"
   | "failed";
 
-export type TaskStatus =
-  | "pending"
-  | "ready"
-  | "leased"
-  | "yielded_requeued"
-  | "completed"
-  | "failed";
-
-export type LeaseStatus = "active" | "completed" | "yielded" | "expired";
-
-export type RunStatus =
-  | "running"
-  | "succeeded"
-  | "aborted_on_yield"
-  | "failed";
-
-export type ArtifactKind =
-  | "unified_diff"
-  | "test_report"
-  | "summary_brief"
-  | "log_excerpt";
-
 export interface RegisteredWorkspace {
   id: string;
   name: string;
@@ -715,81 +692,6 @@ export function isAndroidHostedWorkspace(
     ws.owner_platform === "android" ||
     ws.root_path.trim().startsWith("content://")
   );
-}
-
-export interface CodingGoal {
-  id: string;
-  workspace_id: string | null;
-  title: string;
-  prompt: string;
-  status: GoalStatus;
-  worktree_path: string | null;
-  branch_name: string | null;
-  conductor_node_id: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface TaskPacket {
-  instructions: string;
-  target_files: string[];
-  interfaces_summary: string;
-  constraints: string[];
-  acceptance_checks: string[];
-  max_context_tokens: number;
-}
-
-export interface TaskNode {
-  id: string;
-  goal_id: string;
-  parent_task_id: string | null;
-  role: AgentRole;
-  title: string;
-  status: TaskStatus;
-  depends_on: string[];
-  packet: TaskPacket;
-  assigned_node_id: string | null;
-  retry_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface TaskLease {
-  id: string;
-  task_id: string;
-  worker_node_id: string;
-  status: LeaseStatus;
-  acquired_at: string;
-  heartbeat_at: string;
-  expires_at: string;
-  released_reason: string | null;
-}
-
-export interface TaskRun {
-  id: string;
-  task_id: string;
-  lease_id: string;
-  worker_node_id: string;
-  model_id: string;
-  status: RunStatus;
-  tokens_generated: number;
-  tok_per_sec: number | null;
-  partial_output: string | null;
-  error_text: string | null;
-  started_at: string;
-  ended_at: string | null;
-}
-
-export interface Artifact {
-  id: string;
-  goal_id: string;
-  task_id: string | null;
-  kind: ArtifactKind;
-  title: string;
-  uri_or_path: string | null;
-  sha256: string | null;
-  content_preview: string;
-  created_at: string;
 }
 
 export interface QuestionOption {
@@ -820,19 +722,6 @@ export interface GoalQuestionAnswerInput {
   custom_answer?: string | null;
 }
 
-export interface GoalDetailBundle {
-  goal: CodingGoal;
-  workspace: RegisteredWorkspace | null;
-  tasks: TaskNode[];
-  leases: TaskLease[];
-  runs: TaskRun[];
-  messages: AgentMessage[];
-  artifacts: Artifact[];
-  tool_invocations?: ToolInvocationRecord[];
-  questions?: GoalQuestion[];
-  checkpoints?: ChangeCheckpoint[];
-}
-
 export interface ActiveDelegationView {
   goal_id: string;
   goal_title: string;
@@ -844,26 +733,6 @@ export interface ActiveDelegationView {
   is_remote_worker: boolean;
   yield_handoffs: number;
   started_at: string;
-}
-
-export interface SubmitCodingGoalRequest {
-  workspace_id: string;
-  title: string;
-  prompt: string;
-  test_command_override?: string | null;
-  queue_only?: boolean;
-}
-
-export interface VerificationReport {
-  command: string;
-  passed: boolean;
-  timed_out: boolean;
-  exit_code: number | null;
-  duration_ms: number;
-  stdout: string;
-  stderr: string;
-  summary: string;
-  executed_at: string;
 }
 
 export type SkillScope = "builtin" | "global" | "workspace";

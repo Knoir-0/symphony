@@ -49,10 +49,11 @@ pub use transport::{
     build_mtls_http_client, build_pairing_http_client, probe_mtls_websocket_roundtrip,
     spawn_mtls_mesh_server, ActiveChatStreamSnapshot, AuthenticatedPeer, BundleSyncAck,
     ChatSyncDigest, LanCachedModelBlob, MeshLiveChatEvent, NodeAnnouncementBundle,
-    QueuedGoalsRunResponse, RemoteAbortRequest, RemoteAbortResponse,
-    RemoteActiveAutomationRunsPayload, RemoteAgentChatRequest, RemoteAgentChatSseEvent,
-    RemoteAutomationCancelResponse, RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent,
-    RemoteLiveChatEventsBatch, RemoteSubtaskRequest, RemoteSubtaskSseEvent, YieldAckResponse,
+    RemoteAbortRequest, RemoteAbortResponse, RemoteActiveAutomationRunsPayload,
+    RemoteAgentChatRequest, RemoteAgentChatSseEvent, RemoteAutomationCancelResponse,
+    RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent, RemoteLiveChatEventsBatch,
+    RemoteSubtaskRequest, RemoteSubtaskSseEvent, ResolvePermissionApprovalMeshRequest,
+    YieldAckResponse,
 };
 
 /// Boxed future returned by [`AutomationSyncDelegate`] methods.

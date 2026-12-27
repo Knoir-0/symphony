@@ -249,6 +249,34 @@ impl MeshManager {
         Ok(None)
     }
 
+    /// Ensures any historical attachment blobs referenced by messages in `goal_id` are present
+    /// in the local content-addressed attachment store, lazily fetching missing blobs from
+    /// online paired peers before reconstructing LLM prompt history.
+    pub(crate) async fn ensure_goal_attachments_cached(&self, goal_id: Uuid) {
+        let Ok(messages) = self.inner.runtime.store().list_messages_for_goal(goal_id) else {
+            return;
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for msg in messages {
+            for att in msg.attachments {
+                if !seen.insert(att.sha256.clone()) {
+                    continue;
+                }
+                let already_local = self
+                    .inner
+                    .runtime
+                    .paths()
+                    .read_attachment_blob(&att.sha256)
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !already_local {
+                    let _ = self.get_attachment_blob(&att.sha256).await;
+                }
+            }
+        }
+    }
+
     pub async fn send_chat_turn(
         &self,
         req: SendChatTurnRequest,
@@ -334,6 +362,8 @@ impl MeshManager {
                         read_only,
                         tx,
                         Some(cancel_token),
+                        req.trust_profile_override,
+                        req.approval_timeout_secs,
                     )
                     .await
                 } else {
@@ -528,6 +558,7 @@ impl MeshManager {
 
         let result = match route {
             agent_chat::InferenceRoute::Local => {
+                self.ensure_goal_attachments_cached(goal_id).await;
                 self.inner
                     .runtime
                     .send_chat_turn(
@@ -617,6 +648,7 @@ impl MeshManager {
             trimmed_prompt.to_string(),
             persisted_attachments,
         )?;
+        self.ensure_goal_attachments_cached(goal_id).await;
         let history = rt.store().list_messages_for_goal(goal_id)?;
         let mut llm_messages = vec![symphony_inference::AgentChatMessage {
             role: "system".into(),
@@ -747,6 +779,7 @@ impl MeshManager {
             persisted_attachments,
         )?;
 
+        self.ensure_goal_attachments_cached(goal_id).await;
         let history = self.inner.runtime.store().list_messages_for_goal(goal_id)?;
         let include_media = peer_entry.manifest.compute.supports_vision
             || peer_entry.manifest.compute.supports_audio;

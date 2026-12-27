@@ -400,11 +400,12 @@ impl SymphonyStore {
                 changed = true;
             }
             Some(local_ts) if a.updated_at > local_ts => {
+                let clear_workspace = a.workspace_id.is_none();
                 tx.execute(
                     "UPDATE automations
                      SET name = ?2,
                          prompt = ?3,
-                         workspace_id = COALESCE(?4, workspace_id),
+                         workspace_id = CASE WHEN ?18 = 1 THEN NULL ELSE COALESCE(?4, workspace_id) END,
                          agent_mode = ?5,
                          thinking_level = ?6,
                          model_id = ?7,
@@ -437,6 +438,7 @@ impl SymphonyStore {
                         a.updated_at.to_rfc3339(),
                         trust_profile_str,
                         a.approval_timeout_secs.map(|v| v as i64),
+                        if clear_workspace { 1i64 } else { 0i64 },
                     ],
                 )?;
                 changed = true;
@@ -716,4 +718,101 @@ fn map_automation_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Automatio
         started_at: parse_dt(&row.get::<_, String>(8)?),
         ended_at: ended_raw.as_deref().map(parse_dt),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_automation_bundle_clears_workspace_id_and_backfills_run_goal_id() {
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+
+        let ws = store_a
+            .register_workspace("demo", "/tmp/demo-auto-sync", "main")
+            .unwrap();
+        let goal = store_a
+            .create_goal(Some(ws.id), "Run thread", "Check status", None)
+            .unwrap();
+
+        let now = Utc::now();
+        let mut auto = Automation {
+            id: Uuid::now_v7(),
+            name: "Daily check".into(),
+            prompt: "Summarize repo".into(),
+            workspace_id: Some(ws.id),
+            agent_mode: "agent".into(),
+            thinking_level: ThinkingLevel::Auto,
+            model_id: None,
+            owner_node_id: "node_a".into(),
+            target_node_id: Some("node_a".into()),
+            schedule: AutomationSchedule::Interval {
+                every_minutes: 60,
+                start_at: None,
+            },
+            enabled: true,
+            trust_profile: None,
+            approval_timeout_secs: None,
+            next_run_at: Some(now),
+            last_run_at: Some(now),
+            last_run_status: Some(AutomationRunStatus::Succeeded),
+            created_at: now,
+            updated_at: now,
+        };
+        store_a.insert_automation(&auto).unwrap();
+        let run = AutomationRun {
+            id: Uuid::now_v7(),
+            automation_id: auto.id,
+            goal_id: Some(goal.id),
+            trigger: AutomationTriggerSource::Manual,
+            status: AutomationRunStatus::Succeeded,
+            output_preview: Some("done".into()),
+            error_text: None,
+            tool_calls_count: 1,
+            started_at: now,
+            ended_at: Some(now),
+        };
+        store_a.insert_automation_run(&run).unwrap();
+
+        // Sync automation bundle before goal exists on B -> run inserts with goal_id = None.
+        let bundle1 = store_a.get_automation_bundle(auto.id).unwrap().unwrap();
+        assert!(store_b.sync_automation_bundle(&bundle1).unwrap());
+        assert_eq!(
+            store_b
+                .get_automation(auto.id)
+                .unwrap()
+                .unwrap()
+                .workspace_id,
+            Some(ws.id)
+        );
+        assert_eq!(
+            store_b.list_automation_runs(Some(auto.id), 10).unwrap()[0].goal_id,
+            None
+        );
+
+        // Once the goal syncs to B, re-syncing the automation bundle backfills run.goal_id.
+        let goal_bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        store_b.sync_goal_bundle(&goal_bundle).unwrap();
+        assert!(store_b.sync_automation_bundle(&bundle1).unwrap());
+        assert_eq!(
+            store_b.list_automation_runs(Some(auto.id), 10).unwrap()[0].goal_id,
+            Some(goal.id)
+        );
+
+        // Clearing workspace_id (Project -> General Chat) on A propagates as None on B.
+        auto.workspace_id = None;
+        auto.updated_at = now + chrono::Duration::seconds(5);
+        store_a.update_automation(&auto).unwrap();
+        let bundle2 = store_a.get_automation_bundle(auto.id).unwrap().unwrap();
+        assert!(store_b.sync_automation_bundle(&bundle2).unwrap());
+        assert_eq!(
+            store_b
+                .get_automation(auto.id)
+                .unwrap()
+                .unwrap()
+                .workspace_id,
+            None
+        );
+    }
 }

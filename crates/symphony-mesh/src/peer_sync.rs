@@ -335,12 +335,7 @@ impl MeshInner {
                     d.message_count > *local_cnt || d.updated_at > *local_ts
                 }
             };
-            if need_pull
-                && !self
-                    .orchestrator
-                    .get()
-                    .is_some_and(|orch| orch.is_goal_running(d.goal_id))
-            {
+            if need_pull {
                 if let Ok(resp) = client
                     .get(format!("{base_url}/mesh/v1/goals/{}", d.goal_id))
                     .timeout(Duration::from_secs(4))
@@ -580,6 +575,42 @@ impl MeshInner {
                 {
                     if resp.status().is_success() {
                         if let Ok(bundle) = resp.json::<AutomationSyncBundle>().await {
+                            // Ensure any goal referenced by synced runs exists locally before
+                            // inserting runs & checkpoints so FK checks never strip `goal_id`
+                            // or skip checkpoints on out-of-order sync.
+                            let mut seen_goals = BTreeSet::new();
+                            for run in &bundle.runs {
+                                let Some(gid) = run.goal_id else { continue };
+                                if !seen_goals.insert(gid) {
+                                    continue;
+                                }
+                                let missing_locally =
+                                    self.runtime.store().get_goal(gid).ok().flatten().is_none()
+                                        && !self
+                                            .runtime
+                                            .store()
+                                            .is_goal_deleted(gid)
+                                            .unwrap_or(false);
+                                if missing_locally {
+                                    if let Ok(g_resp) = client
+                                        .get(format!("{base_url}/mesh/v1/goals/{gid}"))
+                                        .timeout(Duration::from_secs(4))
+                                        .send()
+                                        .await
+                                    {
+                                        if g_resp.status().is_success() {
+                                            if let Ok(g_bundle) =
+                                                g_resp.json::<GoalDetailBundle>().await
+                                            {
+                                                let _ = self
+                                                    .runtime
+                                                    .store()
+                                                    .sync_goal_bundle(&g_bundle);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if let Ok(true) = self.runtime.store().sync_automation_bundle(&bundle) {
                                 if let Some(delegate) = self.automation_delegate.get() {
                                     delegate.notify_automation_synced(bundle.automation.id);

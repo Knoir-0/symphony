@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use futures_util::stream::{self, StreamExt};
-use symphony_core::domain::{AgentRole, GoalDetailBundle, NodeId};
+use symphony_core::domain::{AgentRole, NodeId};
 use symphony_core::{Result, SymphonyError};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -12,8 +12,8 @@ use crate::agent_loop::{
 };
 
 use super::{
-    ActiveDelegationView, BoxFuture, OrchestratorEngine, RequestGoalRevision,
-    SubmitCodingGoalRequest, WorkspaceExecPort, WorktreeWriteLockExecPort,
+    ActiveDelegationView, BoxFuture, OrchestratorEngine, WorkspaceExecPort,
+    WorktreeWriteLockExecPort,
 };
 
 impl SubagentDelegationPort for OrchestratorEngine {
@@ -258,13 +258,6 @@ impl SubagentDelegationPort for OrchestratorEngine {
         })
     }
 
-    fn escalate_to_coding_goal(
-        &self,
-        req: SubmitCodingGoalRequest,
-    ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-        Box::pin(async move { self.submit_coding_goal(req).await })
-    }
-
     fn mesh_status(&self) -> BoxFuture<'_, Result<MeshStatusReport>> {
         Box::pin(async move {
             let (local_id, local_name) = self.mesh_port.local_node_identity()?;
@@ -378,17 +371,6 @@ impl SubagentDelegationPort for OrchestratorEngine {
             .local_node_identity()
             .ok()
             .map(|(id, name)| (id.to_string(), name))
-    }
-
-    fn revise_coding_goal(
-        &self,
-        req: RequestGoalRevision,
-    ) -> BoxFuture<'_, Result<GoalDetailBundle>> {
-        Box::pin(async move { self.request_revision(req).await })
-    }
-
-    fn run_queued_goals(&self) -> BoxFuture<'_, Result<usize>> {
-        Box::pin(async move { self.start_queued_goals().await })
     }
 }
 

@@ -213,6 +213,7 @@ export interface OrchestrateViewProps {
   answeringQuestions: boolean;
   pendingApprovals: PermissionApproval[];
   resolvingApproval: boolean;
+  bundleSyncNonce?: number;
   isGenerating: boolean;
   generatingGoalIds: Record<string, boolean>;
   unreadGoalIds: Record<string, boolean>;
@@ -330,6 +331,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     answeringQuestions,
     pendingApprovals,
     resolvingApproval,
+    bundleSyncNonce = 0,
     isGenerating,
     generatingGoalIds,
     unreadGoalIds,
@@ -1263,7 +1265,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
 
   useEffect(() => {
     void refreshGoalCheckpoints();
-  }, [refreshGoalCheckpoints, timeline.length]);
+  }, [refreshGoalCheckpoints, timeline.length, bundleSyncNonce]);
 
   useEffect(() => {
     const wasGenerating = prevGeneratingCheckpointsRef.current;

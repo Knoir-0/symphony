@@ -931,6 +931,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         LiveTurnGuard::start(mesh.inner.clone(), goal_id, cfg.node_id.to_string(), true);
     mesh.broadcast_goal_bundle(goal_id).await;
 
+    mesh.ensure_goal_attachments_cached(goal_id).await;
     let history_raw: Vec<_> = runtime
         .store()
         .list_messages_for_goal(goal_id)?
@@ -1443,13 +1444,6 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             })
         }
 
-        fn escalate_to_coding_goal(
-            &self,
-            req: symphony_orchestrator::SubmitCodingGoalRequest,
-        ) -> BoxFuture<'_, Result<symphony_core::domain::GoalDetailBundle>> {
-            self.inner.escalate_to_coding_goal(req)
-        }
-
         fn mesh_status(&self) -> BoxFuture<'_, Result<symphony_orchestrator::MeshStatusReport>> {
             self.inner.mesh_status()
         }
@@ -1870,6 +1864,8 @@ pub(crate) async fn run_remote_workspace_agent_turn(
     read_only: bool,
     tx: Option<mpsc::UnboundedSender<RemoteAgentChatSseEvent>>,
     external_cancel: Option<CancellationToken>,
+    trust_profile_override: Option<symphony_core::permissions::TrustProfile>,
+    approval_timeout_secs: Option<u64>,
 ) -> Result<ChatTurnResponse> {
     let trimmed = prompt.trim();
     if trimmed.is_empty() && attachments.is_empty() {
@@ -2023,6 +2019,8 @@ pub(crate) async fn run_remote_workspace_agent_turn(
                 read_only,
                 thinking_level,
                 attachments: attachments.clone(),
+                trust_profile_override,
+                approval_timeout_secs,
             })
             .send() => r,
     };
@@ -2070,8 +2068,8 @@ pub(crate) async fn run_remote_workspace_agent_turn(
             tx,
             Some(remote_exec),
             Some(cancel_token),
-            None,
-            None,
+            trust_profile_override,
+            approval_timeout_secs,
         )
         .await;
     }
