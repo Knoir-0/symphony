@@ -38,11 +38,12 @@ use background_jobs::{
 };
 pub use context::strip_think_blocks;
 use context::{
-    calibrated_messages_tokens, compact_conversation_messages, compact_older_tool_outputs,
-    context_warn_trigger_tokens, dedupe_turn_context_sections, extract_markdown_questions,
-    mechanical_compact_target_tokens, mechanical_compact_trigger_tokens,
-    parse_context_overflow_error, push_user_notice, strip_think_blocks_for_history,
-    trim_messages_for_context_recovery, trim_messages_for_wrap_up,
+    auto_match_skill_budget, auto_match_skill_token_cap, calibrated_messages_tokens,
+    compact_conversation_messages, compact_older_tool_outputs, context_warn_trigger_tokens,
+    dedupe_turn_context_sections, effective_prompt_text_for_skill_match, estimate_text_tokens,
+    extract_markdown_questions, mechanical_compact_target_tokens,
+    mechanical_compact_trigger_tokens, parse_context_overflow_error, push_user_notice,
+    strip_think_blocks_for_history, trim_messages_for_context_recovery, trim_messages_for_wrap_up,
 };
 pub(crate) use context::{
     clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
@@ -167,9 +168,6 @@ pub struct AgentLoopConfig {
     pub allow_web_tools: bool,
     /// Opt-in flag to expose `git_push` and `create_pull_request`.
     pub allow_git_push: bool,
-    /// When `true` and auto-matched skills declare `recommended_tools`, trim non-essential tools
-    /// to reduce prompt tokens for smaller local GGUFs.
-    pub trim_tools_to_skills: bool,
     /// Grace period (in milliseconds) before eligible long-running tools (`run_shell`,
     /// `delegate_subtasks`, `mcp__*`, and slow web calls)
     /// automatically detach into a background job and return a `job_id`.
@@ -479,50 +477,6 @@ where
         enriched_system.push_str(&skill_index);
     }
 
-    let auto_skills = skill_catalog.auto_match_with_stack_excluding(
-        initial_user_prompt,
-        config.role,
-        2,
-        2,
-        config.model_tier,
-        excluded_skills,
-    );
-    let mut loaded_skills = Vec::new();
-    let mut preferred_tools: Vec<String> = Vec::new();
-    let mut turn_context_sections: Vec<String> = Vec::new();
-
-    for sk in &auto_skills {
-        loaded_skills.push(sk.name.clone());
-        for t in &sk.recommended_tools {
-            if !preferred_tools.contains(t) {
-                preferred_tools.push(t.clone());
-            }
-        }
-        on_event(AgentLoopEvent::SkillLoaded {
-            skill_name: sk.name.clone(),
-            scope: format!("{:?}", sk.scope).to_lowercase(),
-        });
-        turn_context_sections.push(format!(
-            "### Active Skill: `{}`\n{}",
-            sk.name, sk.instructions
-        ));
-    }
-
-    if has_ready_remote_peer && !loaded_skills.iter().any(|s| s == "mesh-delegation") {
-        if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
-            turn_context_sections.push(format!(
-                "Mesh Skill Available:\n- `{}`: {}",
-                mesh_skill.name, mesh_skill.description
-            ));
-        }
-    }
-
-    // Only trim/expand `openai_tools` dynamically on small-context models (<= 16K) where every
-    // few hundred tokens matter. On >16K contexts, keep the full role tool schema fixed for the
-    // session so `load_skill` never mutates `tools` and invalidates the KV cache from token 0.
-    let allow_dynamic_tool_trim =
-        config.trim_tools_to_skills && config.context_length.is_some_and(|c| c > 0 && c <= 16_384);
-
     let (mut permission_policy, mut approved_once_calls) =
         tool_dispatch::build_session_permission_policy(config, store);
 
@@ -534,20 +488,14 @@ where
         allow_git_push: false,
         allow_delegation: delegation_port.is_some(),
         allowed_permissions: None,
-        preferred_tools: if allow_dynamic_tool_trim && !preferred_tools.is_empty() {
-            Some(preferred_tools.clone())
-        } else {
-            None
-        },
     });
     role_tools.retain(|t| t.category != ToolCategory::Git);
     if is_android_hosted {
         role_tools.retain(|t| t.category != ToolCategory::Shell && t.category != ToolCategory::Mcp);
     }
     role_tools.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
-    let mut allowed_tool_names: HashSet<String> =
-        role_tools.iter().map(|t| t.name.clone()).collect();
+    let openai_tools = ToolRegistry::to_openai_tools_json(&role_tools);
+    let allowed_tool_names: HashSet<String> = role_tools.iter().map(|t| t.name.clone()).collect();
 
     if is_android_hosted && !config.read_only {
         enriched_system.push_str(
@@ -555,15 +503,8 @@ where
         );
     }
 
-    if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
-        if !memories.is_empty() {
-            let mut block = String::from("Workspace Memories (use `memory` `recall` to read):\n");
-            for m in &memories {
-                block.push_str(&format!("- `{}`\n", m.key));
-            }
-            turn_context_sections.push(block.trim_end().to_string());
-        }
-    }
+    let mut turn_context_sections: Vec<String> = Vec::new();
+    let mut loaded_skills: Vec<String> = Vec::new();
 
     if config.include_xml_tool_guide && !role_tools.is_empty() {
         enriched_system.push_str("\n\n");
@@ -599,11 +540,6 @@ where
         {
             enriched_system.push_str("\n\n");
             enriched_system.push_str(&static_orch);
-        }
-        if let Some(live_mesh) =
-            build_live_mesh_snapshot(mesh_report.as_ref(), &allowed_tool_names, config.read_only)
-        {
-            turn_context_sections.push(live_mesh);
         }
     }
 
@@ -649,7 +585,89 @@ where
             messages.push(h);
         }
     }
+
+    // Dynamically scale auto-matched skill budget based on remaining available context headroom
+    // (after system prompt, fixed tool schemas, normalized history, and current user text).
+    let match_prompt_text = effective_prompt_text_for_skill_match(initial_user_prompt, &messages);
+    let available_tokens = config.context_length.filter(|&c| c > 0).map(|ctx_len| {
+        let used = estimate_messages_tokens(&messages, &openai_tools)
+            + estimate_text_tokens(initial_user_prompt);
+        (ctx_len as usize).saturating_sub(used)
+    });
+    let (max_workflow, max_stack, max_total) = auto_match_skill_budget(available_tokens);
+    let skill_token_cap = auto_match_skill_token_cap(available_tokens);
+
+    let candidate_auto_skills = skill_catalog.auto_match_with_budget_excluding(
+        &match_prompt_text,
+        config.role,
+        max_workflow,
+        max_stack,
+        max_total,
+        config.model_tier,
+        excluded_skills,
+    );
+    let mut candidate_skill_sections: Vec<(String, String, String)> = Vec::new();
+    let mut injected_skill_tokens = 0usize;
+    for sk in &candidate_auto_skills {
+        let section = format!("### Active Skill: `{}`\n{}", sk.name, sk.instructions);
+        let section_tokens = estimate_text_tokens(&section);
+        if let Some(cap) = skill_token_cap {
+            if cap == 0 || injected_skill_tokens.saturating_add(section_tokens) > cap {
+                continue;
+            }
+        }
+        injected_skill_tokens = injected_skill_tokens.saturating_add(section_tokens);
+        candidate_skill_sections.push((
+            sk.name.clone(),
+            format!("{:?}", sk.scope).to_lowercase(),
+            section,
+        ));
+    }
+
+    let matched_mesh_skill = candidate_skill_sections
+        .iter()
+        .any(|(name, _, _)| name == "mesh-delegation");
+    for (_, _, section) in &candidate_skill_sections {
+        turn_context_sections.push(section.clone());
+    }
+
+    if has_ready_remote_peer && !matched_mesh_skill {
+        if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
+            turn_context_sections.push(format!(
+                "Mesh Skill Available:\n- `{}`: {}",
+                mesh_skill.name, mesh_skill.description
+            ));
+        }
+    }
+
+    if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
+        if !memories.is_empty() {
+            let mut block = String::from("Workspace Memories (use `memory` `recall` to read):\n");
+            for m in &memories {
+                block.push_str(&format!("- `{}`\n", m.key));
+            }
+            turn_context_sections.push(block.trim_end().to_string());
+        }
+    }
+
+    if delegation_port.is_some() {
+        if let Some(live_mesh) =
+            build_live_mesh_snapshot(mesh_report.as_ref(), &allowed_tool_names, config.read_only)
+        {
+            turn_context_sections.push(live_mesh);
+        }
+    }
+
     let turn_context_sections = dedupe_turn_context_sections(&messages, turn_context_sections);
+    for (skill_name, scope, section) in candidate_skill_sections {
+        if turn_context_sections
+            .iter()
+            .any(|kept| kept.trim() == section.trim())
+        {
+            loaded_skills.push(skill_name.clone());
+            on_event(AgentLoopEvent::SkillLoaded { skill_name, scope });
+        }
+    }
     let turn_context_block = if turn_context_sections.is_empty() {
         None
     } else {
@@ -1486,7 +1504,7 @@ where
                         arguments: call.arguments.clone(),
                     });
 
-                    let mut outcome = if let Some(err_msg) = call.malformed_args_error() {
+                    let outcome = if let Some(err_msg) = call.malformed_args_error() {
                         let detailed = if out.truncated {
                             format!(
                                 "{err_msg} (Generation was truncated by the model's context/output limit; reduce payload size or batch smaller edits.)"
@@ -1629,6 +1647,7 @@ where
                                         exec_port,
                                         tool_registry,
                                         skill_catalog,
+                                        excluded_skills,
                                         mcp_manager,
                                         delegation_port.as_ref(),
                                         approval_waiter.as_ref(),
@@ -1676,6 +1695,7 @@ where
                                     exec_port,
                                     tool_registry,
                                     skill_catalog,
+                                    excluded_skills,
                                     mcp_manager,
                                     delegation_port.as_ref(),
                                     approval_waiter.as_ref(),
@@ -1699,78 +1719,7 @@ where
                     // legitimate re-checks (e.g. `run_tests` -> `edit_file` -> `run_tests`) are
                     // not misclassified as duplicate loops. Keep this call's own signature so
                     // repeating the exact same mutating call back-to-back is still caught.
-                    if let BatchCallOutcome::Finished(ref mut exec_out) = outcome {
-                        if call.name == "load_skill"
-                            && exec_out.success
-                            && allow_dynamic_tool_trim
-                            && !preferred_tools.is_empty()
-                        {
-                            let loaded_name = call
-                                .arguments
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim();
-                            if let Some(doc) = skill_catalog.get_enabled(loaded_name) {
-                                let mut added_pref = false;
-                                for t in &doc.recommended_tools {
-                                    if !preferred_tools.contains(t) {
-                                        preferred_tools.push(t.clone());
-                                        added_pref = true;
-                                    }
-                                }
-                                if added_pref {
-                                    let mut updated_tools =
-                                        tool_registry.tools_for_filter(&ToolFilter {
-                                            role: Some(config.role),
-                                            read_only: config.read_only,
-                                            allow_web_tools: config.allow_web_tools,
-                                            allow_git_push: false,
-                                            allow_delegation: delegation_port.is_some(),
-                                            allowed_permissions: None,
-                                            preferred_tools: Some(preferred_tools.clone()),
-                                        });
-                                    updated_tools.retain(|t| t.category != ToolCategory::Git);
-                                    if is_android_hosted {
-                                        updated_tools.retain(|t| {
-                                            t.category != ToolCategory::Shell
-                                                && t.category != ToolCategory::Mcp
-                                        });
-                                    }
-                                    updated_tools.sort_by(|a, b| a.name.cmp(&b.name));
-                                    let newly_unlocked: Vec<_> = updated_tools
-                                        .iter()
-                                        .filter(|t| !allowed_tool_names.contains(&t.name))
-                                        .collect();
-                                    if !newly_unlocked.is_empty() {
-                                        if config.include_xml_tool_guide {
-                                            exec_out.output.push_str("\n\nNewly unlocked tools:\n");
-                                            for t in &newly_unlocked {
-                                                let props = t
-                                                    .parameters_schema
-                                                    .get("properties")
-                                                    .and_then(Value::as_object)
-                                                    .map(|m| {
-                                                        m.keys()
-                                                            .map(String::as_str)
-                                                            .collect::<Vec<_>>()
-                                                            .join(", ")
-                                                    })
-                                                    .unwrap_or_default();
-                                                exec_out.output.push_str(&format!(
-                                                    "- `{}` ({}): {}\n",
-                                                    t.name, props, t.description
-                                                ));
-                                            }
-                                        }
-                                        openai_tools =
-                                            ToolRegistry::to_openai_tools_json(&updated_tools);
-                                        allowed_tool_names =
-                                            updated_tools.iter().map(|t| t.name.clone()).collect();
-                                    }
-                                }
-                            }
-                        }
+                    if let BatchCallOutcome::Finished(ref exec_out) = outcome {
                         let is_mutating_success = exec_out.success
                             && ((!is_concurrent_safe_tool(&call.name, &call.arguments)
                                 && !matches!(

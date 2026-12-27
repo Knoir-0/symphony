@@ -53,9 +53,8 @@ pub struct SkillDocument {
     #[serde(default)]
     pub auto_match: Vec<String>,
     /// Optional workspace manifest files or extension globs (e.g. `Cargo.toml`, `package.json`, `*.csproj`).
-    /// When non-empty and a workspace root is known, this skill is only active if at least one
-    /// listed file exists at the workspace root or one level down in common monorepo subdirs
-    /// (`apps/`, `packages/`, `crates/`, `services/`, `backend/`, `frontend/`).
+    /// When non-empty, this skill is only active when a workspace root is scanned and at least one
+    /// listed file exists within the scanned workspace tree (up to `MAX_MANIFEST_SCAN_DEPTH`).
     #[serde(default)]
     pub detect_files: Vec<String>,
     #[serde(default)]
@@ -227,8 +226,9 @@ impl SkillCatalog {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
             let skill_file = if path.is_dir() {
                 path.join("SKILL.md")
             } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
@@ -267,13 +267,14 @@ impl SkillCatalog {
     }
 
     /// Returns `true` if `skill` is applicable to the current workspace (honoring `detect_files`
-    /// manifest detection when a workspace root is known).
+    /// manifest detection). When `detect_files` is non-empty and no workspace root was scanned,
+    /// returns `false` so stack-specific skills don't flood prompts on unscanned/remote/mobile workspaces.
     pub fn matches_workspace(&self, skill: &SkillDocument) -> bool {
         if skill.detect_files.is_empty() {
             return true;
         }
         let (Some(ws_root), Some(index)) = (&self.workspace_root, &self.manifest_index) else {
-            return true;
+            return false;
         };
         skill
             .detect_files
@@ -337,7 +338,35 @@ impl SkillCatalog {
         model_tier: Option<ModelTier>,
         excluded_names: &[&str],
     ) -> Vec<SkillDocument> {
-        let mut selected = Vec::with_capacity(max_workflow + max_stack);
+        self.auto_match_with_budget_excluding(
+            goal_text,
+            role,
+            max_workflow,
+            max_stack,
+            max_workflow.saturating_add(max_stack),
+            model_tier,
+            excluded_names,
+        )
+    }
+
+    /// Selects up to `max_workflow` non-stack skills and up to `max_stack` `language_stack` skills,
+    /// capped at `max_total` overall in relevance order, excluding `excluded_names` and filtering by
+    /// `role`, workspace manifests, and `model_tier`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn auto_match_with_budget_excluding(
+        &self,
+        goal_text: &str,
+        role: AgentRole,
+        max_workflow: usize,
+        max_stack: usize,
+        max_total: usize,
+        model_tier: Option<ModelTier>,
+        excluded_names: &[&str],
+    ) -> Vec<SkillDocument> {
+        if max_total == 0 || (max_workflow == 0 && max_stack == 0) {
+            return Vec::new();
+        }
+        let mut selected = Vec::with_capacity(max_total.min(max_workflow + max_stack));
         let mut workflow_count = 0usize;
         let mut stack_count = 0usize;
         for doc in self.score_auto_match(goal_text, role, model_tier) {
@@ -353,15 +382,36 @@ impl SkillCatalog {
                 selected.push(doc.clone());
                 workflow_count += 1;
             }
-            if workflow_count >= max_workflow && stack_count >= max_stack {
+            if selected.len() >= max_total
+                || (workflow_count >= max_workflow && stack_count >= max_stack)
+            {
                 break;
             }
         }
 
-        // Single-language workspace fallback: when at least one workflow playbook matched,
-        // no `language_stack` matched explicitly, and the workspace has exactly one active
-        // language stack for this role/tier, attach it automatically.
-        if stack_count == 0 && max_stack > 0 && workflow_count > 0 && self.manifest_index.is_some()
+        // Single-language workspace fallback: for Coder/Verifier turns where a code-oriented
+        // workflow playbook matched, no `language_stack` matched explicitly, budget remains, and
+        // the workspace has exactly one active language stack for this role/tier, attach it.
+        const STACK_FALLBACK_WORKFLOWS: &[&str] = &[
+            "bug-hunter-debugger",
+            "tdd-and-testing",
+            "safe-refactor",
+            "performance-profiler",
+            "api-contract-engineer",
+            "database-sql-engineer",
+            "pr-code-reviewer",
+            "security-auditor",
+            "dependency-upgrader",
+        ];
+        if stack_count == 0
+            && max_stack > 0
+            && selected.len() < max_total
+            && workflow_count > 0
+            && matches!(role, AgentRole::Coder | AgentRole::Verifier)
+            && self.manifest_index.is_some()
+            && selected
+                .iter()
+                .any(|s| STACK_FALLBACK_WORKFLOWS.contains(&s.name.as_str()))
         {
             let mut active_stacks = self.skills.values().filter(|s| {
                 s.enabled
@@ -488,16 +538,17 @@ impl SkillCatalog {
     }
 }
 
-/// Writes a custom `SKILL.md` file into `base_dir/<name>/SKILL.md` after validating `name`.
+/// Writes a custom `SKILL.md` file into `base_dir/<name>/SKILL.md` after validating both the
+/// requested `name` and the parsed frontmatter `name` field.
 pub fn save_custom_skill(
     base_dir: &Path,
     name: &str,
     markdown_content: &str,
 ) -> Result<SkillDocument> {
-    let clean = sanitize_skill_name(name)?;
+    let _ = sanitize_skill_name(name)?;
     let mut doc = parse_skill_markdown(markdown_content, SkillScope::Global, None)?;
-    // Keep directory name and parsed frontmatter name aligned so deletion always finds the folder.
-    let dir_name = sanitize_skill_name(&doc.name).unwrap_or(clean);
+    // Reject unsanitized frontmatter names rather than writing a file that later fails delete/toggle.
+    let dir_name = sanitize_skill_name(&doc.name)?;
     doc.name = dir_name.clone();
     let dir = base_dir.join(&dir_name);
     std::fs::create_dir_all(&dir)?;
@@ -507,12 +558,17 @@ pub fn save_custom_skill(
     Ok(doc)
 }
 
-/// Deletes a custom `SKILL.md` directory from `base_dir/<name>`.
+/// Deletes a custom `SKILL.md` directory (`base_dir/<name>`) or loose file (`base_dir/<name>.md`).
 pub fn delete_custom_skill(base_dir: &Path, name: &str) -> Result<bool> {
     let clean = sanitize_skill_name(name)?;
     let dir = base_dir.join(&clean);
     if dir.is_dir() {
         std::fs::remove_dir_all(&dir)?;
+        return Ok(true);
+    }
+    let loose = base_dir.join(format!("{clean}.md"));
+    if loose.is_file() {
+        std::fs::remove_file(&loose)?;
         return Ok(true);
     }
     Ok(false)
@@ -584,20 +640,8 @@ pub fn parse_skill_markdown(
     scope: SkillScope,
     source_path: Option<String>,
 ) -> Result<SkillDocument> {
-    let trimmed = raw.trim_start();
-    let (frontmatter, body) = if let Some(rest) = trimmed.strip_prefix("---") {
-        let rest = rest.trim_start_matches(['\r', '\n']);
-        if let Some(end_idx) = rest.find("\n---") {
-            let fm = &rest[..end_idx];
-            let after = &rest[end_idx + 4..];
-            let body = after.trim_start_matches(['\r', '\n']).trim().to_string();
-            (fm, body)
-        } else {
-            ("", trimmed.to_string())
-        }
-    } else {
-        ("", trimmed.to_string())
-    };
+    let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
+    let (frontmatter, body) = split_frontmatter(trimmed);
 
     let mut name = String::new();
     let mut description = String::new();
@@ -768,14 +812,71 @@ pub fn parse_skill_markdown(
     })
 }
 
+/// Splits YAML-like frontmatter delimited by standalone `---` lines from the markdown body.
+fn split_frontmatter(trimmed: &str) -> (&str, String) {
+    let Some(first_nl) = trimmed.find('\n') else {
+        return ("", trimmed.to_string());
+    };
+    if trimmed[..first_nl].trim() != "---" {
+        return ("", trimmed.to_string());
+    }
+    let after_open = &trimmed[first_nl + 1..];
+    let mut offset = 0usize;
+    while offset <= after_open.len() {
+        let rest = &after_open[offset..];
+        let (line, next_offset) = match rest.find('\n') {
+            Some(nl) => (&rest[..nl], offset + nl + 1),
+            None => (rest, after_open.len() + 1),
+        };
+        if line.trim() == "---" {
+            let fm = &after_open[..offset];
+            let body_slice = if next_offset <= after_open.len() {
+                &after_open[next_offset..]
+            } else {
+                ""
+            };
+            return (fm, body_slice.trim().to_string());
+        }
+        offset = next_offset;
+    }
+    ("", trimmed.to_string())
+}
+
 fn parse_inline_list(raw: &str) -> Vec<String> {
-    raw.trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    let inner = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+
+    for ch in inner.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+            }
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                if current.trim().is_empty() {
+                    current.clear();
+                    quote = Some(ch);
+                } else {
+                    current.push(ch);
+                }
+            }
+            None if ch == ',' => {
+                let item = current.trim().trim_matches('"').trim_matches('\'');
+                if !item.is_empty() {
+                    items.push(item.to_string());
+                }
+                current.clear();
+            }
+            None => current.push(ch),
+        }
+    }
+    let item = current.trim().trim_matches('"').trim_matches('\'');
+    if !item.is_empty() {
+        items.push(item.to_string());
+    }
+    items
 }
 
 fn scope_priority(scope: SkillScope) -> u8 {

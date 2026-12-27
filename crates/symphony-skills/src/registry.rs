@@ -109,9 +109,6 @@ pub struct ToolFilter {
     /// Optional explicit set of permitted [`ToolPermission`] capabilities.
     /// When `None`, the allowed set is derived from `read_only`, `allow_web_tools`, and `allow_git_push`.
     pub allowed_permissions: Option<Vec<ToolPermission>>,
-    /// Optional preferred tool names (e.g. from active skills' `recommended_tools`) used to trim
-    /// non-essential tools on small local models.
-    pub preferred_tools: Option<Vec<String>>,
 }
 
 /// Central registry of all built-in Symphony tools and dynamically connected MCP tools.
@@ -174,13 +171,11 @@ impl ToolRegistry {
             allow_git_push: false,
             allow_delegation: true,
             allowed_permissions: None,
-            preferred_tools: None,
         })
     }
 
     /// Returns tools permitted under a full [`ToolFilter`] policy (role, granular permissions,
-    /// read-only mode, web opt-in, git push opt-in, delegation availability, and optional
-    /// small-model tool trimming).
+    /// read-only mode, web opt-in, git push opt-in, and delegation availability).
     pub fn tools_for_filter(&self, filter: &ToolFilter) -> Vec<ToolDefinition> {
         let effective_permissions: Vec<ToolPermission> =
             if let Some(explicit) = &filter.allowed_permissions {
@@ -201,8 +196,7 @@ impl ToolRegistry {
                 perms
             };
 
-        let mut selected: Vec<ToolDefinition> = self
-            .tools
+        self.tools
             .values()
             .filter(|t| {
                 if !t.enabled {
@@ -219,27 +213,7 @@ impl ToolRegistry {
                 t.has_required_permissions(&effective_permissions)
             })
             .cloned()
-            .collect();
-
-        if let Some(preferred) = &filter.preferred_tools {
-            if !preferred.is_empty() {
-                const ALWAYS_KEEP: &[&str] = &[
-                    "files",
-                    "file",
-                    "run_shell",
-                    "load_skill",
-                    "memory",
-                    "compact_context",
-                ];
-                selected.retain(|t| {
-                    ALWAYS_KEEP.contains(&t.name.as_str())
-                        || preferred.iter().any(|p| p == &t.name)
-                        || t.category == ToolCategory::Mcp
-                        || t.category == ToolCategory::Custom
-                });
-            }
-        }
-        selected
+            .collect()
     }
 
     /// Serializes a subset of tools into OpenAI `/v1/chat/completions` `tools` array format.

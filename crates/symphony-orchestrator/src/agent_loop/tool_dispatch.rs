@@ -43,6 +43,7 @@ pub(super) async fn dispatch_single_tool<F>(
     exec_port: &Arc<dyn WorkspaceExecPort>,
     tool_registry: &ToolRegistry,
     skill_catalog: &SkillCatalog,
+    excluded_skills: &[&str],
     mcp_manager: Option<&McpClientManager>,
     delegation_port: Option<&Arc<dyn SubagentDelegationPort>>,
     approval_waiter: Option<&Arc<dyn ApprovalWaiterPort>>,
@@ -187,6 +188,13 @@ where
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            if excluded_skills.contains(&name) {
+                return ToolExecutionOutput::err(
+                    "load_skill",
+                    format!("skill '{name}' is unavailable in this session (required runtime capability is not currently active)"),
+                    started.elapsed().as_millis() as u64,
+                );
+            }
             if let Some(doc) = skill_catalog.get(name) {
                 if !doc.enabled {
                     return ToolExecutionOutput::err(

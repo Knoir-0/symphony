@@ -108,6 +108,8 @@ interface PlaybookDraft {
   roles: string;
   recommendedTools: string;
   autoMatch: string;
+  detectFiles: string[];
+  minModelTier: string | null;
   instructions: string;
 }
 
@@ -136,11 +138,11 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     description:
       "Structured review pass checking architecture, edge cases, and test coverage.",
     roles: "coder, verifier",
-    recommendedTools: "file, files, git",
+    recommendedTools: "file, files, run_shell",
     autoMatch: "code review, pull request, diff",
     instructions: `# Code Review Workflow
 
-1. Inspect changed files via \`git\` diff and \`file\` (\`action: "read"\`).
+1. Inspect changed files via \`git diff\` using \`run_shell\` and \`file\` (\`action: "read"\`).
 2. Check error handling, edge cases, and cross-platform invariants.
 3. Verify relevant test suites and linters pass before approving.`,
   },
@@ -166,11 +168,11 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     description:
       "Keep README, design docs, and release notes aligned with recent changes.",
     roles: "researcher",
-    recommendedTools: "file, git",
+    recommendedTools: "file, files, run_shell",
     autoMatch: "docs, readme, changelog, release notes",
     instructions: `# Docs & Release Sync
 
-1. Inspect recent commits using \`git\` log.
+1. Inspect recent commits using \`git log\` via \`run_shell\` (when available).
 2. Compare changed APIs, flags, or UI patterns against project docs.
 3. Update documentation concisely and summarize user-facing changes.`,
   },
@@ -184,6 +186,8 @@ function createEmptyPlaybookDraft(domain = "custom"): PlaybookDraft {
     roles: "conductor, researcher, coder, verifier",
     recommendedTools: "files, file, run_shell",
     autoMatch: "",
+    detectFiles: [],
+    minModelTier: null,
     instructions: `# Workflow
 
 1. Inspect the relevant files using \`files\` (\`action: "grep"\`) and \`file\` (\`action: "read"\`).
@@ -200,6 +204,8 @@ function playbookDraftFromDocument(doc: SkillDocument): PlaybookDraft {
     roles: doc.roles.join(", "),
     recommendedTools: doc.recommended_tools.join(", "),
     autoMatch: doc.auto_match.join(", "),
+    detectFiles: doc.detect_files ?? [],
+    minModelTier: doc.min_model_tier ?? null,
     instructions: doc.instructions || "",
   };
 }
@@ -209,6 +215,10 @@ function parseCsvList(raw: string): string[] {
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+function formatYamlInlineItem(item: string): string {
+  return /[,\[\]:#]|^\.|^\*/.test(item) ? JSON.stringify(item) : item;
 }
 
 function serializeSkillMarkdown(draft: PlaybookDraft): string {
@@ -224,13 +234,19 @@ function serializeSkillMarkdown(draft: PlaybookDraft): string {
     `name: ${cleanName}`,
     `description: ${cleanDescription || "Custom playbook."}`,
     `domain: ${cleanDomain}`,
-    `roles: [${roles.join(", ")}]`,
-    `tools: [${tools.join(", ")}]`,
-    `auto_match: [${autoMatch.join(", ")}]`,
-    "---",
-    draft.instructions.trim(),
-    "",
+    `roles: [${roles.map(formatYamlInlineItem).join(", ")}]`,
+    `tools: [${tools.map(formatYamlInlineItem).join(", ")}]`,
+    `auto_match: [${autoMatch.map(formatYamlInlineItem).join(", ")}]`,
   ];
+  if (draft.detectFiles.length > 0) {
+    lines.push(
+      `detect_files: [${draft.detectFiles.map(formatYamlInlineItem).join(", ")}]`,
+    );
+  }
+  if (draft.minModelTier) {
+    lines.push(`min_model_tier: ${draft.minModelTier}`);
+  }
+  lines.push("---", draft.instructions.trim(), "");
   return lines.join("\n");
 }
 
@@ -714,6 +730,8 @@ export function SkillsView({
       roles: tpl.roles,
       recommendedTools: tpl.recommendedTools,
       autoMatch: tpl.autoMatch,
+      detectFiles: [],
+      minModelTier: null,
       instructions: tpl.instructions,
     });
   };

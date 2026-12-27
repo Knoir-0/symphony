@@ -759,6 +759,8 @@ export interface SkillSummary {
 }
 
 export interface SkillDocument extends SkillSummary {
+  detect_files?: string[];
+  min_model_tier?: string | null;
   source_path?: string | null;
   instructions: string;
 }

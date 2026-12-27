@@ -1,5 +1,5 @@
 //! `symphony-skills` — Unified agent Tool Registry, 3-tier `SKILL.md` playbook loader,
-//! 24 built-in engineering playbooks, and persistent MCP client integration.
+//! 23 built-in engineering playbooks, and persistent MCP client integration.
 
 pub mod builtin_skills;
 pub mod custom_tools;
@@ -34,7 +34,7 @@ mod tests {
     use symphony_core::domain::{AgentRole, ModelTier};
 
     #[test]
-    fn discovers_all_24_builtin_skills_and_respects_workspace_override_and_manifests() {
+    fn discovers_all_23_builtin_skills_and_respects_workspace_override_and_manifests() {
         let tmp = tempfile::tempdir().unwrap();
         let global_dir = tmp.path().join("global_skills");
         let ws_root = tmp.path().join("workspace");
@@ -161,7 +161,6 @@ mod tests {
             allow_git_push: true,
             allow_delegation: false,
             allowed_permissions: None,
-            preferred_tools: None,
         });
         assert!(opted_in.iter().any(|t| t.name == "web"));
         assert!(!opted_in.iter().any(|t| t.name == "git"));
@@ -505,33 +504,14 @@ mod tests {
             .format_skill_index_for_role(AgentRole::Coder)
             .contains("dependency-upgrader"));
 
-        // Memory tool survives preferred_tools trimming for both writers and read-only / Plan mode;
-        // Orchestration tools are no longer unconditionally kept when not in preferred_tools.
-        let reg = ToolRegistry::with_builtins();
-        let trimmed_writer = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Conductor),
-            read_only: false,
-            allow_web_tools: false,
-            allow_git_push: false,
-            allow_delegation: true,
-            allowed_permissions: None,
-            preferred_tools: Some(vec!["read_file".into()]),
-        });
-        assert!(trimmed_writer.iter().any(|t| t.name == "memory"));
-        assert!(trimmed_writer.iter().any(|t| t.name == "run_shell"));
-        assert!(!trimmed_writer.iter().any(|t| t.name == "manage_goal"));
-
-        let trimmed_ro = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Researcher),
-            read_only: true,
-            allow_web_tools: false,
-            allow_git_push: false,
-            allow_delegation: false,
-            allowed_permissions: None,
-            preferred_tools: Some(vec!["read_file".into()]),
-        });
-        assert!(trimmed_ro.iter().any(|t| t.name == "memory"));
-        assert!(!trimmed_ro.iter().any(|t| t.name == "run_shell"));
+        // Unscanned / None workspace_root also hides manifest-gated stack skills so Android/remote
+        // workspaces do not flood the system prompt with all 8 language playbooks.
+        let unscanned_catalog = SkillCatalog::discover(None, None);
+        let unscanned_idx = unscanned_catalog.format_skill_index_for_role(AgentRole::Coder);
+        assert!(unscanned_idx.contains("bug-hunter-debugger"));
+        assert!(!unscanned_idx.contains("rust-systems-engineer"));
+        assert!(!unscanned_idx.contains("python-backend-engineer"));
+        assert!(!unscanned_idx.contains("dependency-upgrader"));
     }
 
     #[test]
@@ -562,7 +542,6 @@ mod tests {
             allow_git_push: false,
             allow_delegation: true,
             allowed_permissions: Some(vec![ToolPermission::Read]),
-            preferred_tools: None,
         });
         assert!(strict_read.iter().any(|t| t.name == "file"));
         assert!(strict_read.iter().any(|t| t.name == "memory"));
@@ -584,7 +563,6 @@ mod tests {
                 ToolPermission::Write,
                 ToolPermission::Execute,
             ]),
-            preferred_tools: None,
         });
         assert!(no_delete.iter().any(|t| t.name == "file"));
         assert!(!no_delete.iter().any(|t| t.name == "git"));
@@ -731,6 +709,33 @@ mod tests {
             rust_catalog.auto_match_with_stack("hello there", AgentRole::Coder, 2, 2, None);
         assert!(unmatched.is_empty(), "unexpected matches: {unmatched:?}");
 
+        // Docs/planning workflows in a single-language repo should NOT pull in the stack playbook.
+        let docs_only = rust_catalog.auto_match_with_stack(
+            "update docs and readme for this project",
+            AgentRole::Coder,
+            2,
+            2,
+            None,
+        );
+        let docs_names: Vec<&str> = docs_only.iter().map(|s| s.name.as_str()).collect();
+        assert!(docs_names.contains(&"api-docs-writer"), "{docs_names:?}");
+        assert!(
+            !docs_names.contains(&"rust-systems-engineer"),
+            "docs workflow should not trigger single-language stack fallback: {docs_names:?}"
+        );
+
+        // max_total caps combined workflow + stack selections cleanly.
+        let capped = rust_catalog.auto_match_with_budget_excluding(
+            "fix the rust performance bug",
+            AgentRole::Coder,
+            1,
+            1,
+            1,
+            None,
+            &[],
+        );
+        assert_eq!(capped.len(), 1);
+
         // Informational question about error handling should not pull in bug-hunter-debugger.
         let info_q = rust_catalog.auto_match_with_stack(
             "how does error handling work in this repo?",
@@ -841,6 +846,35 @@ min_model_tier: medium
         assert_eq!(doc.detect_files, vec!["custom.toml"]);
         assert_eq!(doc.min_model_tier, Some(ModelTier::Medium));
         assert!(doc.instructions.contains("Follow the steps."));
+    }
+
+    #[test]
+    fn custom_skill_save_delete_and_frontmatter_edge_cases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("skills");
+
+        // Reject unsanitized frontmatter name so we never write an undeletable skill.
+        let bad_fm = "---\nname: BadName\ndescription: Invalid\n---\nBody\n";
+        assert!(save_custom_skill(&dir, "bad-name", bad_fm).is_err());
+
+        // UTF-8 BOM, quoted commas in inline lists, and horizontal rule `----` in body.
+        let bom_raw = "\u{feff}---\nname: bom-skill\ndescription: BOM test\nauto_match: [\"foo, bar\", baz]\n---\n# Title\n----\nBody line\n";
+        let doc = parse_skill_markdown(bom_raw, SkillScope::Global, None).unwrap();
+        assert_eq!(doc.name, "bom-skill");
+        assert_eq!(doc.auto_match, vec!["foo, bar", "baz"]);
+        assert!(doc.instructions.contains("----"));
+
+        // Loose .md file can be discovered and deleted cleanly.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("loose-skill.md"),
+            "---\nname: loose-skill\ndescription: Loose file\n---\nDo the thing.\n",
+        )
+        .unwrap();
+        let cat = SkillCatalog::discover(Some(&dir), None);
+        assert!(cat.get("loose-skill").is_some());
+        assert!(delete_custom_skill(&dir, "loose-skill").unwrap());
+        assert!(!dir.join("loose-skill.md").exists());
     }
 
     #[test]

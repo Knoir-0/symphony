@@ -1141,7 +1141,6 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         include_xml_tool_guide: false,
         allow_web_tools: cfg.allow_web_tools,
         allow_git_push: cfg.allow_git_push,
-        trim_tools_to_skills: false,
         background_tool_grace_ms: None,
         trust_profile_override,
         approval_timeout_secs,

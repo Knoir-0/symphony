@@ -197,7 +197,6 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
         include_xml_tool_guide: true,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -351,7 +350,6 @@ async fn compact_context_tool_compacts_history_and_continues() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -469,7 +467,6 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -579,7 +576,6 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -763,7 +759,6 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: None,
@@ -986,7 +981,6 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(30),
         trust_profile_override: None,
@@ -1213,7 +1207,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         // Even with auto-grace disabled (`Some(0)`), explicit `background: true` detaches!
         background_tool_grace_ms: Some(0),
@@ -1390,7 +1383,6 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -1553,7 +1545,6 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: None,
@@ -1790,7 +1781,6 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: None,
@@ -2006,7 +1996,6 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -2254,7 +2243,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -2435,7 +2423,6 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -3118,7 +3105,6 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: None,
@@ -3269,7 +3255,6 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(100),
         trust_profile_override: None,
@@ -3526,7 +3511,6 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(40),
         trust_profile_override: None,
@@ -3744,7 +3728,6 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(0),
         trust_profile_override: None,
@@ -3915,7 +3898,6 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: Some(50),
         trust_profile_override: None,
@@ -4311,7 +4293,6 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4480,7 +4461,6 @@ async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4616,7 +4596,6 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4816,7 +4795,6 @@ async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -4962,7 +4940,6 @@ async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5121,7 +5098,6 @@ async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5227,7 +5203,6 @@ async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5370,7 +5345,6 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -5915,7 +5889,6 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6102,7 +6075,6 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6172,65 +6144,62 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
 }
 
 #[tokio::test]
-async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
+async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_runtime_exclusions()
+{
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
-        .register_workspace("skill-unlock-ws", dir.path().to_str().unwrap(), "main")
+        .register_workspace("skill-invariant-ws", dir.path().to_str().unwrap(), "main")
         .unwrap();
     let goal = store
         .create_goal(
             Some(ws.id),
-            "Skill unlock",
-            "explore codebase then commit",
+            "Skill invariance",
+            "explore codebase then load skills",
             None,
         )
         .unwrap();
 
-    struct SkillUnlockMockLlm {
+    struct SkillInvariantMockLlm {
         turn: AtomicUsize,
-        turn0_had_git_commit: std::sync::atomic::AtomicBool,
-        turn1_had_git_commit: std::sync::atomic::AtomicBool,
-        turn1_had_git_push: std::sync::atomic::AtomicBool,
-        turn1_saw_xml_unlock_note: std::sync::atomic::AtomicBool,
+        tool_lists: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        saw_mesh_rejection: std::sync::atomic::AtomicBool,
     }
 
-    impl AgentLlmPort for SkillUnlockMockLlm {
+    impl AgentLlmPort for SkillInvariantMockLlm {
         fn complete_turn<'a>(
             &'a self,
             messages: Vec<AgentChatMessage>,
             openai_tools: Vec<serde_json::Value>,
         ) -> BoxFuture<'a, symphony_core::error::Result<ToolChatCompletionOutput>> {
+            let tool_lists = Arc::clone(&self.tool_lists);
             Box::pin(async move {
                 let t = self.turn.fetch_add(1, Ordering::SeqCst);
-                let has_tool = |name: &str| {
-                    openai_tools
-                        .iter()
-                        .any(|v| v["function"]["name"].as_str() == Some(name))
-                };
-                if t == 0 {
-                    self.turn0_had_git_commit
-                        .store(has_tool("web"), Ordering::SeqCst);
-                } else if t == 1 {
-                    self.turn1_had_git_commit
-                        .store(has_tool("web"), Ordering::SeqCst);
-                    self.turn1_had_git_push
-                        .store(has_tool("git_push"), Ordering::SeqCst);
-                    let saw_note = messages.iter().any(|m| {
+                let names: Vec<String> = openai_tools
+                    .iter()
+                    .filter_map(|v| v["function"]["name"].as_str())
+                    .map(str::to_string)
+                    .collect();
+                tool_lists.lock().unwrap().push(names);
+                if t == 2 {
+                    let rejected = messages.iter().any(|m| {
                         m.role == "tool"
                             && m.content.as_deref().is_some_and(|c| {
-                                c.contains("Newly unlocked tools:") && c.contains("`web`")
+                                c.contains("mesh-delegation") && c.contains("unavailable")
                             })
                     });
-                    self.turn1_saw_xml_unlock_note
-                        .store(saw_note, Ordering::SeqCst);
+                    self.saw_mesh_rejection.store(rejected, Ordering::SeqCst);
                 }
                 match t {
                     0 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
                         tool_calls: vec![ToolCallRequest {
-                            id: "call-load-skill".into(),
+                            id: "call-load-dep".into(),
                             name: "load_skill".into(),
                             arguments: json!({ "name": "dependency-upgrader" }),
                             thought_signature: None,
@@ -6240,8 +6209,21 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
                         model_id: "mock".into(),
                         ..Default::default()
                     }),
+                    1 => Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: "call-load-mesh".into(),
+                            name: "load_skill".into(),
+                            arguments: json!({ "name": "mesh-delegation" }),
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 10,
+                        tok_per_sec: 40.0,
+                        model_id: "mock".into(),
+                        ..Default::default()
+                    }),
                     _ => Ok(ToolChatCompletionOutput {
-                        content: "Loaded git-pr-author and unlocked its tools.".into(),
+                        content: "Checked skills.".into(),
                         tool_calls: vec![],
                         tokens_generated: 10,
                         tok_per_sec: 40.0,
@@ -6268,22 +6250,19 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
         include_xml_tool_guide: true,
         allow_web_tools: true,
         allow_git_push: false,
-        trim_tools_to_skills: true,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
     };
 
-    let llm = SkillUnlockMockLlm {
+    let tool_lists = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let llm = SkillInvariantMockLlm {
         turn: AtomicUsize::new(0),
-        turn0_had_git_commit: std::sync::atomic::AtomicBool::new(true),
-        turn1_had_git_commit: std::sync::atomic::AtomicBool::new(false),
-        turn1_had_git_push: std::sync::atomic::AtomicBool::new(true),
-        turn1_saw_xml_unlock_note: std::sync::atomic::AtomicBool::new(false),
+        tool_lists: Arc::clone(&tool_lists),
+        saw_mesh_rejection: std::sync::atomic::AtomicBool::new(false),
     };
 
-    // Prompt matches `codebase-explorer` (which does NOT recommend `git_commit`).
     let _ = run_agent_loop(
         &cfg,
         "You are a coding agent.",
@@ -6305,21 +6284,207 @@ async fn dynamic_load_skill_unlocks_trimmed_tools_on_subsequent_turn() {
     .await
     .unwrap();
 
+    let captured = tool_lists.lock().unwrap();
+    assert_eq!(captured.len(), 3);
+    assert!(captured[0].iter().any(|t| t == "web"));
+    assert_eq!(
+        captured[0], captured[1],
+        "openai_tools must stay invariant across load_skill even on 8K context"
+    );
+    assert_eq!(captured[0], captured[2]);
     assert!(
-        !llm.turn0_had_git_commit.load(Ordering::SeqCst),
-        "git_commit should be trimmed initially when only codebase-explorer auto-matched"
+        llm.saw_mesh_rejection.load(Ordering::SeqCst),
+        "load_skill('mesh-delegation') must be rejected when no ready remote peer is online"
+    );
+}
+
+#[test]
+fn auto_match_skill_budget_scales_dynamically_by_available_context() {
+    use super::context::{auto_match_skill_budget, auto_match_skill_token_cap};
+
+    assert_eq!(auto_match_skill_budget(Some(2_048)), (1, 0, 1));
+    assert_eq!(auto_match_skill_budget(Some(4_096)), (1, 0, 1));
+    assert_eq!(auto_match_skill_budget(Some(8_192)), (1, 1, 1));
+    assert_eq!(auto_match_skill_budget(Some(12_288)), (1, 1, 2));
+    assert_eq!(auto_match_skill_budget(Some(16_384)), (2, 1, 2));
+    assert_eq!(auto_match_skill_budget(Some(32_768)), (2, 2, 3));
+    assert_eq!(auto_match_skill_budget(None), (2, 2, 3));
+    assert_eq!(auto_match_skill_budget(Some(65_536)), (2, 2, 4));
+    assert_eq!(auto_match_skill_budget(Some(131_072)), (3, 2, 4));
+    assert_eq!(auto_match_skill_budget(Some(262_144)), (3, 3, 5));
+    assert_eq!(auto_match_skill_budget(Some(524_288)), (4, 3, 6));
+    assert_eq!(auto_match_skill_budget(Some(1_048_576)), (5, 3, 7));
+
+    assert_eq!(auto_match_skill_token_cap(Some(256)), Some(0));
+    assert_eq!(auto_match_skill_token_cap(Some(4_096)), Some(409));
+    assert_eq!(auto_match_skill_token_cap(None), None);
+}
+
+#[tokio::test]
+async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("mm-skill-ws", dir.path().to_str().unwrap(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Multimodal skills", "debug screenshot", None)
+        .unwrap();
+
+    struct EchoOnceLlm;
+    impl AgentLlmPort for EchoOnceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _openai_tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async {
+                Ok(ToolChatCompletionOutput {
+                    content: "done".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 40.0,
+                    model_id: "mock".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(dir.path()));
+    let cfg = AgentLoopConfig {
+        role: AgentRole::Coder,
+        max_turns: Some(2),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: dir.path().to_str().unwrap().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    // 1. Multimodal user turn with empty initial_user_prompt still auto-matches from ContentPart::Text.
+    let mm_msg =
+        AgentChatMessage::user_with_content(symphony_inference::MessageContent::Parts(vec![
+            symphony_inference::ContentPart::Text {
+                text: "debug this rust panic shown in the screenshot".into(),
+            },
+        ]));
+    let mut events_turn1 = Vec::new();
+    let res1 = run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "",
+        vec![mm_msg],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &EchoOnceLlm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
+                events_turn1.push(skill_name);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        events_turn1.iter().any(|s| s == "bug-hunter-debugger"),
+        "multimodal prompt should auto-match bug-hunter-debugger: {events_turn1:?}"
     );
     assert!(
-        llm.turn1_had_git_commit.load(Ordering::SeqCst),
-        "git_commit should be unlocked after dynamically calling load_skill('git-pr-author')"
+        events_turn1.iter().any(|s| s == "rust-systems-engineer"),
+        "multimodal prompt should auto-match rust-systems-engineer: {events_turn1:?}"
     );
+
+    // 2. Turn 2 replaying the Turn 1 transcript must NOT re-emit duplicate SkillLoaded events.
+    let mut events_turn2 = Vec::new();
+    let _res2 = run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "debug another rust crash",
+        res1.transcript,
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &EchoOnceLlm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
+                events_turn2.push(skill_name);
+            }
+        },
+    )
+    .await
+    .unwrap();
     assert!(
-        !llm.turn1_had_git_push.load(Ordering::SeqCst),
-        "git_push must remain hidden when allow_git_push is false"
+        events_turn2.is_empty(),
+        "already-injected skills must not re-emit SkillLoaded on Turn 2: {events_turn2:?}"
     );
+
+    // 3. Skill previously loaded via load_skill tool output is also skipped by dedupe.
+    let tool_history = vec![
+        AgentChatMessage::user("first turn"),
+        AgentChatMessage::tool_result(
+            "call-1",
+            "# Skill: bug-hunter-debugger\nDebugger\n\nSteps...",
+        ),
+    ];
+    let mut events_turn3 = Vec::new();
+    let _res3 = run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "investigate this crash regression",
+        tool_history,
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &EchoOnceLlm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| {
+            if let AgentLoopEvent::SkillLoaded { skill_name, .. } = ev {
+                events_turn3.push(skill_name);
+            }
+        },
+    )
+    .await
+    .unwrap();
     assert!(
-        llm.turn1_saw_xml_unlock_note.load(Ordering::SeqCst),
-        "XML tool guide mode should announce newly unlocked tools in load_skill output"
+        !events_turn3.iter().any(|s| s == "bug-hunter-debugger"),
+        "skill loaded via load_skill tool must not be re-injected: {events_turn3:?}"
     );
 }
 
@@ -6379,7 +6544,6 @@ async fn non_git_workspace_omits_git_tools_from_agent_loop() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: true,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6500,7 +6664,6 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6659,7 +6822,6 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6816,8 +6978,6 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        // Even with trim_tools_to_skills=true, >16K context keeps openai_tools fixed for KV cache reuse.
-        trim_tools_to_skills: true,
         model_tier: None,
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -6971,7 +7131,6 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         model_tier: Some(ModelTier::Medium),
         background_tool_grace_ms: None,
         trust_profile_override: None,
@@ -7137,7 +7296,6 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
@@ -7293,7 +7451,6 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         background_tool_grace_ms: None,
         trust_profile_override: None,
         approval_timeout_secs: None,
@@ -7742,7 +7899,6 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         context_length: Some(32_768),
         model_tier: None,
         background_tool_grace_ms: None,
@@ -7881,7 +8037,6 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
         include_xml_tool_guide: false,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         context_length: Some(32_768),
         model_tier: None,
         background_tool_grace_ms: None,
@@ -8284,7 +8439,6 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
         include_xml_tool_guide: true,
         allow_web_tools: false,
         allow_git_push: false,
-        trim_tools_to_skills: false,
         context_length: Some(8_192),
         model_tier: None,
         background_tool_grace_ms: None,

@@ -1,4 +1,4 @@
-/// Returns all 24 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
+/// Returns all 23 built-in Symphony engineering `SKILL.md` playbooks embedded in the binary.
 pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
     vec![
         // --- Core Engineering & Planning (9) ---
@@ -10,7 +10,7 @@ description: Rapidly map an unfamiliar repository's architecture, entrypoints, d
 domain: core_engineering
 roles: [researcher, conductor, coder]
 tools: [files, file, memory]
-auto_match: [explore, architecture, understand codebase, overview, where is, how does, codebase layout, walk through]
+auto_match: [explore, architecture, understand codebase, codebase overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
 ---
 # Codebase Explorer Playbook
@@ -18,7 +18,7 @@ min_model_tier: small
 1. **Map the Top-Level Layout**: Call `files` (`action: "list"`, path `.`) and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
 2. **Locate Entrypoints & Core Modules**: Use `files` (`action: "find"` and `"grep"`) to identify main binaries, services, routers, and domain models.
 3. **Trace Call Chains**: Use `files` (`action: "grep"`) on key symbols to follow request/data flow end-to-end.
-4. **Check Recent History**: Run `git` (`action: "log"`, limit 10) to see recent conventions and active areas of change.
+4. **Check Recent History**: When `run_shell` is available, run `git log -n 10 --oneline` to see recent conventions and active areas of change.
 5. **Deliver a Crisp Brief**: Summarize exact file paths, line ranges, key interfaces, and the test command — never guess paths you did not inspect.
 "#,
         ),
@@ -30,7 +30,7 @@ description: Produce a concrete, file-level architecture and implementation plan
 domain: core_engineering
 roles: [researcher, conductor, coder]
 tools: [files, file]
-auto_match: [plan, design, architect, proposal, spec, breakdown, implementation plan, architecture plan]
+auto_match: [architect, proposal, spec, breakdown, implementation plan, architecture plan, design doc, design plan]
 min_model_tier: small
 ---
 # Implementation Planner Playbook
@@ -77,13 +77,13 @@ description: Systematically reproduce, root-cause, and fix software bugs, CI bui
 domain: core_engineering
 roles: [researcher, coder, conductor, verifier]
 tools: [files, file, run_shell]
-auto_match: [bug, fix, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
+auto_match: [bug, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
 ---
 # Bug Hunter & Debugger Playbook
 
 1. **Reproduce First**: Run tests, linters, or a targeted command via `run_shell` to observe the exact failure, compiler diagnostic, or stack trace. (In read-only/Plan mode where shell/edit tools are unavailable, skip execution and trace the failure statically.)
-2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `files` (`action: "grep"`), `file` (`action: "read"`), and `git` (`log` / `show` / `blame`) if a recent commit introduced the regression.
+2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `files` (`action: "grep"`), `file` (`action: "read"`), and `git log` / `git show` / `git blame` via `run_shell` if a recent commit introduced the regression.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
 4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `file` (`action: "edit"`) to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
@@ -98,7 +98,7 @@ description: Implement features with TDD and expand deterministic test coverage 
 domain: core_engineering
 roles: [conductor, coder, researcher, verifier]
 tools: [files, file, run_shell]
-auto_match: [implement, add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
+auto_match: [add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
 ---
 # TDD & Testing Playbook
@@ -118,7 +118,7 @@ description: Refactor code structure without changing external behavior, verifie
 domain: core_engineering
 roles: [conductor, coder, verifier]
 tools: [files, file, run_shell]
-auto_match: [refactor, clean up, simplify, extract, rename, deduplicate, modularize]
+auto_match: [refactor, clean up, simplify, deduplicate, modularize]
 min_model_tier: small
 ---
 # Safe Refactoring Playbook
@@ -126,7 +126,7 @@ min_model_tier: small
 1. **Establish a Green Baseline**: Run tests via `run_shell` before making any edits so you know tests pass initially.
 2. **Audit All Callers**: Use `files` (`action: "grep"`) to find every reference to symbols you plan to move or rename.
 3. **Refactor in Small Steps**: Prefer `file` (`action: "edit"` and `"move"`) over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
-4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then inspect `git` (`action: "diff"`) to confirm no unintended behavioral drift.
+4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then inspect `git diff` via `run_shell` to confirm no unintended behavioral drift.
 "#,
         ),
         (
@@ -219,7 +219,7 @@ domain: language_stack
 roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [package.json, tsconfig.json]
-auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, frontend, component, css, ".ts", ".tsx", ".js", ".jsx"]
+auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, css, ".ts", ".tsx", ".js", ".jsx"]
 min_model_tier: small
 ---
 # TypeScript & JavaScript Engineer Playbook
@@ -367,7 +367,7 @@ min_model_tier: small
 ---
 # PR Code Reviewer Playbook
 
-1. **Inspect the Full Diff**: Run `git` (`action: "diff"` and `action: "status"`) to review every modified and newly added file.
+1. **Inspect the Full Diff**: Run `git status` and `git diff` via `run_shell` to review every modified and newly added file. (In read-only/Plan mode where shell tools are unavailable, inspect the referenced files with `file` and `files`.)
 2. **Check Correctness & Edge Cases**: Read surrounding context with `file` (`action: "read"`) for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
 3. **Verify Tests & Lints**: Confirm tests and linters pass cleanly via `run_shell`. (In read-only/Plan mode where shell tools are unavailable, skip execution and note which test/lint commands should be run.)
 4. **Report Findings Clearly**: Categorize issues as **Blocker**, **Suggestion**, or **Nit** with exact `file:line` references.
@@ -400,7 +400,7 @@ description: Identify algorithmic bottlenecks, excessive allocations, blocking I
 domain: quality_security
 roles: [conductor, researcher, coder, verifier]
 tools: [files, file, run_shell]
-auto_match: [performance, slow, optimize, latency, memory leak, memory usage, benchmark, bottleneck, profile]
+auto_match: [performance, latency, memory leak, memory usage, benchmark, bottleneck, profile]
 min_model_tier: small
 ---
 # Performance Profiler Playbook
@@ -410,7 +410,7 @@ min_model_tier: small
 3. **Optimize Surgically**: Apply the highest-leverage fix with `file` (`action: "edit"`) and re-measure to prove improvement without breaking correctness.
 "#,
         ),
-        // --- Git, Docs & Maintenance (4) ---
+        // --- Git, Docs & Maintenance (3) ---
         (
             "shell-devops-engineer",
             r#"---
