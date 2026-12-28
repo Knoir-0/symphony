@@ -442,8 +442,9 @@ export type SpeculativeDecodingMode = "auto" | "off";
 export type AndroidAcceleratorPreference = "auto" | "gpu" | "cpu";
 
 export type LlamaServerSource =
-  | { SystemPreferred: { explicit_path: string | null } }
-  | { SymphonyManaged: { version_tag: string } };
+  | { mode: "bundled" }
+  | { mode: "system_preferred"; explicit_path: string | null }
+  | { mode: "symphony_managed"; version_tag: string };
 
 export interface InferenceEngineConfig {
   gpu_offload: GpuOffloadMode;

@@ -395,22 +395,19 @@ impl ThinkingLevel {
 }
 
 /// How `llama-server` binaries are resolved on macOS and Linux hosts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum LlamaServerSource {
+    /// Prefer Symphony's bundled `llama-server` binary (inside the macOS `.app` bundle or
+    /// Linux Flatpak `/app/bin/llama-server`), falling back to Symphony-managed or system `PATH`
+    /// binaries when running unbundled (e.g. local dev builds).
+    #[default]
+    Bundled,
     /// Discover `llama-server` from system `PATH` (e.g. Homebrew `/opt/homebrew/bin/llama-server`)
-    /// or an explicit binary override path, falling back to Symphony-managed binaries if missing.
+    /// or an explicit binary override path, falling back to bundled or Symphony-managed binaries.
     SystemPreferred { explicit_path: Option<PathBuf> },
     /// Always use a pinned, SHA-256 verified binary managed inside Symphony's app data directory.
     SymphonyManaged { version_tag: String },
-}
-
-impl Default for LlamaServerSource {
-    fn default() -> Self {
-        Self::SystemPreferred {
-            explicit_path: None,
-        }
-    }
 }
 
 /// KV-cache quantization profile for local `llama-server` inference.

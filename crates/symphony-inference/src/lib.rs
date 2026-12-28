@@ -103,6 +103,31 @@ pub fn resolve_llama_server_binary(
     }
 
     match source {
+        LlamaServerSource::Bundled => {
+            if let Some(bundled) = find_bundled_llama_binary(binary_name) {
+                return Some(ResolvedLlamaBinary {
+                    path: bundled,
+                    is_managed: true,
+                    recommended_backend,
+                });
+            }
+            let managed = paths.bin_dir.join(binary_name);
+            if managed.is_file() {
+                return Some(ResolvedLlamaBinary {
+                    path: managed,
+                    is_managed: true,
+                    recommended_backend,
+                });
+            }
+            if let Some(sys_bin) = find_in_system_path(binary_name) {
+                return Some(ResolvedLlamaBinary {
+                    path: sys_bin,
+                    is_managed: false,
+                    recommended_backend,
+                });
+            }
+            None
+        }
         LlamaServerSource::SystemPreferred { explicit_path } => {
             if let Some(explicit) = explicit_path {
                 if explicit.is_file() {
@@ -117,6 +142,13 @@ pub fn resolve_llama_server_binary(
                 return Some(ResolvedLlamaBinary {
                     path: sys_bin,
                     is_managed: false,
+                    recommended_backend,
+                });
+            }
+            if let Some(bundled) = find_bundled_llama_binary(binary_name) {
+                return Some(ResolvedLlamaBinary {
+                    path: bundled,
+                    is_managed: true,
                     recommended_backend,
                 });
             }
@@ -143,6 +175,42 @@ pub fn resolve_llama_server_binary(
             }
         }
     }
+}
+
+/// Locates a Symphony-bundled `llama-server` binary packaged alongside the app executable
+/// (e.g. `Symphony.app/Contents/MacOS/llama-server` on macOS or `/app/bin/llama-server` in Flatpak).
+fn find_bundled_llama_binary(binary_name: &str) -> Option<PathBuf> {
+    if let Ok(exe) = env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let sibling = exe_dir.join(binary_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let flatpak_bin = Path::new("/app/bin").join(binary_name);
+        if flatpak_bin.is_file() {
+            return Some(flatpak_bin);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app_bin = Path::new("/Applications/Symphony.app/Contents/MacOS").join(binary_name);
+        if app_bin.is_file() {
+            return Some(app_bin);
+        }
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            let user_app_bin = home
+                .join("Applications/Symphony.app/Contents/MacOS")
+                .join(binary_name);
+            if user_app_bin.is_file() {
+                return Some(user_app_bin);
+            }
+        }
+    }
+    None
 }
 
 fn find_in_system_path(binary_name: &str) -> Option<PathBuf> {
@@ -210,6 +278,24 @@ mod tests {
         let digest = symphony_core::crypto::sha256_hex(b"symphony-test-binary");
         verify_file_sha256(&fake_bin, &digest).expect("sha256 matches");
         assert!(verify_file_sha256(&fake_bin, &"00".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn bundled_source_is_default_and_serializes_internally_tagged() {
+        assert_eq!(LlamaServerSource::default(), LlamaServerSource::Bundled);
+        let json = serde_json::to_string(&LlamaServerSource::Bundled).unwrap();
+        assert_eq!(json, r#"{"mode":"bundled"}"#);
+        let roundtrip: LlamaServerSource = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, LlamaServerSource::Bundled);
+
+        let sys_json = serde_json::to_string(&LlamaServerSource::SystemPreferred {
+            explicit_path: Some(PathBuf::from("/opt/homebrew/bin/llama-server")),
+        })
+        .unwrap();
+        assert_eq!(
+            sys_json,
+            r#"{"mode":"system_preferred","explicit_path":"/opt/homebrew/bin/llama-server"}"#
+        );
     }
 
     #[test]

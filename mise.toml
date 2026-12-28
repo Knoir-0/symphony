@@ -51,8 +51,12 @@ description = "Build macOS arm64 release binaries"
 run = "./scripts/build-macos-arm64.sh --release"
 
 [tasks."build:macos:bundle"]
-description = "Build macOS arm64 release binaries and .app/.dmg bundle"
+description = "Build macOS arm64 release binaries and .app/.dmg bundle (with bundled llama-server)"
 run = "./scripts/build-macos-arm64.sh --release --bundle-app"
+
+[tasks."build:llama-server:macos"]
+description = "Build macOS arm64 Metal llama-server sidecar from third_party/llama.cpp"
+run = "./scripts/build-llama-server-macos.sh --install-local"
 
 [tasks."build:linux-x86_64"]
 description = "Build Linux x86_64 binaries"

@@ -11,6 +11,7 @@ apps/symphony-app/dist-ssr/
 # Tauri
 apps/symphony-app/src-tauri/target/
 apps/symphony-app/src-tauri/gen/schemas/
+apps/symphony-app/src-tauri/binaries/
 
 # Symphony local runtime & scratch state
 .symphony/

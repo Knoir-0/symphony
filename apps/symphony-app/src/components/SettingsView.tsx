@@ -398,20 +398,26 @@ export function SettingsView({
   const persistedEngine: InferenceEngineConfig =
     inventory?.inference_engine ?? defaultEngineConfig;
   const persistedSource: LlamaServerSource = inventory?.llama_server_source ?? {
-    SystemPreferred: { explicit_path: null },
+    mode: "bundled",
   };
   const persistedExplicitPath =
-    "SystemPreferred" in persistedSource
-      ? (persistedSource.SystemPreferred.explicit_path ?? "")
+    persistedSource.mode === "system_preferred"
+      ? (persistedSource.explicit_path ?? "")
       : "";
+  const persistedBinaryMode: "bundled" | "auto" | "custom" =
+    persistedSource.mode === "bundled"
+      ? "bundled"
+      : persistedExplicitPath.trim()
+        ? "custom"
+        : "auto";
 
   const [advancedEngineOpen, setAdvancedEngineOpen] = useState(false);
   const [customBinaryDraft, setCustomBinaryDraft] = useState(
     persistedExplicitPath,
   );
-  const [binaryModeDraft, setBinaryModeDraft] = useState<"auto" | "custom">(
-    persistedExplicitPath.trim() ? "custom" : "auto",
-  );
+  const [binaryModeDraft, setBinaryModeDraft] = useState<
+    "bundled" | "auto" | "custom"
+  >(persistedBinaryMode);
   const [customLayersDraft, setCustomLayersDraft] = useState<number>(
     persistedEngine.gpu_offload.mode === "custom"
       ? persistedEngine.gpu_offload.layers
@@ -424,8 +430,8 @@ export function SettingsView({
 
   useEffect(() => {
     setCustomBinaryDraft(persistedExplicitPath);
-    setBinaryModeDraft(persistedExplicitPath.trim() ? "custom" : "auto");
-  }, [persistedExplicitPath]);
+    setBinaryModeDraft(persistedBinaryMode);
+  }, [persistedExplicitPath, persistedBinaryMode]);
 
   useEffect(() => {
     if (persistedEngine.gpu_offload.mode === "custom") {
@@ -1465,7 +1471,7 @@ export function SettingsView({
         persistedEngine.cpu_threads != null
       : persistedEngine.gpu_offload.mode !== "auto" ||
         persistedEngine.cpu_threads != null ||
-        persistedExplicitPath.trim().length > 0 ||
+        persistedSource.mode !== "bundled" ||
         persistedEngine.extra_args.length > 0;
 
     const effectiveLaunchPreview =
@@ -1612,10 +1618,8 @@ export function SettingsView({
                       };
                       void saveEngineUpdate(
                         resetEngine,
-                        isAndroid
-                          ? null
-                          : { SystemPreferred: { explicit_path: null } },
-                        "Reset inference engine settings to Auto",
+                        isAndroid ? null : { mode: "bundled" },
+                        "Reset inference engine settings to defaults",
                       );
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs transition"
@@ -1943,26 +1947,38 @@ export function SettingsView({
                           llama-server Binary
                         </div>
                         <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
-                          {binaryModeDraft === "auto"
-                            ? "Auto-discovers llama-server on PATH or Symphony-managed binary."
-                            : "Uses an explicit local llama-server executable path."}
+                          {binaryModeDraft === "bundled"
+                            ? "Prefers Symphony's bundled llama-server binary, falling back to PATH in dev builds."
+                            : binaryModeDraft === "auto"
+                              ? "Auto-discovers llama-server on PATH first, falling back to bundled or managed binary."
+                              : "Uses an explicit local llama-server executable path."}
                         </div>
                       </div>
                       <SegmentedControl
                         size="sm"
                         ariaLabel="llama-server binary source"
                         options={[
+                          { value: "bundled", label: "Bundled" },
                           { value: "auto", label: "Auto" },
-                          { value: "custom", label: "Custom Path" },
+                          { value: "custom", label: "Custom" },
                         ]}
                         value={binaryModeDraft}
                         onChange={(val) => {
-                          if (val === "auto") {
-                            setBinaryModeDraft("auto");
-                            if (persistedExplicitPath.trim()) {
+                          if (val === "bundled") {
+                            setBinaryModeDraft("bundled");
+                            if (persistedBinaryMode !== "bundled") {
                               void saveEngineUpdate(
                                 persistedEngine,
-                                { SystemPreferred: { explicit_path: null } },
+                                { mode: "bundled" },
+                                "Switched llama-server binary to Bundled",
+                              );
+                            }
+                          } else if (val === "auto") {
+                            setBinaryModeDraft("auto");
+                            if (persistedBinaryMode !== "auto") {
+                              void saveEngineUpdate(
+                                persistedEngine,
+                                { mode: "system_preferred", explicit_path: null },
                                 "Switched llama-server binary to Auto discovery",
                               );
                             }
@@ -1993,16 +2009,16 @@ export function SettingsView({
                           disabled={
                             isEngineBusy ||
                             !customBinaryDraft.trim() ||
-                            customBinaryDraft.trim() ===
-                              persistedExplicitPath.trim()
+                            (persistedBinaryMode === "custom" &&
+                              customBinaryDraft.trim() ===
+                                persistedExplicitPath.trim())
                           }
                           onClick={() =>
                             void saveEngineUpdate(
                               persistedEngine,
                               {
-                                SystemPreferred: {
-                                  explicit_path: customBinaryDraft.trim(),
-                                },
+                                mode: "system_preferred",
+                                explicit_path: customBinaryDraft.trim(),
                               },
                               "Saved custom llama-server binary path",
                             )

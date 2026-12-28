@@ -229,7 +229,7 @@ export const FALLBACK_INVENTORY: ModelsInventorySnapshot = {
     extra_args: [],
     android_accelerator: "auto",
   },
-  llama_server_source: { SystemPreferred: { explicit_path: null } },
+  llama_server_source: { mode: "bundled" },
   model_inference_overrides: {},
 };
 

@@ -47,10 +47,13 @@ echo "==> Compiling Symphony workspace binaries for ${TARGET}..."
 )
 
 if [[ "${BUNDLE_APP}" -eq 1 ]]; then
-  echo "==> Creating macOS Tauri .app bundle..."
+  echo "==> Building bundled llama-server (Metal) for ${TARGET}..."
+  "${ROOT_DIR}/scripts/build-llama-server-macos.sh"
+
+  echo "==> Creating macOS Tauri .app bundle (with bundled llama-server)..."
   (
     cd "${ROOT_DIR}/apps/symphony-app"
-    npx tauri build --target "${TARGET}"
+    npx tauri build --target "${TARGET}" --config src-tauri/tauri.macos.bundle.conf.json
   )
 fi
 
