@@ -1013,7 +1013,9 @@ async fn serve_mesh_websocket(
                             inner.record_yield_event(ev);
                         }
                     }
-                    MeshRpcMessage::GoalBundleUpdated { bundle } => {
+                    MeshRpcMessage::GoalBundleUpdated { bundle }
+                        if inner.peer_allows_workspace_sync(&peer.node_id) =>
+                    {
                         let _ = inner.runtime.store().sync_goal_bundle(&bundle);
                     }
                     _ => {}
@@ -1027,7 +1029,7 @@ async fn serve_mesh_websocket(
 
 async fn handle_remote_chat(
     State(inner): State<Arc<MeshInner>>,
-    Extension(_peer): Extension<AuthenticatedPeer>,
+    Extension(peer): Extension<AuthenticatedPeer>,
     Json(req): Json<RemoteChatRequest>,
 ) -> Response {
     let Ok(cfg) = inner.runtime.node_config() else {
@@ -1131,13 +1133,36 @@ async fn handle_remote_chat(
         };
     }
 
+    struct RemoteComputeGoalOwnerGuard {
+        inner: Arc<MeshInner>,
+        goal_id: Uuid,
+        owner: NodeId,
+    }
+    impl Drop for RemoteComputeGoalOwnerGuard {
+        fn drop(&mut self) {
+            if let Ok(mut g) = self.inner.remote_compute_goal_owners.lock() {
+                if g.get(&self.goal_id) == Some(&self.owner) {
+                    g.remove(&self.goal_id);
+                }
+            }
+        }
+    }
+
     let (tx, rx) = mpsc::unbounded_channel::<RemoteChatSseEvent>();
-    let (client_cancel, goal_cancel_guard) = match req.goal_id {
+    let (client_cancel, goal_cancel_guard, goal_owner_guard) = match req.goal_id {
         Some(gid) => {
             let (tok, guard) = inner.runtime.begin_goal_turn(gid);
-            (tok, Some(guard))
+            if let Ok(mut g) = inner.remote_compute_goal_owners.lock() {
+                g.insert(gid, peer.node_id.clone());
+            }
+            let owner_guard = RemoteComputeGoalOwnerGuard {
+                inner: Arc::clone(&inner),
+                goal_id: gid,
+                owner: peer.node_id.clone(),
+            };
+            (tok, Some(guard), Some(owner_guard))
         }
-        None => (CancellationToken::new(), None),
+        None => (CancellationToken::new(), None, None),
     };
     let worker_client_cancel = client_cancel.clone();
     let runtime = inner.runtime.clone();
@@ -1161,6 +1186,7 @@ async fn handle_remote_chat(
 
         tokio::spawn(async move {
             let _goal_cancel_guard = goal_cancel_guard;
+            let _goal_owner_guard = goal_owner_guard;
             let tx_delta = tx.clone();
             let res = runtime
                 .stream_peer_chat_with_tools_preemptible(
@@ -1210,6 +1236,7 @@ async fn handle_remote_chat(
     } else {
         tokio::spawn(async move {
             let _goal_cancel_guard = goal_cancel_guard;
+            let _goal_owner_guard = goal_owner_guard;
             let tx_delta = tx.clone();
             let res = runtime
                 .stream_peer_chat_preemptible(
@@ -1456,6 +1483,27 @@ async fn handle_remote_abort(
     req: Option<Json<RemoteAbortRequest>>,
 ) -> MeshApiResult<RemoteAbortResponse> {
     let goal_id = req.and_then(|Json(r)| r.goal_id);
+    if !inner.peer_allows_workspace_sync(&peer.node_id) {
+        let Some(gid) = goal_id else {
+            return Err(mesh_err(
+                StatusCode::FORBIDDEN,
+                "compute-only peer cannot abort all local chats",
+            ));
+        };
+        let owns_goal = inner
+            .remote_compute_goal_owners
+            .lock()
+            .ok()
+            .is_some_and(|g| g.get(&gid) == Some(&peer.node_id));
+        if !owns_goal {
+            return Err(mesh_err(
+                StatusCode::FORBIDDEN,
+                "compute-only peer can only abort its own active remote chat",
+            ));
+        }
+        let aborted = inner.runtime.abort_goal_generation(gid);
+        return Ok(Json(RemoteAbortResponse { aborted }));
+    }
     let mesh = crate::MeshManager { inner };
     let aborted = mesh
         .abort_chat_for_goal_from_peer(goal_id, Some(&peer.node_id))

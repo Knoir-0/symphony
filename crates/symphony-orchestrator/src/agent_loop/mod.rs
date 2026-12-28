@@ -1018,6 +1018,9 @@ where
                 let completed_notices = tokio::select! {
                     biased;
                     _ = cancel_token.cancelled() => {
+                        // Pop the just-pushed history_msg so loop teardown doesn't merge
+                        // `final_content` into it and duplicate assistant prose/reasoning.
+                        messages.pop();
                         final_content = out.content;
                         break;
                     }

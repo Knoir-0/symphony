@@ -570,9 +570,9 @@ impl InProcessLlamaEngine {
                 .unwrap_or(model.size_bytes);
             let model_mb = resident_bytes / (1024 * 1024);
             let max_safe_mb = self.usable_mem_mb.saturating_add(512);
-            if model_mb > max_safe_mb || model.param_billions > 8 {
+            if model_mb > max_safe_mb {
                 let msg = format!(
-                    "model '{}' ({}B, {} MB resident) exceeds Android safe memory ceiling ({} MB usable; 1.5B–4B Small tier recommended)",
+                    "model '{}' ({}B, {} MB resident) exceeds Android safe memory ceiling ({} MB usable)",
                     model.display_name, model.param_billions, model_mb, self.usable_mem_mb
                 );
                 warn!(model_id = %model.model_id, "{msg}");

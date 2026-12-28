@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { openExternalUrl } from "../api";
 import {
   HtmlPreviewFrame,
   PREVIEWABLE_HTML_LANGUAGES,
@@ -486,6 +487,12 @@ function buildComponents(compact: boolean, isStreaming: boolean): Components {
         href={href}
         target="_blank"
         rel="noopener noreferrer"
+        onClick={(e) => {
+          if (href && /^https?:\/\//i.test(href)) {
+            e.preventDefault();
+            void openExternalUrl(href).catch(() => {});
+          }
+        }}
         className="text-violet-400 hover:text-violet-300 underline underline-offset-2 break-all transition"
       >
         {children}

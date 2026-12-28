@@ -333,6 +333,7 @@ pub struct MeshInner {
     pub(crate) live_peers: RwLock<BTreeMap<NodeId, LivePeerEntry>>,
     pub(crate) recent_yield_events: RwLock<VecDeque<YieldEvent>>,
     pub(crate) active_remote_chat_peers: Mutex<BTreeMap<Uuid, NodeId>>,
+    pub(crate) remote_compute_goal_owners: Mutex<BTreeMap<Uuid, NodeId>>,
     pub(crate) pending_approval_waiters: Mutex<
         BTreeMap<
             Uuid,
@@ -776,6 +777,7 @@ impl MeshManager {
             live_peers: RwLock::new(seeded_peers),
             recent_yield_events: RwLock::new(VecDeque::with_capacity(32)),
             active_remote_chat_peers: Mutex::new(BTreeMap::new()),
+            remote_compute_goal_owners: Mutex::new(BTreeMap::new()),
             pending_approval_waiters: Mutex::new(BTreeMap::new()),
             sse_owned_goals: Mutex::new(BTreeSet::new()),
             recently_aborted_goals: Mutex::new(BTreeMap::new()),

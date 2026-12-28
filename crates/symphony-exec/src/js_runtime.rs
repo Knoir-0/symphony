@@ -134,12 +134,29 @@ fn list_confined_files(workspace_root: &Path, rel_dir: &str) -> Result<Vec<Strin
             if out.len() >= MAX_FS_LIST_ENTRIES {
                 break;
             }
+            let Ok(meta) = std::fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                let Ok(resolved) = child.canonicalize() else {
+                    continue;
+                };
+                if !resolved.starts_with(&canon_root) || resolved.is_dir() {
+                    continue;
+                }
+                if resolved.is_file() {
+                    if let Ok(rel) = child.strip_prefix(&canon_root) {
+                        out.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+                continue;
+            }
             let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if child.is_dir() {
+            if meta.is_dir() {
                 if !IGNORED_LIST_DIRS.contains(&name) {
                     queue.push_back(child);
                 }
-            } else if child.is_file() {
+            } else if meta.is_file() {
                 if let Ok(rel) = child.strip_prefix(&canon_root) {
                     out.push(rel.to_string_lossy().replace('\\', "/"));
                 }
@@ -339,6 +356,7 @@ fn build_ctx_object(ctx: &mut Context, host: HostState) -> JsResult<JsValue> {
                     .map_err(|e| format!("URL blocked: {e}"))?;
                 let client = reqwest::Client::builder()
                     .timeout(Duration::from_secs(8))
+                    .redirect(reqwest::redirect::Policy::none())
                     .user_agent("SymphonyCustomTool/0.1")
                     .build()
                     .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -421,7 +439,13 @@ fn build_ctx_object(ctx: &mut Context, host: HostState) -> JsResult<JsValue> {
 
             let shell_result: Result<Value, String> = shell_host.handle.block_on(async move {
                 let mut cmd = tokio::process::Command::new("sh");
-                cmd.arg("-c").arg(&command).current_dir(&root);
+                cmd.arg("-c")
+                    .arg(&command)
+                    .current_dir(&root)
+                    .kill_on_drop(true);
+                if let Some(parent) = root.parent() {
+                    cmd.env("GIT_CEILING_DIRECTORIES", parent);
+                }
                 let out = tokio::time::timeout(Duration::from_secs(8), cmd.output())
                     .await
                     .map_err(|_| "shell command timed out".to_string())?
@@ -672,5 +696,24 @@ export function run() {
         .await;
         assert!(!res.success);
         assert!(res.error.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_confined_files_skips_symlinks_escaping_workspace() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "top-secret").unwrap();
+
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join("inside.txt"), "ok").unwrap();
+        std::os::unix::fs::symlink(outside.path(), ws.path().join("escape_dir")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            ws.path().join("escape_file.txt"),
+        )
+        .unwrap();
+
+        let listed = list_confined_files(ws.path(), ".").unwrap();
+        assert_eq!(listed, vec!["inside.txt".to_string()]);
     }
 }

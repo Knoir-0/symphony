@@ -1600,15 +1600,16 @@ export default function App() {
         }
       } else if (payload.kind === "turn_finished") {
         recentlyFinishedGoalAtRef.current.set(gid, Date.now());
-        if (
-          payload.error &&
-          payload.error.trim() &&
-          payload.error.trim().toLowerCase() !== "generation cancelled"
-        ) {
+        const trimmedErr = payload.error?.trim() ?? "";
+        const normalizedErr = trimmedErr.toLowerCase();
+        const isCancelledErr =
+          normalizedErr === "generation cancelled" ||
+          normalizedErr.endsWith(": generation cancelled");
+        if (trimmedErr && !isCancelledErr) {
           void recordErrorLog({
             level: "error",
             source: "chat",
-            message: payload.error,
+            message: payload.error!,
             details: `goal_id=${gid}`,
           });
         }
@@ -1629,9 +1630,6 @@ export default function App() {
             delete next[gid];
             return next;
           });
-          const trimmedErr = payload.error?.trim() ?? "";
-          const isCancelledErr =
-            trimmedErr.toLowerCase() === "generation cancelled";
           if (trimmedErr && !isCancelledErr) {
             setChatErrorByGoal((prev) => ({ ...prev, [gid]: trimmedErr }));
           } else if (wasTracked && !isCancelledErr) {

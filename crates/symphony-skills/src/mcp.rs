@@ -269,9 +269,13 @@ impl McpClientManager {
         if let Some(sess) = guard.as_mut() {
             match sess.request(method, params.clone()).await {
                 Ok(resp) => return Ok(resp),
-                Err(_) => {
-                    // Session died or timed out; drop and respawn once.
+                Err(err) => {
+                    // Drop the dead or timed-out session. Never transparently retry
+                    // `tools/call`, which may be non-idempotent.
                     *guard = None;
+                    if method == "tools/call" {
+                        return Err(err);
+                    }
                 }
             }
         }
@@ -491,7 +495,11 @@ fn extract_mcp_tool_output(resp: &Value) -> Result<String> {
     if let Some(err) = resp.get("error") {
         return Err(SymphonyError::Exec(format!("MCP error: {err}")));
     }
-    if let Some(content) = resp.pointer("/result/content").and_then(Value::as_array) {
+    let is_error = resp
+        .pointer("/result/isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let output = if let Some(content) = resp.pointer("/result/content").and_then(Value::as_array) {
         let mut parts = Vec::new();
         for item in content {
             if let Some(text) = item.get("text").and_then(Value::as_str) {
@@ -500,12 +508,21 @@ fn extract_mcp_tool_output(resp: &Value) -> Result<String> {
                 parts.push(item.to_string());
             }
         }
-        return Ok(parts.join("\n"));
+        parts.join("\n")
+    } else {
+        resp.get("result")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| resp.to_string())
+    };
+    if is_error {
+        let msg = if output.trim().is_empty() {
+            "MCP tool returned an error".to_string()
+        } else {
+            format!("MCP tool error: {output}")
+        };
+        return Err(SymphonyError::Exec(msg));
     }
-    Ok(resp
-        .get("result")
-        .map(ToString::to_string)
-        .unwrap_or_else(|| resp.to_string()))
+    Ok(output)
 }
 
 async fn post_http_jsonrpc(
@@ -667,5 +684,29 @@ for line in sys.stdin:
             .await
             .unwrap();
         assert_eq!(out, "SYMPHONY");
+    }
+
+    #[test]
+    fn extract_mcp_tool_output_propagates_is_error_flag() {
+        let err_resp = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": "permission denied"}]
+            }
+        });
+        let err = extract_mcp_tool_output(&err_resp).unwrap_err();
+        assert!(err.to_string().contains("permission denied"));
+
+        let ok_resp = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "done"}]
+            }
+        });
+        assert_eq!(extract_mcp_tool_output(&ok_resp).unwrap(), "done");
     }
 }

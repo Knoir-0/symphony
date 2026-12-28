@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { copyTextToClipboard } from "../api";
+import { copyTextToClipboard, openExternalUrl } from "../api";
 import {
   LICENSE_MANIFEST,
   type AttributionEntry,
@@ -413,6 +413,12 @@ function AttributionRow({
                 href={entry.repository}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (entry.repository && /^https?:\/\//i.test(entry.repository)) {
+                    e.preventDefault();
+                    void openExternalUrl(entry.repository).catch(() => {});
+                  }
+                }}
                 className="inline-flex items-center gap-1 text-violet-300 hover:text-violet-200 hover:underline truncate"
               >
                 <span className="truncate">{entry.repository}</span>
