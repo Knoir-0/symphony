@@ -29,7 +29,9 @@ import type {
   ExternalProviderPolicy,
   ExternalProviderProtocol,
   ExternalProviderTestResult,
+  InferenceEngineConfig,
   KvCacheQuant,
+  ModelInferenceOverride,
   ModelsInventorySnapshot,
   SupervisorStatus,
   UpsertExternalProviderRequest,
@@ -118,6 +120,12 @@ export interface ModelsViewProps {
     modelId: string,
     contextLength: number | null,
   ) => void;
+  onUpdateEngineConfig: (engine: InferenceEngineConfig) => Promise<boolean>;
+  onSetModelInferenceOverride: (
+    modelId: string,
+    overrideCfg: ModelInferenceOverride | null,
+  ) => void;
+  onOpenRuntimeSettings?: () => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
   onCustomCatalogDownload: (entryId: string) => void;
@@ -175,6 +183,9 @@ export function ModelsView({
   onUnloadModel,
   onUpdateInferenceSettings,
   onSetModelContextOverride,
+  onUpdateEngineConfig,
+  onSetModelInferenceOverride,
+  onOpenRuntimeSettings,
   onDeleteModel,
   onCatalogDownload,
   onCustomCatalogDownload,
@@ -1171,6 +1182,9 @@ export function ModelsView({
               onUnloadModel={onUnloadModel}
               onUpdateInferenceSettings={onUpdateInferenceSettings}
               onSetModelContextOverride={onSetModelContextOverride}
+              onUpdateEngineConfig={onUpdateEngineConfig}
+              onSetModelInferenceOverride={onSetModelInferenceOverride}
+              onOpenRuntimeSettings={onOpenRuntimeSettings}
               onDeleteModel={onDeleteModel}
               onCatalogDownload={onCatalogDownload}
               onCancelDownload={onCancelDownload}

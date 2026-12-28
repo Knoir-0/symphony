@@ -9,6 +9,7 @@ import {
 import {
   ArrowLeft,
   Bell,
+  ChevronDown,
   ChevronFirst,
   ChevronLast,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
   Cpu,
   ExternalLink,
   HardDrive,
+  Loader2,
   Monitor,
   Moon,
   Palette,
@@ -25,6 +27,7 @@ import {
   ScrollText,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
 } from "lucide-react";
 import {
@@ -33,7 +36,15 @@ import {
   formatBytes,
   openExternalUrl,
 } from "../api";
-import type { FoundationStatus, StorageBreakdown } from "../types";
+import type {
+  AndroidAcceleratorPreference,
+  FoundationStatus,
+  GpuOffloadMode,
+  InferenceEngineConfig,
+  LlamaServerSource,
+  ModelsInventorySnapshot,
+  StorageBreakdown,
+} from "../types";
 import {
   WORKSPACE_LAYOUT_RESET_EVENT,
   type AccentColorPreference,
@@ -48,6 +59,7 @@ import { MetaTag, StatusDot } from "./ui/Badge";
 import { Banner } from "./ui/Banner";
 import { CopyButton } from "./ui/CopyableField";
 import { InlineConfirm } from "./ui/InlineConfirm";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { Switch } from "./ui/Switch";
 import { useToast } from "./ui/Toast";
 import {
@@ -81,6 +93,14 @@ interface SettingsViewProps {
   onChangeHexagonify: (enabled: boolean) => void;
   onResetWorkspaceLayout: () => void;
   status: FoundationStatus;
+  inventory?: ModelsInventorySnapshot | null;
+  isEngineBusy?: boolean;
+  onUpdateEngineConfig?: (
+    engine: InferenceEngineConfig,
+    llamaServerSource?: LlamaServerSource | null,
+  ) => Promise<boolean>;
+  initialSection?: SettingsSectionId | null;
+  onOpenModelsRuntime?: () => void;
   errorLogCount: number;
   onErrorLogCountChange: (count: number) => void;
   hasMobileNavActivity?: boolean;
@@ -316,6 +336,11 @@ export function SettingsView({
   onChangeHexagonify,
   onResetWorkspaceLayout,
   status,
+  inventory = null,
+  isEngineBusy = false,
+  onUpdateEngineConfig,
+  initialSection = null,
+  onOpenModelsRuntime,
   errorLogCount,
   onErrorLogCountChange,
   hasMobileNavActivity = false,
@@ -334,10 +359,83 @@ export function SettingsView({
     startWidth: number;
   } | null>(null);
 
-  const [selectedSection, setSelectedSection] =
-    useState<SettingsSectionId>("appearance");
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [selectedSection, setSelectedSection] = useState<SettingsSectionId>(
+    initialSection ?? "appearance",
+  );
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(
+    Boolean(initialSection),
+  );
   const isMobileStudioViewport = useMediaQuery("(max-width: 1023px)");
+
+  useEffect(() => {
+    if (initialSection) {
+      setSelectedSection(initialSection);
+      setMobileDetailOpen(true);
+    }
+  }, [initialSection]);
+
+  const MANAGED_LLAMA_FLAGS = new Set([
+    "--model",
+    "-m",
+    "--host",
+    "--port",
+    "--parallel",
+    "-np",
+    "--no-webui",
+    "--ctx-size",
+    "-c",
+    "--mmproj",
+  ]);
+
+  const defaultEngineConfig: InferenceEngineConfig = {
+    gpu_offload: { mode: "auto" },
+    cpu_threads: null,
+    flash_attention: "auto",
+    speculative_decoding: "auto",
+    extra_args: [],
+    android_accelerator: "auto",
+  };
+  const persistedEngine: InferenceEngineConfig =
+    inventory?.inference_engine ?? defaultEngineConfig;
+  const persistedSource: LlamaServerSource = inventory?.llama_server_source ?? {
+    SystemPreferred: { explicit_path: null },
+  };
+  const persistedExplicitPath =
+    "SystemPreferred" in persistedSource
+      ? (persistedSource.SystemPreferred.explicit_path ?? "")
+      : "";
+
+  const [advancedEngineOpen, setAdvancedEngineOpen] = useState(false);
+  const [customBinaryDraft, setCustomBinaryDraft] = useState(
+    persistedExplicitPath,
+  );
+  const [binaryModeDraft, setBinaryModeDraft] = useState<"auto" | "custom">(
+    persistedExplicitPath.trim() ? "custom" : "auto",
+  );
+  const [customLayersDraft, setCustomLayersDraft] = useState<number>(
+    persistedEngine.gpu_offload.mode === "custom"
+      ? persistedEngine.gpu_offload.layers
+      : 32,
+  );
+  const [extraArgsDraft, setExtraArgsDraft] = useState(
+    persistedEngine.extra_args.join(" "),
+  );
+  const [engineSaveError, setEngineSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCustomBinaryDraft(persistedExplicitPath);
+    setBinaryModeDraft(persistedExplicitPath.trim() ? "custom" : "auto");
+  }, [persistedExplicitPath]);
+
+  useEffect(() => {
+    if (persistedEngine.gpu_offload.mode === "custom") {
+      setCustomLayersDraft(persistedEngine.gpu_offload.layers);
+    }
+  }, [persistedEngine.gpu_offload]);
+
+  useEffect(() => {
+    setExtraArgsDraft(persistedEngine.extra_args.join(" "));
+  }, [persistedEngine.extra_args]);
 
   useAndroidBackHandler(
     isMobileStudioViewport && mobileDetailOpen,
@@ -1350,6 +1448,43 @@ export function SettingsView({
 
   const renderRuntimePane = () => {
     const hw = status.hardware;
+    const isAndroid = hw.platform === "android";
+    const parsedExtraTokens = extraArgsDraft
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const blockedExtraFlags = Array.from(
+      new Set(
+        parsedExtraTokens
+          .map((tok) => tok.split("=")[0])
+          .filter((flag) => MANAGED_LLAMA_FLAGS.has(flag)),
+      ),
+    );
+    const hasEngineOverrides = isAndroid
+      ? persistedEngine.android_accelerator !== "auto" ||
+        persistedEngine.cpu_threads != null
+      : persistedEngine.gpu_offload.mode !== "auto" ||
+        persistedEngine.cpu_threads != null ||
+        persistedExplicitPath.trim().length > 0 ||
+        persistedEngine.extra_args.length > 0;
+
+    const effectiveLaunchPreview =
+      inventory?.supervisor.effective_launch_command ??
+      status.supervisor.effective_launch_command ??
+      null;
+
+    const saveEngineUpdate = async (
+      nextEngine: InferenceEngineConfig,
+      nextSource?: LlamaServerSource | null,
+      successMsg?: string,
+    ) => {
+      if (!onUpdateEngineConfig || isEngineBusy) return;
+      setEngineSaveError(null);
+      const ok = await onUpdateEngineConfig(nextEngine, nextSource);
+      if (ok && successMsg) {
+        toast.success(successMsg);
+      }
+    };
 
     return (
       <section className="mx-auto w-full max-w-3xl space-y-4">
@@ -1418,6 +1553,590 @@ export function SettingsView({
             )}
           </div>
         </div>
+
+        {/* Inference Engine Configuration Card */}
+        {onUpdateEngineConfig && (
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 overflow-hidden">
+            <div className="p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="h-9 w-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+                    <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-zinc-100">
+                        Inference Engine (
+                        {isAndroid ? "LiteRT-LM" : "llama-server"})
+                      </h3>
+                      {isEngineBusy && (
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin text-violet-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Device-wide engine settings. Context window &amp;{" "}
+                      {isAndroid ? "per-model overrides" : "KV cache defaults"}{" "}
+                      live in{" "}
+                      {onOpenModelsRuntime ? (
+                        <button
+                          type="button"
+                          onClick={onOpenModelsRuntime}
+                          className="text-violet-300 hover:text-violet-200 underline underline-offset-2 transition"
+                        >
+                          Models → Local Runtime
+                        </button>
+                      ) : (
+                        <span className="text-zinc-300">
+                          Models → Local Runtime
+                        </span>
+                      )}
+                      .
+                    </p>
+                  </div>
+                </div>
+
+                {hasEngineOverrides && (
+                  <button
+                    type="button"
+                    disabled={isEngineBusy}
+                    onClick={() => {
+                      const resetEngine: InferenceEngineConfig = {
+                        ...persistedEngine,
+                        gpu_offload: { mode: "auto" },
+                        cpu_threads: null,
+                        extra_args: [],
+                        android_accelerator: "auto",
+                      };
+                      void saveEngineUpdate(
+                        resetEngine,
+                        isAndroid
+                          ? null
+                          : { SystemPreferred: { explicit_path: null } },
+                        "Reset inference engine settings to Auto",
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs transition"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    Reset to Auto
+                  </button>
+                )}
+              </div>
+
+              {engineSaveError && (
+                <Banner variant="error" message={engineSaveError} />
+              )}
+
+              {isAndroid ? (
+                <div className="space-y-3">
+                  {/* Android Hardware Accelerator */}
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200">
+                        Hardware Accelerator
+                      </div>
+                      <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                        {persistedEngine.android_accelerator === "auto"
+                          ? "Tries NPU first, then falls back to GPU and CPU (XNNPACK)."
+                          : persistedEngine.android_accelerator === "gpu"
+                            ? "Pins LiteRT-LM to the GPU delegate (skips NPU)."
+                            : "Pins LiteRT-LM to CPU (XNNPACK) for maximum compatibility."}
+                      </div>
+                    </div>
+                    <SegmentedControl
+                      size="sm"
+                      ariaLabel="Android hardware accelerator"
+                      options={[
+                        { value: "auto", label: "Auto" },
+                        { value: "gpu", label: "GPU" },
+                        { value: "cpu", label: "CPU" },
+                      ]}
+                      value={persistedEngine.android_accelerator}
+                      onChange={(val) => {
+                        const next = val as AndroidAcceleratorPreference;
+                        if (next === persistedEngine.android_accelerator)
+                          return;
+                        void saveEngineUpdate(
+                          { ...persistedEngine, android_accelerator: next },
+                          null,
+                          "Updated LiteRT-LM accelerator preference",
+                        );
+                      }}
+                    />
+                  </div>
+
+                  {/* Android CPU Threads */}
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200">
+                        CPU Threads (XNNPACK)
+                      </div>
+                      <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                        {persistedEngine.cpu_threads == null
+                          ? "Auto balances decode throughput and thermal headroom."
+                          : `Pinned to ${persistedEngine.cpu_threads} threads on CPU fallback.`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="Android CPU threads mode"
+                        options={[
+                          { value: "auto", label: "Auto" },
+                          { value: "cap", label: "Cap" },
+                        ]}
+                        value={
+                          persistedEngine.cpu_threads == null ? "auto" : "cap"
+                        }
+                        onChange={(val) => {
+                          const nextThreads = val === "auto" ? null : 4;
+                          if (nextThreads === persistedEngine.cpu_threads)
+                            return;
+                          void saveEngineUpdate({
+                            ...persistedEngine,
+                            cpu_threads: nextThreads,
+                          });
+                        }}
+                      />
+                      {persistedEngine.cpu_threads != null && (
+                        <div className="inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-900 overflow-hidden">
+                          <button
+                            type="button"
+                            disabled={
+                              isEngineBusy || persistedEngine.cpu_threads <= 1
+                            }
+                            aria-label="Decrease CPU threads"
+                            onClick={() =>
+                              void saveEngineUpdate({
+                                ...persistedEngine,
+                                cpu_threads: Math.max(
+                                  1,
+                                  (persistedEngine.cpu_threads ?? 4) - 1,
+                                ),
+                              })
+                            }
+                            className="px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition"
+                          >
+                            −
+                          </button>
+                          <span className="px-2.5 py-1.5 text-xs font-mono tabular-nums text-zinc-100">
+                            {persistedEngine.cpu_threads}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              isEngineBusy || persistedEngine.cpu_threads >= 8
+                            }
+                            aria-label="Increase CPU threads"
+                            onClick={() =>
+                              void saveEngineUpdate({
+                                ...persistedEngine,
+                                cpu_threads: Math.min(
+                                  8,
+                                  (persistedEngine.cpu_threads ?? 4) + 1,
+                                ),
+                              })
+                            }
+                            className="px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {/* Desktop GPU Offload (-ngl) */}
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-200">
+                          GPU Offload (<span className="font-mono">-ngl</span>)
+                        </div>
+                        <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                          {persistedEngine.gpu_offload.mode === "auto"
+                            ? "Auto uses llama-server --fit to offload all layers and spill overflow cleanly."
+                            : persistedEngine.gpu_offload.mode === "cpu_only"
+                              ? "Forces CPU-only execution (-ngl 0), keeping your GPU free."
+                              : `Pins ${persistedEngine.gpu_offload.layers} GPU layers (-ngl ${persistedEngine.gpu_offload.layers}), bypassing automatic --fit.`}
+                        </div>
+                      </div>
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="GPU offload mode"
+                        options={[
+                          { value: "auto", label: "Auto (Fit)" },
+                          { value: "cpu_only", label: "CPU Only" },
+                          { value: "custom", label: "Custom" },
+                        ]}
+                        value={persistedEngine.gpu_offload.mode}
+                        onChange={(val) => {
+                          const nextMode: GpuOffloadMode =
+                            val === "cpu_only"
+                              ? { mode: "cpu_only" }
+                              : val === "custom"
+                                ? {
+                                    mode: "custom",
+                                    layers: customLayersDraft,
+                                  }
+                                : { mode: "auto" };
+                          if (
+                            nextMode.mode === persistedEngine.gpu_offload.mode
+                          ) {
+                            return;
+                          }
+                          void saveEngineUpdate({
+                            ...persistedEngine,
+                            gpu_offload: nextMode,
+                          });
+                        }}
+                      />
+                    </div>
+
+                    {persistedEngine.gpu_offload.mode === "custom" && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-zinc-800/70">
+                        <span className="text-[0.6875rem] text-zinc-400">
+                          GPU layers to offload (0–999)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={999}
+                            value={customLayersDraft}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (Number.isFinite(n)) {
+                                setCustomLayersDraft(
+                                  Math.max(0, Math.min(999, Math.round(n))),
+                                );
+                              }
+                            }}
+                            className="w-20 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              isEngineBusy ||
+                              customLayersDraft ===
+                                persistedEngine.gpu_offload.layers
+                            }
+                            onClick={() =>
+                              void saveEngineUpdate(
+                                {
+                                  ...persistedEngine,
+                                  gpu_offload: {
+                                    mode: "custom",
+                                    layers: customLayersDraft,
+                                  },
+                                },
+                                null,
+                                `Pinned GPU offload to ${customLayersDraft} layers`,
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition"
+                          >
+                            Apply
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Desktop CPU Threads */}
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200">
+                        CPU Threads (<span className="font-mono">--threads</span>
+                        )
+                      </div>
+                      <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                        {persistedEngine.cpu_threads == null
+                          ? "Auto selects thread count for host-side & CPU layers."
+                          : `Capped at ${persistedEngine.cpu_threads} threads.`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="Desktop CPU threads mode"
+                        options={[
+                          { value: "auto", label: "Auto" },
+                          { value: "cap", label: "Cap" },
+                        ]}
+                        value={
+                          persistedEngine.cpu_threads == null ? "auto" : "cap"
+                        }
+                        onChange={(val) => {
+                          const defaultCap = Math.max(
+                            1,
+                            Math.min(16, Math.floor(hw.cpu_cores / 2) || 4),
+                          );
+                          const nextThreads =
+                            val === "auto" ? null : defaultCap;
+                          if (nextThreads === persistedEngine.cpu_threads)
+                            return;
+                          void saveEngineUpdate({
+                            ...persistedEngine,
+                            cpu_threads: nextThreads,
+                          });
+                        }}
+                      />
+                      {persistedEngine.cpu_threads != null && (
+                        <div className="inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-900 overflow-hidden">
+                          <button
+                            type="button"
+                            disabled={
+                              isEngineBusy || persistedEngine.cpu_threads <= 1
+                            }
+                            aria-label="Decrease CPU threads"
+                            onClick={() =>
+                              void saveEngineUpdate({
+                                ...persistedEngine,
+                                cpu_threads: Math.max(
+                                  1,
+                                  (persistedEngine.cpu_threads ?? 4) - 1,
+                                ),
+                              })
+                            }
+                            className="px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition"
+                          >
+                            −
+                          </button>
+                          <span className="px-2.5 py-1.5 text-xs font-mono tabular-nums text-zinc-100">
+                            {persistedEngine.cpu_threads}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              isEngineBusy || persistedEngine.cpu_threads >= 64
+                            }
+                            aria-label="Increase CPU threads"
+                            onClick={() =>
+                              void saveEngineUpdate({
+                                ...persistedEngine,
+                                cpu_threads: Math.min(
+                                  64,
+                                  (persistedEngine.cpu_threads ?? 4) + 1,
+                                ),
+                              })
+                            }
+                            className="px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Desktop llama-server Binary Source */}
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-200">
+                          llama-server Binary
+                        </div>
+                        <div className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                          {binaryModeDraft === "auto"
+                            ? "Auto-discovers llama-server on PATH or Symphony-managed binary."
+                            : "Uses an explicit local llama-server executable path."}
+                        </div>
+                      </div>
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="llama-server binary source"
+                        options={[
+                          { value: "auto", label: "Auto" },
+                          { value: "custom", label: "Custom Path" },
+                        ]}
+                        value={binaryModeDraft}
+                        onChange={(val) => {
+                          if (val === "auto") {
+                            setBinaryModeDraft("auto");
+                            if (persistedExplicitPath.trim()) {
+                              void saveEngineUpdate(
+                                persistedEngine,
+                                { SystemPreferred: { explicit_path: null } },
+                                "Switched llama-server binary to Auto discovery",
+                              );
+                            }
+                          } else {
+                            setBinaryModeDraft("custom");
+                            if (
+                              !customBinaryDraft.trim() &&
+                              inventory?.llama_server?.path
+                            ) {
+                              setCustomBinaryDraft(inventory.llama_server.path);
+                            }
+                          }
+                        }}
+                      />
+                    </div>
+
+                    {binaryModeDraft === "custom" && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-zinc-800/70">
+                        <input
+                          type="text"
+                          value={customBinaryDraft}
+                          onChange={(e) => setCustomBinaryDraft(e.target.value)}
+                          placeholder="/opt/homebrew/bin/llama-server"
+                          className="flex-1 min-w-0 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            isEngineBusy ||
+                            !customBinaryDraft.trim() ||
+                            customBinaryDraft.trim() ===
+                              persistedExplicitPath.trim()
+                          }
+                          onClick={() =>
+                            void saveEngineUpdate(
+                              persistedEngine,
+                              {
+                                SystemPreferred: {
+                                  explicit_path: customBinaryDraft.trim(),
+                                },
+                              },
+                              "Saved custom llama-server binary path",
+                            )
+                          }
+                          className="px-3.5 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition shrink-0"
+                        >
+                          Save Path
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Advanced Flags & Effective Launch Preview */}
+            <div className="border-t border-zinc-800/80">
+              <button
+                type="button"
+                onClick={() => setAdvancedEngineOpen((prev) => !prev)}
+                className="w-full px-5 py-3 flex items-center justify-between text-xs font-medium text-zinc-400 hover:text-zinc-200 transition"
+              >
+                <span>
+                  {isAndroid
+                    ? "Effective LiteRT-LM Config"
+                    : "Advanced Flags & Effective Launch Command"}
+                </span>
+                {advancedEngineOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+
+              {advancedEngineOpen && (
+                <div className="px-5 pb-5 space-y-3.5">
+                  {!isAndroid && (
+                    <div className="space-y-2">
+                      <label
+                        htmlFor="llama-extra-args"
+                        className="text-xs font-medium text-zinc-200 block"
+                      >
+                        Extra CLI Arguments (optional)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          id="llama-extra-args"
+                          type="text"
+                          value={extraArgsDraft}
+                          onChange={(e) => setExtraArgsDraft(e.target.value)}
+                          placeholder="e.g. --device Vulkan0 --cache-ram 4096"
+                          className="flex-1 min-w-0 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            isEngineBusy ||
+                            blockedExtraFlags.length > 0 ||
+                            extraArgsDraft.trim() ===
+                              persistedEngine.extra_args.join(" ").trim()
+                          }
+                          onClick={() =>
+                            void saveEngineUpdate(
+                              {
+                                ...persistedEngine,
+                                extra_args: parsedExtraTokens,
+                              },
+                              null,
+                              "Saved extra llama-server CLI arguments",
+                            )
+                          }
+                          className="px-3.5 py-2 rounded-full bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-medium transition shrink-0"
+                        >
+                          Save Flags
+                        </button>
+                      </div>
+                      {blockedExtraFlags.length > 0 ? (
+                        <Banner
+                          variant="error"
+                          message={`Blocked Symphony-managed flag(s): ${blockedExtraFlags.join(", ")}. These are managed automatically to preserve loopback isolation and preemption.`}
+                        />
+                      ) : (
+                        <p className="text-[0.6875rem] text-zinc-400">
+                          Appended to{" "}
+                          <span className="font-mono">llama-server</span> on
+                          next idle reload. Managed flags (
+                          <span className="font-mono">--host</span>,{" "}
+                          <span className="font-mono">--port</span>,{" "}
+                          <span className="font-mono">--model</span>,{" "}
+                          <span className="font-mono">--parallel</span>,{" "}
+                          <span className="font-mono">--ctx-size</span>) are
+                          protected.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 overflow-hidden">
+                    <div className="px-3 py-2 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+                      <span className="text-[0.6875rem] font-medium text-zinc-400">
+                        {isAndroid
+                          ? "Active LiteRT-LM Configuration"
+                          : "Active Launch Command"}
+                      </span>
+                      {effectiveLaunchPreview && (
+                        <CopyButton
+                          copied={copiedKey === "launch_cmd"}
+                          onCopy={() => {
+                            void copyTextToClipboard(effectiveLaunchPreview);
+                            setCopiedKey("launch_cmd");
+                            if (copyTimerRef.current !== null) {
+                              window.clearTimeout(copyTimerRef.current);
+                            }
+                            copyTimerRef.current = window.setTimeout(
+                              () => setCopiedKey(null),
+                              1800,
+                            );
+                          }}
+                          label="Copy"
+                          copiedLabel="Copied"
+                          title="Copy active launch configuration"
+                        />
+                      )}
+                    </div>
+                    <pre className="p-3 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
+                      {effectiveLaunchPreview ??
+                        "No local model is currently loaded. Load a model in Models → Local Runtime to inspect the active launch command."}
+                    </pre>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Application & Runtime Card */}
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-3.5">

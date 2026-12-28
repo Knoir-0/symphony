@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use symphony_core::domain::{
-    smooth_tok_per_sec, InferenceBackend, InstalledModel, KvCacheQuant, ThinkingLevel,
+    smooth_tok_per_sec, AndroidAcceleratorPreference, FlashAttentionMode, GpuOffloadMode,
+    InferenceBackend, InstalledModel, KvCacheQuant, SpeculativeDecodingMode, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -51,6 +52,9 @@ pub struct SupervisorStatus {
     /// Probed or catalog-seeded natively supported non-`Auto` thinking levels for the loaded model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_levels: Option<Vec<ThinkingLevel>>,
+    /// Human-readable effective launch command (`llama-server`) or resolved engine config (`LiteRT-LM`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_launch_command: Option<String>,
 }
 
 impl SupervisorStatus {
@@ -68,6 +72,7 @@ impl SupervisorStatus {
             supports_vision: false,
             supports_audio: false,
             thinking_levels: None,
+            effective_launch_command: None,
         }
     }
 }
@@ -88,8 +93,8 @@ impl ChatMessageInput {
     }
 }
 
-/// Hardware- and workload-aware launch tuning passed to `llama-server`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Hardware- and workload-aware launch tuning passed to `llama-server` or `LiteRT-LM`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlamaLaunchTuning {
     /// Optional `--cache-ram` ceiling in MiB.
     pub cache_ram_mib: Option<u32>,
@@ -109,6 +114,18 @@ pub struct LlamaLaunchTuning {
     pub load_mmproj: bool,
     /// KV-cache quantization profile (`Balanced`: `q8_0`/`q4_0`, `Compact`: `q4_0`/`q4_0`).
     pub kv_cache_quant: KvCacheQuant,
+    /// Desktop GPU offload policy (`-ngl`).
+    pub gpu_offload: GpuOffloadMode,
+    /// Optional explicit CPU thread cap (`--threads` on desktop, XNNPACK threads on Android).
+    pub cpu_threads: Option<u32>,
+    /// Desktop Flash Attention mode (`--flash-attn`).
+    pub flash_attention: FlashAttentionMode,
+    /// Desktop speculative decoding mode (`--spec-type`).
+    pub speculative_decoding: SpeculativeDecodingMode,
+    /// Validated user-supplied extra CLI arguments appended to `llama-server`.
+    pub extra_args: Vec<String>,
+    /// Android `LiteRT-LM` accelerator preference.
+    pub android_accelerator: AndroidAcceleratorPreference,
 }
 
 impl Default for LlamaLaunchTuning {
@@ -120,6 +137,12 @@ impl Default for LlamaLaunchTuning {
             no_mmproj_offload: false,
             load_mmproj: false,
             kv_cache_quant: KvCacheQuant::Balanced,
+            gpu_offload: GpuOffloadMode::Auto,
+            cpu_threads: None,
+            flash_attention: FlashAttentionMode::Auto,
+            speculative_decoding: SpeculativeDecodingMode::Auto,
+            extra_args: Vec::new(),
+            android_accelerator: AndroidAcceleratorPreference::Auto,
         }
     }
 }
@@ -557,7 +580,14 @@ impl LlamaServerSupervisor {
                     return Ok(current);
                 }
             }
-            return jni.load_model(model, context_override).await;
+            return jni
+                .load_model_with_options(
+                    model,
+                    context_override,
+                    tuning.android_accelerator,
+                    tuning.cpu_threads,
+                )
+                .await;
         }
         if !llama_server_bin.is_file() {
             return Err(SymphonyError::NotFound(format!(
@@ -588,13 +618,18 @@ impl LlamaServerSupervisor {
         // quantization profile.
         {
             let current = self.status().await;
-            let (already_loaded_mmproj, same_kv_quant) = {
+            let (already_loaded_mmproj, same_tuning, same_bin) = {
                 let guard = self.proc_lock.lock().await;
                 (
                     guard.as_ref().is_some_and(|p| p.spec.mmproj_loaded),
+                    guard.as_ref().is_some_and(|p| {
+                        let mut prev = p.spec.tuning.clone();
+                        prev.load_mmproj = tuning.load_mmproj;
+                        prev == tuning
+                    }),
                     guard
                         .as_ref()
-                        .is_some_and(|p| p.spec.tuning.kv_cache_quant == tuning.kv_cache_quant),
+                        .is_some_and(|p| p.spec.llama_server_bin == llama_server_bin),
                 )
             };
             let needs_mmproj_upgrade = tuning.load_mmproj
@@ -607,7 +642,8 @@ impl LlamaServerSupervisor {
             let same_model_and_config = current.loaded_model_id.as_deref()
                 == Some(model.model_id.as_str())
                 && current.context_length == Some(ctx_len)
-                && same_kv_quant;
+                && same_tuning
+                && same_bin;
             if current.state == SupervisorState::Ready
                 && !needs_mmproj_upgrade
                 && (only_if_unloaded || same_model_and_config)
@@ -620,16 +656,22 @@ impl LlamaServerSupervisor {
 
         let port = allocate_loopback_port()?;
         let endpoint = format!("http://127.0.0.1:{port}");
-        let gpu_layers = match backend {
-            // Use `auto` on GPU backends so `llama-server`'s built-in `--fit` can offload all
-            // layers when they fit and gracefully spill overflow layers if VRAM + compute buffers
-            // are tight (passing an explicit integer like `999` disables `--fit`).
-            InferenceBackend::Metal
-            | InferenceBackend::Cuda
-            | InferenceBackend::Vulkan
-            | InferenceBackend::Npu => "auto",
-            InferenceBackend::CpuNeon => "0",
+        let gpu_layers: String = match tuning.gpu_offload {
+            GpuOffloadMode::CpuOnly => "0".to_string(),
+            GpuOffloadMode::Custom { layers } => layers.min(999).to_string(),
+            GpuOffloadMode::Auto => match backend {
+                // Use `auto` on GPU backends so `llama-server`'s built-in `--fit` can offload all
+                // layers when they fit and gracefully spill overflow layers if VRAM + compute buffers
+                // are tight (passing an explicit integer like `999` disables `--fit`).
+                InferenceBackend::Metal
+                | InferenceBackend::Cuda
+                | InferenceBackend::Vulkan
+                | InferenceBackend::Npu => "auto".to_string(),
+                InferenceBackend::CpuNeon => "0".to_string(),
+            },
         };
+        let effective_cpu_only = backend == InferenceBackend::CpuNeon
+            || matches!(tuning.gpu_offload, GpuOffloadMode::CpuOnly);
 
         let available_mmproj = model
             .mmproj_path
@@ -660,50 +702,55 @@ impl LlamaServerSupervisor {
             s.thinking_levels = model.thinking_levels.clone();
         });
 
-        let mut cmd = Command::new(llama_server_bin);
-        cmd.arg("--model")
-            .arg(&model.file_path)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("--ctx-size")
-            .arg(ctx_len.to_string())
-            .arg("--parallel")
-            .arg("1")
-            .arg("-ngl")
-            .arg(gpu_layers)
-            .arg("--flash-attn")
-            .arg("auto")
-            .arg("--cache-type-k")
-            .arg(tuning.kv_cache_quant.cache_type_k())
-            .arg("--cache-type-v")
-            .arg(tuning.kv_cache_quant.cache_type_v())
-            .arg("--no-webui")
-            .arg("--no-warmup")
-            .arg("--jinja");
+        let mut launch_args: Vec<String> = vec![
+            "--model".into(),
+            model.file_path.clone(),
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+            "--ctx-size".into(),
+            ctx_len.to_string(),
+            "--parallel".into(),
+            "1".into(),
+            "-ngl".into(),
+            gpu_layers,
+            "--flash-attn".into(),
+            tuning.flash_attention.as_cli_value().into(),
+            "--cache-type-k".into(),
+            tuning.kv_cache_quant.cache_type_k().into(),
+            "--cache-type-v".into(),
+            tuning.kv_cache_quant.cache_type_v().into(),
+            "--no-webui".into(),
+            "--no-warmup".into(),
+            "--jinja".into(),
+        ];
 
         let effective_ubatch = tuning
             .ubatch_size
-            .or_else(|| (backend != InferenceBackend::CpuNeon).then_some(1_024));
+            .or_else(|| (!effective_cpu_only).then_some(1_024));
         if let Some(ubatch) = effective_ubatch {
-            cmd.arg("--ubatch-size").arg(ubatch.to_string());
+            launch_args.push("--ubatch-size".into());
+            launch_args.push(ubatch.to_string());
         }
 
         if let Some(ref mmproj) = active_mmproj {
-            cmd.arg("--mmproj").arg(mmproj);
+            launch_args.push("--mmproj".into());
+            launch_args.push(mmproj.to_string_lossy().into_owned());
             if tuning.no_mmproj_offload {
-                cmd.arg("--no-mmproj-offload");
+                launch_args.push("--no-mmproj-offload".into());
             }
         } else {
             // Enable KV-shift chunk reuse for text-only models so mechanical compaction or minor
             // mid-prompt edits can salvage matching KV suffixes (`llama-server` auto-disables this
             // cleanly on architectures whose memory cannot shift, e.g. SWA/recurrent layers).
-            cmd.arg("--cache-reuse").arg("256");
+            launch_args.push("--cache-reuse".into());
+            launch_args.push("256".into());
         }
 
         if let Some(cache_ram) = tuning.cache_ram_mib {
-            cmd.arg("--cache-ram").arg(cache_ram.to_string());
+            launch_args.push("--cache-ram".into());
+            launch_args.push(cache_ram.to_string());
         }
 
         // Models with large Per-Layer Embeddings (PLE) / N-gram Engram lookup tables
@@ -711,12 +758,14 @@ impl LlamaServerSupervisor {
         // `per_layer_token_embd` CPU/mmap-mapped and lazy-streamed from SSD when the full
         // model does not comfortably fit in usable GPU/unified memory.
         if tuning.ssd_ple_offload && supports_ssd_ple_offload(&model.model_id, &model.file_path) {
-            cmd.arg("--load-mode")
-                .arg("mmap")
-                .arg("--lazy-mode")
-                .arg("on")
-                .arg("-ot")
-                .arg("per_layer_token_embd=CPU");
+            launch_args.extend([
+                "--load-mode".into(),
+                "mmap".into(),
+                "--lazy-mode".into(),
+                "on".into(),
+                "-ot".into(),
+                "per_layer_token_embd=CPU".into(),
+            ]);
         }
 
         // Zero-download speculative decoding on GPU backends:
@@ -724,24 +773,60 @@ impl LlamaServerSupervisor {
         //   use `draft-mtp` (~1.4x–2x decode throughput).
         // - Other models use `ngram-mod` to draft repeated code/tool tokens from prompt context
         //   with zero extra weights (`llama-server` auto-skips if unsupported by the model).
-        if backend != InferenceBackend::CpuNeon {
+        if !effective_cpu_only && tuning.speculative_decoding == SpeculativeDecodingMode::Auto {
             if supports_bundled_mtp(&model.model_id, &model.file_path) {
-                cmd.arg("--spec-type")
-                    .arg("draft-mtp")
-                    .arg("--spec-draft-n-max")
-                    .arg("2");
+                launch_args.extend([
+                    "--spec-type".into(),
+                    "draft-mtp".into(),
+                    "--spec-draft-n-max".into(),
+                    "2".into(),
+                ]);
             } else {
-                cmd.arg("--spec-type").arg("ngram-mod");
+                launch_args.extend(["--spec-type".into(), "ngram-mod".into()]);
             }
         }
 
-        if backend == InferenceBackend::CpuNeon {
+        if let Some(threads) = tuning.cpu_threads.filter(|&t| t > 0) {
+            launch_args.push("--threads".into());
+            launch_args.push(threads.clamp(1, 64).to_string());
+        } else if effective_cpu_only {
             let neon_threads = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(4)
                 .clamp(1, 16);
-            cmd.arg("--threads").arg(neon_threads.to_string());
+            launch_args.push("--threads".into());
+            launch_args.push(neon_threads.to_string());
         }
+
+        for extra in &tuning.extra_args {
+            let trimmed = extra.trim();
+            if !trimmed.is_empty() {
+                launch_args.push(trimmed.to_string());
+            }
+        }
+
+        let effective_cmd_preview = format!(
+            "{} {}",
+            llama_server_bin.display(),
+            launch_args
+                .iter()
+                .map(|a| {
+                    if a.contains(' ') {
+                        format!("\"{a}\"")
+                    } else {
+                        a.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+
+        let mut cmd = Command::new(llama_server_bin);
+        cmd.args(&launch_args);
+
+        self.mutate_status(|s| {
+            s.effective_launch_command = Some(effective_cmd_preview);
+        });
 
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -948,6 +1033,7 @@ impl LlamaServerSupervisor {
             s.supports_vision = false;
             s.supports_audio = false;
             s.thinking_levels = None;
+            s.effective_launch_command = None;
         });
 
         Ok(self.status_snapshot_sync())

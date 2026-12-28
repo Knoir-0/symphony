@@ -63,6 +63,12 @@ object LiteRtLmEngine {
     private var loadedMaxTokens: Int = 0
 
     @Volatile
+    private var loadedAcceleratorPref: String = "auto"
+
+    @Volatile
+    private var loadedCpuThreads: Int = 0
+
+    @Volatile
     private var activeBackendTag: String = "npu:LiteRT-LM (NPU/GPU/CPU)"
 
     private data class CachedConversation(
@@ -131,14 +137,28 @@ object LiteRtLmEngine {
     }
 
     /**
-     * Loads a `.litertlm` model file, automatically probing NPU -> GPU -> CPU (XNNPACK).
+     * Loads a `.litertlm` model file, automatically probing NPU -> GPU -> CPU (XNNPACK)
+     * or pinning to a requested accelerator (`"auto"`, `"gpu"`, `"cpu"`).
      * Returns an empty string `""` on success, or an error description on failure.
      */
     @JvmStatic
-    fun loadModel(modelPath: String, contextLength: Int, cpuThreads: Int): String {
+    fun loadModel(modelPath: String, contextLength: Int, cpuThreads: Int): String =
+        loadModel(modelPath, contextLength, cpuThreads, "auto")
+
+    @JvmStatic
+    fun loadModel(
+        modelPath: String,
+        contextLength: Int,
+        cpuThreads: Int,
+        acceleratorPref: String,
+    ): String {
         val file = File(modelPath)
         if (!file.isFile) {
             return "model file not found: $modelPath"
+        }
+
+        val normalizedAccel = acceleratorPref.trim().lowercase(Locale.ROOT).let {
+            if (it == "gpu" || it == "cpu") it else "auto"
         }
 
         synchronized(engineLock) {
@@ -151,21 +171,26 @@ object LiteRtLmEngine {
                 else -> 32768
             }
             val requestedMaxTokens = contextLength.coerceIn(512, liveMemCap)
+            val threads = cpuThreads.coerceIn(1, 8)
             if (availMb != null && requestedMaxTokens < contextLength) {
                 Log.i(
                     TAG,
                     "Capping LiteRT-LM requested context from $contextLength to $requestedMaxTokens due to live availMem=${availMb}MB",
                 )
             }
-            if (loadedModelPath == modelPath && engine != null && loadedMaxTokens == requestedMaxTokens) {
+            if (loadedModelPath == modelPath &&
+                engine != null &&
+                loadedMaxTokens == requestedMaxTokens &&
+                loadedAcceleratorPref == normalizedAccel &&
+                loadedCpuThreads == threads
+            ) {
                 return ""
             }
             closeEngineLocked()
             abortRequested.set(false)
             abortReason.set(null)
 
-            val threads = cpuThreads.coerceIn(1, 8)
-            val candidates = buildBackendCandidates(threads)
+            val candidates = buildBackendCandidates(threads, normalizedAccel)
             val tokenCandidates = buildList {
                 add(requestedMaxTokens)
                 for (tier in listOf(32768, 16384, 8192, 4096, 2048)) {
@@ -191,6 +216,8 @@ object LiteRtLmEngine {
                         engine = candidateEngine
                         loadedModelPath = modelPath
                         loadedMaxTokens = maxTokens
+                        loadedAcceleratorPref = normalizedAccel
+                        loadedCpuThreads = threads
                         activeBackendTag = tag
                         if (maxTokens < requestedMaxTokens) {
                             Log.i(
@@ -614,13 +641,26 @@ object LiteRtLmEngine {
         }
     }
 
-    private fun buildBackendCandidates(cpuThreads: Int): List<Pair<Backend, String>> {
+    private fun buildBackendCandidates(
+        cpuThreads: Int,
+        acceleratorPref: String = "auto",
+    ): List<Pair<Backend, String>> {
         val list = mutableListOf<Pair<Backend, String>>()
-        if (nativeLibraryDir.isNotBlank()) {
-            list.add(Backend.NPU(nativeLibraryDir = nativeLibraryDir) to "npu:LiteRT-LM NPU")
+        when (acceleratorPref) {
+            "gpu" -> {
+                list.add(Backend.GPU() to "vulkan:LiteRT-LM GPU")
+            }
+            "cpu" -> {
+                list.add(Backend.CPU(threadCount = cpuThreads) to "cpu_neon:LiteRT-LM CPU (XNNPACK)")
+            }
+            else -> {
+                if (nativeLibraryDir.isNotBlank()) {
+                    list.add(Backend.NPU(nativeLibraryDir = nativeLibraryDir) to "npu:LiteRT-LM NPU")
+                }
+                list.add(Backend.GPU() to "vulkan:LiteRT-LM GPU")
+                list.add(Backend.CPU(threadCount = cpuThreads) to "cpu_neon:LiteRT-LM CPU (XNNPACK)")
+            }
         }
-        list.add(Backend.GPU() to "vulkan:LiteRT-LM GPU")
-        list.add(Backend.CPU(threadCount = cpuThreads) to "cpu_neon:LiteRT-LM CPU (XNNPACK)")
         return list
     }
 

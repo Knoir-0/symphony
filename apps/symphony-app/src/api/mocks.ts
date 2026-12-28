@@ -221,5 +221,15 @@ export const FALLBACK_INVENTORY: ModelsInventorySnapshot = {
   context_length_override: null,
   model_context_overrides: {},
   kv_cache_quant: "balanced",
+  inference_engine: {
+    gpu_offload: { mode: "auto" },
+    cpu_threads: null,
+    flash_attention: "auto",
+    speculative_decoding: "auto",
+    extra_args: [],
+    android_accelerator: "auto",
+  },
+  llama_server_source: { SystemPreferred: { explicit_path: null } },
+  model_inference_overrides: {},
 };
 

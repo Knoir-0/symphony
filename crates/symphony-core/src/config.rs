@@ -6,7 +6,8 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    IdlePolicyConfig, KvCacheQuant, LlamaServerSource, NodeCapability, NodeId, PlatformTarget,
+    IdlePolicyConfig, InferenceEngineConfig, KvCacheQuant, LlamaServerSource,
+    ModelInferenceOverride, NodeCapability, NodeId, PlatformTarget,
 };
 use crate::error::{Result, SymphonyError};
 use crate::protocol::{DEFAULT_DAEMON_PORT, DEFAULT_MESH_PORT};
@@ -182,6 +183,12 @@ pub struct NodeConfig {
     /// KV-cache quantization profile for local `llama-server` inference (`Balanced` vs `Compact`).
     #[serde(default)]
     pub kv_cache_quant: KvCacheQuant,
+    /// Device/engine-level local inference settings (`llama-server` on desktop, `LiteRT-LM` on Android).
+    #[serde(default)]
+    pub inference_engine: InferenceEngineConfig,
+    /// Optional per-model inference overrides (`model_id -> override`).
+    #[serde(default)]
+    pub model_inference_overrides: BTreeMap<String, ModelInferenceOverride>,
     pub static_peers: Vec<String>,
     /// Opt-in flag to expose outbound internet tool (`web`).
     /// Disabled by default to preserve strict local-only privacy.
@@ -213,6 +220,8 @@ impl NodeConfig {
             context_length_override: None,
             model_context_overrides: BTreeMap::new(),
             kv_cache_quant: KvCacheQuant::default(),
+            inference_engine: InferenceEngineConfig::default(),
+            model_inference_overrides: BTreeMap::new(),
             static_peers: Vec::new(),
             allow_web_tools: false,
             allow_git_push: false,

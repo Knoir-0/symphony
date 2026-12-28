@@ -438,6 +438,158 @@ impl KvCacheQuant {
     }
 }
 
+/// GPU offload policy for desktop `llama-server` (`-ngl`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum GpuOffloadMode {
+    /// Let `llama-server` use `-ngl auto` (`--fit`) to offload all layers and spill overflow cleanly.
+    #[default]
+    Auto,
+    /// Force CPU-only execution (`-ngl 0`).
+    CpuOnly,
+    /// Pin an explicit GPU layer count (`-ngl <layers>`), bypassing automatic `--fit`.
+    Custom { layers: u32 },
+}
+
+/// Flash Attention setting for desktop `llama-server` (`--flash-attn`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlashAttentionMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl FlashAttentionMode {
+    pub fn as_cli_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Speculative decoding setting for desktop `llama-server` (`--spec-type`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeculativeDecodingMode {
+    /// Automatically enable `draft-mtp` (when bundled) or `ngram-mod` on GPU backends.
+    #[default]
+    Auto,
+    /// Disable speculative decoding flags.
+    Off,
+}
+
+/// Hardware accelerator preference for Android `LiteRT-LM`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidAcceleratorPreference {
+    /// Try NPU first, then fall back to GPU and CPU (XNNPACK).
+    #[default]
+    Auto,
+    /// Pin execution to the GPU delegate.
+    Gpu,
+    /// Pin execution to CPU (XNNPACK).
+    Cpu,
+}
+
+impl AndroidAcceleratorPreference {
+    pub fn as_jni_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gpu => "gpu",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+/// Flags managed exclusively by Symphony's `LlamaServerSupervisor` that cannot be overridden
+/// via user-supplied `extra_args`.
+pub const MANAGED_LLAMA_SERVER_FLAGS: &[&str] = &[
+    "--model",
+    "-m",
+    "--host",
+    "--port",
+    "--parallel",
+    "-np",
+    "--no-webui",
+    "--ctx-size",
+    "-c",
+    "--mmproj",
+];
+
+/// Validates and sanitizes user-supplied extra `llama-server` CLI arguments, rejecting any
+/// Symphony-managed flags that could break loopback isolation, port allocation, or preemption.
+pub fn validate_llama_extra_args(args: &[String]) -> std::result::Result<Vec<String>, String> {
+    let mut cleaned = Vec::with_capacity(args.len());
+    let mut blocked = Vec::new();
+    for raw in args {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let flag = trimmed.split('=').next().unwrap_or(trimmed);
+        if MANAGED_LLAMA_SERVER_FLAGS.contains(&flag) {
+            if !blocked.iter().any(|b| b == flag) {
+                blocked.push(flag.to_string());
+            }
+        } else {
+            cleaned.push(trimmed.to_string());
+        }
+    }
+    if !blocked.is_empty() {
+        return Err(format!(
+            "cannot override Symphony-managed llama-server flag(s): {}",
+            blocked.join(", ")
+        ));
+    }
+    Ok(cleaned)
+}
+
+/// Device- and runtime-wide local inference engine settings persisted in `NodeConfig`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InferenceEngineConfig {
+    /// Desktop `llama-server` GPU offload policy (`-ngl`).
+    #[serde(default)]
+    pub gpu_offload: GpuOffloadMode,
+    /// Optional explicit CPU thread cap (`--threads` on desktop, XNNPACK threads on Android).
+    /// `None` uses hardware-aware automatic sizing.
+    #[serde(default)]
+    pub cpu_threads: Option<u32>,
+    /// Desktop `llama-server` Flash Attention mode (`--flash-attn`).
+    #[serde(default)]
+    pub flash_attention: FlashAttentionMode,
+    /// Desktop `llama-server` speculative decoding mode (`--spec-type`).
+    #[serde(default)]
+    pub speculative_decoding: SpeculativeDecodingMode,
+    /// Optional user-supplied extra CLI arguments appended to `llama-server`.
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    /// Android `LiteRT-LM` hardware accelerator preference.
+    #[serde(default)]
+    pub android_accelerator: AndroidAcceleratorPreference,
+}
+
+/// Optional per-model inference overrides persisted in `NodeConfig`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInferenceOverride {
+    /// Desktop override for `--no-mmproj-offload` on multimodal models (`Some(true)` keeps the
+    /// vision projector in host RAM; `Some(false)` forces GPU offload; `None` = automatic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_mmproj_offload: Option<bool>,
+    /// Desktop per-model speculative decoding override (`None` = inherit runtime default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speculative_decoding: Option<SpeculativeDecodingMode>,
+}
+
+impl ModelInferenceOverride {
+    pub fn is_empty(&self) -> bool {
+        self.no_mmproj_offload.is_none() && self.speculative_decoding.is_none()
+    }
+}
+
 /// Node preemption & idle compute lifecycle states (PLAN.md §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

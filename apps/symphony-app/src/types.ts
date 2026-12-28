@@ -126,6 +126,7 @@ export interface SupervisorStatus {
   supports_vision?: boolean;
   supports_audio?: boolean;
   thinking_levels?: ThinkingLevel[] | null;
+  effective_launch_command?: string | null;
 }
 
 export interface ElectedConductorView {
@@ -217,6 +218,7 @@ export interface ComputeTelemetry {
   supports_vision?: boolean;
   supports_audio?: boolean;
   thinking_levels?: ThinkingLevel[] | null;
+  effective_launch_command?: string | null;
 }
 
 export interface CapabilityManifest {
@@ -350,6 +352,7 @@ export interface ModelCatalogEntry {
   supports_vision?: boolean;
   supports_audio?: boolean;
   thinking_levels?: ThinkingLevel[] | null;
+  effective_launch_command?: string | null;
 }
 
 export interface CatalogModelView {
@@ -427,6 +430,35 @@ export interface DownloadProgress {
 
 export type KvCacheQuant = "balanced" | "compact";
 
+export type GpuOffloadMode =
+  | { mode: "auto" }
+  | { mode: "cpu_only" }
+  | { mode: "custom"; layers: number };
+
+export type FlashAttentionMode = "auto" | "on" | "off";
+
+export type SpeculativeDecodingMode = "auto" | "off";
+
+export type AndroidAcceleratorPreference = "auto" | "gpu" | "cpu";
+
+export type LlamaServerSource =
+  | { SystemPreferred: { explicit_path: string | null } }
+  | { SymphonyManaged: { version_tag: string } };
+
+export interface InferenceEngineConfig {
+  gpu_offload: GpuOffloadMode;
+  cpu_threads: number | null;
+  flash_attention: FlashAttentionMode;
+  speculative_decoding: SpeculativeDecodingMode;
+  extra_args: string[];
+  android_accelerator: AndroidAcceleratorPreference;
+}
+
+export interface ModelInferenceOverride {
+  no_mmproj_offload?: boolean | null;
+  speculative_decoding?: SpeculativeDecodingMode | null;
+}
+
 export interface ModelsInventorySnapshot {
   hardware: HardwareProfile;
   catalog: CatalogModelView[];
@@ -439,6 +471,9 @@ export interface ModelsInventorySnapshot {
   model_context_overrides?: Record<string, number>;
   model_effective_contexts?: Record<string, number>;
   kv_cache_quant?: KvCacheQuant;
+  inference_engine?: InferenceEngineConfig;
+  llama_server_source?: LlamaServerSource;
+  model_inference_overrides?: Record<string, ModelInferenceOverride>;
 }
 
 export interface CustomModelDownloadRequest {

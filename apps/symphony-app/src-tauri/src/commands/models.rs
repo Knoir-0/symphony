@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use symphony_core::domain::{InstalledModel, KvCacheQuant};
+use symphony_core::domain::{
+    InferenceEngineConfig, InstalledModel, KvCacheQuant, LlamaServerSource, ModelInferenceOverride,
+};
 use symphony_inference::{
     CustomModelDownloadRequest, DownloadProgress, ModelsInventorySnapshot, SupervisorStatus,
 };
@@ -190,6 +192,32 @@ pub async fn set_model_context_override(
     state
         .embedded_runtime
         .set_model_context_override(&model_id, context_length)
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
+}
+
+#[tauri::command]
+pub async fn update_engine_config(
+    engine: InferenceEngineConfig,
+    llama_server_source: Option<LlamaServerSource>,
+    state: State<'_, AppCoreState>,
+) -> Result<SupervisorStatus, String> {
+    state
+        .embedded_runtime
+        .update_engine_config(engine, llama_server_source)
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::models", e))
+}
+
+#[tauri::command]
+pub async fn set_model_inference_override(
+    model_id: String,
+    override_cfg: Option<ModelInferenceOverride>,
+    state: State<'_, AppCoreState>,
+) -> Result<SupervisorStatus, String> {
+    state
+        .embedded_runtime
+        .set_model_inference_override(&model_id, override_cfg)
         .await
         .map_err(|e| log_cmd_err("symphony_app::models", e))
 }

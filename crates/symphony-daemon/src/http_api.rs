@@ -277,6 +277,21 @@ pub struct SetModelContextRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct UpdateEngineConfigRequest {
+    #[serde(default)]
+    pub engine: symphony_core::domain::InferenceEngineConfig,
+    #[serde(default)]
+    pub llama_server_source: Option<symphony_core::domain::LlamaServerSource>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetModelInferenceOverrideRequest {
+    pub model_id: String,
+    #[serde(default)]
+    pub override_cfg: Option<symphony_core::domain::ModelInferenceOverride>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AbortResponse {
     pub aborted: bool,
 }
@@ -460,6 +475,14 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             post(handle_update_inference_settings),
         )
         .route("/v1/models/context", post(handle_set_model_context))
+        .route(
+            "/v1/models/engine-config",
+            post(handle_update_engine_config),
+        )
+        .route(
+            "/v1/models/model-override",
+            post(handle_set_model_inference_override),
+        )
         .route(
             "/v1/providers",
             get(handle_list_external_providers).post(handle_upsert_external_provider),
@@ -1049,6 +1072,30 @@ async fn handle_set_model_context(
     let sup = st
         .runtime
         .set_model_context_override(&req.model_id, req.context_length)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(sup))
+}
+
+async fn handle_update_engine_config(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<UpdateEngineConfigRequest>,
+) -> ApiResult<SupervisorStatus> {
+    let sup = st
+        .runtime
+        .update_engine_config(req.engine, req.llama_server_source)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(sup))
+}
+
+async fn handle_set_model_inference_override(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<SetModelInferenceOverrideRequest>,
+) -> ApiResult<SupervisorStatus> {
+    let sup = st
+        .runtime
+        .set_model_inference_override(&req.model_id, req.override_cfg)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(sup))

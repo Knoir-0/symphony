@@ -237,6 +237,9 @@ export default function App() {
   const [modelsInitialFocus, setModelsInitialFocus] = useState<
     "local" | "external"
   >("local");
+  const [settingsInitialSection, setSettingsInitialSection] = useState<
+    "appearance" | "runtime" | null
+  >(null);
   const [errorLogCount, setErrorLogCount] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadSidebarCollapsed(),
@@ -1091,6 +1094,8 @@ export default function App() {
     handleUnloadModel,
     handleUpdateInferenceSettings,
     handleSetModelContextOverride,
+    handleUpdateEngineConfig,
+    handleSetModelInferenceOverride,
     handleCatalogDownload,
     handleCustomCatalogDownload,
     handleDeleteCustomCatalogEntry,
@@ -3434,6 +3439,14 @@ export default function App() {
             onSetModelContextOverride={(mid, ctx) =>
               void handleSetModelContextOverride(mid, ctx)
             }
+            onUpdateEngineConfig={(engine) => handleUpdateEngineConfig(engine)}
+            onSetModelInferenceOverride={(mid, ov) =>
+              void handleSetModelInferenceOverride(mid, ov)
+            }
+            onOpenRuntimeSettings={() => {
+              setSettingsInitialSection("runtime");
+              setSection("settings");
+            }}
             onDeleteModel={(mid) => void handleDeleteModel(mid)}
             onCatalogDownload={(mid) => void handleCatalogDownload(mid)}
             onCustomCatalogDownload={(eid) =>
@@ -3540,6 +3553,14 @@ export default function App() {
             onChangeHexagonify={setHexagonify}
             onResetWorkspaceLayout={handleResetWorkspaceLayout}
             status={status}
+            inventory={inventory}
+            isEngineBusy={isModelBusy === "__engine__"}
+            onUpdateEngineConfig={handleUpdateEngineConfig}
+            initialSection={settingsInitialSection}
+            onOpenModelsRuntime={() => {
+              setModelsInitialFocus("local");
+              setSection("models");
+            }}
             errorLogCount={errorLogCount}
             onErrorLogCountChange={setErrorLogCount}
             hasMobileNavActivity={hasMobileNavActivity}

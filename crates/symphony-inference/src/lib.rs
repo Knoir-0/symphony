@@ -765,6 +765,74 @@ CPU revision\t: 1
         let inv3 = runtime.models_inventory().await.unwrap();
         assert_eq!(inv3.context_length_override, Some(65_536));
         assert_eq!(inv3.kv_cache_quant, KvCacheQuant::Compact);
+
+        // Device/engine config persists cleanly and rejects Symphony-managed flags.
+        let blocked_res = runtime
+            .update_engine_config(
+                symphony_core::domain::InferenceEngineConfig {
+                    extra_args: vec!["--port".into(), "9999".into()],
+                    ..Default::default()
+                },
+                None,
+            )
+            .await;
+        assert!(blocked_res.is_err());
+
+        runtime
+            .update_engine_config(
+                symphony_core::domain::InferenceEngineConfig {
+                    gpu_offload: symphony_core::domain::GpuOffloadMode::Custom { layers: 28 },
+                    cpu_threads: Some(8),
+                    flash_attention: symphony_core::domain::FlashAttentionMode::Off,
+                    speculative_decoding: symphony_core::domain::SpeculativeDecodingMode::Off,
+                    extra_args: vec!["--cache-ram".into(), "2048".into()],
+                    android_accelerator: symphony_core::domain::AndroidAcceleratorPreference::Gpu,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        runtime
+            .set_model_inference_override(
+                "gemma-4-e4b-it-q4_k_m",
+                Some(symphony_core::domain::ModelInferenceOverride {
+                    no_mmproj_offload: Some(true),
+                    speculative_decoding: Some(symphony_core::domain::SpeculativeDecodingMode::Off),
+                }),
+            )
+            .await
+            .unwrap();
+        let inv4 = runtime.models_inventory().await.unwrap();
+        assert_eq!(
+            inv4.inference_engine.gpu_offload,
+            symphony_core::domain::GpuOffloadMode::Custom { layers: 28 }
+        );
+        assert_eq!(inv4.inference_engine.cpu_threads, Some(8));
+        assert_eq!(
+            inv4.inference_engine.flash_attention,
+            symphony_core::domain::FlashAttentionMode::Off
+        );
+        assert_eq!(
+            inv4.inference_engine.extra_args,
+            vec!["--cache-ram".to_string(), "2048".to_string()]
+        );
+        assert_eq!(
+            inv4.model_inference_overrides
+                .get("gemma-4-e4b-it-q4_k_m")
+                .and_then(|o| o.no_mmproj_offload),
+            Some(true)
+        );
+        runtime
+            .set_model_inference_override("gemma-4-e4b-it-q4_k_m", None)
+            .await
+            .unwrap();
+        assert!(!runtime
+            .models_inventory()
+            .await
+            .unwrap()
+            .model_inference_overrides
+            .contains_key("gemma-4-e4b-it-q4_k_m"));
+
         // Curated catalog views populate host-computed effective_context.
         assert!(inv3
             .catalog

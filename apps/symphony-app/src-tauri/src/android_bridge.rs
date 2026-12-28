@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use symphony_core::config::set_platform_data_root;
 use symphony_core::crypto::{register_platform_secret_store, SecretStore};
 use symphony_core::domain::{
-    IdlePolicyConfig, InferenceBackend, InstalledModel, NodeLifecycleState, ThinkingLevel,
-    YieldReason,
+    AndroidAcceleratorPreference, IdlePolicyConfig, InferenceBackend, InstalledModel,
+    NodeLifecycleState, ThinkingLevel, YieldReason,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{register_saf_workspace_provider, SafWorkspaceProvider};
@@ -1038,8 +1038,25 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
         &self,
         model: &InstalledModel,
         context_length: u32,
+        gpu_layers: u32,
+        cpu_threads: u32,
+    ) -> Result<()> {
+        self.load_model_with_accelerator(
+            model,
+            context_length,
+            gpu_layers,
+            cpu_threads,
+            AndroidAcceleratorPreference::Auto,
+        )
+    }
+
+    fn load_model_with_accelerator(
+        &self,
+        model: &InstalledModel,
+        context_length: u32,
         _gpu_layers: u32,
         cpu_threads: u32,
+        accelerator: AndroidAcceleratorPreference,
     ) -> Result<()> {
         let (vm, cls_ref) = Self::litert_handles()?;
         let mut env = vm
@@ -1048,16 +1065,20 @@ impl EmbeddedLlamaDriver for AndroidLiteRtDriver {
         let j_path = env
             .new_string(&model.file_path)
             .map_err(|e| SymphonyError::Inference(e.to_string()))?;
+        let j_accel = env
+            .new_string(accelerator.as_jni_str())
+            .map_err(|e| SymphonyError::Inference(e.to_string()))?;
         let cls: &JClass<'_> = cls_ref.as_obj().into();
         let ret = env
             .call_static_method(
                 cls,
                 "loadModel",
-                "(Ljava/lang/String;II)Ljava/lang/String;",
+                "(Ljava/lang/String;IILjava/lang/String;)Ljava/lang/String;",
                 &[
                     JValue::Object(&j_path),
                     JValue::Int(context_length as jint),
                     JValue::Int(cpu_threads as jint),
+                    JValue::Object(&j_accel),
                 ],
             )
             .and_then(|v| v.l())

@@ -18,9 +18,13 @@ import {
 } from "lucide-react";
 import { formatBytes } from "../../api";
 import type {
+  FlashAttentionMode,
+  InferenceEngineConfig,
   InstalledModel,
   KvCacheQuant,
+  ModelInferenceOverride,
   ModelsInventorySnapshot,
+  SpeculativeDecodingMode,
   SupervisorStatus,
 } from "../../types";
 import { Banner } from "../ui/Banner";
@@ -47,6 +51,12 @@ export interface LocalRuntimePaneProps {
     modelId: string,
     contextLength: number | null,
   ) => void;
+  onUpdateEngineConfig: (engine: InferenceEngineConfig) => Promise<boolean>;
+  onSetModelInferenceOverride: (
+    modelId: string,
+    overrideCfg: ModelInferenceOverride | null,
+  ) => void;
+  onOpenRuntimeSettings?: () => void;
   onDeleteModel: (modelId: string) => void;
   onCatalogDownload: (modelId: string) => void;
   onCancelDownload: (modelId: string) => void;
@@ -66,6 +76,9 @@ export function LocalRuntimePane({
   onUnloadModel,
   onUpdateInferenceSettings,
   onSetModelContextOverride,
+  onUpdateEngineConfig,
+  onSetModelInferenceOverride,
+  onOpenRuntimeSettings,
   onDeleteModel,
   onCatalogDownload,
   onCancelDownload,
@@ -175,8 +188,18 @@ export function LocalRuntimePane({
   const currentCtxOverride = inventory.context_length_override ?? null;
   const modelCtxOverrides = inventory.model_context_overrides ?? {};
   const modelEffectiveContexts = inventory.model_effective_contexts ?? {};
+  const modelInferenceOverrides = inventory.model_inference_overrides ?? {};
   const currentKvQuant: KvCacheQuant = inventory.kv_cache_quant ?? "balanced";
-  const isUpdatingSettings = isModelBusy === "__settings__";
+  const currentEngine: InferenceEngineConfig = inventory.inference_engine ?? {
+    gpu_offload: { mode: "auto" },
+    cpu_threads: null,
+    flash_attention: "auto",
+    speculative_decoding: "auto",
+    extra_args: [],
+    android_accelerator: "auto",
+  };
+  const isUpdatingSettings =
+    isModelBusy === "__settings__" || isModelBusy === "__engine__";
   const androidSupports32k =
     hw.total_ram_mb >= 12_000 && hw.usable_mem_mb >= 3_500;
   const androidSupports64k =
@@ -304,6 +327,72 @@ export function LocalRuntimePane({
           </div>
         )}
 
+        {!isAndroid && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-zinc-800/70">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200">
+                Flash Attention (<span className="font-mono">--flash-attn</span>)
+              </div>
+              <div className="text-[0.6875rem] text-zinc-400">
+                Auto enables Flash Attention on supported GPUs and quantizations.
+              </div>
+            </div>
+            <SegmentedControl
+              size="sm"
+              ariaLabel="Flash Attention mode"
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "on", label: "On" },
+                { value: "off", label: "Off" },
+              ]}
+              value={currentEngine.flash_attention}
+              onChange={(val) => {
+                if (isUpdatingSettings) return;
+                const next = val as FlashAttentionMode;
+                if (next === currentEngine.flash_attention) return;
+                void onUpdateEngineConfig({
+                  ...currentEngine,
+                  flash_attention: next,
+                });
+              }}
+            />
+          </div>
+        )}
+
+        {!isAndroid && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-zinc-800/70">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200">
+                Speculative Decoding (
+                <span className="font-mono">--spec-type</span>)
+              </div>
+              <div className="text-[0.6875rem] text-zinc-400">
+                Auto uses <span className="font-mono">draft-mtp</span> or{" "}
+                <span className="font-mono">ngram-mod</span> on GPU for faster
+                code/tool output.
+              </div>
+            </div>
+            <SegmentedControl
+              size="sm"
+              ariaLabel="Speculative decoding mode"
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "off", label: "Off" },
+              ]}
+              value={currentEngine.speculative_decoding}
+              onChange={(val) => {
+                if (isUpdatingSettings) return;
+                const next = val as SpeculativeDecodingMode;
+                if (next === currentEngine.speculative_decoding) return;
+                void onUpdateEngineConfig({
+                  ...currentEngine,
+                  speculative_decoding: next,
+                });
+              }}
+            />
+          </div>
+        )}
+
         {isMacDefaultMetalLimit && (
           <div className="pt-2 border-t border-zinc-800/70 text-[0.6875rem] text-zinc-400">
             macOS caps Metal wired memory at ~75% by default. Raising{" "}
@@ -312,6 +401,25 @@ export function LocalRuntimePane({
               {Math.round((hw.total_ram_mb * 85) / 100)}
             </code>{" "}
             unlocks extra unified memory for 128K–256K contexts.
+          </div>
+        )}
+
+        {onOpenRuntimeSettings && (
+          <div className="pt-2 border-t border-zinc-800/70 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-zinc-400">
+            <span>
+              Looking for{" "}
+              {isAndroid
+                ? "NPU/GPU/CPU accelerator or CPU thread limits"
+                : "GPU offload, binary path, or extra CLI flags"}
+              ?
+            </span>
+            <button
+              type="button"
+              onClick={onOpenRuntimeSettings}
+              className="text-violet-300 hover:text-violet-200 underline underline-offset-2 shrink-0 transition"
+            >
+              Settings → Runtime &amp; Hardware
+            </button>
           </div>
         )}
       </div>
@@ -343,9 +451,14 @@ export function LocalRuntimePane({
     const isConfirmingDelete = confirmDeleteModelId === m.model_id;
     const isDeleting = isModelBusy === `__delete__:${m.model_id}`;
     const isSavingCtx = isModelBusy === `__ctx__:${m.model_id}`;
+    const isSavingOverride = isModelBusy === `__override__:${m.model_id}`;
     const isExpanded = Boolean(expandedModelIds[m.model_id]);
     const pinnedCtx = modelCtxOverrides[m.model_id] ?? null;
     const modelCtxValue = pinnedCtx != null ? String(pinnedCtx) : "default";
+    const modelOverride = modelInferenceOverrides[m.model_id] ?? {};
+    const hasMmproj = Boolean(m.mmproj_path);
+    const keepMmprojInRam = Boolean(modelOverride.no_mmproj_offload);
+    const modelSpecValue = modelOverride.speculative_decoding ?? "default";
 
     return (
       <>
@@ -401,6 +514,99 @@ export function LocalRuntimePane({
                 }}
               />
             </div>
+
+            {!isAndroid && (
+              <div className="rounded-xl bg-zinc-900/70 border border-zinc-800/80 p-3 space-y-2.5">
+                {hasMmproj && (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                        Keep Vision Projector in Host RAM (
+                        <span className="font-mono">--no-mmproj-offload</span>)
+                        {isSavingOverride && (
+                          <Loader2
+                            className="h-3 w-3 animate-spin text-violet-400"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
+                      <div className="text-[0.6875rem] text-zinc-400">
+                        Prevents the multimodal projector from crowding LLM
+                        layers out of VRAM.
+                      </div>
+                    </div>
+                    <Switch
+                      size="sm"
+                      label={`Keep vision projector in host RAM for ${m.display_name}`}
+                      checked={keepMmprojInRam}
+                      disabled={isSavingOverride}
+                      onChange={(checked) => {
+                        const next: ModelInferenceOverride = {
+                          ...modelOverride,
+                          no_mmproj_offload: checked ? true : null,
+                        };
+                        const isEmpty =
+                          next.no_mmproj_offload == null &&
+                          next.speculative_decoding == null;
+                        onSetModelInferenceOverride(
+                          m.model_id,
+                          isEmpty ? null : next,
+                        );
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 ${hasMmproj ? "pt-2.5 border-t border-zinc-800/70" : ""}`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                      Speculative Decoding Override
+                      {!hasMmproj && isSavingOverride && (
+                        <Loader2
+                          className="h-3 w-3 animate-spin text-violet-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <div className="text-[0.6875rem] text-zinc-400">
+                      Disable only for this GGUF if it misbehaves with{" "}
+                      <span className="font-mono">ngram-mod</span> /{" "}
+                      <span className="font-mono">draft-mtp</span>.
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel={`Speculative decoding override for ${m.display_name}`}
+                    options={[
+                      { value: "default", label: "Default" },
+                      { value: "off", label: "Off" },
+                    ]}
+                    value={modelSpecValue}
+                    onChange={(val) => {
+                      if (isSavingOverride) return;
+                      const nextSpec: SpeculativeDecodingMode | null =
+                        val === "off" ? "off" : null;
+                      if (nextSpec === (modelOverride.speculative_decoding ?? null)) {
+                        return;
+                      }
+                      const next: ModelInferenceOverride = {
+                        ...modelOverride,
+                        speculative_decoding: nextSpec,
+                      };
+                      const isEmpty =
+                        next.no_mmproj_offload == null &&
+                        next.speculative_decoding == null;
+                      onSetModelInferenceOverride(
+                        m.model_id,
+                        isEmpty ? null : next,
+                      );
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <CopyableField

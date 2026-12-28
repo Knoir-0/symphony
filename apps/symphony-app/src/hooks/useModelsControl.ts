@@ -6,13 +6,20 @@ import {
   loadLocalModel,
   pickLocalModelFile,
   setModelContextOverride,
+  setModelInferenceOverride,
   startCatalogDownload,
   startCustomCatalogDownload,
   startCustomDownload,
   unloadLocalModel,
+  updateEngineConfig,
   updateInferenceSettings,
 } from "../api";
-import type { KvCacheQuant } from "../types";
+import type {
+  InferenceEngineConfig,
+  KvCacheQuant,
+  LlamaServerSource,
+  ModelInferenceOverride,
+} from "../types";
 
 export interface UseModelsControlParams {
   selectedModelId: string;
@@ -84,6 +91,40 @@ export function useModelsControl({
     setIsModelBusy(`__ctx__:${modelId}`);
     try {
       await setModelContextOverride(modelId, contextLength);
+      await refreshAll();
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setIsModelBusy(null);
+    }
+  }
+
+  async function handleUpdateEngineConfig(
+    engine: InferenceEngineConfig,
+    llamaServerSource?: LlamaServerSource | null,
+  ): Promise<boolean> {
+    setBannerError(null);
+    setIsModelBusy("__engine__");
+    try {
+      await updateEngineConfig(engine, llamaServerSource);
+      await refreshAll();
+      return true;
+    } catch (err) {
+      setBannerError(String(err));
+      return false;
+    } finally {
+      setIsModelBusy(null);
+    }
+  }
+
+  async function handleSetModelInferenceOverride(
+    modelId: string,
+    overrideCfg: ModelInferenceOverride | null,
+  ) {
+    setBannerError(null);
+    setIsModelBusy(`__override__:${modelId}`);
+    try {
+      await setModelInferenceOverride(modelId, overrideCfg);
       await refreshAll();
     } catch (err) {
       setBannerError(String(err));
@@ -218,6 +259,8 @@ export function useModelsControl({
     handleUnloadModel,
     handleUpdateInferenceSettings,
     handleSetModelContextOverride,
+    handleUpdateEngineConfig,
+    handleSetModelInferenceOverride,
     handleCatalogDownload,
     handleCustomCatalogDownload,
     handleDeleteCustomCatalogEntry,

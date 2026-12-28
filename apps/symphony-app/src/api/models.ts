@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   CustomModelDownloadRequest,
   DownloadProgress,
+  InferenceEngineConfig,
   InstalledModel,
   KvCacheQuant,
+  LlamaServerSource,
+  ModelInferenceOverride,
   ModelsInventorySnapshot,
   SupervisorStatus,
 } from "../types";
@@ -97,6 +100,26 @@ export async function setModelContextOverride(
   return invoke<SupervisorStatus>("set_model_context_override", {
     modelId,
     contextLength,
+  });
+}
+
+export async function updateEngineConfig(
+  engine: InferenceEngineConfig,
+  llamaServerSource?: LlamaServerSource | null,
+): Promise<SupervisorStatus> {
+  return invoke<SupervisorStatus>("update_engine_config", {
+    engine,
+    llamaServerSource: llamaServerSource ?? null,
+  });
+}
+
+export async function setModelInferenceOverride(
+  modelId: string,
+  overrideCfg: ModelInferenceOverride | null,
+): Promise<SupervisorStatus> {
+  return invoke<SupervisorStatus>("set_model_inference_override", {
+    modelId,
+    overrideCfg,
   });
 }
 

@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use symphony_core::domain::{
-    smooth_tok_per_sec, InferenceBackend, InstalledModel, PlatformTarget, ThinkingLevel,
+    smooth_tok_per_sec, AndroidAcceleratorPreference, InferenceBackend, InstalledModel,
+    PlatformTarget, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use tokio_util::sync::CancellationToken;
@@ -63,6 +64,18 @@ pub trait EmbeddedLlamaDriver: Send + Sync {
         gpu_layers: u32,
         cpu_threads: u32,
     ) -> Result<()>;
+    /// Extended model loader supporting an explicit hardware accelerator preference (e.g. Android
+    /// LiteRT-LM `Auto` / `Gpu` / `Cpu`). Defaults to [`Self::load_model`].
+    fn load_model_with_accelerator(
+        &self,
+        model: &InstalledModel,
+        context_length: u32,
+        gpu_layers: u32,
+        cpu_threads: u32,
+        _accelerator: AndroidAcceleratorPreference,
+    ) -> Result<()> {
+        self.load_model(model, context_length, gpu_layers, cpu_threads)
+    }
     fn unload_model(&self) -> Result<()>;
     fn abort_active_decode(&self);
     /// Dynamically updates the active per-token pacing interval mid-generation (0 / `None`
@@ -562,6 +575,22 @@ impl InProcessLlamaEngine {
         model: &InstalledModel,
         context_override: Option<u32>,
     ) -> Result<SupervisorStatus> {
+        self.load_model_with_options(
+            model,
+            context_override,
+            AndroidAcceleratorPreference::Auto,
+            None,
+        )
+        .await
+    }
+
+    pub async fn load_model_with_options(
+        &self,
+        model: &InstalledModel,
+        context_override: Option<u32>,
+        accelerator: AndroidAcceleratorPreference,
+        cpu_threads_override: Option<u32>,
+    ) -> Result<SupervisorStatus> {
         // Enforce mobile memory safety ceiling (`PLAN.md` §7: 2–4 GB safe ceiling / 1.5B–4B tier on Android),
         // using resident RAM footprint for SSD-PLE models (e.g. Gemma 4 E2B/E4B) whose lookup tables stream via mmap.
         if self.platform == PlatformTarget::Android {
@@ -595,11 +624,29 @@ impl InProcessLlamaEngine {
             .unwrap_or(model.recommended_context)
             .clamp(2_048, max_ctx);
 
+        let threads = if let Some(explicit) = cpu_threads_override.filter(|&t| t > 0) {
+            explicit.clamp(1, 8)
+        } else if self.platform == PlatformTarget::Android {
+            self.cpu_cores.clamp(2, 4) as u32
+        } else {
+            self.cpu_cores.clamp(2, 6) as u32
+        };
+
+        let effective_preview = serde_json::json!({
+            "engine": "LiteRT-LM (in-process)",
+            "model": model.model_id,
+            "accelerator": accelerator.as_jni_str(),
+            "maxNumTokens": ctx_len,
+            "cpuThreads": threads,
+        })
+        .to_string();
+
         {
             let curr = self.status();
             if curr.state == SupervisorState::Ready
                 && curr.loaded_model_id.as_deref() == Some(model.model_id.as_str())
                 && curr.context_length == Some(ctx_len)
+                && curr.effective_launch_command.as_deref() == Some(effective_preview.as_str())
                 && self.driver.is_loaded()
             {
                 return Ok(curr);
@@ -613,13 +660,6 @@ impl InProcessLlamaEngine {
         } else {
             0
         };
-        // Keep Android decode threads within the typical 4-core performance cluster so screen-off
-        // cpusets never oversubscribe `ggml_barrier` spin loops (C++ clamps further to live cpuset).
-        let threads = if self.platform == PlatformTarget::Android {
-            self.cpu_cores.clamp(2, 4)
-        } else {
-            self.cpu_cores.clamp(2, 6)
-        } as u32;
 
         let prev_model_id = self.status().loaded_model_id;
         let same_model = prev_model_id.as_deref() == Some(model.model_id.as_str());
@@ -636,13 +676,20 @@ impl InProcessLlamaEngine {
                 s.last_tok_per_sec = None;
             }
             s.thinking_levels = model.thinking_levels.clone();
+            s.effective_launch_command = Some(effective_preview);
             s.last_error = None;
         });
 
         let driver = self.driver.clone();
         let model_cloned = model.clone();
         let load_res = tokio::task::spawn_blocking(move || {
-            driver.load_model(&model_cloned, ctx_len, gpu_layers, threads)
+            driver.load_model_with_accelerator(
+                &model_cloned,
+                ctx_len,
+                gpu_layers,
+                threads,
+                accelerator,
+            )
         })
         .await
         .map_err(|e| SymphonyError::Inference(format!("JNI load_model join error: {e}")))?;

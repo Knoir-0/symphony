@@ -8,8 +8,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use symphony_core::config::{NodeConfig, SymphonyPaths};
 use symphony_core::domain::{
-    AgentMessage, ChatAttachmentInput, CustomCatalogEntry, CustomModelFormat, Goal, GoalStatus,
-    IdlePolicyConfig, InstalledModel, KvCacheQuant, MessageRole, PlatformTarget, ThinkingLevel,
+    validate_llama_extra_args, AgentMessage, ChatAttachmentInput, CustomCatalogEntry,
+    CustomModelFormat, Goal, GoalStatus, IdlePolicyConfig, InferenceEngineConfig, InstalledModel,
+    KvCacheQuant, LlamaServerSource, MessageRole, ModelInferenceOverride, PlatformTarget,
+    ThinkingLevel,
 };
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
@@ -518,6 +520,7 @@ pub fn effective_launch_tuning_with_options(
         no_mmproj_offload,
         load_mmproj: false,
         kv_cache_quant: kv_quant,
+        ..LlamaLaunchTuning::default()
     }
 }
 
@@ -544,6 +547,15 @@ pub struct ModelsInventorySnapshot {
     /// Persisted KV-cache quantization profile (`balanced` or `compact`).
     #[serde(default)]
     pub kv_cache_quant: KvCacheQuant,
+    /// Persisted device/engine-level inference settings (`llama-server` / `LiteRT-LM`).
+    #[serde(default)]
+    pub inference_engine: InferenceEngineConfig,
+    /// Persisted `llama-server` binary discovery source (`SystemPreferred` vs `SymphonyManaged`).
+    #[serde(default)]
+    pub llama_server_source: LlamaServerSource,
+    /// Persisted per-model inference overrides (`model_id -> override`).
+    #[serde(default)]
+    pub model_inference_overrides: BTreeMap<String, ModelInferenceOverride>,
 }
 
 /// Result of a persisted local chat turn.
@@ -952,16 +964,35 @@ impl LocalInferenceRuntime {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let (context_length_override, model_context_overrides, kv_cache_quant) = self
+        let (
+            context_length_override,
+            model_context_overrides,
+            kv_cache_quant,
+            inference_engine,
+            llama_server_source,
+            model_inference_overrides,
+        ) = self
             .node_config()
             .map(|c| {
                 (
                     c.context_length_override,
                     c.model_context_overrides,
                     c.kv_cache_quant,
+                    c.inference_engine,
+                    c.llama_server_source,
+                    c.model_inference_overrides,
                 )
             })
-            .unwrap_or((None, BTreeMap::new(), KvCacheQuant::Balanced));
+            .unwrap_or_else(|_| {
+                (
+                    None,
+                    BTreeMap::new(),
+                    KvCacheQuant::Balanced,
+                    InferenceEngineConfig::default(),
+                    LlamaServerSource::default(),
+                    BTreeMap::new(),
+                )
+            });
 
         let model_effective_contexts: BTreeMap<String, u32> = installed
             .iter()
@@ -1047,6 +1078,9 @@ impl LocalInferenceRuntime {
             model_context_overrides,
             model_effective_contexts,
             kv_cache_quant,
+            inference_engine,
+            llama_server_source,
+            model_inference_overrides,
         })
     }
 
@@ -1244,16 +1278,29 @@ impl LocalInferenceRuntime {
             }
         })?;
 
-        let (model_ctx_override, cfg_ctx_override, kv_quant) = self
+        let (model_ctx_override, cfg_ctx_override, kv_quant, engine_cfg, model_override) = self
             .node_config()
             .map(|c| {
                 (
                     c.model_context_overrides.get(&model.model_id).copied(),
                     c.context_length_override,
                     c.kv_cache_quant,
+                    c.inference_engine,
+                    c.model_inference_overrides
+                        .get(&model.model_id)
+                        .cloned()
+                        .unwrap_or_default(),
                 )
             })
-            .unwrap_or((None, None, KvCacheQuant::Balanced));
+            .unwrap_or_else(|_| {
+                (
+                    None,
+                    None,
+                    KvCacheQuant::Balanced,
+                    InferenceEngineConfig::default(),
+                    ModelInferenceOverride::default(),
+                )
+            });
         let requested_ctx = context_override.or(model_ctx_override).or(cfg_ctx_override);
         let effective_ctx = effective_context_for_hardware_with_quant(
             &self.hardware,
@@ -1262,13 +1309,24 @@ impl LocalInferenceRuntime {
             kv_quant,
         );
         let resolved_ctx = effective_ctx.unwrap_or(model.recommended_context);
-        let launch_tuning = effective_launch_tuning_with_options(
+        let mut launch_tuning = effective_launch_tuning_with_options(
             &self.hardware,
             llama_bin.recommended_backend,
             &model,
             resolved_ctx,
             kv_quant,
         );
+        launch_tuning.gpu_offload = engine_cfg.gpu_offload;
+        launch_tuning.cpu_threads = engine_cfg.cpu_threads;
+        launch_tuning.flash_attention = engine_cfg.flash_attention;
+        launch_tuning.speculative_decoding = model_override
+            .speculative_decoding
+            .unwrap_or(engine_cfg.speculative_decoding);
+        launch_tuning.extra_args = engine_cfg.extra_args;
+        launch_tuning.android_accelerator = engine_cfg.android_accelerator;
+        if let Some(no_mmproj_offload) = model_override.no_mmproj_offload {
+            launch_tuning.no_mmproj_offload = no_mmproj_offload;
+        }
 
         let status = if only_if_unloaded {
             self.supervisor
@@ -1377,6 +1435,88 @@ impl LocalInferenceRuntime {
                 cfg.model_context_overrides.insert(trimmed.to_string(), ctx);
             } else {
                 cfg.model_context_overrides.remove(trimmed);
+            }
+        })?;
+
+        let current = self.supervisor.status().await;
+        if current.state == SupervisorState::Ready
+            && current.loaded_model_id.as_deref() == Some(trimmed)
+            && !self.is_inference_busy()
+        {
+            return self.load_model(trimmed, None).await;
+        }
+        Ok(current)
+    }
+
+    /// Persists device/engine-level inference settings (`llama-server` / `LiteRT-LM`) and optional
+    /// `llama_server_source`. Validates `extra_args` against Symphony-managed flags and reloads
+    /// the active local model only when idle.
+    pub async fn update_engine_config(
+        &self,
+        mut engine: InferenceEngineConfig,
+        llama_server_source: Option<LlamaServerSource>,
+    ) -> Result<SupervisorStatus> {
+        engine.extra_args =
+            validate_llama_extra_args(&engine.extra_args).map_err(SymphonyError::Validation)?;
+        let max_threads = if self.hardware.platform == PlatformTarget::Android {
+            8
+        } else {
+            64
+        };
+        engine.cpu_threads = engine
+            .cpu_threads
+            .filter(|&t| t > 0)
+            .map(|t| t.clamp(1, max_threads));
+
+        if let Some(LlamaServerSource::SystemPreferred {
+            explicit_path: Some(ref p),
+        }) = llama_server_source
+        {
+            if !p.as_os_str().is_empty() && !p.is_file() {
+                return Err(SymphonyError::Validation(format!(
+                    "custom llama-server binary not found at {}",
+                    p.display()
+                )));
+            }
+        }
+
+        self.update_node_config(|cfg| {
+            cfg.inference_engine = engine;
+            if let Some(source) = llama_server_source {
+                cfg.llama_server_source = source;
+            }
+        })?;
+
+        let current = self.supervisor.status().await;
+        if current.state == SupervisorState::Ready && !self.is_inference_busy() {
+            if let Some(model_id) = current.loaded_model_id.as_deref() {
+                return self.load_model(model_id, None).await;
+            }
+        }
+        Ok(current)
+    }
+
+    /// Persists or clears per-model inference overrides (`no_mmproj_offload`, `speculative_decoding`).
+    /// Reloads the active model only if it matches `model_id` and inference is idle.
+    pub async fn set_model_inference_override(
+        &self,
+        model_id: &str,
+        override_cfg: Option<ModelInferenceOverride>,
+    ) -> Result<SupervisorStatus> {
+        let trimmed = model_id.trim();
+        if trimmed.is_empty() {
+            return Err(SymphonyError::Validation(
+                "model_id must not be empty".into(),
+            ));
+        }
+
+        self.update_node_config(|cfg| match override_cfg {
+            Some(ov) if !ov.is_empty() => {
+                cfg.model_inference_overrides
+                    .insert(trimmed.to_string(), ov);
+            }
+            _ => {
+                cfg.model_inference_overrides.remove(trimmed);
             }
         })?;
 
