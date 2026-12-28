@@ -69,49 +69,49 @@
   html:not(.dark) {
     color-scheme: light;
 
-    /* Neutral Zinc surfaces & ink (softened low-glare light mode) */
-    --color-zinc-950: #d3d3d9;
-    --color-zinc-900: #e0e0e5;
-    --color-zinc-800: #c4c4cc;
-    --color-zinc-700: #aeaeb8;
-    --color-zinc-600: #82828e;
-    --color-zinc-500: #52525c;
-    --color-zinc-400: #3c3c45;
-    --color-zinc-300: #34343c;
-    --color-zinc-200: #232329;
-    --color-zinc-100: #151519;
+    /* Neutral Zinc surfaces & ink (dimmed low-glare light mode) */
+    --color-zinc-950: #bdbdc5;
+    --color-zinc-900: #cbcbd2;
+    --color-zinc-800: #adadb7;
+    --color-zinc-700: #9696a2;
+    --color-zinc-600: #6e6e7a;
+    --color-zinc-500: #43434c;
+    --color-zinc-400: #32323a;
+    --color-zinc-300: #2a2a32;
+    --color-zinc-200: #1d1d22;
+    --color-zinc-100: #111115;
     --color-zinc-50: #09090b;
 
     /* Nightshade accent: keep 500/600 rich for solid buttons, deepen light text & soften 900/950 tints */
-    --color-violet-950: #dcd3ee;
-    --color-violet-900: #cfc2e8;
-    --color-violet-400: #6726aa;
-    --color-violet-300: #53178c;
-    --color-violet-200: #40116d;
-    --color-violet-100: #2e0b50;
+    --color-violet-950: #c8bce0;
+    --color-violet-900: #baaad9;
+    --color-violet-400: #5b1f99;
+    --color-violet-300: #48127a;
+    --color-violet-200: #370e5e;
+    --color-violet-100: #260842;
 
     /* Semantic Emerald */
-    --color-emerald-950: #cde3d8;
-    --color-emerald-900: #b8d8c8;
-    --color-emerald-400: #047857;
-    --color-emerald-300: #065f46;
-    --color-emerald-200: #064e3b;
+    --color-emerald-950: #b6d1c3;
+    --color-emerald-900: #a0c5b3;
+    --color-emerald-400: #046c4e;
+    --color-emerald-300: #05523d;
+    --color-emerald-200: #044232;
     --color-emerald-100: #022c22;
 
     /* Semantic Amber */
-    --color-amber-950: #e4dac6;
-    --color-amber-900: #d9c9aa;
-    --color-amber-400: #b45309;
-    --color-amber-300: #92400e;
-    --color-amber-200: #78350f;
+    --color-amber-950: #d0c4ac;
+    --color-amber-900: #c3b18f;
+    --color-amber-400: #9a4406;
+    --color-amber-300: #7e350a;
+    --color-amber-200: #652b0b;
     --color-amber-100: #451a03;
 
     /* Semantic Rose */
-    --color-rose-950: #e6d1d6;
-    --color-rose-900: #dcc0c7;
-    --color-rose-400: #be123c;
-    --color-rose-300: #9f1239;
-    --color-rose-200: #881337;
+    --color-rose-950: #d2bac0;
+    --color-rose-900: #c6a6ae;
+    --color-rose-400: #a60f34;
+    --color-rose-300: #8a0e30;
+    --color-rose-200: #730f2e;
     --color-rose-100: #4c0519;
   }
 
@@ -131,7 +131,7 @@
   html:not(.dark) .accent-preview[data-accent="nightshade"] {
     --color-violet-600: oklch(39% 0.192 301);
     --color-violet-500: oklch(47% 0.208 301);
-    --color-violet-400: #6726aa;
+    --color-violet-400: #5b1f99;
   }
 
   /* Monochrome (Neutral Zinc chrome — preserves semantic status colors) */
@@ -152,10 +152,10 @@
 
   html:not(.dark)[data-accent="mono"],
   html:not(.dark) .accent-preview[data-accent="mono"] {
-    --color-violet-950: #d3d3d9;
-    --color-violet-900: #c4c4cc;
-    --color-violet-800: #aeaeb8;
-    --color-violet-700: #82828e;
+    --color-violet-950: #bdbdc5;
+    --color-violet-900: #adadb7;
+    --color-violet-800: #9696a2;
+    --color-violet-700: #6e6e7a;
     --color-violet-600: #27272a;
     --color-violet-500: #3f3f46;
     --color-violet-400: #3f3f46;
@@ -183,8 +183,8 @@
 
   html:not(.dark)[data-accent="steel"],
   html:not(.dark) .accent-preview[data-accent="steel"] {
-    --color-violet-950: oklch(86.5% 0.02 240);
-    --color-violet-900: oklch(81.5% 0.028 240);
+    --color-violet-950: oklch(80% 0.02 240);
+    --color-violet-900: oklch(75% 0.028 240);
     --color-violet-600: oklch(40% 0.075 240);
     --color-violet-500: oklch(47% 0.08 240);
     --color-violet-400: oklch(40% 0.07 240);
@@ -211,8 +211,8 @@
 
   html:not(.dark)[data-accent="slate"],
   html:not(.dark) .accent-preview[data-accent="slate"] {
-    --color-violet-950: oklch(86.5% 0.012 262);
-    --color-violet-900: oklch(81.5% 0.018 262);
+    --color-violet-950: oklch(80% 0.012 262);
+    --color-violet-900: oklch(75% 0.018 262);
     --color-violet-600: oklch(36% 0.04 262);
     --color-violet-500: oklch(44% 0.045 262);
     --color-violet-400: oklch(38% 0.04 262);
@@ -239,8 +239,8 @@
 
   html:not(.dark)[data-accent="sand"],
   html:not(.dark) .accent-preview[data-accent="sand"] {
-    --color-violet-950: oklch(87% 0.02 76);
-    --color-violet-900: oklch(82% 0.028 76);
+    --color-violet-950: oklch(80.5% 0.02 76);
+    --color-violet-900: oklch(75.5% 0.028 76);
     --color-violet-600: oklch(42% 0.068 76);
     --color-violet-500: oklch(49% 0.072 76);
     --color-violet-400: oklch(42% 0.065 76);
@@ -267,8 +267,8 @@
 
   html:not(.dark)[data-accent="plum"],
   html:not(.dark) .accent-preview[data-accent="plum"] {
-    --color-violet-950: oklch(86.5% 0.028 330);
-    --color-violet-900: oklch(81.5% 0.04 330);
+    --color-violet-950: oklch(80% 0.028 330);
+    --color-violet-900: oklch(75% 0.04 330);
     --color-violet-600: oklch(38% 0.102 330);
     --color-violet-500: oklch(45% 0.11 330);
     --color-violet-400: oklch(39% 0.098 330);
@@ -295,8 +295,8 @@
 
   html:not(.dark)[data-accent="moss"],
   html:not(.dark) .accent-preview[data-accent="moss"] {
-    --color-violet-950: oklch(86.5% 0.02 130);
-    --color-violet-900: oklch(81.5% 0.028 130);
+    --color-violet-950: oklch(80% 0.02 130);
+    --color-violet-900: oklch(75% 0.028 130);
     --color-violet-600: oklch(38% 0.068 130);
     --color-violet-500: oklch(45% 0.072 130);
     --color-violet-400: oklch(39% 0.065 130);
@@ -364,8 +364,8 @@
   html:not(.dark)[data-palette="rg-safe"],
   html:not(.dark) .palette-preview[data-palette="rg-safe"] {
     /* Success -> Deep Sky / Cerulean */
-    --color-emerald-950: #cce2ee;
-    --color-emerald-900: #b7d6e8;
+    --color-emerald-950: #b5cedd;
+    --color-emerald-900: #9fc1d6;
     --color-emerald-600: #0369a1;
     --color-emerald-500: #0284c7;
     --color-emerald-400: #0369a1;
@@ -374,8 +374,8 @@
     --color-emerald-100: #082f49;
 
     /* Warning -> Ochre / Mustard Gold */
-    --color-amber-950: #e4dec6;
-    --color-amber-900: #d9cfa8;
+    --color-amber-950: #d0c8ac;
+    --color-amber-900: #c3b78f;
     --color-amber-600: #854d0e;
     --color-amber-500: #a16207;
     --color-amber-400: #854d0e;
@@ -384,8 +384,8 @@
     --color-amber-100: #422006;
 
     /* Error -> Burnt Vermilion */
-    --color-rose-950: #e7d5cc;
-    --color-rose-900: #dcc3b6;
+    --color-rose-950: #d3beb4;
+    --color-rose-900: #c6aa9c;
     --color-rose-600: #c2410c;
     --color-rose-500: #d55e00;
     --color-rose-400: #c2410c;
@@ -432,8 +432,8 @@
   html:not(.dark)[data-palette="by-safe"],
   html:not(.dark) .palette-preview[data-palette="by-safe"] {
     /* Success -> Deep Teal */
-    --color-emerald-950: #cbe1df;
-    --color-emerald-900: #b5d5d2;
+    --color-emerald-950: #b4cdcb;
+    --color-emerald-900: #9ec0bd;
     --color-emerald-600: #0f766e;
     --color-emerald-500: #0d9488;
     --color-emerald-400: #0f766e;
@@ -442,8 +442,8 @@
     --color-emerald-100: #042f2e;
 
     /* Warning -> Terracotta / Warm Coral */
-    --color-amber-950: #e7d5cc;
-    --color-amber-900: #dcc3b6;
+    --color-amber-950: #d3beb4;
+    --color-amber-900: #c6aa9c;
     --color-amber-600: #b45309;
     --color-amber-500: #c2410c;
     --color-amber-400: #c2410c;
@@ -452,8 +452,8 @@
     --color-amber-100: #431407;
 
     /* Error -> Deep Crimson */
-    --color-rose-950: #e6d1d6;
-    --color-rose-900: #dcc0c7;
+    --color-rose-950: #d2bac0;
+    --color-rose-900: #c6a6ae;
     --color-rose-600: #9f1239;
     --color-rose-500: #be123c;
     --color-rose-400: #9f1239;
@@ -512,10 +512,10 @@
   html:not(.dark)[data-palette="mono"],
   html:not(.dark) .palette-preview[data-palette="mono"] {
     /* Brand */
-    --color-violet-950: #d3d3d9;
-    --color-violet-900: #c4c4cc;
-    --color-violet-800: #aeaeb8;
-    --color-violet-700: #82828e;
+    --color-violet-950: #bdbdc5;
+    --color-violet-900: #adadb7;
+    --color-violet-800: #9696a2;
+    --color-violet-700: #6e6e7a;
     --color-violet-600: #27272a;
     --color-violet-500: #3f3f46;
     --color-violet-400: #3f3f46;
@@ -525,8 +525,8 @@
     --color-violet-50: #09090b;
 
     /* Success */
-    --color-emerald-950: #d3d3d9;
-    --color-emerald-900: #c4c4cc;
+    --color-emerald-950: #bdbdc5;
+    --color-emerald-900: #adadb7;
     --color-emerald-600: #18181b;
     --color-emerald-500: #27272a;
     --color-emerald-400: #18181b;
@@ -535,8 +535,8 @@
     --color-emerald-100: #09090b;
 
     /* Warning */
-    --color-amber-950: #d3d3d9;
-    --color-amber-900: #c4c4cc;
+    --color-amber-950: #bdbdc5;
+    --color-amber-900: #adadb7;
     --color-amber-600: #52525b;
     --color-amber-500: #52525b;
     --color-amber-400: #3f3f46;
@@ -545,8 +545,8 @@
     --color-amber-100: #09090b;
 
     /* Error */
-    --color-rose-950: #c4c4cc;
-    --color-rose-900: #aeaeb8;
+    --color-rose-950: #adadb7;
+    --color-rose-900: #9696a2;
     --color-rose-600: #09090b;
     --color-rose-500: #18181b;
     --color-rose-400: #09090b;

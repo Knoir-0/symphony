@@ -241,7 +241,7 @@ export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme
   if (typeof document !== "undefined") {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute("content", resolved === "light" ? "#d3d3d9" : "#09090b");
+      meta.setAttribute("content", resolved === "light" ? "#bdbdc5" : "#09090b");
     }
   }
   if (typeof window !== "undefined") {

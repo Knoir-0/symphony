@@ -32,16 +32,16 @@ Symphony supports three theme preferences (`dark`, `light`, `auto`), defaulting 
 
 | Token | Role | Dark Mode (Default) | Light Mode (`html:not(.dark)`) |
 | --- | --- | --- | --- |
-| `zinc-950` | App canvas, recessed wells, code blocks | Tailwind `zinc-950` (`#09090b`) | `#d3d3d9` |
-| `zinc-900` | Primary cards, sidebar chrome, popovers, drawers | Tailwind `zinc-900` (`#18181b`) | `#e0e0e5` |
-| `zinc-800` | Hairline borders, dividers, secondary buttons, neutral chips | Tailwind `zinc-800` (`#27272a`) | `#c4c4cc` |
-| `zinc-700` | Input borders, hover borders, elevated separators | Tailwind `zinc-700` (`#3f3f46`) | `#aeaeb8` |
-| `zinc-600` | Subtle delimiters, inactive radio rings | Tailwind `zinc-600` (`#52525b`) | `#82828e` |
-| `zinc-500` | Muted metadata, timestamps, placeholders | Tailwind `zinc-500` (`#71717a`) | `#52525c` |
-| `zinc-400` | Secondary body copy, subtitles, inactive icons | Tailwind `zinc-400` (`#a1a1aa`) | `#3c3c45` |
-| `zinc-300` | Secondary interactive labels, table cells | Tailwind `zinc-300` (`#d4d4d8`) | `#34343c` |
-| `zinc-200` | Emphasized labels, active neutral text | Tailwind `zinc-200` (`#e4e4e7`) | `#232329` |
-| `zinc-100` | Primary body & heading ink | Tailwind `zinc-100` (`#f4f4f5`) | `#151519` |
+| `zinc-950` | App canvas, recessed wells, code blocks | Tailwind `zinc-950` (`#09090b`) | `#bdbdc5` |
+| `zinc-900` | Primary cards, sidebar chrome, popovers, drawers | Tailwind `zinc-900` (`#18181b`) | `#cbcbd2` |
+| `zinc-800` | Hairline borders, dividers, secondary buttons, neutral chips | Tailwind `zinc-800` (`#27272a`) | `#adadb7` |
+| `zinc-700` | Input borders, hover borders, elevated separators | Tailwind `zinc-700` (`#3f3f46`) | `#9696a2` |
+| `zinc-600` | Subtle delimiters, inactive radio rings | Tailwind `zinc-600` (`#52525b`) | `#6e6e7a` |
+| `zinc-500` | Muted metadata, timestamps, placeholders | Tailwind `zinc-500` (`#71717a`) | `#43434c` |
+| `zinc-400` | Secondary body copy, subtitles, inactive icons | Tailwind `zinc-400` (`#a1a1aa`) | `#32323a` |
+| `zinc-300` | Secondary interactive labels, table cells | Tailwind `zinc-300` (`#d4d4d8`) | `#2a2a32` |
+| `zinc-200` | Emphasized labels, active neutral text | Tailwind `zinc-200` (`#e4e4e7`) | `#1d1d22` |
+| `zinc-100` | Primary body & heading ink | Tailwind `zinc-100` (`#f4f4f5`) | `#111115` |
 | `zinc-50` | High-emphasis headings, bold markdown, PIN display | Tailwind `zinc-50` (`#fafafa`) | `#09090b` |
 
 #### Brand & Semantic Accent Palettes
