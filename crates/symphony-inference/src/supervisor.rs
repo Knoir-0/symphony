@@ -621,10 +621,13 @@ impl LlamaServerSupervisor {
         let port = allocate_loopback_port()?;
         let endpoint = format!("http://127.0.0.1:{port}");
         let gpu_layers = match backend {
+            // Use `auto` on GPU backends so `llama-server`'s built-in `--fit` can offload all
+            // layers when they fit and gracefully spill overflow layers if VRAM + compute buffers
+            // are tight (passing an explicit integer like `999` disables `--fit`).
             InferenceBackend::Metal
             | InferenceBackend::Cuda
             | InferenceBackend::Vulkan
-            | InferenceBackend::Npu => "999",
+            | InferenceBackend::Npu => "auto",
             InferenceBackend::CpuNeon => "0",
         };
 

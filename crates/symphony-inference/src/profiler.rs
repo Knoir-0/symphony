@@ -135,16 +135,19 @@ fn profile_linux(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
     }
 
     if arch == CpuArch::Arm64 {
-        let usable_mem_mb = size_linux_arm64_usable_mem_mb(total_ram_mb, avail_ram_mb);
-        let (gpu_name, recommended_backend) = if let Some(vk_name) = detect_linux_vulkan_gpu_name()
-        {
-            (vk_name, InferenceBackend::Vulkan)
-        } else {
-            (
-                "Linux ARM64 NEON CPU".to_string(),
-                InferenceBackend::CpuNeon,
-            )
-        };
+        let mut usable_mem_mb = size_linux_arm64_usable_mem_mb(total_ram_mb, avail_ram_mb);
+        let (gpu_name, recommended_backend) =
+            if let Some((dev_name, vram_mb, backend)) = detect_llama_gpu_device() {
+                usable_mem_mb = usable_mem_mb.min(size_nvidia_usable_vram_mb(vram_mb));
+                (dev_name, backend)
+            } else if let Some(vk_name) = detect_linux_vulkan_gpu_name() {
+                (vk_name, InferenceBackend::Vulkan)
+            } else {
+                (
+                    "Linux ARM64 NEON CPU".to_string(),
+                    InferenceBackend::CpuNeon,
+                )
+            };
         return HardwareProfile {
             os: OsFamily::Linux,
             arch,
@@ -160,7 +163,47 @@ fn profile_linux(arch: CpuArch, cpu_cores: usize) -> HardwareProfile {
         };
     }
 
-    // Linux x86_64 APU / iGPU / dGPU via Vulkan.
+    // Inside Flatpak (or on AMD/Intel discrete GPUs where `nvidia-smi` is absent), query
+    // `llama-server --list-devices` directly so we size off the GPU's actual Vulkan/CUDA VRAM
+    // instead of host system RAM.
+    if let Some((gpu_name, vram_mb, backend)) = detect_llama_gpu_device() {
+        let usable_mem_mb = size_nvidia_usable_vram_mb(vram_mb);
+        return HardwareProfile {
+            os: OsFamily::Linux,
+            arch,
+            platform,
+            cpu_brand,
+            cpu_cores,
+            gpu_name,
+            total_ram_mb,
+            usable_mem_mb,
+            discrete_vram_mb: Some(vram_mb),
+            recommended_backend: backend,
+            recommended_tier: tier_for_usable_mem(usable_mem_mb),
+        };
+    }
+
+    // Sysfs VRAM fallback (e.g. `amdgpu` when `llama-server` is not yet installed on PATH).
+    if let Some(vram_mb) = detect_linux_drm_vram_mb() {
+        let usable_mem_mb = size_nvidia_usable_vram_mb(vram_mb);
+        let gpu_name =
+            detect_linux_vulkan_gpu_name().unwrap_or_else(|| "Linux Vulkan GPU".to_string());
+        return HardwareProfile {
+            os: OsFamily::Linux,
+            arch,
+            platform,
+            cpu_brand,
+            cpu_cores,
+            gpu_name,
+            total_ram_mb,
+            usable_mem_mb,
+            discrete_vram_mb: Some(vram_mb),
+            recommended_backend: InferenceBackend::Vulkan,
+            recommended_tier: tier_for_usable_mem(usable_mem_mb),
+        };
+    }
+
+    // Linux x86_64 APU / iGPU / dGPU via Vulkan (fallback when VRAM could not be probed).
     let safe_ceiling = (total_ram_mb * 70) / 100;
     let usable_mem_mb = avail_ram_mb
         .max(safe_ceiling)
@@ -365,4 +408,103 @@ fn detect_linux_vulkan_gpu_name() -> Option<String> {
         }
     }
     None
+}
+
+/// Parses `llama-server --list-devices` output and selects the best hardware GPU device
+/// `(display_name, total_vram_mib, backend)`, ignoring software rasterizers such as `llvmpipe`.
+///
+/// Expected `llama.cpp` format:
+/// `  Vulkan0: NVIDIA GeForce RTX 3080 (10240 MiB, 9412 MiB free)`
+pub fn parse_llama_list_devices_text(output: &str) -> Option<(String, u64, InferenceBackend)> {
+    let mut best: Option<(String, u64, InferenceBackend)> = None;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        let Some((dev_id, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let dev_id_upper = dev_id.trim().to_ascii_uppercase();
+        let (backend, backend_tag) = if dev_id_upper.starts_with("CUDA") {
+            (InferenceBackend::Cuda, "CUDA")
+        } else if dev_id_upper.starts_with("VULKAN")
+            || dev_id_upper.starts_with("ROCM")
+            || dev_id_upper.starts_with("HIP")
+        {
+            (InferenceBackend::Vulkan, "Vulkan")
+        } else {
+            continue;
+        };
+
+        let Some((desc_raw, mem_paren)) = rest.trim().rsplit_once('(') else {
+            continue;
+        };
+        let desc = desc_raw.trim();
+        if desc.is_empty() {
+            continue;
+        }
+        let desc_lower = desc.to_ascii_lowercase();
+        if desc_lower.contains("llvmpipe")
+            || desc_lower.contains("lavapipe")
+            || desc_lower.contains("swiftshader")
+        {
+            continue;
+        }
+
+        let Some(total_str) = mem_paren.split("MiB").next() else {
+            continue;
+        };
+        let Ok(vram_mb) = total_str.trim().parse::<u64>() else {
+            continue;
+        };
+        if vram_mb < 512 {
+            continue;
+        }
+
+        let display_name =
+            if desc_lower.contains(&format!("({})", backend_tag.to_ascii_lowercase())) {
+                desc.to_string()
+            } else {
+                format!("{desc} ({backend_tag})")
+            };
+
+        let is_better = match &best {
+            None => true,
+            Some((_, best_vram, best_backend)) => {
+                (backend == InferenceBackend::Cuda && *best_backend != InferenceBackend::Cuda)
+                    || (backend == *best_backend && vram_mb > *best_vram)
+            }
+        };
+        if is_better {
+            best = Some((display_name, vram_mb, backend));
+        }
+    }
+
+    best
+}
+
+fn detect_llama_gpu_device() -> Option<(String, u64, InferenceBackend)> {
+    let out = run_cmd_trimmed("llama-server", &["--list-devices"])?;
+    parse_llama_list_devices_text(&out)
+}
+
+fn detect_linux_drm_vram_mb() -> Option<u64> {
+    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
+    let mut max_mb: u64 = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("card") || name_str.contains('-') {
+            continue;
+        }
+        let vram_path = entry.path().join("device/mem_info_vram_total");
+        if let Ok(raw) = std::fs::read_to_string(vram_path) {
+            if let Ok(bytes) = raw.trim().parse::<u64>() {
+                let mb = bytes / (1024 * 1024);
+                if mb >= 512 && mb > max_mb {
+                    max_mb = mb;
+                }
+            }
+        }
+    }
+    (max_mb >= 512).then_some(max_mb)
 }

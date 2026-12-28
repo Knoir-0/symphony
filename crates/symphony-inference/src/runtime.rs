@@ -479,17 +479,6 @@ pub fn effective_launch_tuning_with_options(
     let cache_ram_mib = Some(effective_cache_ram_mib_for_context(
         hardware, model, ctx_tokens, kv_quant,
     ));
-    let ubatch_size = if backend == symphony_core::domain::InferenceBackend::CpuNeon {
-        None
-    } else if hardware
-        .discrete_vram_mb
-        .is_some_and(|vram_mb| vram_mb <= 4_096)
-    {
-        Some(512)
-    } else {
-        Some(1_024)
-    };
-
     // Only stream Per-Layer Embeddings / Engram tables lazily from SSD via CPU when the full
     // un-offloaded model plus active KV cache does not comfortably fit in usable memory with
     // ~2 GiB compute/runtime headroom.
@@ -500,6 +489,21 @@ pub fn effective_launch_tuning_with_options(
     let kv_mb = estimate_kv_cache_mib(model, ctx_tokens, kv_quant);
     let ssd_ple_offload =
         full_model_mb.saturating_add(kv_mb).saturating_add(2_048) > hardware.usable_mem_mb;
+
+    // On constrained discrete GPUs (<= 4 GiB VRAM, or when model + KV leaves < 2.5 GiB for
+    // prompt-processing compute scratch buffers), halve `--ubatch-size` to 512 so large-vocab
+    // models (e.g. Gemma 4 12B on a 10 GiB RTX 3080) do not OOM allocating `pp` buffers.
+    let tight_discrete_vram = hardware.discrete_vram_mb.is_some_and(|vram_mb| {
+        vram_mb <= 4_096
+            || full_model_mb.saturating_add(kv_mb).saturating_add(2_560) > hardware.usable_mem_mb
+    });
+    let ubatch_size = if backend == symphony_core::domain::InferenceBackend::CpuNeon {
+        None
+    } else if tight_discrete_vram {
+        Some(512)
+    } else {
+        Some(1_024)
+    };
 
     // On <= 8 GiB discrete GPUs, keep mmproj in host RAM so the 640 MB–2 GB vision projector
     // does not crowd LLM layers out of VRAM.

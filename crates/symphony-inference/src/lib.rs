@@ -38,9 +38,9 @@ pub use jni_backend::{
     FallbackEmbeddedLlamaDriver, InProcessLlamaEngine, IN_PROCESS_JNI_SENTINEL_PATH,
 };
 pub use profiler::{
-    parse_linux_cpu_brand_text, profile_local_hardware, size_android_usable_mem_mb,
-    size_linux_arm64_usable_mem_mb, size_macos_usable_mem_mb, size_nvidia_usable_vram_mb,
-    tier_for_usable_mem, HardwareProfile,
+    parse_linux_cpu_brand_text, parse_llama_list_devices_text, profile_local_hardware,
+    size_android_usable_mem_mb, size_linux_arm64_usable_mem_mb, size_macos_usable_mem_mb,
+    size_nvidia_usable_vram_mb, tier_for_usable_mem, HardwareProfile,
 };
 pub use runtime::{
     android_max_context_for_ram, build_chat_title_messages, effective_cache_ram_mib_for_context,
@@ -1400,6 +1400,42 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(!cuda_8g_tuning.ssd_ple_offload);
         assert!(cuda_8g_tuning.no_mmproj_offload);
 
+        // 10 GiB RTX 3080 (Vulkan/Flatpak) with Gemma 4 12B (~6.4 GiB weights + ~0.9 GiB KV):
+        // post-KV headroom is tight (< 2.5 GiB), so cap ubatch to 512 and do not up-scale context.
+        let gemma_12b = InstalledModel {
+            model_id: "gemma-4-12b-it-qat-ud-q4_k_xl".into(),
+            display_name: "Gemma 4 12B Instruct (QAT)".into(),
+            file_path: "/tmp/gemma-4-12b-it-qat-ud-q4_k_xl.gguf".into(),
+            size_bytes: 6_716_356_800,
+            sha256: "00".repeat(32),
+            quantization: "UD-Q4_K_XL".into(),
+            param_billions: 12,
+            recommended_context: 32_768,
+            source_url: None,
+            bench_tok_per_sec: None,
+            mmproj_path: None,
+            supports_vision: true,
+            supports_audio: false,
+            thinking_levels: None,
+            installed_at: chrono::Utc::now(),
+        };
+        let rtx_3080_10g = HardwareProfile {
+            gpu_name: "NVIDIA GeForce RTX 3080 (Vulkan)".into(),
+            total_ram_mb: 32_768,
+            usable_mem_mb: size_nvidia_usable_vram_mb(10_240),
+            discrete_vram_mb: Some(10_240),
+            recommended_backend: InferenceBackend::Vulkan,
+            ..cuda_4g.clone()
+        };
+        assert_eq!(
+            effective_context_for_hardware(&rtx_3080_10g, &gemma_12b, None),
+            None
+        );
+        let rtx_3080_tuning =
+            runtime::effective_launch_tuning(&rtx_3080_10g, InferenceBackend::Vulkan, &gemma_12b);
+        assert_eq!(rtx_3080_tuning.ubatch_size, Some(512));
+        assert!(!rtx_3080_tuning.no_mmproj_offload);
+
         // Linux ARM64 CPU-only node: leave ubatch at llama-server default (None).
         let arm_cpu = HardwareProfile {
             os: OsFamily::Linux,
@@ -1419,6 +1455,57 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(arm_tuning.ubatch_size, None);
         assert!(arm_tuning.ssd_ple_offload);
         assert!(!arm_tuning.no_mmproj_offload);
+    }
+
+    #[test]
+    fn parse_llama_list_devices_detects_flatpak_vulkan_vram_and_ignores_software_rasterizers() {
+        let flatpak_rtx_3080 = "\
+Available devices:
+  Vulkan0: NVIDIA GeForce RTX 3080 (10240 MiB, 9412 MiB free)
+  Vulkan1: llvmpipe (LLVM 19.1.7, 256 bits) (32000 MiB, 28000 MiB free)
+";
+        assert_eq!(
+            parse_llama_list_devices_text(flatpak_rtx_3080),
+            Some((
+                "NVIDIA GeForce RTX 3080 (Vulkan)".to_string(),
+                10_240,
+                InferenceBackend::Vulkan
+            ))
+        );
+
+        let amd_radv_with_parens = "\
+Available devices:
+  Vulkan0: AMD Radeon RX 7900 XTX (RADV NAVI31) (24576 MiB, 23800 MiB free)
+  Vulkan1: Intel(R) UHD Graphics 770 (ADL-S GT1) (4096 MiB, 4000 MiB free)
+";
+        assert_eq!(
+            parse_llama_list_devices_text(amd_radv_with_parens),
+            Some((
+                "AMD Radeon RX 7900 XTX (RADV NAVI31) (Vulkan)".to_string(),
+                24_576,
+                InferenceBackend::Vulkan
+            ))
+        );
+
+        let cuda_and_vulkan = "\
+Available devices:
+  Vulkan0: NVIDIA GeForce RTX 3080 (10240 MiB, 9412 MiB free)
+  CUDA0: NVIDIA GeForce RTX 3080 (10240 MiB, 9300 MiB free)
+";
+        assert_eq!(
+            parse_llama_list_devices_text(cuda_and_vulkan),
+            Some((
+                "NVIDIA GeForce RTX 3080 (CUDA)".to_string(),
+                10_240,
+                InferenceBackend::Cuda
+            ))
+        );
+
+        let software_only = "\
+Available devices:
+  Vulkan0: llvmpipe (LLVM 19.1.7, 256 bits) (32000 MiB, 28000 MiB free)
+";
+        assert_eq!(parse_llama_list_devices_text(software_only), None);
     }
 
     #[tokio::test]
@@ -1505,6 +1592,10 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         .expect("start mock server");
 
         let args = std::fs::read_to_string(&args_log).unwrap();
+        assert!(
+            args.contains("-ngl auto"),
+            "expected -ngl auto on GPU backend so llama-server --fit stays active: {args}"
+        );
         assert!(
             args.contains("--cache-type-k q8_0"),
             "expected --cache-type-k q8_0: {args}"
