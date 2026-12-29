@@ -9,6 +9,8 @@ export const WORKSPACE_MEMORIES_UPDATED_EVENT =
   "symphony://workspace-memories-updated";
 export const PERMISSIONS_UPDATED_EVENT = "symphony://permissions-updated";
 export const ERROR_LOG_UPDATED_EVENT = "symphony://error-log-updated";
+export const NOTIFICATIONS_UPDATED_EVENT = "symphony://notifications-updated";
+export const NOTIFICATION_NAVIGATE_EVENT = "symphony://notification-navigate";
 
 type ApiErrorReporter = (
   source: string,

@@ -399,6 +399,38 @@ CREATE TABLE IF NOT EXISTS goal_transcripts (
 );
 "#;
 
+const MIGRATION_0015_NOTIFICATIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    body TEXT NOT NULL,
+    command_preview TEXT,
+    deep_link_json TEXT NOT NULL,
+    goal_id TEXT,
+    approval_id TEXT,
+    os_tag TEXT NOT NULL,
+    source_node_name TEXT,
+    requires_action INTEGER NOT NULL DEFAULT 0,
+    resolution TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    read_at TEXT,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_updated
+    ON notifications(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_goal
+    ON notifications(goal_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_approval
+    ON notifications(approval_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_unread
+    ON notifications(read_at, requires_action, resolved_at);
+"#;
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 13,
@@ -408,6 +440,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 14,
         sql: MIGRATION_0014_GOAL_TRANSCRIPTS,
+        disable_foreign_keys: false,
+    },
+    Migration {
+        version: 15,
+        sql: MIGRATION_0015_NOTIFICATIONS,
         disable_foreign_keys: false,
     },
 ];

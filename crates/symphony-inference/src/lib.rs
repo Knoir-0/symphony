@@ -31,7 +31,8 @@ pub use downloader::{
     compute_file_sha256_streaming, infer_model_details_from_url, is_valid_sha256_hex,
     normalize_gguf_url, resolve_remote_gguf_metadata, validate_model_file_extension,
     validate_model_file_extension_for_target, verify_file_sha256, CustomModelDownloadRequest,
-    DownloadProgress, DownloadState, GgufDownloadManager, LanBlobCandidate, LanBlobSource,
+    DownloadEvent, DownloadProgress, DownloadState, GgufDownloadManager, LanBlobCandidate,
+    LanBlobSource,
 };
 pub use jni_backend::{
     format_chatml_prompt, register_embedded_driver, EmbeddedLlamaDriver,

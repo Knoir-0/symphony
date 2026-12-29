@@ -3,6 +3,7 @@ mod checkpoints;
 mod goals;
 mod migrations;
 mod models;
+mod notifications;
 mod peers;
 mod permissions;
 mod providers;

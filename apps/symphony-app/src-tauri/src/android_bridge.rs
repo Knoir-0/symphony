@@ -1683,6 +1683,12 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetApp
 ) {
     let fg = in_foreground != 0;
     APP_IN_FOREGROUND.store(fg, Ordering::Release);
+    if let Some(app) = crate::notifications::global_app_handle() {
+        use tauri::Manager;
+        if let Some(state) = app.try_state::<crate::AppCoreState>() {
+            state.notification_hub.set_window_focused(fg);
+        }
+    }
     if let Ok(guard) = runtime_hook_cell().read() {
         if let Some(ref rt) = *guard {
             let rt_clone = rt.clone();
@@ -1690,6 +1696,167 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetApp
                 reconcile_android_power_state(&rt_clone);
             });
         }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeHandleNotificationAction(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    action_id: JString<'_>,
+    os_tag: JString<'_>,
+    notification_id: JString<'_>,
+    deep_link_json: JString<'_>,
+    approval_id: JString<'_>,
+) {
+    let read_opt = |env: &mut JNIEnv<'_>, s: &JString<'_>| -> Option<String> {
+        if s.is_null() {
+            return None;
+        }
+        env.get_string(s)
+            .ok()
+            .map(|js| js.to_string_lossy().into_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let Some(action) = read_opt(&mut env, &action_id) else {
+        return;
+    };
+    let Some(tag) = read_opt(&mut env, &os_tag) else {
+        return;
+    };
+    let notif_id = read_opt(&mut env, &notification_id);
+    let deep_link = read_opt(&mut env, &deep_link_json);
+    let approval = read_opt(&mut env, &approval_id);
+
+    crate::notifications::handle_os_notification_callback(
+        crate::notifications::OsNotificationCallback {
+            action_id: action,
+            os_tag: tag,
+            notification_id: notif_id,
+            deep_link_json: deep_link,
+            approval_id: approval,
+        },
+    );
+}
+
+#[cfg(target_os = "android")]
+pub fn ensure_android_alert_channels() {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return;
+    };
+    let bridge_cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let _ = env.call_static_method(bridge_cls, "ensureAlertChannels", "()V", &[]);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn are_android_notifications_enabled() -> bool {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return false;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return false;
+    };
+    let bridge_cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let res = env
+        .call_static_method(bridge_cls, "areNotificationsEnabled", "()Z", &[])
+        .and_then(|v| v.z())
+        .unwrap_or(false);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return false;
+    }
+    res
+}
+
+#[cfg(target_os = "android")]
+pub fn request_android_notification_permission() {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return;
+    };
+    let bridge_cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let _ = env.call_static_method(bridge_cls, "requestNotificationPermission", "()V", &[]);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn open_android_notification_settings() -> std::result::Result<(), String> {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return Err("Android bridge not initialized".into());
+    };
+    let mut env = handles
+        .vm
+        .attach_current_thread()
+        .map_err(|e| format!("failed to attach JVM thread: {e}"))?;
+    let bridge_cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let ok = env
+        .call_static_method(bridge_cls, "openNotificationSettings", "()Z", &[])
+        .and_then(|v| v.z())
+        .unwrap_or(false);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return Err("Android notification settings launch threw an exception".into());
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err("Unable to open Android notification settings".into())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn dispatch_android_alert_notification(payload_json: &str) {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(j_json) = env.new_string(payload_json) else {
+        return;
+    };
+    let bridge_cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let _ = env.call_static_method(
+        bridge_cls,
+        "dispatchAlertNotification",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&JObject::from(j_json))],
+    );
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn dismiss_android_alert_notification(os_tag: &str) {
+    let Some(handles) = JVM_HANDLES.get() else {
+        return;
+    };
+    let Ok(mut env) = handles.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(j_tag) = env.new_string(os_tag) else {
+        return;
+    };
+    let bridge_cls: &JClass<'_> = handles.bridge_class.as_obj().into();
+    let _ = env.call_static_method(
+        bridge_cls,
+        "dismissAlertNotification",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&JObject::from(j_tag))],
+    );
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
     }
 }
 

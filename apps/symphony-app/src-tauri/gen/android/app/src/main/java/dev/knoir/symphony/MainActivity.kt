@@ -134,9 +134,39 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
+        SymphonyAlertNotifier.ensureChannels(applicationContext)
         requestNotificationPermissionIfNeeded()
+        handleNotificationTapIntent(intent)
         if (SymphonyMeshForegroundService.isPersistedShareEnabled(applicationContext)) {
             startMeshForegroundService()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationTapIntent(intent)
+    }
+
+    private fun handleNotificationTapIntent(intent: Intent?) {
+        if (intent == null || intent.action != SymphonyAlertNotifier.ACTION_TAP_OPEN) return
+        val actionId = intent.getStringExtra(SymphonyAlertNotifier.EXTRA_ACTION_ID) ?: "default"
+        val osTag = intent.getStringExtra(SymphonyAlertNotifier.EXTRA_OS_TAG) ?: return
+        val notificationId = intent.getStringExtra(SymphonyAlertNotifier.EXTRA_NOTIFICATION_ID) ?: ""
+        val deepLinkJson = intent.getStringExtra(SymphonyAlertNotifier.EXTRA_DEEP_LINK_JSON) ?: ""
+        val approvalId = intent.getStringExtra(SymphonyAlertNotifier.EXTRA_APPROVAL_ID) ?: ""
+        SymphonyNativeBridge.notifyNotificationAction(
+            actionId = actionId,
+            osTag = osTag,
+            notificationId = notificationId,
+            deepLinkJson = deepLinkJson,
+            approvalId = approvalId,
+        )
+    }
+
+    fun requestNotificationPermissionFromBridge() {
+        runOnUiThread {
+            requestNotificationPermissionIfNeeded()
         }
     }
 

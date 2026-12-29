@@ -47,6 +47,15 @@ object SymphonyNativeBridge {
     private external fun nativeSetAppForeground(inForeground: Boolean)
 
     @JvmStatic
+    private external fun nativeHandleNotificationAction(
+        actionId: String,
+        osTag: String,
+        notificationId: String,
+        deepLinkJson: String,
+        approvalId: String,
+    )
+
+    @JvmStatic
     external fun nativeOnLiteRtToken(callbackHandle: Long, tokenDelta: String)
 
     @Synchronized
@@ -120,6 +129,68 @@ object SymphonyNativeBridge {
         } catch (err: Throwable) {
             Log.w(TAG, "notifyAppForegroundChanged failed: ${err.message}")
         }
+    }
+
+    fun notifyNotificationAction(
+        actionId: String,
+        osTag: String,
+        notificationId: String,
+        deepLinkJson: String,
+        approvalId: String,
+    ) {
+        if (!rustAttached) return
+        try {
+            nativeHandleNotificationAction(
+                actionId,
+                osTag,
+                notificationId,
+                deepLinkJson,
+                approvalId,
+            )
+        } catch (err: Throwable) {
+            Log.w(TAG, "notifyNotificationAction failed: ${err.message}")
+        }
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`ensure_android_alert_channels`)
+    fun ensureAlertChannels() {
+        val ctx = appContext ?: return
+        SymphonyAlertNotifier.ensureChannels(ctx)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`are_android_notifications_enabled`)
+    fun areNotificationsEnabled(): Boolean {
+        val ctx = appContext ?: return false
+        return SymphonyAlertNotifier.areNotificationsEnabled(ctx)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`request_android_notification_permission`)
+    fun requestNotificationPermission() {
+        activityRef?.get()?.requestNotificationPermissionFromBridge()
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`open_android_notification_settings`)
+    fun openNotificationSettings(): Boolean {
+        val ctx = appContext ?: return false
+        return SymphonyAlertNotifier.openNotificationSettings(ctx)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`dispatch_android_alert_notification`)
+    fun dispatchAlertNotification(payloadJson: String) {
+        val ctx = appContext ?: return
+        SymphonyAlertNotifier.dispatch(ctx, payloadJson)
+    }
+
+    @JvmStatic
+    @Suppress("unused") // Invoked from Rust (`dismiss_android_alert_notification`)
+    fun dismissAlertNotification(osTag: String) {
+        val ctx = appContext ?: return
+        SymphonyAlertNotifier.dismiss(ctx, osTag)
     }
 
     @JvmStatic

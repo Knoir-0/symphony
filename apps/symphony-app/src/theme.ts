@@ -34,6 +34,8 @@ export const WORKSPACE_LAYOUT_STORAGE_KEYS = [
   "symphony.orchestrateRailWidth",
   "symphony.automateRailOpen",
   "symphony.automateRailWidth",
+  "symphony.inboxRailOpen",
+  "symphony.inboxRailWidth",
   "symphony.intelligenceRailOpen",
   "symphony.intelligenceRailWidth",
   "symphony.modelsRailOpen",
