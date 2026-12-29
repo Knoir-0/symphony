@@ -16,6 +16,7 @@ import {
   Coffee,
   Cpu,
   ExternalLink,
+  Globe,
   HardDrive,
   Loader2,
   Monitor,
@@ -33,8 +34,10 @@ import {
 import {
   copyTextToClipboard,
   fetchStorageBreakdown,
+  fetchWebSearchConfig,
   formatBytes,
   openExternalUrl,
+  updateWebSearchConfig,
 } from "../api";
 import type {
   AndroidAcceleratorPreference,
@@ -44,6 +47,8 @@ import type {
   LlamaServerSource,
   ModelsInventorySnapshot,
   StorageBreakdown,
+  WebSearchConfigStatus,
+  WebSearchConfigUpdate,
 } from "../types";
 import {
   WORKSPACE_LAYOUT_RESET_EVENT,
@@ -73,6 +78,7 @@ type SettingsSectionId =
   | "notifications"
   | "storage"
   | "runtime"
+  | "web_search"
   | "errors"
   | "licenses"
   | "attributions";
@@ -295,6 +301,11 @@ const SECTION_META: Record<
     subtitle: "Compute profile, ports & diagnostics",
     icon: Cpu,
   },
+  web_search: {
+    label: "Web Search",
+    subtitle: "Optional SearXNG, Brave, GitHub & Stack Exchange keys",
+    icon: Globe,
+  },
   errors: {
     label: "Error Log",
     subtitle: "Recorded runtime, mesh & UI errors",
@@ -427,6 +438,67 @@ export function SettingsView({
     persistedEngine.extra_args.join(" "),
   );
   const [engineSaveError, setEngineSaveError] = useState<string | null>(null);
+
+  const [webSearchStatus, setWebSearchStatus] =
+    useState<WebSearchConfigStatus | null>(null);
+  const [webSearchLoading, setWebSearchLoading] = useState(false);
+  const [webSearchSaving, setWebSearchSaving] = useState(false);
+  const [webSearchError, setWebSearchError] = useState<string | null>(null);
+  const [searxngDraft, setSearxngDraft] = useState("");
+  const [braveDraft, setBraveDraft] = useState("");
+  const [githubDraft, setGithubDraft] = useState("");
+  const [stackExchangeDraft, setStackExchangeDraft] = useState("");
+
+  const loadWebSearchConfig = useCallback(async () => {
+    setWebSearchLoading(true);
+    setWebSearchError(null);
+    try {
+      const data = await fetchWebSearchConfig();
+      setWebSearchStatus(data);
+      setSearxngDraft(data.searxng_url ?? "");
+    } catch (err) {
+      setWebSearchError(String(err));
+    } finally {
+      setWebSearchLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWebSearchConfig();
+  }, [loadWebSearchConfig]);
+
+  const handleSaveWebSearch = useCallback(
+    async (override?: WebSearchConfigUpdate) => {
+      setWebSearchSaving(true);
+      setWebSearchError(null);
+      try {
+        const payload: WebSearchConfigUpdate = override ?? {
+          searxng_url: searxngDraft.trim(),
+          ...(braveDraft.trim() ? { brave_api_key: braveDraft.trim() } : {}),
+          ...(githubDraft.trim() ? { github_token: githubDraft.trim() } : {}),
+          ...(stackExchangeDraft.trim()
+            ? { stackexchange_key: stackExchangeDraft.trim() }
+            : {}),
+        };
+        const updated = await updateWebSearchConfig(payload);
+        setWebSearchStatus(updated);
+        setSearxngDraft(updated.searxng_url ?? "");
+        if (!override) {
+          setBraveDraft("");
+          setGithubDraft("");
+          setStackExchangeDraft("");
+        }
+        toast.success("Web search settings saved.");
+      } catch (err) {
+        const msg = String(err);
+        setWebSearchError(msg);
+        toast.error(msg);
+      } finally {
+        setWebSearchSaving(false);
+      }
+    },
+    [braveDraft, githubDraft, searxngDraft, stackExchangeDraft, toast],
+  );
 
   useEffect(() => {
     setCustomBinaryDraft(persistedExplicitPath);
@@ -657,7 +729,7 @@ export function SettingsView({
       items: SettingsSectionId[];
     }> = [
       { eyebrow: "Preferences", items: ["appearance", "notifications"] },
-      { eyebrow: "System", items: ["storage", "runtime", "errors"] },
+      { eyebrow: "System", items: ["storage", "runtime", "web_search", "errors"] },
       { eyebrow: "About", items: ["licenses", "attributions"] },
     ];
 
@@ -683,6 +755,25 @@ export function SettingsView({
               {status.hardware.recommended_backend}
             </span>
           );
+        case "web_search": {
+          const configuredCount = webSearchStatus
+            ? [
+                Boolean(webSearchStatus.searxng_url),
+                webSearchStatus.brave_api_key_set,
+                webSearchStatus.github_token_set,
+                webSearchStatus.stackexchange_key_set,
+              ].filter(Boolean).length
+            : 0;
+          return configuredCount > 0 ? (
+            <span className="text-[0.6875rem] font-mono text-emerald-300 shrink-0">
+              {configuredCount} set
+            </span>
+          ) : (
+            <span className="text-[0.6875rem] font-mono text-zinc-500 shrink-0">
+              Free
+            </span>
+          );
+        }
         case "errors":
           return (
             <span
@@ -2220,6 +2311,286 @@ export function SettingsView({
     );
   };
 
+  const renderWebSearchPane = () => (
+    <section className="mx-auto w-full max-w-3xl space-y-4">
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-2">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              Web, Stack Overflow & GitHub Search
+            </h2>
+            <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+              Stack Overflow (300 req/day) and GitHub Issues/Repos (10 search
+              req/min, 60 REST req/hr) work out of the box with no API keys.
+              Optional keys below are stored locally on this device (0600) and
+              never synced over the mesh.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadWebSearchConfig()}
+            disabled={webSearchLoading}
+            className="border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition inline-flex items-center gap-1.5 shrink-0"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${webSearchLoading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </button>
+        </div>
+        {webSearchError && (
+          <Banner
+            variant="error"
+            message={webSearchError}
+            onDismiss={() => setWebSearchError(null)}
+          />
+        )}
+      </div>
+
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+        {/* SearXNG URL */}
+        <div className="p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label
+                htmlFor="ws-searxng"
+                className="text-xs font-semibold text-zinc-100"
+              >
+                Self-Hosted SearXNG URL
+              </label>
+              <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                Preferred backend for general web search. Env fallback:{" "}
+                <code className="font-mono text-zinc-300">
+                  SYMPHONY_SEARXNG_URL
+                </code>
+              </p>
+            </div>
+            {webSearchStatus?.searxng_url && (
+              <MetaTag
+                tone={webSearchStatus.searxng_from_env ? "amber" : "emerald"}
+              >
+                {webSearchStatus.searxng_from_env ? "Env" : "Saved"}
+              </MetaTag>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="ws-searxng"
+              type="url"
+              value={searxngDraft}
+              onChange={(e) => setSearxngDraft(e.target.value)}
+              placeholder="https://search.example.com"
+              className="flex-1 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+            />
+            {webSearchStatus?.searxng_url && !webSearchStatus.searxng_from_env && (
+              <button
+                type="button"
+                disabled={webSearchSaving}
+                onClick={() => void handleSaveWebSearch({ searxng_url: "" })}
+                className="border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Brave Search API Key */}
+        <div className="p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label
+                htmlFor="ws-brave"
+                className="text-xs font-semibold text-zinc-100"
+              >
+                Brave Search API Key
+              </label>
+              <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                Used for general web search when SearXNG is unset. Env fallback:{" "}
+                <code className="font-mono text-zinc-300">
+                  SYMPHONY_BRAVE_API_KEY
+                </code>
+              </p>
+            </div>
+            {webSearchStatus?.brave_api_key_set && (
+              <MetaTag
+                tone={webSearchStatus.brave_from_env ? "amber" : "emerald"}
+              >
+                {webSearchStatus.brave_from_env
+                  ? `Env (${webSearchStatus.brave_api_key_hint ?? "set"})`
+                  : webSearchStatus.brave_api_key_hint ?? "Saved"}
+              </MetaTag>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="ws-brave"
+              type="password"
+              autoComplete="off"
+              value={braveDraft}
+              onChange={(e) => setBraveDraft(e.target.value)}
+              placeholder={
+                webSearchStatus?.brave_api_key_set
+                  ? "Enter new key to replace…"
+                  : "BSA…"
+              }
+              className="flex-1 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+            />
+            {webSearchStatus?.brave_api_key_set &&
+              !webSearchStatus.brave_from_env && (
+                <button
+                  type="button"
+                  disabled={webSearchSaving}
+                  onClick={() =>
+                    void handleSaveWebSearch({ brave_api_key: "" })
+                  }
+                  className="border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition"
+                >
+                  Clear
+                </button>
+              )}
+          </div>
+        </div>
+
+        {/* GitHub Token */}
+        <div className="p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label
+                htmlFor="ws-github"
+                className="text-xs font-semibold text-zinc-100"
+              >
+                GitHub Personal Access Token
+              </label>
+              <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                Raises GitHub limits to 30 search req/min & 5,000 REST req/hr.
+                Env fallback:{" "}
+                <code className="font-mono text-zinc-300">
+                  SYMPHONY_GITHUB_TOKEN
+                </code>{" "}
+                / <code className="font-mono text-zinc-300">GITHUB_TOKEN</code>
+              </p>
+            </div>
+            {webSearchStatus?.github_token_set && (
+              <MetaTag
+                tone={webSearchStatus.github_from_env ? "amber" : "emerald"}
+              >
+                {webSearchStatus.github_from_env
+                  ? `Env (${webSearchStatus.github_token_hint ?? "set"})`
+                  : webSearchStatus.github_token_hint ?? "Saved"}
+              </MetaTag>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="ws-github"
+              type="password"
+              autoComplete="off"
+              value={githubDraft}
+              onChange={(e) => setGithubDraft(e.target.value)}
+              placeholder={
+                webSearchStatus?.github_token_set
+                  ? "Enter new token to replace…"
+                  : "ghp_… or github_pat_…"
+              }
+              className="flex-1 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+            />
+            {webSearchStatus?.github_token_set &&
+              !webSearchStatus.github_from_env && (
+                <button
+                  type="button"
+                  disabled={webSearchSaving}
+                  onClick={() => void handleSaveWebSearch({ github_token: "" })}
+                  className="border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition"
+                >
+                  Clear
+                </button>
+              )}
+          </div>
+        </div>
+
+        {/* Stack Exchange App Key */}
+        <div className="p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label
+                htmlFor="ws-se"
+                className="text-xs font-semibold text-zinc-100"
+              >
+                Stack Exchange App Key
+              </label>
+              <p className="text-[0.6875rem] text-zinc-400 mt-0.5">
+                Raises Stack Overflow daily quota from 300 to 10,000 req/day.
+                Env fallback:{" "}
+                <code className="font-mono text-zinc-300">
+                  SYMPHONY_STACKEXCHANGE_KEY
+                </code>
+              </p>
+            </div>
+            {webSearchStatus?.stackexchange_key_set && (
+              <MetaTag
+                tone={
+                  webSearchStatus.stackexchange_from_env ? "amber" : "emerald"
+                }
+              >
+                {webSearchStatus.stackexchange_from_env
+                  ? `Env (${webSearchStatus.stackexchange_key_hint ?? "set"})`
+                  : webSearchStatus.stackexchange_key_hint ?? "Saved"}
+              </MetaTag>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="ws-se"
+              type="password"
+              autoComplete="off"
+              value={stackExchangeDraft}
+              onChange={(e) => setStackExchangeDraft(e.target.value)}
+              placeholder={
+                webSearchStatus?.stackexchange_key_set
+                  ? "Enter new key to replace…"
+                  : "Optional Stack Exchange key"
+              }
+              className="flex-1 rounded-lg bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+            />
+            {webSearchStatus?.stackexchange_key_set &&
+              !webSearchStatus.stackexchange_from_env && (
+                <button
+                  type="button"
+                  disabled={webSearchSaving}
+                  onClick={() =>
+                    void handleSaveWebSearch({ stackexchange_key: "" })
+                  }
+                  className="border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 disabled:opacity-50 text-zinc-300 text-xs font-medium min-h-10 px-3.5 py-2 rounded-full transition"
+                >
+                  Clear
+                </button>
+              )}
+          </div>
+        </div>
+
+        {/* Save footer */}
+        <div className="px-4 py-3 bg-zinc-950/40 flex items-center justify-between gap-3">
+          <span className="text-[0.6875rem] text-zinc-400">
+            Leave secret fields blank to keep existing saved keys.
+          </span>
+          <button
+            type="button"
+            disabled={webSearchSaving}
+            onClick={() => void handleSaveWebSearch()}
+            className="bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium min-h-10 px-4 py-2 rounded-full transition inline-flex items-center gap-1.5"
+          >
+            {webSearchSaving && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            )}
+            Save Changes
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+
   const renderActiveDetailPane = () => {
     switch (selectedSection) {
       case "appearance":
@@ -2230,6 +2601,8 @@ export function SettingsView({
         return renderStoragePane();
       case "runtime":
         return renderRuntimePane();
+      case "web_search":
+        return renderWebSearchPane();
       case "errors":
         return <ErrorLogView embedded onCountChange={onErrorLogCountChange} />;
       case "licenses":

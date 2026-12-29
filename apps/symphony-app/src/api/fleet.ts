@@ -12,6 +12,8 @@ import type {
   PeerSyncScope,
   StorageBreakdown,
   TriggerYieldResponse,
+  WebSearchConfigStatus,
+  WebSearchConfigUpdate,
 } from "../types";
 import { isTauriRuntime } from "./core";
 import { FALLBACK_FLEET, FALLBACK_STATUS } from "./mocks";
@@ -171,6 +173,46 @@ export async function fetchStorageBreakdown(): Promise<StorageBreakdown> {
     };
   }
   return invoke<StorageBreakdown>("get_storage_breakdown");
+}
+
+export async function fetchWebSearchConfig(): Promise<WebSearchConfigStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      searxng_url: null,
+      searxng_from_env: false,
+      brave_api_key_set: false,
+      brave_api_key_hint: null,
+      brave_from_env: false,
+      github_token_set: false,
+      github_token_hint: null,
+      github_from_env: false,
+      stackexchange_key_set: false,
+      stackexchange_key_hint: null,
+      stackexchange_from_env: false,
+    };
+  }
+  return invoke<WebSearchConfigStatus>("get_web_search_config");
+}
+
+export async function updateWebSearchConfig(
+  update: WebSearchConfigUpdate,
+): Promise<WebSearchConfigStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      searxng_url: update.searxng_url || null,
+      searxng_from_env: false,
+      brave_api_key_set: Boolean(update.brave_api_key),
+      brave_api_key_hint: update.brave_api_key ? "••••" : null,
+      brave_from_env: false,
+      github_token_set: Boolean(update.github_token),
+      github_token_hint: update.github_token ? "••••" : null,
+      github_from_env: false,
+      stackexchange_key_set: Boolean(update.stackexchange_key),
+      stackexchange_key_hint: update.stackexchange_key ? "••••" : null,
+      stackexchange_from_env: false,
+    };
+  }
+  return invoke<WebSearchConfigStatus>("update_web_search_config", { update });
 }
 
 

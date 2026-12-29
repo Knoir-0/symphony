@@ -1235,3 +1235,24 @@ export interface CheckpointDiffResponse {
   commit_sha: string;
   diff: string;
 }
+
+export interface WebSearchConfigStatus {
+  searxng_url?: string | null;
+  searxng_from_env: boolean;
+  brave_api_key_set: boolean;
+  brave_api_key_hint?: string | null;
+  brave_from_env: boolean;
+  github_token_set: boolean;
+  github_token_hint?: string | null;
+  github_from_env: boolean;
+  stackexchange_key_set: boolean;
+  stackexchange_key_hint?: string | null;
+  stackexchange_from_env: boolean;
+}
+
+export interface WebSearchConfigUpdate {
+  searxng_url?: string | null;
+  brave_api_key?: string | null;
+  github_token?: string | null;
+  stackexchange_key?: string | null;
+}

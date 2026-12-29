@@ -110,7 +110,54 @@ pub async fn execute_exec_tool(
         "move_file" => with_default_action("file", "move", arguments),
         "web_search" => with_default_action("web", "search", arguments),
         "fetch_url" => with_default_action("web", "fetch", arguments),
+        "stackoverflow" | "stackoverflow_search" => {
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert(
+                "source".to_string(),
+                Value::String("stackoverflow".to_string()),
+            );
+            ("web".to_string(), Value::Object(obj))
+        }
+        "github_search" | "github_issues" | "github_repos" => {
+            let src = if tool_name == "github_repos" {
+                "github_repos"
+            } else {
+                "github_issues"
+            };
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert("source".to_string(), Value::String(src.to_string()));
+            ("web".to_string(), Value::Object(obj))
+        }
         "web" => match arguments.get("action").and_then(Value::as_str) {
+            Some("stackoverflow") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert(
+                    "source".to_string(),
+                    Value::String("stackoverflow".to_string()),
+                );
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some("github" | "github_issues") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert(
+                    "source".to_string(),
+                    Value::String("github_issues".to_string()),
+                );
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some("github_repos") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert(
+                    "source".to_string(),
+                    Value::String("github_repos".to_string()),
+                );
+                ("web".to_string(), Value::Object(obj))
+            }
             Some(_) => ("web".to_string(), arguments.clone()),
             None => {
                 let inferred = if opt_str(arguments, "url").is_some() {
@@ -156,7 +203,21 @@ pub async fn execute_exec_tool(
                 let max_results = opt_usize(canon_args, "max_results")
                     .unwrap_or(5)
                     .clamp(1, 10);
-                match tool_web_search(query, max_results).await {
+                let source = opt_str(canon_args, "source").unwrap_or("web");
+                let tags = opt_str(canon_args, "tags");
+                let repo = opt_str(canon_args, "repo");
+                let res = match source {
+                    "web" => tool_web_search(query, max_results).await,
+                    "stackoverflow" => tool_stackoverflow_search(query, max_results, tags).await,
+                    "github" | "github_issues" => {
+                        tool_github_issues_search(query, max_results, repo).await
+                    }
+                    "github_repos" => tool_github_repos_search(query, max_results).await,
+                    other => Err(SymphonyError::Validation(format!(
+                        "unsupported web search source '{other}'; use web, stackoverflow, github_issues, or github_repos"
+                    ))),
+                };
+                match res {
                     Ok(out) => Ok(ToolExecutionOutput::ok(
                         tool_name,
                         out,
@@ -1242,6 +1303,7 @@ fn tool_edit_file(
 }
 
 async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
+    let cfg = symphony_core::WebSearchConfig::load_effective();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent("SymphonyAgent/0.1")
@@ -1249,7 +1311,7 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
         .map_err(|e| SymphonyError::Network(e.to_string()))?;
 
     // 1. Prefer user-configured self-hosted SearXNG JSON API if set.
-    if let Ok(base) = std::env::var("SYMPHONY_SEARXNG_URL") {
+    if let Some(base) = cfg.searxng_url.as_deref() {
         let base = base.trim().trim_end_matches('/');
         if !base.is_empty() {
             let resp = client
@@ -1288,7 +1350,7 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
     }
 
     // 2. Next prefer Brave Search API if an API key is configured.
-    if let Ok(api_key) = std::env::var("SYMPHONY_BRAVE_API_KEY") {
+    if let Some(api_key) = cfg.brave_api_key.as_deref() {
         let api_key = api_key.trim();
         if !api_key.is_empty() {
             let resp = client
@@ -1341,7 +1403,7 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
 
     if !resp.status().is_success() {
         return Err(SymphonyError::Network(format!(
-            "web_search returned HTTP {} (tip: configure SYMPHONY_SEARXNG_URL or SYMPHONY_BRAVE_API_KEY for reliable search)",
+            "web_search returned HTTP {} (tip: configure SearXNG or Brave API key in Settings -> Web Search)",
             resp.status()
         )));
     }
@@ -1393,10 +1455,294 @@ async fn tool_web_search(query: &str, max_results: usize) -> Result<String> {
 
     if results.is_empty() {
         Ok(format!(
-            "No web search results extracted for '{query}' (DuckDuckGo may have rate-limited this request; set SYMPHONY_SEARXNG_URL or SYMPHONY_BRAVE_API_KEY for reliable search)."
+            "No web search results extracted for '{query}' (DuckDuckGo may have rate-limited this request; configure SearXNG or Brave API key in Settings -> Web Search, or try source='stackoverflow' / source='github_issues')."
         ))
     } else {
         Ok(results.join("\n\n"))
+    }
+}
+
+async fn tool_stackoverflow_search(
+    query: &str,
+    max_results: usize,
+    tags: Option<&str>,
+) -> Result<String> {
+    let cfg = symphony_core::WebSearchConfig::load_effective();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let mut params: Vec<(&str, String)> = vec![
+        ("order", "desc".into()),
+        ("sort", "relevance".into()),
+        ("site", "stackoverflow".into()),
+        ("pagesize", max_results.to_string()),
+        ("q", query.to_string()),
+    ];
+    if let Some(t) = tags.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("tagged", t.to_string()));
+    }
+    if let Some(key) = cfg.stackexchange_key.as_deref() {
+        params.push(("key", key.to_string()));
+    }
+
+    let resp = client
+        .get("https://api.stackexchange.com/2.3/search/advanced")
+        .query(&params)
+        .send()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("Stack Overflow search failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(SymphonyError::Network(format!(
+            "Stack Overflow API returned HTTP {} (tip: set an optional Stack Exchange key in Settings -> Web Search for 10,000 req/day)",
+            resp.status()
+        )));
+    }
+
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("Stack Overflow JSON parse failed: {e}")))?;
+    Ok(format_stackoverflow_search_results(query, &v, max_results))
+}
+
+fn format_stackoverflow_search_results(query: &str, v: &Value, max_results: usize) -> String {
+    let Some(items) = v.get("items").and_then(Value::as_array) else {
+        return format!("No Stack Overflow results for '{query}'.");
+    };
+    let mut out = Vec::new();
+    for item in items.iter().take(max_results) {
+        let title = decode_html_entities(item.get("title").and_then(Value::as_str).unwrap_or(""));
+        let link = item.get("link").and_then(Value::as_str).unwrap_or("");
+        let score = item.get("score").and_then(Value::as_i64).unwrap_or(0);
+        let answers = item
+            .get("answer_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let accepted = item.get("accepted_answer_id").is_some();
+        let tags = item
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        if !title.is_empty() {
+            let status = if accepted { "accepted" } else { "unaccepted" };
+            out.push(format!(
+                "{}. {}\n   URL: {}\n   Score: {} | Answers: {} ({}) | Tags: {}",
+                out.len() + 1,
+                title,
+                link,
+                score,
+                answers,
+                status,
+                tags
+            ));
+        }
+    }
+    if out.is_empty() {
+        format!("No Stack Overflow results for '{query}'.")
+    } else {
+        out.join("\n\n")
+    }
+}
+
+fn github_api_request(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let mut req = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {tok}"));
+    }
+    req
+}
+
+async fn tool_github_issues_search(
+    query: &str,
+    max_results: usize,
+    repo: Option<&str>,
+) -> Result<String> {
+    let cfg = symphony_core::WebSearchConfig::load_effective();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let effective_query = match repo.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) if !query.contains("repo:") => format!("repo:{r} {query}"),
+        _ => query.to_string(),
+    };
+
+    let resp = github_api_request(
+        &client,
+        "https://api.github.com/search/issues",
+        cfg.github_token.as_deref(),
+    )
+    .query(&[
+        ("q", effective_query.as_str()),
+        ("per_page", &max_results.to_string()),
+    ])
+    .send()
+    .await
+    .map_err(|e| SymphonyError::Network(format!("GitHub issues search failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(SymphonyError::Network(format!(
+            "GitHub API returned HTTP {} (tip: add an optional GitHub token in Settings -> Web Search for higher rate limits)",
+            resp.status()
+        )));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("GitHub JSON parse failed: {e}")))?;
+    Ok(format_github_issues_results(
+        &effective_query,
+        &v,
+        max_results,
+    ))
+}
+
+fn format_github_issues_results(query: &str, v: &Value, max_results: usize) -> String {
+    let Some(items) = v.get("items").and_then(Value::as_array) else {
+        return format!("No GitHub issue results for '{query}'.");
+    };
+    let mut out = Vec::new();
+    for item in items.iter().take(max_results) {
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+        let url = item.get("html_url").and_then(Value::as_str).unwrap_or("");
+        let state = item.get("state").and_then(Value::as_str).unwrap_or("");
+        let comments = item.get("comments").and_then(Value::as_u64).unwrap_or(0);
+        let kind = if item.get("pull_request").is_some() {
+            "PR"
+        } else {
+            "Issue"
+        };
+        let repo = item
+            .get("repository_url")
+            .and_then(Value::as_str)
+            .and_then(|u| u.strip_prefix("https://api.github.com/repos/"))
+            .unwrap_or("");
+        let snippet = item
+            .get("body")
+            .and_then(Value::as_str)
+            .map(|b| {
+                let compact = b.split_whitespace().collect::<Vec<_>>().join(" ");
+                truncate_chars(&compact, 220)
+            })
+            .unwrap_or_default();
+        if !title.is_empty() {
+            let repo_prefix = if repo.is_empty() {
+                String::new()
+            } else {
+                format!("[{repo}] ")
+            };
+            let mut entry = format!(
+                "{}. {}{}\n   URL: {}\n   {} | State: {} | Comments: {}",
+                out.len() + 1,
+                repo_prefix,
+                title,
+                url,
+                kind,
+                state,
+                comments
+            );
+            if !snippet.is_empty() {
+                entry.push_str(&format!("\n   {snippet}"));
+            }
+            out.push(entry);
+        }
+    }
+    if out.is_empty() {
+        format!("No GitHub issue results for '{query}'.")
+    } else {
+        out.join("\n\n")
+    }
+}
+
+async fn tool_github_repos_search(query: &str, max_results: usize) -> Result<String> {
+    let cfg = symphony_core::WebSearchConfig::load_effective();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let resp = github_api_request(
+        &client,
+        "https://api.github.com/search/repositories",
+        cfg.github_token.as_deref(),
+    )
+    .query(&[("q", query), ("per_page", &max_results.to_string())])
+    .send()
+    .await
+    .map_err(|e| SymphonyError::Network(format!("GitHub repos search failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(SymphonyError::Network(format!(
+            "GitHub API returned HTTP {} (tip: add an optional GitHub token in Settings -> Web Search for higher rate limits)",
+            resp.status()
+        )));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("GitHub JSON parse failed: {e}")))?;
+    Ok(format_github_repos_results(query, &v, max_results))
+}
+
+fn format_github_repos_results(query: &str, v: &Value, max_results: usize) -> String {
+    let Some(items) = v.get("items").and_then(Value::as_array) else {
+        return format!("No GitHub repository results for '{query}'.");
+    };
+    let mut out = Vec::new();
+    for item in items.iter().take(max_results) {
+        let name = item.get("full_name").and_then(Value::as_str).unwrap_or("");
+        let url = item.get("html_url").and_then(Value::as_str).unwrap_or("");
+        let desc = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let stars = item
+            .get("stargazers_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lang = item
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        if !name.is_empty() {
+            let mut entry = format!(
+                "{}. {}\n   URL: {}\n   Stars: {} | Language: {}",
+                out.len() + 1,
+                name,
+                url,
+                stars,
+                lang
+            );
+            if !desc.is_empty() {
+                entry.push_str(&format!("\n   {}", truncate_chars(desc, 220)));
+            }
+            out.push(entry);
+        }
+    }
+    if out.is_empty() {
+        format!("No GitHub repository results for '{query}'.")
+    } else {
+        out.join("\n\n")
     }
 }
 
@@ -1466,6 +1812,201 @@ pub(crate) async fn validate_public_http_url(url: &str) -> Result<reqwest::Url> 
     Ok(parsed)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SmartFetchTarget {
+    StackOverflowQuestion {
+        id: u64,
+    },
+    GitHubIssue {
+        owner: String,
+        repo: String,
+        number: u64,
+    },
+}
+
+fn detect_smart_fetch_target(url: &reqwest::Url) -> Option<SmartFetchTarget> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if (host == "stackoverflow.com" || host == "www.stackoverflow.com")
+        && segments.len() >= 2
+        && segments[0] == "questions"
+    {
+        let id = segments[1].parse::<u64>().ok()?;
+        return Some(SmartFetchTarget::StackOverflowQuestion { id });
+    }
+    if (host == "github.com" || host == "www.github.com")
+        && segments.len() >= 4
+        && (segments[2] == "issues" || segments[2] == "pull")
+    {
+        let number = segments[3].parse::<u64>().ok()?;
+        return Some(SmartFetchTarget::GitHubIssue {
+            owner: segments[0].to_string(),
+            repo: segments[1].to_string(),
+            number,
+        });
+    }
+    None
+}
+
+async fn smart_fetch_stackoverflow_question(
+    client: &reqwest::Client,
+    id: u64,
+    key: Option<&str>,
+) -> Option<String> {
+    let mut q_params: Vec<(&str, String)> = vec![
+        ("site", "stackoverflow".into()),
+        ("filter", "withbody".into()),
+    ];
+    if let Some(k) = key.map(str::trim).filter(|s| !s.is_empty()) {
+        q_params.push(("key", k.to_string()));
+    }
+    let q_resp = client
+        .get(format!("https://api.stackexchange.com/2.3/questions/{id}"))
+        .query(&q_params)
+        .send()
+        .await
+        .ok()?;
+    if !q_resp.status().is_success() {
+        return None;
+    }
+    let q_val: Value = q_resp.json().await.ok()?;
+    let question = q_val.get("items")?.as_array()?.first()?;
+
+    let mut a_params: Vec<(&str, String)> = vec![
+        ("order", "desc".into()),
+        ("sort", "votes".into()),
+        ("site", "stackoverflow".into()),
+        ("pagesize", "3".into()),
+        ("filter", "withbody".into()),
+    ];
+    if let Some(k) = key.map(str::trim).filter(|s| !s.is_empty()) {
+        a_params.push(("key", k.to_string()));
+    }
+    let a_val = match client
+        .get(format!(
+            "https://api.stackexchange.com/2.3/questions/{id}/answers"
+        ))
+        .query(&a_params)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+        _ => None,
+    };
+
+    let title = decode_html_entities(question.get("title").and_then(Value::as_str).unwrap_or(""));
+    let score = question.get("score").and_then(Value::as_i64).unwrap_or(0);
+    let tags = question
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let q_body = strip_html_tags(question.get("body").and_then(Value::as_str).unwrap_or(""));
+
+    let mut out = format!("# {title}\nScore: {score} | Tags: {tags}\n\n{q_body}");
+    if let Some(answers) = a_val
+        .as_ref()
+        .and_then(|v| v.get("items"))
+        .and_then(Value::as_array)
+    {
+        if !answers.is_empty() {
+            out.push_str("\n\n---\n## Top Answers");
+            for (idx, ans) in answers.iter().enumerate() {
+                let a_score = ans.get("score").and_then(Value::as_i64).unwrap_or(0);
+                let is_accepted = ans
+                    .get("is_accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let badge = if is_accepted { " (Accepted)" } else { "" };
+                let a_body = strip_html_tags(ans.get("body").and_then(Value::as_str).unwrap_or(""));
+                out.push_str(&format!(
+                    "\n\n### Answer {}{} — Score: {}\n{}",
+                    idx + 1,
+                    badge,
+                    a_score,
+                    a_body
+                ));
+            }
+        }
+    }
+    Some(out)
+}
+
+async fn smart_fetch_github_issue(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    number: u64,
+    token: Option<&str>,
+) -> Option<String> {
+    let issue_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}");
+    let resp = github_api_request(client, &issue_url, token)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let issue: Value = resp.json().await.ok()?;
+    let title = issue.get("title").and_then(Value::as_str).unwrap_or("");
+    let state = issue.get("state").and_then(Value::as_str).unwrap_or("");
+    let author = issue
+        .pointer("/user/login")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let labels = issue
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let body = issue.get("body").and_then(Value::as_str).unwrap_or("");
+
+    let mut out =
+        format!("# [{owner}/{repo}#{number}] {title}\nState: {state} | Author: @{author}");
+    if !labels.is_empty() {
+        out.push_str(&format!(" | Labels: {labels}"));
+    }
+    if !body.trim().is_empty() {
+        out.push_str(&format!("\n\n{}", body.trim()));
+    }
+
+    let comments_url = format!("{issue_url}/comments");
+    if let Ok(c_resp) = github_api_request(client, &comments_url, token)
+        .query(&[("per_page", "8")])
+        .send()
+        .await
+    {
+        if c_resp.status().is_success() {
+            if let Ok(Value::Array(comments)) = c_resp.json::<Value>().await {
+                if !comments.is_empty() {
+                    out.push_str("\n\n---\n## Comments");
+                    for c in comments {
+                        let c_author = c
+                            .pointer("/user/login")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let c_body = c.get("body").and_then(Value::as_str).unwrap_or("").trim();
+                        if !c_body.is_empty() {
+                            out.push_str(&format!("\n\n### @{c_author}\n{c_body}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
     let parsed = validate_public_http_url(url).await?;
     let client = reqwest::Client::builder()
@@ -1474,6 +2015,34 @@ async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
         .user_agent("SymphonyAgent/0.1")
         .build()
         .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    // Smart API-backed fetch for Stack Overflow questions and GitHub issues/PRs.
+    if let Some(target) = detect_smart_fetch_target(&parsed) {
+        let cfg = symphony_core::WebSearchConfig::load_effective();
+        let structured = match target {
+            SmartFetchTarget::StackOverflowQuestion { id } => {
+                smart_fetch_stackoverflow_question(&client, id, cfg.stackexchange_key.as_deref())
+                    .await
+            }
+            SmartFetchTarget::GitHubIssue {
+                owner,
+                repo,
+                number,
+            } => {
+                smart_fetch_github_issue(
+                    &client,
+                    &owner,
+                    &repo,
+                    number,
+                    cfg.github_token.as_deref(),
+                )
+                .await
+            }
+        };
+        if let Some(text) = structured {
+            return Ok(truncate_chars(&text, max_chars));
+        }
+    }
 
     let resp = client
         .get(parsed)
@@ -1495,6 +2064,15 @@ async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
     let raw = String::from_utf8_lossy(capped);
     let cleaned = strip_html_tags(&raw);
     Ok(truncate_chars(&cleaned, max_chars))
+}
+
+fn decode_html_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
 }
 
 fn extract_attr(fragment: &str, attr: &str) -> Option<String> {
@@ -2042,5 +2620,84 @@ mod tests {
         .unwrap();
         assert!(capped_res.success);
         assert_eq!(capped_res.output.lines().count(), 1);
+    }
+
+    #[test]
+    fn detect_smart_fetch_target_recognizes_so_and_github_urls() {
+        let so = reqwest::Url::parse(
+            "https://stackoverflow.com/questions/123456/how-to-fix-borrow-checker",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_smart_fetch_target(&so),
+            Some(SmartFetchTarget::StackOverflowQuestion { id: 123456 })
+        );
+
+        let gh_issue = reqwest::Url::parse("https://github.com/tokio-rs/tokio/issues/42").unwrap();
+        assert_eq!(
+            detect_smart_fetch_target(&gh_issue),
+            Some(SmartFetchTarget::GitHubIssue {
+                owner: "tokio-rs".into(),
+                repo: "tokio".into(),
+                number: 42,
+            })
+        );
+
+        let gh_pr = reqwest::Url::parse("https://github.com/rust-lang/rust/pull/999").unwrap();
+        assert_eq!(
+            detect_smart_fetch_target(&gh_pr),
+            Some(SmartFetchTarget::GitHubIssue {
+                owner: "rust-lang".into(),
+                repo: "rust".into(),
+                number: 999,
+            })
+        );
+
+        let other = reqwest::Url::parse("https://docs.rs/tokio/latest/tokio/").unwrap();
+        assert_eq!(detect_smart_fetch_target(&other), None);
+    }
+
+    #[test]
+    fn format_stackoverflow_and_github_search_results() {
+        let so_json = json!({
+            "items": [{
+                "title": "Fix &lt;lifetime&gt; error in Rust",
+                "link": "https://stackoverflow.com/questions/42/fix-lifetime",
+                "score": 87,
+                "answer_count": 3,
+                "accepted_answer_id": 99,
+                "tags": ["rust", "lifetimes"]
+            }]
+        });
+        let so_out = format_stackoverflow_search_results("lifetime", &so_json, 5);
+        assert!(so_out.contains("Fix <lifetime> error in Rust"));
+        assert!(so_out.contains("Score: 87 | Answers: 3 (accepted) | Tags: rust, lifetimes"));
+
+        let gh_issues = json!({
+            "items": [{
+                "title": "Panic on shutdown",
+                "html_url": "https://github.com/tokio-rs/tokio/issues/101",
+                "state": "closed",
+                "comments": 5,
+                "repository_url": "https://api.github.com/repos/tokio-rs/tokio",
+                "body": "When shutting down the runtime..."
+            }]
+        });
+        let issues_out = format_github_issues_results("panic", &gh_issues, 5);
+        assert!(issues_out.contains("[tokio-rs/tokio] Panic on shutdown"));
+        assert!(issues_out.contains("Issue | State: closed | Comments: 5"));
+
+        let gh_repos = json!({
+            "items": [{
+                "full_name": "tokio-rs/tokio",
+                "html_url": "https://github.com/tokio-rs/tokio",
+                "description": "A runtime for writing reliable async apps",
+                "stargazers_count": 28000,
+                "language": "Rust"
+            }]
+        });
+        let repos_out = format_github_repos_results("tokio", &gh_repos, 5);
+        assert!(repos_out.contains("tokio-rs/tokio"));
+        assert!(repos_out.contains("Stars: 28000 | Language: Rust"));
     }
 }

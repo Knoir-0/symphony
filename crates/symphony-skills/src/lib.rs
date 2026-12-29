@@ -239,6 +239,28 @@ mod tests {
         let (n, a) = normalize_legacy_tool_call("web", &serde_json::json!({"query": "rust"}));
         assert_eq!(n, "web");
         assert_eq!(a["action"], "search");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "web",
+            &serde_json::json!({"action": "stackoverflow", "query": "borrow checker"}),
+        );
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+        assert_eq!(a["source"], "stackoverflow");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "web",
+            &serde_json::json!({"action": "github", "query": "tokio panic"}),
+        );
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+        assert_eq!(a["source"], "github_issues");
+
+        let (n, a) =
+            normalize_legacy_tool_call("github_repos", &serde_json::json!({"query": "tauri"}));
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+        assert_eq!(a["source"], "github_repos");
     }
 
     #[test]

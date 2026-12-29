@@ -260,7 +260,54 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "move_file" => with_action("file", "move"),
         "web_search" => with_action("web", "search"),
         "fetch_url" => with_action("web", "fetch"),
+        "stackoverflow" | "stackoverflow_search" => {
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert(
+                "source".to_string(),
+                Value::String("stackoverflow".to_string()),
+            );
+            ("web".to_string(), Value::Object(obj))
+        }
+        "github_search" | "github_issues" | "github_repos" => {
+            let src = if tool_name == "github_repos" {
+                "github_repos"
+            } else {
+                "github_issues"
+            };
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert("source".to_string(), Value::String(src.to_string()));
+            ("web".to_string(), Value::Object(obj))
+        }
         "web" => match arguments.get("action").and_then(Value::as_str) {
+            Some("stackoverflow") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert(
+                    "source".to_string(),
+                    Value::String("stackoverflow".to_string()),
+                );
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some("github" | "github_issues") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert(
+                    "source".to_string(),
+                    Value::String("github_issues".to_string()),
+                );
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some("github_repos") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert(
+                    "source".to_string(),
+                    Value::String("github_repos".to_string()),
+                );
+                ("web".to_string(), Value::Object(obj))
+            }
             Some(_) => ("web".to_string(), arguments.clone()),
             None => {
                 let inferred = if arguments
@@ -407,7 +454,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "web".into(),
-            description: "Search the web ('search') for documentation, error messages, or API references, or fetch a public HTTP/HTTPS page ('fetch') and return cleaned readable text.".into(),
+            description: "Search the web, Stack Overflow, or GitHub ('search' with source: 'web' | 'stackoverflow' | 'github_issues' | 'github_repos') for docs, error messages, issues, or repos, or fetch a public HTTP/HTTPS page ('fetch'; Stack Overflow questions and GitHub issues/PRs return structured Q&A/comments).".into(),
             category: ToolCategory::Web,
             parameters_schema: json!({
                 "type": "object",
@@ -416,10 +463,17 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "action": {
                         "type": "string",
                         "enum": ["search", "fetch"],
-                        "description": "Web operation to perform: 'search' the web or 'fetch' a URL."
+                        "description": "Web operation to perform: 'search' or 'fetch' a URL."
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["web", "stackoverflow", "github_issues", "github_repos"],
+                        "description": "For 'search': search backend (default 'web'). Use 'stackoverflow' for Q&A/errors, 'github_issues' for bug reports/PRs, or 'github_repos' for repositories."
                     },
                     "query": { "type": "string", "description": "For 'search': search query." },
                     "max_results": { "type": "integer", "description": "For 'search': max results (1-10, default 5)." },
+                    "tags": { "type": "string", "description": "For source='stackoverflow': optional semicolon-separated tags (e.g. 'rust;tokio')." },
+                    "repo": { "type": "string", "description": "For source='github_issues': optional 'owner/repo' filter (e.g. 'tokio-rs/tokio')." },
                     "url": { "type": "string", "description": "For 'fetch': public HTTP/HTTPS URL to fetch." },
                     "max_chars": { "type": "integer", "description": "For 'fetch': character cap (500-32000, default 12000)." }
                 }

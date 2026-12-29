@@ -82,7 +82,11 @@ function formatApprovalDetail(approval: PermissionApproval): string {
       return args.url;
     }
     if (action === "search" && typeof args.query === "string") {
-      return args.query;
+      const source =
+        typeof args.source === "string" && args.source !== "web"
+          ? `[${args.source}] `
+          : "";
+      return `${source}${args.query}`;
     }
   }
   if (approval.tool_name === "fetch_url" && typeof args.url === "string") {

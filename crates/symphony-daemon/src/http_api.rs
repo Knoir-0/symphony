@@ -12,6 +12,7 @@ use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
+use symphony_core::config::{WebSearchConfig, WebSearchConfigStatus, WebSearchConfigUpdate};
 use symphony_core::domain::{
     AgentMessage, CpuArch, Goal, GoalQuestion, GoalQuestionAnswerInput, IdlePolicyConfig,
     InstalledModel, NodeLifecycleState, OsFamily, PeerSyncScope, PlatformTarget,
@@ -389,6 +390,10 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
         .route("/v1/config/share", post(handle_set_share))
         .route("/v1/config/code-exec", post(handle_set_code_exec))
         .route("/v1/config/idle-policy", post(handle_update_idle_policy))
+        .route(
+            "/v1/config/web-search",
+            get(handle_get_web_search_config).post(handle_update_web_search_config),
+        )
         .route("/v1/idle/status", get(handle_idle_status))
         .route("/v1/idle/yield", post(handle_trigger_yield))
         .route(
@@ -1584,4 +1589,34 @@ async fn handle_resolve_permission_approval(
         .await
         .map(Json)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn handle_get_web_search_config(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> Json<WebSearchConfigStatus> {
+    let cfg = WebSearchConfig::load(st.runtime.paths());
+    Json(cfg.to_status())
+}
+
+async fn handle_update_web_search_config(
+    State(st): State<Arc<DaemonHttpState>>,
+    Json(req): Json<WebSearchConfigUpdate>,
+) -> std::result::Result<Json<WebSearchConfigStatus>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref raw_url) = req.searxng_url {
+        let trimmed = raw_url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "SearXNG URL must start with http:// or https://",
+            ));
+        }
+    }
+    let mut cfg = WebSearchConfig::load(st.runtime.paths());
+    cfg.apply_update(req);
+    cfg.save(st.runtime.paths())
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(cfg.to_status()))
 }

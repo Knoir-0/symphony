@@ -471,6 +471,8 @@ pub fn run() {
             commands::system::set_display_name,
             commands::system::detect_display_name,
             commands::system::get_storage_breakdown,
+            commands::system::get_web_search_config,
+            commands::system::update_web_search_config,
             commands::fleet::get_fleet_overview,
             commands::fleet::sync_mesh_peers,
             commands::fleet::generate_pairing_preview,

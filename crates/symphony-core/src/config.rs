@@ -144,6 +144,11 @@ impl SymphonyPaths {
         Ok(digest)
     }
 
+    /// Returns the local-only file path for optional web search provider settings & API keys.
+    pub fn web_search_config_path(&self) -> PathBuf {
+        self.config_dir.join("web_search.json")
+    }
+
     /// Reads raw attachment bytes by 64-hex SHA-256 digest if present locally.
     pub fn read_attachment_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
         let path = self.attachment_blob_path(sha256)?;
@@ -255,6 +260,199 @@ impl NodeConfig {
     }
 }
 
+/// Local-only optional web search provider URLs & API keys.
+/// Persisted in `config_dir/web_search.json` (0600 on Unix) and never synced over the mTLS mesh.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSearchConfig {
+    #[serde(default)]
+    pub searxng_url: Option<String>,
+    #[serde(default)]
+    pub brave_api_key: Option<String>,
+    #[serde(default)]
+    pub github_token: Option<String>,
+    #[serde(default)]
+    pub stackexchange_key: Option<String>,
+}
+
+/// Partial update payload for [`WebSearchConfig`].
+/// - `None`: leave existing saved value unchanged.
+/// - `Some("")` (or whitespace-only): clear saved value.
+/// - `Some(val)`: save trimmed value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSearchConfigUpdate {
+    #[serde(default)]
+    pub searxng_url: Option<String>,
+    #[serde(default)]
+    pub brave_api_key: Option<String>,
+    #[serde(default)]
+    pub github_token: Option<String>,
+    #[serde(default)]
+    pub stackexchange_key: Option<String>,
+}
+
+/// Sanitized status view of [`WebSearchConfig`] for Settings UI & local HTTP API.
+/// Never exposes raw secret tokens; returns masked hints and whether values come from env vars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSearchConfigStatus {
+    pub searxng_url: Option<String>,
+    pub searxng_from_env: bool,
+    pub brave_api_key_set: bool,
+    pub brave_api_key_hint: Option<String>,
+    pub brave_from_env: bool,
+    pub github_token_set: bool,
+    pub github_token_hint: Option<String>,
+    pub github_from_env: bool,
+    pub stackexchange_key_set: bool,
+    pub stackexchange_key_hint: Option<String>,
+    pub stackexchange_from_env: bool,
+}
+
+fn non_empty_trimmed(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn env_non_empty(var: &str) -> Option<String> {
+    std::env::var(var)
+        .ok()
+        .as_deref()
+        .and_then(|s| non_empty_trimmed(Some(s)))
+}
+
+fn mask_secret_hint(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= 6 {
+        return "••••••".to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    if chars.len() >= 12 {
+        let head: String = chars[..4].iter().collect();
+        format!("{head}••••{tail}")
+    } else {
+        format!("••••{tail}")
+    }
+}
+
+fn apply_optional_field(slot: &mut Option<String>, update: Option<String>) {
+    if let Some(val) = update {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            *slot = None;
+        } else {
+            *slot = Some(trimmed.to_string());
+        }
+    }
+}
+
+impl WebSearchConfig {
+    /// Loads saved `web_search.json` if present; returns empty default if absent or unreadable.
+    pub fn load(paths: &SymphonyPaths) -> Self {
+        let path = paths.web_search_config_path();
+        if path.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Ok(cfg) = serde_json::from_str::<Self>(&raw) {
+                    return cfg;
+                }
+            }
+        }
+        Self::default()
+    }
+
+    /// Saves `web_search.json` with restrictive `0600` permissions on Unix platforms.
+    pub fn save(&self, paths: &SymphonyPaths) -> Result<()> {
+        let path = paths.web_search_config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let payload = serde_json::to_string_pretty(self)?;
+        std::fs::write(&path, payload)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// Applies a partial update in place.
+    pub fn apply_update(&mut self, update: WebSearchConfigUpdate) {
+        apply_optional_field(&mut self.searxng_url, update.searxng_url);
+        apply_optional_field(&mut self.brave_api_key, update.brave_api_key);
+        apply_optional_field(&mut self.github_token, update.github_token);
+        apply_optional_field(&mut self.stackexchange_key, update.stackexchange_key);
+    }
+
+    /// Loads saved config (via [`SymphonyPaths::discover`]) overlaid with environment variable fallbacks.
+    pub fn load_effective() -> Self {
+        let saved = SymphonyPaths::discover()
+            .map(|p| Self::load(&p))
+            .unwrap_or_default();
+        saved.with_env_fallbacks()
+    }
+
+    /// Fills any unset fields from standard `SYMPHONY_*` (and `GITHUB_TOKEN`) environment variables.
+    pub fn with_env_fallbacks(&self) -> Self {
+        Self {
+            searxng_url: non_empty_trimmed(self.searxng_url.as_deref())
+                .or_else(|| env_non_empty("SYMPHONY_SEARXNG_URL")),
+            brave_api_key: non_empty_trimmed(self.brave_api_key.as_deref())
+                .or_else(|| env_non_empty("SYMPHONY_BRAVE_API_KEY")),
+            github_token: non_empty_trimmed(self.github_token.as_deref())
+                .or_else(|| env_non_empty("SYMPHONY_GITHUB_TOKEN"))
+                .or_else(|| env_non_empty("GITHUB_TOKEN")),
+            stackexchange_key: non_empty_trimmed(self.stackexchange_key.as_deref())
+                .or_else(|| env_non_empty("SYMPHONY_STACKEXCHANGE_KEY")),
+        }
+    }
+
+    /// Builds a sanitized UI/API status snapshot without exposing raw secrets.
+    pub fn to_status(&self) -> WebSearchConfigStatus {
+        let saved_searxng = non_empty_trimmed(self.searxng_url.as_deref());
+        let env_searxng = env_non_empty("SYMPHONY_SEARXNG_URL");
+        let (searxng_url, searxng_from_env) = match saved_searxng {
+            Some(v) => (Some(v), false),
+            None => (env_searxng.clone(), env_searxng.is_some()),
+        };
+
+        let saved_brave = non_empty_trimmed(self.brave_api_key.as_deref());
+        let env_brave = env_non_empty("SYMPHONY_BRAVE_API_KEY");
+        let (brave_effective, brave_from_env) = match saved_brave {
+            Some(v) => (Some(v), false),
+            None => (env_brave.clone(), env_brave.is_some()),
+        };
+
+        let saved_gh = non_empty_trimmed(self.github_token.as_deref());
+        let env_gh =
+            env_non_empty("SYMPHONY_GITHUB_TOKEN").or_else(|| env_non_empty("GITHUB_TOKEN"));
+        let (gh_effective, github_from_env) = match saved_gh {
+            Some(v) => (Some(v), false),
+            None => (env_gh.clone(), env_gh.is_some()),
+        };
+
+        let saved_se = non_empty_trimmed(self.stackexchange_key.as_deref());
+        let env_se = env_non_empty("SYMPHONY_STACKEXCHANGE_KEY");
+        let (se_effective, stackexchange_from_env) = match saved_se {
+            Some(v) => (Some(v), false),
+            None => (env_se.clone(), env_se.is_some()),
+        };
+
+        WebSearchConfigStatus {
+            searxng_url,
+            searxng_from_env,
+            brave_api_key_set: brave_effective.is_some(),
+            brave_api_key_hint: brave_effective.as_deref().map(mask_secret_hint),
+            brave_from_env,
+            github_token_set: gh_effective.is_some(),
+            github_token_hint: gh_effective.as_deref().map(mask_secret_hint),
+            github_from_env,
+            stackexchange_key_set: se_effective.is_some(),
+            stackexchange_key_hint: se_effective.as_deref().map(mask_secret_hint),
+            stackexchange_from_env,
+        }
+    }
+}
+
 /// Trims, unquotes, collapses whitespace, and caps a candidate device display name.
 pub fn sanitize_display_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
@@ -358,5 +556,45 @@ mod tests {
     fn detect_system_display_name_is_non_empty() {
         let name = detect_system_display_name(PlatformTarget::Macos);
         assert!(!name.trim().is_empty());
+    }
+
+    #[test]
+    fn web_search_config_roundtrip_and_partial_update() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = SymphonyPaths::from_root(tmp.path());
+        let mut cfg = WebSearchConfig::load(&paths);
+        assert_eq!(cfg, WebSearchConfig::default());
+
+        cfg.apply_update(WebSearchConfigUpdate {
+            searxng_url: Some(" https://search.local/ ".into()),
+            brave_api_key: Some("BSA1234567890abcd".into()),
+            github_token: Some("ghp_1234567890wxyz".into()),
+            stackexchange_key: None,
+        });
+        cfg.save(&paths).expect("save web_search.json");
+
+        let reloaded = WebSearchConfig::load(&paths);
+        assert_eq!(
+            reloaded.searxng_url.as_deref(),
+            Some("https://search.local/")
+        );
+        assert_eq!(reloaded.brave_api_key.as_deref(), Some("BSA1234567890abcd"));
+        assert_eq!(reloaded.github_token.as_deref(), Some("ghp_1234567890wxyz"));
+        assert_eq!(reloaded.stackexchange_key, None);
+
+        let status = reloaded.to_status();
+        assert!(status.brave_api_key_set);
+        assert_eq!(status.brave_api_key_hint.as_deref(), Some("BSA1••••abcd"));
+        assert!(status.github_token_set);
+        assert_eq!(status.github_token_hint.as_deref(), Some("ghp_••••wxyz"));
+
+        // Partial update: clear brave_api_key, preserve github_token
+        let mut updated = reloaded;
+        updated.apply_update(WebSearchConfigUpdate {
+            brave_api_key: Some("   ".into()),
+            ..Default::default()
+        });
+        assert_eq!(updated.brave_api_key, None);
+        assert_eq!(updated.github_token.as_deref(), Some("ghp_1234567890wxyz"));
     }
 }

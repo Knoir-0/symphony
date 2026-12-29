@@ -76,7 +76,7 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 
 # HTTP Client/Server, WebSockets & Streaming (pure-Rust ring TLS for cross-compilation)
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream", "gzip"] }
 axum = { version = "0.7", features = ["json", "ws"] }
 hyper = { version = "1.5", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }

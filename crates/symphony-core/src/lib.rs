@@ -11,7 +11,9 @@ pub mod protocol;
 pub mod schedule;
 pub mod store;
 
-pub use config::{NodeConfig, SymphonyPaths};
+pub use config::{
+    NodeConfig, SymphonyPaths, WebSearchConfig, WebSearchConfigStatus, WebSearchConfigUpdate,
+};
 pub use error::{Result, SymphonyError};
 pub use error_log::{ErrorLogEntry, ErrorLogLevel};
 pub use store::SymphonyStore;

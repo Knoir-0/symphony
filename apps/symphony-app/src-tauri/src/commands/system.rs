@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use serde::Serialize;
-use symphony_core::config::{detect_system_display_name, sanitize_display_name};
+use symphony_core::config::{
+    detect_system_display_name, sanitize_display_name, WebSearchConfig, WebSearchConfigStatus,
+    WebSearchConfigUpdate,
+};
 use symphony_core::domain::{
     CpuArch, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
 };
@@ -369,6 +372,45 @@ pub async fn detect_display_name(state: State<'_, AppCoreState>) -> Result<Strin
         .await
         .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     Ok(detected)
+}
+
+#[tauri::command]
+pub async fn get_web_search_config(
+    state: State<'_, AppCoreState>,
+) -> Result<WebSearchConfigStatus, String> {
+    let paths = state.embedded_runtime.paths().clone();
+    tokio::task::spawn_blocking(move || WebSearchConfig::load(&paths).to_status())
+        .await
+        .map_err(|e| log_cmd_err("symphony_app::system", e))
+}
+
+#[tauri::command]
+pub async fn update_web_search_config(
+    state: State<'_, AppCoreState>,
+    update: WebSearchConfigUpdate,
+) -> Result<WebSearchConfigStatus, String> {
+    if let Some(ref raw_url) = update.searxng_url {
+        let trimmed = raw_url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(log_cmd_err(
+                "symphony_app::system",
+                "SearXNG URL must start with http:// or https://",
+            ));
+        }
+    }
+    let paths = state.embedded_runtime.paths().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut cfg = WebSearchConfig::load(&paths);
+        cfg.apply_update(update);
+        cfg.save(&paths).map_err(|e| e.to_string())?;
+        Ok::<_, String>(cfg.to_status())
+    })
+    .await
+    .map_err(|e| log_cmd_err("symphony_app::system", e))?
+    .map_err(|e| log_cmd_err("symphony_app::system", e))
 }
 
 #[tauri::command]

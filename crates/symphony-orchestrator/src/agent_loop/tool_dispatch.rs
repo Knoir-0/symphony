@@ -526,7 +526,16 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                     .get("query")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                format!("web search: {q}")
+                let source = canon_args
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("web");
+                match source {
+                    "stackoverflow" => format!("stackoverflow search: {q}"),
+                    "github" | "github_issues" => format!("github issues: {q}"),
+                    "github_repos" => format!("github repos: {q}"),
+                    _ => format!("web search: {q}"),
+                }
             }
         }
         other => other.to_string(),
@@ -643,10 +652,23 @@ pub(super) fn evaluate_tool_call(
                 .and_then(Value::as_str)
                 .unwrap_or("search");
             match action_str {
-                "search" => policy.evaluate(&ToolInvocation::Web {
-                    action: WebAction::Search,
-                    domain: None,
-                }),
+                "search" => {
+                    let source = canon_args
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("web");
+                    let domain = match source {
+                        "stackoverflow" => Some("api.stackexchange.com".to_string()),
+                        "github" | "github_issues" | "github_repos" => {
+                            Some("api.github.com".to_string())
+                        }
+                        _ => None,
+                    };
+                    policy.evaluate(&ToolInvocation::Web {
+                        action: WebAction::Search,
+                        domain,
+                    })
+                }
                 "fetch" => {
                     let domain = canon_args
                         .get("url")
