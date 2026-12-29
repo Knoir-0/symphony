@@ -41,7 +41,11 @@ CREATE TABLE IF NOT EXISTS goals (
     conductor_node_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    last_read_at TEXT
+    last_read_at TEXT,
+    last_mode TEXT,
+    last_model_id TEXT,
+    last_thinking_level TEXT,
+    last_target_node_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status, updated_at DESC);
 
@@ -474,6 +478,10 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    ensure_column_exists(conn, "goals", "last_mode", "TEXT")?;
+    ensure_column_exists(conn, "goals", "last_model_id", "TEXT")?;
+    ensure_column_exists(conn, "goals", "last_thinking_level", "TEXT")?;
+    ensure_column_exists(conn, "goals", "last_target_node_id", "TEXT")?;
 
     // Clean up legacy unused tables/columns on pre-existing databases.
     conn.execute_batch(

@@ -62,6 +62,7 @@ import {
   subscribeChatTitleUpdates,
   subscribeChatToolEvents,
   subscribeErrorLogUpdates,
+  parseExternalModelId,
   testExternalProvider,
   testExternalProviderDraft,
   toggleExternalProvider,
@@ -709,7 +710,13 @@ export default function App() {
   const [liveStreamBlocksByGoal, setLiveStreamBlocksByGoal] = useState<
     Record<string, LiveStreamBlock[]>
   >({});
-  const [selectedModelId, setSelectedModelId] = useState<string>("");
+  const [defaultSelectedModelId, setDefaultSelectedModelId] =
+    useState<string>("");
+  const [selectedModelByGoal, setSelectedModelByGoal] = useState<
+    Record<string, string>
+  >({});
+  const selectedModelByGoalRef = useRef<Record<string, string>>({});
+  selectedModelByGoalRef.current = selectedModelByGoal;
   const [defaultTargetNodeId, setDefaultTargetNodeId] =
     useState<string>("auto");
   const [targetNodeByGoal, setTargetNodeByGoal] = useState<
@@ -822,6 +829,77 @@ export default function App() {
     Record<string, ThinkingLevel>
   >({});
 
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeGoalId) ?? null,
+    [sessions, activeGoalId],
+  );
+
+  const syncedTargetNodeId = useMemo(() => {
+    const raw = activeSession?.last_target_node_id?.trim();
+    if (!raw) return undefined;
+    if (raw === "auto") return "auto";
+    if (raw === "local" || (status.node_id && raw === status.node_id)) {
+      return "local";
+    }
+    if (fleet.paired_peers.some((p) => p.node_id === raw)) {
+      return raw;
+    }
+    return "auto";
+  }, [
+    activeSession?.last_target_node_id,
+    status.node_id,
+    fleet.paired_peers,
+  ]);
+
+  const syncedComposeMode = useMemo<OrchestrateComposeMode | undefined>(() => {
+    const raw = activeSession?.last_mode?.trim().toLowerCase();
+    if (raw === "agent" || raw === "plan" || raw === "chat") return raw;
+    return undefined;
+  }, [activeSession?.last_mode]);
+
+  const syncedThinkingLevel = useMemo<ThinkingLevel | undefined>(() => {
+    const raw = activeSession?.last_thinking_level?.trim().toLowerCase();
+    switch (raw) {
+      case "auto":
+      case "off":
+      case "on":
+      case "minimal":
+      case "low":
+      case "medium":
+      case "high":
+      case "xhigh":
+      case "max":
+        return raw;
+      default:
+        return undefined;
+    }
+  }, [activeSession?.last_thinking_level]);
+
+  const syncedModelId = useMemo(() => {
+    const raw = activeSession?.last_model_id?.trim();
+    if (!raw) return undefined;
+    const parsedExt = parseExternalModelId(raw);
+    if (parsedExt) {
+      return externalProviders.some(
+        (p) => p.enabled && p.id === parsedExt.providerId,
+      )
+        ? raw
+        : undefined;
+    }
+    if (
+      inventory.supervisor.loaded_model_id === raw ||
+      inventory.installed.some((m) => m.model_id === raw)
+    ) {
+      return raw;
+    }
+    return undefined;
+  }, [
+    activeSession?.last_model_id,
+    externalProviders,
+    inventory.installed,
+    inventory.supervisor.loaded_model_id,
+  ]);
+
   const activeChatKey = activeGoalId ?? NEW_CHAT_STATE_KEY;
   const messages =
     (activeGoalId ? messagesByGoal[activeGoalId] : undefined) ?? EMPTY_MESSAGES;
@@ -836,13 +914,20 @@ export default function App() {
     pendingAttachmentsByGoal[activeChatKey] ?? EMPTY_PENDING_ATTACHMENTS;
   const targetNodeId =
     (activeGoalId ? targetNodeByGoal[activeGoalId] : undefined) ??
+    syncedTargetNodeId ??
     defaultTargetNodeId;
   const composeMode =
     (activeGoalId ? composeModeByGoal[activeGoalId] : undefined) ??
+    syncedComposeMode ??
     defaultComposeMode;
   const thinkingLevel =
     (activeGoalId ? thinkingLevelByGoal[activeGoalId] : undefined) ??
+    syncedThinkingLevel ??
     defaultThinkingLevel;
+  const selectedModelId =
+    (activeGoalId ? selectedModelByGoal[activeGoalId] : undefined) ??
+    syncedModelId ??
+    defaultSelectedModelId;
   const activeChatError =
     (activeGoalId ? chatErrorByGoal[activeGoalId] : undefined) ?? null;
   const activeChatTps =
@@ -890,6 +975,34 @@ export default function App() {
         }
         return { ...prev, [key]: resolved };
       });
+    },
+    [],
+  );
+
+  const setSelectedModelId = useCallback(
+    (value: string | ((prev: string) => string)) => {
+      const gid = activeGoalRef.current;
+      if (typeof value === "function") {
+        setDefaultSelectedModelId((prevDefault) => {
+          const cur = gid
+            ? (selectedModelByGoalRef.current[gid] ?? prevDefault)
+            : prevDefault;
+          const next = value(cur);
+          if (gid) {
+            setSelectedModelByGoal((prev) =>
+              prev[gid] === next ? prev : { ...prev, [gid]: next },
+            );
+          }
+          return next;
+        });
+        return;
+      }
+      setDefaultSelectedModelId(value);
+      if (gid) {
+        setSelectedModelByGoal((prev) =>
+          prev[gid] === value ? prev : { ...prev, [gid]: value },
+        );
+      }
     },
     [],
   );
@@ -1003,11 +1116,6 @@ export default function App() {
     status.android_runtime != null;
   const canCreateProjects = !isAndroidHost;
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeGoalId) ?? null,
-    [sessions, activeGoalId],
-  );
-
   const refreshAll = useCallback(async () => {
     try {
       const [st, inv, fl] = await Promise.all([
@@ -1019,9 +1127,11 @@ export default function App() {
       setInventory(inv);
       setFleet(fl);
       if (inv.supervisor.loaded_model_id) {
-        setSelectedModelId((prev) => prev || inv.supervisor.loaded_model_id!);
+        setDefaultSelectedModelId(
+          (prev) => prev || inv.supervisor.loaded_model_id!,
+        );
       } else if (inv.installed.length > 0) {
-        setSelectedModelId((prev) => prev || inv.installed[0].model_id);
+        setDefaultSelectedModelId((prev) => prev || inv.installed[0].model_id);
       }
     } catch (err) {
       console.error("Failed refreshing Symphony state:", err);
@@ -2000,6 +2110,12 @@ export default function App() {
       delete next[goalId];
       return next;
     });
+    setSelectedModelByGoal((prev) => {
+      if (!(goalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
     setTargetNodeByGoal((prev) => {
       if (!(goalId in prev)) return prev;
       const next = { ...prev };
@@ -2217,6 +2333,12 @@ export default function App() {
         setMessagesByGoal((prev) => ({ ...prev, [created.id]: [] }));
         setToolInvocationsByGoal((prev) => ({ ...prev, [created.id]: [] }));
         setComposeModeByGoal((prev) => ({ ...prev, [created.id]: effectiveMode }));
+        if (selectedModelId) {
+          setSelectedModelByGoal((prev) => ({
+            ...prev,
+            [created.id]: selectedModelId,
+          }));
+        }
         setTargetNodeByGoal((prev) => ({
           ...prev,
           [created.id]: effectiveTargetNode,
@@ -2309,16 +2431,19 @@ export default function App() {
         return;
       }
 
-      // Only send `selectedModelId` hint when targeting local execution (or when local has models).
+      // Send `selectedModelId` hint for external providers or local execution when models are installed.
       const isRemoteExplicit =
         effectiveTargetNode !== "auto" &&
         effectiveTargetNode !== "local" &&
         effectiveTargetNode !== status.node_id;
-      const modelHint = isRemoteExplicit
-        ? null
-        : inventory.installed.length > 0
-          ? selectedModelId || null
-          : null;
+      const isExternalSelected = Boolean(parseExternalModelId(selectedModelId));
+      const modelHint = isExternalSelected
+        ? selectedModelId
+        : isRemoteExplicit
+          ? null
+          : inventory.installed.length > 0
+            ? selectedModelId || null
+            : null;
 
       const turn = await sendChatMessage(
         goalId,
@@ -2332,6 +2457,48 @@ export default function App() {
       if (dispatchSeqByGoalRef.current.get(goalId) !== turnSeq) {
         return;
       }
+      const persistedTarget =
+        effectiveTargetNode === "local"
+          ? status.node_id || "auto"
+          : effectiveTargetNode || "auto";
+      const persistedModel = modelHint || turn.model_id || null;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === goalId
+            ? {
+                ...s,
+                last_mode: effectiveMode,
+                last_model_id: persistedModel ?? s.last_model_id ?? null,
+                last_thinking_level: effectiveThinking,
+                last_target_node_id: persistedTarget,
+              }
+            : s,
+        ),
+      );
+      setComposeModeByGoal((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+      setSelectedModelByGoal((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+      setThinkingLevelByGoal((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+      setTargetNodeByGoal((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
       setLastTurnTps(turn.tok_per_sec);
       setLastTurnTpsByGoal((prev) => ({ ...prev, [goalId]: turn.tok_per_sec }));
       if (turn.routed_display_name) {

@@ -861,6 +861,26 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     }
 
     let runtime = mesh.inner.runtime.clone();
+    let mode_str = if read_only { "plan" } else { "agent" };
+    let normalized_target = match target_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None | Some("auto") => "auto".to_string(),
+        Some("local") => runtime
+            .node_config()
+            .map(|cfg| cfg.node_id.to_string())
+            .unwrap_or_else(|_| "auto".to_string()),
+        Some(other) => other.to_string(),
+    };
+    let _ = runtime.store().update_goal_preferences(
+        goal_id,
+        Some(mode_str),
+        model_id_hint.as_deref(),
+        thinking_level.map(|lvl| lvl.as_str()),
+        Some(&normalized_target),
+    );
     let (cancel_token, _cancel_guard) = match external_cancel {
         Some(tok) => (tok, None),
         None => {

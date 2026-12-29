@@ -1226,6 +1226,14 @@ pub struct Goal {
     pub last_read_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub is_unread: bool,
+    #[serde(default)]
+    pub last_mode: Option<String>,
+    #[serde(default)]
+    pub last_model_id: Option<String>,
+    #[serde(default)]
+    pub last_thinking_level: Option<String>,
+    #[serde(default)]
+    pub last_target_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

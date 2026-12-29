@@ -46,6 +46,10 @@ impl SymphonyStore {
             updated_at: now,
             last_read_at: Some(now),
             is_unread: false,
+            last_mode: None,
+            last_model_id: None,
+            last_thinking_level: None,
+            last_target_node_id: None,
         };
 
         let mut guard = self.lock()?;
@@ -110,7 +114,8 @@ impl SymphonyStore {
                         (SELECT m.created_at FROM messages m
                          WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
                          ORDER BY julianday(m.created_at) DESC, m.id DESC
-                         LIMIT 1)
+                         LIMIT 1),
+                        g.last_mode, g.last_model_id, g.last_thinking_level, g.last_target_node_id
                  FROM goals g WHERE g.id = ?1",
                 params![goal_id.to_string()],
                 map_goal_row,
@@ -128,7 +133,8 @@ impl SymphonyStore {
                     (SELECT m.created_at FROM messages m
                      WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
                      ORDER BY julianday(m.created_at) DESC, m.id DESC
-                     LIMIT 1)
+                     LIMIT 1),
+                    g.last_mode, g.last_model_id, g.last_thinking_level, g.last_target_node_id
              FROM goals g ORDER BY g.created_at DESC",
         )?;
         let rows = stmt.query_map([], map_goal_row)?;
@@ -145,7 +151,8 @@ impl SymphonyStore {
                     (SELECT m.created_at FROM messages m
                      WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
                      ORDER BY julianday(m.created_at) DESC, m.id DESC
-                     LIMIT 1)
+                     LIMIT 1),
+                    g.last_mode, g.last_model_id, g.last_thinking_level, g.last_target_node_id
              FROM goals g WHERE g.workspace_id IS NULL ORDER BY g.created_at DESC",
         )?;
         let rows = stmt.query_map([], map_goal_row)?;
@@ -372,6 +379,50 @@ impl SymphonyStore {
             &serde_json::json!({ "goal_id": goal_id, "title": title }),
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Persists the last-used composer settings (mode, model, thinking level, target node) for a chat goal.
+    /// Any `None` argument leaves the existing stored column unchanged.
+    pub fn update_goal_preferences(
+        &self,
+        goal_id: Uuid,
+        last_mode: Option<&str>,
+        last_model_id: Option<&str>,
+        last_thinking_level: Option<&str>,
+        last_target_node_id: Option<&str>,
+    ) -> Result<()> {
+        let clean = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let mode = clean(last_mode);
+        let model = clean(last_model_id);
+        let thinking = clean(last_thinking_level);
+        let target = clean(last_target_node_id);
+        if mode.is_none() && model.is_none() && thinking.is_none() && target.is_none() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let guard = self.lock()?;
+        guard.execute(
+            "UPDATE goals SET
+                last_mode = COALESCE(?1, last_mode),
+                last_model_id = COALESCE(?2, last_model_id),
+                last_thinking_level = COALESCE(?3, last_thinking_level),
+                last_target_node_id = COALESCE(?4, last_target_node_id),
+                updated_at = ?5
+             WHERE id = ?6",
+            params![
+                mode,
+                model,
+                thinking,
+                target,
+                now.to_rfc3339(),
+                goal_id.to_string(),
+            ],
+        )?;
         Ok(())
     }
 
@@ -903,8 +954,9 @@ impl SymphonyStore {
         tx.execute(
             "INSERT INTO goals (
                 id, workspace_id, title, prompt, status,
-                worktree_path, branch_name, conductor_node_id, created_at, updated_at, last_read_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                worktree_path, branch_name, conductor_node_id, created_at, updated_at, last_read_at,
+                last_mode, last_model_id, last_thinking_level, last_target_node_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET
                 workspace_id = COALESCE(excluded.workspace_id, goals.workspace_id),
                 title = CASE
@@ -918,6 +970,26 @@ impl SymphonyStore {
                 worktree_path = excluded.worktree_path,
                 branch_name = excluded.branch_name,
                 conductor_node_id = excluded.conductor_node_id,
+                last_mode = CASE
+                    WHEN excluded.updated_at >= goals.updated_at
+                    THEN COALESCE(excluded.last_mode, goals.last_mode)
+                    ELSE COALESCE(goals.last_mode, excluded.last_mode)
+                END,
+                last_model_id = CASE
+                    WHEN excluded.updated_at >= goals.updated_at
+                    THEN COALESCE(excluded.last_model_id, goals.last_model_id)
+                    ELSE COALESCE(goals.last_model_id, excluded.last_model_id)
+                END,
+                last_thinking_level = CASE
+                    WHEN excluded.updated_at >= goals.updated_at
+                    THEN COALESCE(excluded.last_thinking_level, goals.last_thinking_level)
+                    ELSE COALESCE(goals.last_thinking_level, excluded.last_thinking_level)
+                END,
+                last_target_node_id = CASE
+                    WHEN excluded.updated_at >= goals.updated_at
+                    THEN COALESCE(excluded.last_target_node_id, goals.last_target_node_id)
+                    ELSE COALESCE(goals.last_target_node_id, excluded.last_target_node_id)
+                END,
                 updated_at = CASE
                     WHEN excluded.updated_at > goals.updated_at THEN excluded.updated_at
                     ELSE goals.updated_at
@@ -935,6 +1007,10 @@ impl SymphonyStore {
                 g.created_at.to_rfc3339(),
                 g.updated_at.to_rfc3339(),
                 merged_last_read.map(|ts| ts.to_rfc3339()),
+                &g.last_mode,
+                &g.last_model_id,
+                &g.last_thinking_level,
+                &g.last_target_node_id,
             ],
         )?;
 
@@ -1199,6 +1275,10 @@ pub(super) fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
         updated_at: parse_dt(&row.get::<_, String>(9)?),
         last_read_at,
         is_unread,
+        last_mode: row.get(12)?,
+        last_model_id: row.get(13)?,
+        last_thinking_level: row.get(14)?,
+        last_target_node_id: row.get(15)?,
     })
 }
 
@@ -1623,5 +1703,69 @@ mod tests {
         assert_eq!(cleared.len(), 2);
         assert!(!store_a.get_goal(goal.id).unwrap().unwrap().is_unread);
         assert!(!store_a.get_goal(goal2.id).unwrap().unwrap().is_unread);
+    }
+
+    #[test]
+    fn goal_preferences_persist_and_sync_across_peers() {
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+
+        let goal = store_a
+            .create_goal(None, "Pref sync test", "hello", None)
+            .unwrap();
+        assert_eq!(goal.last_mode, None);
+        assert_eq!(goal.last_model_id, None);
+        assert_eq!(goal.last_thinking_level, None);
+        assert_eq!(goal.last_target_node_id, None);
+
+        store_a
+            .update_goal_preferences(
+                goal.id,
+                Some("plan"),
+                Some("qwen3-coder-30b"),
+                Some("medium"),
+                Some("node-mac-studio"),
+            )
+            .unwrap();
+        let updated_a = store_a.get_goal(goal.id).unwrap().unwrap();
+        assert_eq!(updated_a.last_mode.as_deref(), Some("plan"));
+        assert_eq!(updated_a.last_model_id.as_deref(), Some("qwen3-coder-30b"));
+        assert_eq!(updated_a.last_thinking_level.as_deref(), Some("medium"));
+        assert_eq!(
+            updated_a.last_target_node_id.as_deref(),
+            Some("node-mac-studio")
+        );
+
+        // Sync to peer B.
+        let bundle_1 = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        store_b.sync_goal_bundle(&bundle_1).unwrap();
+        let synced_b = store_b.get_goal(goal.id).unwrap().unwrap();
+        assert_eq!(synced_b.last_mode.as_deref(), Some("plan"));
+        assert_eq!(synced_b.last_model_id.as_deref(), Some("qwen3-coder-30b"));
+        assert_eq!(synced_b.last_thinking_level.as_deref(), Some("medium"));
+        assert_eq!(
+            synced_b.last_target_node_id.as_deref(),
+            Some("node-mac-studio")
+        );
+
+        // Newer turn on peer B switches back to "agent" and "auto" target.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        store_b
+            .update_goal_preferences(goal.id, Some("agent"), None, Some("off"), Some("auto"))
+            .unwrap();
+        let bundle_2 = store_b.get_goal_bundle(goal.id).unwrap().unwrap();
+        store_a.sync_goal_bundle(&bundle_2).unwrap();
+        let updated_a2 = store_a.get_goal(goal.id).unwrap().unwrap();
+        assert_eq!(updated_a2.last_mode.as_deref(), Some("agent"));
+        assert_eq!(updated_a2.last_model_id.as_deref(), Some("qwen3-coder-30b"));
+        assert_eq!(updated_a2.last_thinking_level.as_deref(), Some("off"));
+        assert_eq!(updated_a2.last_target_node_id.as_deref(), Some("auto"));
+
+        // Older bundle arriving late does not clobber newer preferences.
+        store_a.sync_goal_bundle(&bundle_1).unwrap();
+        let after_stale = store_a.get_goal(goal.id).unwrap().unwrap();
+        assert_eq!(after_stale.last_mode.as_deref(), Some("agent"));
+        assert_eq!(after_stale.last_thinking_level.as_deref(), Some("off"));
+        assert_eq!(after_stale.last_target_node_id.as_deref(), Some("auto"));
     }
 }

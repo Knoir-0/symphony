@@ -528,6 +528,10 @@ export interface ChatSession {
   updated_at: string;
   last_read_at?: string | null;
   is_unread?: boolean;
+  last_mode?: string | null;
+  last_model_id?: string | null;
+  last_thinking_level?: string | null;
+  last_target_node_id?: string | null;
 }
 
 export interface AgentMessage {

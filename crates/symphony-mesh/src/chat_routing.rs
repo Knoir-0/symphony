@@ -362,7 +362,39 @@ impl MeshManager {
             .unwrap_or("chat")
             .to_ascii_lowercase();
 
-        if matches!(normalized_mode.as_str(), "plan" | "agent") {
+        // Persist per-chat composer preferences on send so they survive restarts
+        // and replicate across paired peers via GoalDetailBundle sync.
+        let persisted_target = match req
+            .target_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None | Some("auto") => "auto".to_string(),
+            Some("local") => self
+                .inner
+                .runtime
+                .node_config()
+                .map(|cfg| cfg.node_id.to_string())
+                .unwrap_or_else(|_| "auto".to_string()),
+            Some(other) => other.to_string(),
+        };
+        let persisted_thinking = req.thinking_level.map(|lvl| lvl.as_str());
+        let persisted_model_hint = req
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let _ = self.inner.runtime.store().update_goal_preferences(
+            req.goal_id,
+            Some(&normalized_mode),
+            persisted_model_hint.as_deref(),
+            persisted_thinking,
+            Some(&persisted_target),
+        );
+
+        let result = if matches!(normalized_mode.as_str(), "plan" | "agent") {
             let maybe_workspace = self
                 .inner
                 .runtime
@@ -383,7 +415,7 @@ impl MeshManager {
                     .filter(|owner| **owner != local_cfg.node_id)
                     .cloned();
 
-                return if let Some(owner_id) = remote_owner {
+                if let Some(owner_id) = remote_owner {
                     agent_chat::run_remote_workspace_agent_turn(
                         self,
                         mcp,
@@ -421,28 +453,61 @@ impl MeshManager {
                         req.approval_timeout_secs,
                     )
                     .await
-                };
+                }
+            } else {
+                let tx_delta = tx.clone();
+                self.send_routed_chat_streaming_with_attachments_cancellable(
+                    req.goal_id,
+                    req.content,
+                    req.attachments,
+                    req.model_id,
+                    req.target_node_id,
+                    req.thinking_level,
+                    Some(cancel_token),
+                    move |delta| {
+                        if let Some(ref sender) = tx_delta {
+                            let _ = sender.send(RemoteAgentChatSseEvent::Delta {
+                                delta: delta.to_string(),
+                            });
+                        }
+                    },
+                )
+                .await
+            }
+        } else {
+            let tx_delta = tx.clone();
+            self.send_routed_chat_streaming_with_attachments_cancellable(
+                req.goal_id,
+                req.content,
+                req.attachments,
+                req.model_id,
+                req.target_node_id,
+                req.thinking_level,
+                Some(cancel_token),
+                move |delta| {
+                    if let Some(ref sender) = tx_delta {
+                        let _ = sender.send(RemoteAgentChatSseEvent::Delta {
+                            delta: delta.to_string(),
+                        });
+                    }
+                },
+            )
+            .await
+        };
+
+        if let Ok(ref resp) = result {
+            if persisted_model_hint.is_none() && !resp.model_id.trim().is_empty() {
+                let _ = self.inner.runtime.store().update_goal_preferences(
+                    req.goal_id,
+                    None,
+                    Some(resp.model_id.trim()),
+                    None,
+                    None,
+                );
             }
         }
 
-        let tx_delta = tx.clone();
-        self.send_routed_chat_streaming_with_attachments_cancellable(
-            req.goal_id,
-            req.content,
-            req.attachments,
-            req.model_id,
-            req.target_node_id,
-            req.thinking_level,
-            Some(cancel_token),
-            move |delta| {
-                if let Some(ref sender) = tx_delta {
-                    let _ = sender.send(RemoteAgentChatSseEvent::Delta {
-                        delta: delta.to_string(),
-                    });
-                }
-            },
-        )
-        .await
+        result
     }
 
     async fn summarize_title_from_remote_peer(
