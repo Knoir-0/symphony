@@ -534,6 +534,18 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                     "stackoverflow" => format!("stackoverflow search: {q}"),
                     "github" | "github_issues" => format!("github issues: {q}"),
                     "github_repos" => format!("github repos: {q}"),
+                    "mdn" => format!("mdn search: {q}"),
+                    "packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi" => {
+                        let eco = canon_args
+                            .get("ecosystem")
+                            .and_then(Value::as_str)
+                            .unwrap_or(match source {
+                                "npm" => "npm",
+                                "pypi" => "pypi",
+                                _ => "cargo",
+                            });
+                        format!("{eco} packages: {q}")
+                    }
                     _ => format!("web search: {q}"),
                 }
             }
@@ -661,6 +673,25 @@ pub(super) fn evaluate_tool_call(
                         "stackoverflow" => Some("api.stackexchange.com".to_string()),
                         "github" | "github_issues" | "github_repos" => {
                             Some("api.github.com".to_string())
+                        }
+                        "mdn" => Some("developer.mozilla.org".to_string()),
+                        "packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi" => {
+                            let eco = canon_args
+                                .get("ecosystem")
+                                .and_then(Value::as_str)
+                                .unwrap_or(match source {
+                                    "npm" => "npm",
+                                    "pypi" => "pypi",
+                                    _ => "cargo",
+                                });
+                            Some(
+                                match eco {
+                                    "npm" => "registry.npmjs.org",
+                                    "pypi" => "pypi.org",
+                                    _ => "crates.io",
+                                }
+                                .to_string(),
+                            )
                         }
                         _ => None,
                     };

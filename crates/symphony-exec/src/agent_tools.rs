@@ -130,6 +130,27 @@ pub async fn execute_exec_tool(
             obj.insert("source".to_string(), Value::String(src.to_string()));
             ("web".to_string(), Value::Object(obj))
         }
+        "mdn" | "mdn_search" => {
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert("source".to_string(), Value::String("mdn".to_string()));
+            ("web".to_string(), Value::Object(obj))
+        }
+        "packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi" => {
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert("source".to_string(), Value::String("packages".to_string()));
+            if tool_name != "packages" {
+                let eco = match tool_name {
+                    "npm" => "npm",
+                    "pypi" => "pypi",
+                    _ => "cargo",
+                };
+                obj.entry("ecosystem".to_string())
+                    .or_insert_with(|| Value::String(eco.to_string()));
+            }
+            ("web".to_string(), Value::Object(obj))
+        }
         "web" => match arguments.get("action").and_then(Value::as_str) {
             Some("stackoverflow") => {
                 let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -156,6 +177,27 @@ pub async fn execute_exec_tool(
                     "source".to_string(),
                     Value::String("github_repos".to_string()),
                 );
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some("mdn") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert("source".to_string(), Value::String("mdn".to_string()));
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some(act @ ("packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi")) => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert("source".to_string(), Value::String("packages".to_string()));
+                if act != "packages" {
+                    let eco = match act {
+                        "npm" => "npm",
+                        "pypi" => "pypi",
+                        _ => "cargo",
+                    };
+                    obj.entry("ecosystem".to_string())
+                        .or_insert_with(|| Value::String(eco.to_string()));
+                }
                 ("web".to_string(), Value::Object(obj))
             }
             Some(_) => ("web".to_string(), arguments.clone()),
@@ -206,6 +248,7 @@ pub async fn execute_exec_tool(
                 let source = opt_str(canon_args, "source").unwrap_or("web");
                 let tags = opt_str(canon_args, "tags");
                 let repo = opt_str(canon_args, "repo");
+                let ecosystem = opt_str(canon_args, "ecosystem");
                 let res = match source {
                     "web" => tool_web_search(query, max_results).await,
                     "stackoverflow" => tool_stackoverflow_search(query, max_results, tags).await,
@@ -213,8 +256,17 @@ pub async fn execute_exec_tool(
                         tool_github_issues_search(query, max_results, repo).await
                     }
                     "github_repos" => tool_github_repos_search(query, max_results).await,
+                    "mdn" => tool_mdn_search(query, max_results).await,
+                    "packages" => {
+                        tool_packages_search(query, max_results, ecosystem.unwrap_or("cargo")).await
+                    }
+                    "crates" | "crates_io" | "cargo" => {
+                        tool_packages_search(query, max_results, "cargo").await
+                    }
+                    "npm" => tool_packages_search(query, max_results, "npm").await,
+                    "pypi" => tool_packages_search(query, max_results, "pypi").await,
                     other => Err(SymphonyError::Validation(format!(
-                        "unsupported web search source '{other}'; use web, stackoverflow, github_issues, or github_repos"
+                        "unsupported web search source '{other}'; use web, stackoverflow, github_issues, github_repos, mdn, or packages"
                     ))),
                 };
                 match res {
@@ -1746,6 +1798,296 @@ fn format_github_repos_results(query: &str, v: &Value, max_results: usize) -> St
     }
 }
 
+async fn tool_mdn_search(query: &str, max_results: usize) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    let resp = client
+        .get("https://developer.mozilla.org/api/v1/search")
+        .query(&[("q", query), ("size", &max_results.to_string())])
+        .send()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("MDN search failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(SymphonyError::Network(format!(
+            "MDN API returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| SymphonyError::Network(format!("MDN JSON parse failed: {e}")))?;
+    Ok(format_mdn_search_results(query, &v, max_results))
+}
+
+fn format_mdn_search_results(query: &str, v: &Value, max_results: usize) -> String {
+    let Some(docs) = v.get("documents").and_then(Value::as_array) else {
+        return format!("No MDN results for '{query}'.");
+    };
+    let mut out = Vec::new();
+    for doc in docs.iter().take(max_results) {
+        let title = doc.get("title").and_then(Value::as_str).unwrap_or("");
+        let mdn_url = doc.get("mdn_url").and_then(Value::as_str).unwrap_or("");
+        let summary = doc
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        if !title.is_empty() {
+            let full_url = if mdn_url.starts_with("http://") || mdn_url.starts_with("https://") {
+                mdn_url.to_string()
+            } else {
+                format!("https://developer.mozilla.org{mdn_url}")
+            };
+            let mut entry = format!("{}. {}\n   URL: {}", out.len() + 1, title, full_url);
+            if !summary.is_empty() {
+                entry.push_str(&format!("\n   {}", truncate_chars(&summary, 240)));
+            }
+            out.push(entry);
+        }
+    }
+    if out.is_empty() {
+        format!("No MDN results for '{query}'.")
+    } else {
+        out.join("\n\n")
+    }
+}
+
+async fn tool_packages_search(query: &str, max_results: usize, ecosystem: &str) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("SymphonyAgent/0.1 (https://github.com/symphony)")
+        .build()
+        .map_err(|e| SymphonyError::Network(e.to_string()))?;
+
+    match ecosystem {
+        "cargo" | "crates" | "crates_io" => {
+            let resp = client
+                .get("https://crates.io/api/v1/crates")
+                .query(&[("q", query), ("per_page", &max_results.to_string())])
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("crates.io search failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(SymphonyError::Network(format!(
+                    "crates.io API returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("crates.io JSON parse failed: {e}")))?;
+            Ok(format_crates_search_results(query, &v, max_results))
+        }
+        "npm" => {
+            let resp = client
+                .get("https://registry.npmjs.org/-/v1/search")
+                .query(&[("text", query), ("size", &max_results.to_string())])
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("npm search failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(SymphonyError::Network(format!(
+                    "npm registry API returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("npm JSON parse failed: {e}")))?;
+            Ok(format_npm_search_results(query, &v, max_results))
+        }
+        "pypi" => {
+            let pkg = query.trim();
+            if pkg.is_empty()
+                || !pkg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+            {
+                return Err(SymphonyError::Validation(
+                    "PyPI lookup expects an exact package name (e.g. 'requests', 'fastapi'). Use source='web' for keyword search.".into(),
+                ));
+            }
+            let resp = client
+                .get(format!("https://pypi.org/pypi/{pkg}/json"))
+                .send()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("PyPI lookup failed: {e}")))?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(format!(
+                    "PyPI package '{pkg}' not found (PyPI lookup requires an exact package name)."
+                ));
+            }
+            if !resp.status().is_success() {
+                return Err(SymphonyError::Network(format!(
+                    "PyPI API returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SymphonyError::Network(format!("PyPI JSON parse failed: {e}")))?;
+            Ok(format_pypi_package_result(&v))
+        }
+        other => Err(SymphonyError::Validation(format!(
+            "unsupported package ecosystem '{other}'; use cargo, npm, or pypi"
+        ))),
+    }
+}
+
+fn format_crates_search_results(query: &str, v: &Value, max_results: usize) -> String {
+    let Some(crates) = v.get("crates").and_then(Value::as_array) else {
+        return format!("No crates.io results for '{query}'.");
+    };
+    let mut out = Vec::new();
+    for item in crates.iter().take(max_results) {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        let version = item
+            .get("max_stable_version")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("newest_version").and_then(Value::as_str))
+            .unwrap_or("unknown");
+        let downloads = item.get("downloads").and_then(Value::as_u64).unwrap_or(0);
+        let desc = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let docs = item
+            .get("documentation")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("https://docs.rs/{name}"));
+        let repo = item.get("repository").and_then(Value::as_str).unwrap_or("");
+        if !name.is_empty() {
+            let mut entry = format!(
+                "{}. {} v{} (downloads: {})\n   Docs: {}",
+                out.len() + 1,
+                name,
+                version,
+                downloads,
+                docs
+            );
+            if !repo.is_empty() {
+                entry.push_str(&format!(" | Repo: {repo}"));
+            }
+            if !desc.is_empty() {
+                entry.push_str(&format!("\n   {}", truncate_chars(&desc, 220)));
+            }
+            out.push(entry);
+        }
+    }
+    if out.is_empty() {
+        format!("No crates.io results for '{query}'.")
+    } else {
+        out.join("\n\n")
+    }
+}
+
+fn format_npm_search_results(query: &str, v: &Value, max_results: usize) -> String {
+    let Some(objects) = v.get("objects").and_then(Value::as_array) else {
+        return format!("No npm results for '{query}'.");
+    };
+    let mut out = Vec::new();
+    for obj in objects.iter().take(max_results) {
+        let Some(pkg) = obj.get("package") else {
+            continue;
+        };
+        let name = pkg.get("name").and_then(Value::as_str).unwrap_or("");
+        let version = pkg
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let desc = pkg.get("description").and_then(Value::as_str).unwrap_or("");
+        let npm_url = pkg
+            .pointer("/links/npm")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let repo = pkg
+            .pointer("/links/repository")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !name.is_empty() {
+            let mut entry = format!(
+                "{}. {} v{}\n   URL: {}",
+                out.len() + 1,
+                name,
+                version,
+                npm_url
+            );
+            if !repo.is_empty() {
+                entry.push_str(&format!(" | Repo: {repo}"));
+            }
+            if !desc.is_empty() {
+                entry.push_str(&format!("\n   {}", truncate_chars(desc, 220)));
+            }
+            out.push(entry);
+        }
+    }
+    if out.is_empty() {
+        format!("No npm results for '{query}'.")
+    } else {
+        out.join("\n\n")
+    }
+}
+
+fn format_pypi_package_result(v: &Value) -> String {
+    let Some(info) = v.get("info") else {
+        return "No PyPI package metadata returned.".to_string();
+    };
+    let name = info
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let version = info
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let requires_python = info
+        .get("requires_python")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let summary = info.get("summary").and_then(Value::as_str).unwrap_or("");
+    let url = info
+        .get("package_url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let home = info
+        .get("home_page")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            info.pointer("/project_urls/Repository")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| info.pointer("/project_urls/Source").and_then(Value::as_str))
+        .unwrap_or("");
+
+    let mut out = format!("{name} v{version}");
+    if !requires_python.is_empty() {
+        out.push_str(&format!(" (Python {requires_python})"));
+    }
+    if !url.is_empty() {
+        out.push_str(&format!("\nURL: {url}"));
+    }
+    if !home.is_empty() {
+        out.push_str(&format!(" | Source: {home}"));
+    }
+    if !summary.is_empty() {
+        out.push_str(&format!("\n{}", truncate_chars(summary, 280)));
+    }
+    out
+}
+
 fn is_forbidden_ssrf_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
@@ -1822,7 +2164,42 @@ enum SmartFetchTarget {
         repo: String,
         number: u64,
     },
+    GitHubBlob {
+        owner: String,
+        repo: String,
+        git_ref: String,
+        path: String,
+    },
+    GitHubRepoReadme {
+        owner: String,
+        repo: String,
+    },
 }
+
+const GITHUB_RESERVED_OWNERS: &[&str] = &[
+    "about",
+    "collections",
+    "contact",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "issues",
+    "login",
+    "marketplace",
+    "new",
+    "notifications",
+    "orgs",
+    "pricing",
+    "pulls",
+    "search",
+    "security",
+    "settings",
+    "signup",
+    "sponsors",
+    "topics",
+    "trending",
+];
 
 fn detect_smart_fetch_target(url: &reqwest::Url) -> Option<SmartFetchTarget> {
     let host = url.host_str()?.to_ascii_lowercase();
@@ -1834,16 +2211,31 @@ fn detect_smart_fetch_target(url: &reqwest::Url) -> Option<SmartFetchTarget> {
         let id = segments[1].parse::<u64>().ok()?;
         return Some(SmartFetchTarget::StackOverflowQuestion { id });
     }
-    if (host == "github.com" || host == "www.github.com")
-        && segments.len() >= 4
-        && (segments[2] == "issues" || segments[2] == "pull")
-    {
-        let number = segments[3].parse::<u64>().ok()?;
-        return Some(SmartFetchTarget::GitHubIssue {
-            owner: segments[0].to_string(),
-            repo: segments[1].to_string(),
-            number,
-        });
+    if host == "github.com" || host == "www.github.com" {
+        if segments.len() >= 4 && (segments[2] == "issues" || segments[2] == "pull") {
+            let number = segments[3].parse::<u64>().ok()?;
+            return Some(SmartFetchTarget::GitHubIssue {
+                owner: segments[0].to_string(),
+                repo: segments[1].to_string(),
+                number,
+            });
+        }
+        if segments.len() >= 5 && segments[2] == "blob" {
+            return Some(SmartFetchTarget::GitHubBlob {
+                owner: segments[0].to_string(),
+                repo: segments[1].to_string(),
+                git_ref: segments[3].to_string(),
+                path: segments[4..].join("/"),
+            });
+        }
+        if segments.len() == 2
+            && !GITHUB_RESERVED_OWNERS.contains(&segments[0].to_ascii_lowercase().as_str())
+        {
+            return Some(SmartFetchTarget::GitHubRepoReadme {
+                owner: segments[0].to_string(),
+                repo: segments[1].trim_end_matches(".git").to_string(),
+            });
+        }
     }
     None
 }
@@ -2007,6 +2399,53 @@ async fn smart_fetch_github_issue(
     Some(out)
 }
 
+async fn smart_fetch_github_blob(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    git_ref: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Option<String> {
+    let raw_url = format!("https://raw.githubusercontent.com/{owner}/{repo}/{git_ref}/{path}");
+    let mut req = client.get(&raw_url);
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {tok}"));
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    let capped = &bytes[..bytes.len().min(MAX_WEB_FETCH_BYTES)];
+    let text = String::from_utf8_lossy(capped);
+    Some(format!("# {owner}/{repo}/{path} ({git_ref})\n\n{text}"))
+}
+
+async fn smart_fetch_github_readme(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    token: Option<&str>,
+) -> Option<String> {
+    let readme_url = format!("https://api.github.com/repos/{owner}/{repo}/readme");
+    let mut req = client
+        .get(&readme_url)
+        .header("Accept", "application/vnd.github.raw+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {tok}"));
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    let capped = &bytes[..bytes.len().min(MAX_WEB_FETCH_BYTES)];
+    let text = String::from_utf8_lossy(capped);
+    Some(format!("# {owner}/{repo} README\n\n{text}"))
+}
+
 async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
     let parsed = validate_public_http_url(url).await?;
     let client = reqwest::Client::builder()
@@ -2016,7 +2455,7 @@ async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
         .build()
         .map_err(|e| SymphonyError::Network(e.to_string()))?;
 
-    // Smart API-backed fetch for Stack Overflow questions and GitHub issues/PRs.
+    // Smart API-backed fetch for Stack Overflow questions and GitHub issues/PRs/blobs/READMEs.
     if let Some(target) = detect_smart_fetch_target(&parsed) {
         let cfg = symphony_core::WebSearchConfig::load_effective();
         let structured = match target {
@@ -2037,6 +2476,25 @@ async fn tool_fetch_url(url: &str, max_chars: usize) -> Result<String> {
                     cfg.github_token.as_deref(),
                 )
                 .await
+            }
+            SmartFetchTarget::GitHubBlob {
+                owner,
+                repo,
+                git_ref,
+                path,
+            } => {
+                smart_fetch_github_blob(
+                    &client,
+                    &owner,
+                    &repo,
+                    &git_ref,
+                    &path,
+                    cfg.github_token.as_deref(),
+                )
+                .await
+            }
+            SmartFetchTarget::GitHubRepoReadme { owner, repo } => {
+                smart_fetch_github_readme(&client, &owner, &repo, cfg.github_token.as_deref()).await
             }
         };
         if let Some(text) = structured {
@@ -2082,11 +2540,45 @@ fn extract_attr(fragment: &str, attr: &str) -> Option<String> {
     Some(fragment[start..start + end].to_string())
 }
 
+fn strip_html_noise_blocks(input: &str) -> String {
+    const NOISE_TAGS: &[&str] = &["script", "style", "noscript", "svg", "nav"];
+    let mut current = input.to_string();
+    for tag in NOISE_TAGS {
+        let open_prefix = format!("<{tag}");
+        let close_tag = format!("</{tag}>");
+        let mut search_from = 0usize;
+        loop {
+            let lower = current.to_ascii_lowercase();
+            let Some(rel_start) = lower[search_from..].find(&open_prefix) else {
+                break;
+            };
+            let start = search_from + rel_start;
+            let after_name = start + open_prefix.len();
+            let is_boundary = lower
+                .as_bytes()
+                .get(after_name)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+            if !is_boundary {
+                search_from = after_name;
+                continue;
+            }
+            let end = lower[after_name..]
+                .find(&close_tag)
+                .map(|rel| after_name + rel + close_tag.len())
+                .unwrap_or(current.len());
+            current.replace_range(start..end, " ");
+            search_from = start + 1;
+        }
+    }
+    current
+}
+
 fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let cleaned_blocks = strip_html_noise_blocks(input);
+    let mut out = String::with_capacity(cleaned_blocks.len());
     let mut in_tag = false;
     let mut last_was_space = false;
-    for ch in input.chars() {
+    for ch in cleaned_blocks.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => {
@@ -2653,8 +3145,104 @@ mod tests {
             })
         );
 
+        let gh_blob =
+            reqwest::Url::parse("https://github.com/tokio-rs/tokio/blob/master/tokio/src/lib.rs")
+                .unwrap();
+        assert_eq!(
+            detect_smart_fetch_target(&gh_blob),
+            Some(SmartFetchTarget::GitHubBlob {
+                owner: "tokio-rs".into(),
+                repo: "tokio".into(),
+                git_ref: "master".into(),
+                path: "tokio/src/lib.rs".into(),
+            })
+        );
+
+        let gh_repo = reqwest::Url::parse("https://github.com/tokio-rs/tokio").unwrap();
+        assert_eq!(
+            detect_smart_fetch_target(&gh_repo),
+            Some(SmartFetchTarget::GitHubRepoReadme {
+                owner: "tokio-rs".into(),
+                repo: "tokio".into(),
+            })
+        );
+
+        let gh_reserved = reqwest::Url::parse("https://github.com/topics/rust").unwrap();
+        assert_eq!(detect_smart_fetch_target(&gh_reserved), None);
+
         let other = reqwest::Url::parse("https://docs.rs/tokio/latest/tokio/").unwrap();
         assert_eq!(detect_smart_fetch_target(&other), None);
+    }
+
+    #[test]
+    fn strip_html_tags_drops_script_style_and_nav_blocks() {
+        let html = r#"<html><head><style>.a { color: red; }</style><script>alert("hi")</script></head><body><nav>Home Docs Pricing</nav><main><h1>Title</h1><p>Useful &amp; clean text</p></main></body></html>"#;
+        let out = strip_html_tags(html);
+        assert!(out.contains("Title"));
+        assert!(out.contains("Useful & clean text"));
+        assert!(!out.contains("color: red"));
+        assert!(!out.contains("alert"));
+        assert!(!out.contains("Pricing"));
+    }
+
+    #[test]
+    fn format_mdn_and_package_registry_results() {
+        let mdn = json!({
+            "documents": [{
+                "title": "AbortController",
+                "mdn_url": "/en-US/docs/Web/API/AbortController",
+                "summary": "The AbortController interface represents a controller object."
+            }]
+        });
+        let mdn_out = format_mdn_search_results("AbortController", &mdn, 5);
+        assert!(
+            mdn_out.contains("https://developer.mozilla.org/en-US/docs/Web/API/AbortController")
+        );
+        assert!(mdn_out.contains("controller object"));
+
+        let crates = json!({
+            "crates": [{
+                "name": "serde",
+                "max_stable_version": "1.0.217",
+                "downloads": 450000000,
+                "description": "A generic serialization/deserialization framework",
+                "documentation": "https://docs.rs/serde",
+                "repository": "https://github.com/serde-rs/serde"
+            }]
+        });
+        let crates_out = format_crates_search_results("serde", &crates, 5);
+        assert!(crates_out.contains("serde v1.0.217"));
+        assert!(crates_out.contains("https://docs.rs/serde"));
+
+        let npm = json!({
+            "objects": [{
+                "package": {
+                    "name": "zod",
+                    "version": "3.24.1",
+                    "description": "TypeScript-first schema validation",
+                    "links": {
+                        "npm": "https://www.npmjs.com/package/zod",
+                        "repository": "https://github.com/colinhacks/zod"
+                    }
+                }
+            }]
+        });
+        let npm_out = format_npm_search_results("zod", &npm, 5);
+        assert!(npm_out.contains("zod v3.24.1"));
+        assert!(npm_out.contains("https://www.npmjs.com/package/zod"));
+
+        let pypi = json!({
+            "info": {
+                "name": "fastapi",
+                "version": "0.115.6",
+                "requires_python": ">=3.8",
+                "summary": "FastAPI framework, high performance",
+                "package_url": "https://pypi.org/project/fastapi/"
+            }
+        });
+        let pypi_out = format_pypi_package_result(&pypi);
+        assert!(pypi_out.contains("fastapi v0.115.6 (Python >=3.8)"));
+        assert!(pypi_out.contains("https://pypi.org/project/fastapi/"));
     }
 
     #[test]

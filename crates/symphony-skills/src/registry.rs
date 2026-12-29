@@ -280,6 +280,27 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
             obj.insert("source".to_string(), Value::String(src.to_string()));
             ("web".to_string(), Value::Object(obj))
         }
+        "mdn" | "mdn_search" => {
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert("source".to_string(), Value::String("mdn".to_string()));
+            ("web".to_string(), Value::Object(obj))
+        }
+        "packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi" => {
+            let mut obj = arguments.as_object().cloned().unwrap_or_default();
+            obj.insert("action".to_string(), Value::String("search".to_string()));
+            obj.insert("source".to_string(), Value::String("packages".to_string()));
+            if tool_name != "packages" {
+                let eco = match tool_name {
+                    "npm" => "npm",
+                    "pypi" => "pypi",
+                    _ => "cargo",
+                };
+                obj.entry("ecosystem".to_string())
+                    .or_insert_with(|| Value::String(eco.to_string()));
+            }
+            ("web".to_string(), Value::Object(obj))
+        }
         "web" => match arguments.get("action").and_then(Value::as_str) {
             Some("stackoverflow") => {
                 let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -306,6 +327,27 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
                     "source".to_string(),
                     Value::String("github_repos".to_string()),
                 );
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some("mdn") => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert("source".to_string(), Value::String("mdn".to_string()));
+                ("web".to_string(), Value::Object(obj))
+            }
+            Some(act @ ("packages" | "crates" | "crates_io" | "cargo" | "npm" | "pypi")) => {
+                let mut obj = arguments.as_object().cloned().unwrap_or_default();
+                obj.insert("action".to_string(), Value::String("search".to_string()));
+                obj.insert("source".to_string(), Value::String("packages".to_string()));
+                if act != "packages" {
+                    let eco = match act {
+                        "npm" => "npm",
+                        "pypi" => "pypi",
+                        _ => "cargo",
+                    };
+                    obj.entry("ecosystem".to_string())
+                        .or_insert_with(|| Value::String(eco.to_string()));
+                }
                 ("web".to_string(), Value::Object(obj))
             }
             Some(_) => ("web".to_string(), arguments.clone()),
@@ -454,7 +496,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "web".into(),
-            description: "Search the web, Stack Overflow, or GitHub ('search' with source: 'web' | 'stackoverflow' | 'github_issues' | 'github_repos') for docs, error messages, issues, or repos, or fetch a public HTTP/HTTPS page ('fetch'; Stack Overflow questions and GitHub issues/PRs return structured Q&A/comments).".into(),
+            description: "Search the web, Stack Overflow, GitHub, MDN, or package registries ('search' with source: 'web' | 'stackoverflow' | 'github_issues' | 'github_repos' | 'mdn' | 'packages'), or fetch a public HTTP/HTTPS URL ('fetch'; Stack Overflow questions and GitHub issues/PRs/blobs/READMEs return clean structured text).".into(),
             category: ToolCategory::Web,
             parameters_schema: json!({
                 "type": "object",
@@ -467,10 +509,15 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "source": {
                         "type": "string",
-                        "enum": ["web", "stackoverflow", "github_issues", "github_repos"],
-                        "description": "For 'search': search backend (default 'web'). Use 'stackoverflow' for Q&A/errors, 'github_issues' for bug reports/PRs, or 'github_repos' for repositories."
+                        "enum": ["web", "stackoverflow", "github_issues", "github_repos", "mdn", "packages"],
+                        "description": "For 'search': backend (default 'web'). Use 'stackoverflow' for Q&A/errors, 'github_issues' for bugs/PRs, 'github_repos' for repos, 'mdn' for Web/JS/CSS docs, or 'packages' for crates.io/npm/PyPI."
                     },
-                    "query": { "type": "string", "description": "For 'search': search query." },
+                    "ecosystem": {
+                        "type": "string",
+                        "enum": ["cargo", "npm", "pypi"],
+                        "description": "For source='packages': package registry (default 'cargo')."
+                    },
+                    "query": { "type": "string", "description": "For 'search': search query (or exact package name for ecosystem='pypi')." },
                     "max_results": { "type": "integer", "description": "For 'search': max results (1-10, default 5)." },
                     "tags": { "type": "string", "description": "For source='stackoverflow': optional semicolon-separated tags (e.g. 'rust;tokio')." },
                     "repo": { "type": "string", "description": "For source='github_issues': optional 'owner/repo' filter (e.g. 'tokio-rs/tokio')." },

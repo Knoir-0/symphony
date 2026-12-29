@@ -261,6 +261,29 @@ mod tests {
         assert_eq!(n, "web");
         assert_eq!(a["action"], "search");
         assert_eq!(a["source"], "github_repos");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "web",
+            &serde_json::json!({"action": "mdn", "query": "AbortController"}),
+        );
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+        assert_eq!(a["source"], "mdn");
+
+        let (n, a) = normalize_legacy_tool_call("npm", &serde_json::json!({"query": "zod"}));
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+        assert_eq!(a["source"], "packages");
+        assert_eq!(a["ecosystem"], "npm");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "web",
+            &serde_json::json!({"action": "crates_io", "query": "serde"}),
+        );
+        assert_eq!(n, "web");
+        assert_eq!(a["action"], "search");
+        assert_eq!(a["source"], "packages");
+        assert_eq!(a["ecosystem"], "cargo");
     }
 
     #[test]
