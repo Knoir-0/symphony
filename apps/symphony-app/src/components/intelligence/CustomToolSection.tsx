@@ -115,7 +115,6 @@ export const tool = {
   name: "parse_semver_diff",
   description: "Compare two semver strings and report bump type (major, minor, patch).",
   permissions: ["read"],
-  roles: ["conductor", "coder", "verifier"],
   parameters: {
     type: "object",
     properties: {
@@ -145,7 +144,6 @@ export const tool = {
   name: "github_issue_summary",
   description: "Fetch a public GitHub issue title, state, and labels via ctx.fetch.",
   permissions: ["network"],
-  roles: ["conductor", "coder", "researcher"],
   parameters: {
     type: "object",
     properties: {
@@ -180,7 +178,6 @@ export const tool = {
   name: "todo_audit",
   description: "Count TODO/FIXME markers across workspace source files.",
   permissions: ["read"],
-  roles: ["conductor", "coder", "verifier"],
   parameters: {
     type: "object",
     properties: {

@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use boa_engine::{Context, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use symphony_core::domain::AgentRole;
 use symphony_core::{Result, SymphonyError};
 
 use crate::registry::{
@@ -27,7 +26,6 @@ pub struct CustomToolDocument {
     pub description: String,
     pub parameters_schema: Value,
     pub permissions: Vec<ToolPermission>,
-    pub allowed_roles: Vec<AgentRole>,
     pub requires_code_exec: bool,
     pub enabled: bool,
     pub source_path: Option<String>,
@@ -46,7 +44,6 @@ impl CustomToolDocument {
             description: self.description.clone(),
             category: ToolCategory::Custom,
             parameters_schema: self.parameters_schema.clone(),
-            allowed_roles: self.allowed_roles.clone(),
             permissions: self.permissions.clone(),
             read_only,
             requires_code_exec: self.requires_code_exec,
@@ -118,15 +115,6 @@ pub fn strip_top_level_exports(source: &str) -> String {
     out
 }
 
-fn default_all_roles() -> Vec<AgentRole> {
-    vec![
-        AgentRole::Conductor,
-        AgentRole::Researcher,
-        AgentRole::Coder,
-        AgentRole::Verifier,
-    ]
-}
-
 fn parse_permission_str(raw: &str) -> Result<ToolPermission> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "read" => Ok(ToolPermission::Read),
@@ -137,18 +125,6 @@ fn parse_permission_str(raw: &str) -> Result<ToolPermission> {
         "external" => Ok(ToolPermission::External),
         other => Err(SymphonyError::Validation(format!(
             "unknown custom tool permission '{other}' (expected read|write|execute|delete|network|external)"
-        ))),
-    }
-}
-
-fn parse_role_str(raw: &str) -> Result<AgentRole> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "conductor" | "planner" => Ok(AgentRole::Conductor),
-        "coder" => Ok(AgentRole::Coder),
-        "verifier" => Ok(AgentRole::Verifier),
-        "researcher" => Ok(AgentRole::Researcher),
-        other => Err(SymphonyError::Validation(format!(
-            "unknown custom tool role '{other}' (expected conductor|coder|verifier|researcher)"
         ))),
     }
 }
@@ -258,28 +234,6 @@ pub fn parse_custom_tool_source(
         }
     };
 
-    let allowed_roles: Vec<AgentRole> = match meta.get("roles") {
-        Some(Value::Array(items)) if !items.is_empty() => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let s = item.as_str().ok_or_else(|| {
-                    SymphonyError::Validation("`tool.roles` entries must be strings".into())
-                })?;
-                let role = parse_role_str(s)?;
-                if !out.contains(&role) {
-                    out.push(role);
-                }
-            }
-            out
-        }
-        Some(Value::Array(_)) | None => default_all_roles(),
-        Some(_) => {
-            return Err(SymphonyError::Validation(
-                "`tool.roles` must be an array of strings".into(),
-            ));
-        }
-    };
-
     let requires_code_exec = permissions.contains(&ToolPermission::Execute);
 
     Ok(CustomToolDocument {
@@ -287,7 +241,6 @@ pub fn parse_custom_tool_source(
         description,
         parameters_schema,
         permissions,
-        allowed_roles,
         requires_code_exec,
         enabled,
         source_path,
@@ -385,7 +338,6 @@ export const tool = {
   name: "semver_diff",
   description: "Compare two semver versions",
   permissions: ["read"],
-  roles: ["coder", "planner"],
   parameters: {
     type: "object",
     properties: {

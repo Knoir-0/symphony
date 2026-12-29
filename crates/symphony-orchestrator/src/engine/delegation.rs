@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use futures_util::stream::{self, StreamExt};
-use symphony_core::domain::{AgentRole, NodeId};
+use symphony_core::domain::NodeId;
 use symphony_core::{Result, SymphonyError};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -45,7 +45,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         subagent_index: idx,
                         total_subagents,
                         title: spec.title.clone(),
-                        role: spec.role,
+                        allow_writes: spec.allow_writes,
                         status: "queued".into(),
                         worker_display_name: None,
                         model_id: None,
@@ -112,17 +112,16 @@ impl SubagentDelegationPort for OrchestratorEngine {
                     subagent_index: idx,
                     total_subagents,
                     title: spec.title.clone(),
-                    role: spec.role,
+                    allow_writes: spec.allow_writes,
                 });
                 async move {
                     let started = std::time::Instant::now();
                     let title = spec.title.clone();
-                    let role = spec.role;
+                    let allow_writes = spec.allow_writes;
                     let res = match match (spec.workspace, spec.worktree_path) {
                         (Some(ws), Some(wt)) => {
                             engine
                                 .execute_ad_hoc_subtask_with_tools(
-                                    spec.role,
                                     &spec.title,
                                     spec.system_prompt,
                                     spec.user_prompt,
@@ -142,7 +141,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                         }
                         _ => engine
                             .execute_ad_hoc_subtask_with_preference(
-                                spec.role,
+                                spec.allow_writes,
                                 &spec.title,
                                 spec.system_prompt,
                                 spec.user_prompt,
@@ -183,7 +182,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                             }
                             Ok(SubagentTaskResult {
                                 title,
-                                role,
+                                allow_writes,
                                 content: payload.content,
                                 responder_display_name: payload.responder_display_name,
                                 model_id: payload.model_id,
@@ -205,7 +204,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
                                     err.to_string(),
                                 );
                             }
-                            Err((title, role, err))
+                            Err((title, allow_writes, err))
                         }
                     };
                     (idx, res)
@@ -214,7 +213,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
 
             type IndexedSubagentOutcome = (
                 usize,
-                std::result::Result<SubagentTaskResult, (String, AgentRole, SymphonyError)>,
+                std::result::Result<SubagentTaskResult, (String, bool, SymphonyError)>,
             );
             let mut indexed_results: Vec<IndexedSubagentOutcome> = stream::iter(futs)
                 .buffer_unordered(max_concurrency)
@@ -223,7 +222,7 @@ impl SubagentDelegationPort for OrchestratorEngine {
             indexed_results.sort_by_key(|(idx, _)| *idx);
 
             let mut completed = Vec::with_capacity(indexed_results.len());
-            let mut failures: Vec<(String, AgentRole, SymphonyError)> = Vec::new();
+            let mut failures: Vec<(String, bool, SymphonyError)> = Vec::new();
             for (_, res) in indexed_results {
                 match res {
                     Ok(item) => completed.push(item),
@@ -236,10 +235,10 @@ impl SubagentDelegationPort for OrchestratorEngine {
                     return Err(first_err);
                 }
             } else {
-                for (title, role, err) in failures {
+                for (title, allow_writes, err) in failures {
                     completed.push(SubagentTaskResult {
                         title,
-                        role,
+                        allow_writes,
                         content: format!("[Subagent unavailable after failover: {err}]"),
                         responder_display_name: "unavailable".into(),
                         model_id: "none".into(),
@@ -382,7 +381,7 @@ pub(super) struct SubagentProgressCtx {
     pub(super) subagent_index: usize,
     pub(super) total_subagents: usize,
     pub(super) title: String,
-    pub(super) role: AgentRole,
+    pub(super) allow_writes: bool,
 }
 
 impl SubagentProgressCtx {
@@ -392,7 +391,7 @@ impl SubagentProgressCtx {
             subagent_index: self.subagent_index,
             total_subagents: self.total_subagents,
             title: self.title.clone(),
-            role: self.role,
+            allow_writes: self.allow_writes,
             status: status.into(),
             worker_display_name: None,
             model_id: None,

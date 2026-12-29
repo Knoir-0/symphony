@@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
     parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-    role TEXT NOT NULL,
     title TEXT NOT NULL,
     status TEXT NOT NULL,
     depends_on_json TEXT NOT NULL,
@@ -469,12 +468,32 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
         "TEXT NOT NULL DEFAULT 'compute_and_workspaces'",
     )?;
 
-    // Clean up legacy unused conversation_memories table on pre-existing databases.
+    // Clean up legacy unused tables/columns on pre-existing databases.
     conn.execute_batch(
         "DROP INDEX IF EXISTS idx_conversation_memories_goal;
          DROP TABLE IF EXISTS conversation_memories;",
     )?;
+    drop_column_if_exists(conn, "tasks", "role")?;
 
+    Ok(())
+}
+
+fn drop_column_if_exists(conn: &Connection, table: &str, column: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    let mut found = false;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name.eq_ignore_ascii_case(column) {
+            found = true;
+            break;
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    if found {
+        conn.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])?;
+    }
     Ok(())
 }
 

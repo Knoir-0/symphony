@@ -186,7 +186,6 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
         .unwrap();
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: None,
         context_length: Some(16_384),
         read_only: false,
@@ -339,7 +338,6 @@ async fn compact_context_tool_compacts_history_and_continues() {
     // Choose a context_length such that reading notes.txt pushes usage into the 78%-90% nudge band
     // without triggering the 90% hard wrap-up ceiling.
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: None,
         context_length: Some(3_950),
         read_only: true,
@@ -456,7 +454,6 @@ async fn critical_context_limit_triggers_graceful_wrap_up_with_tools_disabled() 
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: None,
         context_length: Some(1_500),
         read_only: true,
@@ -565,7 +562,6 @@ async fn uncapped_loop_runs_past_former_12_turn_limit() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: None,
         context_length: Some(32_768),
         read_only: false,
@@ -748,7 +744,6 @@ async fn intra_turn_read_only_tools_execute_concurrently_and_preserve_order() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(4),
         context_length: Some(16_384),
         read_only: true,
@@ -970,7 +965,6 @@ async fn slow_tool_auto_backgrounds_after_grace_and_delivers_on_subsequent_turn(
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(6),
         context_length: Some(16_384),
         read_only: false,
@@ -1196,7 +1190,6 @@ async fn explicit_background_flag_detaches_and_wakes_reactively_on_idle_turn() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(6),
         context_length: Some(16_384),
         read_only: false,
@@ -1290,7 +1283,7 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
                     .into_iter()
                     .map(|s| SubagentTaskResult {
                         title: s.title,
-                        role: s.role,
+                        allow_writes: s.allow_writes,
                         content: "Peer analysis complete".into(),
                         responder_display_name: "Mac Studio".into(),
                         model_id: "qwen-32b".into(),
@@ -1372,7 +1365,6 @@ async fn delegate_subtasks_can_run_in_background_and_be_awaited() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(5),
         context_length: Some(16_384),
         read_only: true,
@@ -1454,7 +1446,7 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
                     .into_iter()
                     .map(|s| SubagentTaskResult {
                         title: s.title,
-                        role: s.role,
+                        allow_writes: s.allow_writes,
                         content: "Subagent brief ready".into(),
                         responder_display_name: "Peer".into(),
                         model_id: "qwen".into(),
@@ -1534,7 +1526,6 @@ async fn concurrent_delegate_subtasks_works_when_auto_background_disabled() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(4),
         context_length: Some(16_384),
         read_only: true,
@@ -1770,7 +1761,6 @@ async fn reactive_wait_delivers_all_completed_jobs_without_consecutive_user_mess
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(8),
         context_length: Some(16_384),
         read_only: false,
@@ -1985,7 +1975,6 @@ async fn mutating_tool_clears_duplicate_detection_and_compaction_keeps_same_turn
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(8),
         context_length: Some(16_384),
         read_only: false,
@@ -2083,7 +2072,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
         .create_task(
             coding_goal.id,
             None,
-            AgentRole::Coder,
             "Implement auth layer",
             vec![],
             symphony_core::domain::TaskPacket {
@@ -2232,7 +2220,6 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     let delegation_port: Arc<dyn SubagentDelegationPort> = Arc::new(FullOrchestrationMockPort);
     let cfg = AgentLoopConfig {
-        role: AgentRole::Conductor,
         max_turns: Some(6),
         context_length: Some(16_384),
         read_only: false,
@@ -2412,7 +2399,6 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         }],
     });
     let cfg_agent = AgentLoopConfig {
-        role: AgentRole::Conductor,
         max_turns: Some(2),
         context_length: Some(16_384),
         read_only: false,
@@ -2468,7 +2454,6 @@ async fn agent_loop_injects_fleet_aware_orchestration_guidance() {
         captured_user: Arc::clone(&captured_plan_user),
     };
     let cfg_plan = AgentLoopConfig {
-        role: AgentRole::Researcher,
         read_only: true,
         ..cfg_agent.clone()
     };
@@ -2560,7 +2545,7 @@ async fn delegate_subtasks_supports_large_batches_warns_on_cap_and_budgets_outpu
                     .into_iter()
                     .map(|s| SubagentTaskResult {
                         title: s.title,
-                        role: s.role,
+                        allow_writes: s.allow_writes,
                         content: "x".repeat(len),
                         responder_display_name: "Worker".into(),
                         model_id: "qwen2.5-coder".into(),
@@ -2740,7 +2725,7 @@ async fn delegate_subtasks_strips_think_before_budget_and_reads_beyond_250_lines
                     let huge_think = "reasoning ".repeat(400);
                     results.push(SubagentTaskResult {
                         title: s.title,
-                        role: s.role,
+                        allow_writes: s.allow_writes,
                         content: format!("<think>{huge_think}</think>\nBug 1: script.js:399"),
                         responder_display_name: "macOS".into(),
                         model_id: "qwen4-35b".into(),
@@ -2857,15 +2842,15 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
         .output
         .contains("overlapping write target_file 'a.js'"));
 
-    // 2. Researcher requesting allow_writes=true must fail!
-    let researcher_write = execute_delegate_subtasks(
+    // 2. Write-enabled subtask without target_files must fail!
+    let missing_targets = execute_delegate_subtasks(
         Arc::clone(&port),
         Arc::clone(&exec_port),
         ws.clone(),
         repo.display().to_string(),
         json!({
             "subtasks": [
-                { "title": "Research A", "role": "researcher", "allow_writes": true, "prompt": "Edit a.js", "target_files": ["a.js"] }
+                { "title": "Write without targets", "allow_writes": true, "prompt": "Edit a.js" }
             ]
         }),
         Some(8_192),
@@ -2875,10 +2860,10 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
         None,
     )
     .await;
-    assert!(!researcher_write.success);
-    assert!(researcher_write
+    assert!(!missing_targets.success);
+    assert!(missing_targets
         .output
-        .contains("only permitted for role='coder'"));
+        .contains("must declare at least one target_file"));
 
     // 3. Read-only session rejects allow_writes=true!
     let ro_session = execute_delegate_subtasks(
@@ -2889,7 +2874,7 @@ async fn delegate_subtasks_rejects_overlapping_or_unauthorized_scoped_writes() {
         json!({
             "allow_writes": true,
             "subtasks": [
-                { "title": "Fix A", "role": "coder", "prompt": "Edit a.js", "target_files": ["a.js"] }
+                { "title": "Fix A", "prompt": "Edit a.js", "target_files": ["a.js"] }
             ]
         }),
         Some(8_192),
@@ -2939,7 +2924,7 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
                     .into_iter()
                     .map(|s| SubagentTaskResult {
                         title: s.title,
-                        role: s.role,
+                        allow_writes: s.allow_writes,
                         content: "Done.".into(),
                         responder_display_name: "macOS".into(),
                         model_id: "qwen4-35b".into(),
@@ -2972,14 +2957,12 @@ async fn delegate_subtasks_auto_enables_coder_writes_and_renders_routing_notes()
             "subtasks": [
                 {
                     "title": "Build game",
-                    "role": "coder",
+                    "allow_writes": true,
                     "prompt": "Create the game files",
                     "target_files": ["games/gw/index.html", "games/gw/script.js"]
                 },
                 {
-                    "title": "Read-only coder",
-                    "role": "coder",
-                    "allow_writes": false,
+                    "title": "Read-only review",
                     "prompt": "Review only",
                     "target_files": ["games/gw/styles.css"]
                 }
@@ -3094,7 +3077,6 @@ async fn cancel_token_aborts_in_flight_tool_quickly_and_emits_tool_end() {
         .unwrap();
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(8192),
         read_only: false,
@@ -3244,7 +3226,6 @@ async fn failed_parent_turn_records_aborted_background_jobs_in_store_and_events(
         .unwrap();
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(8192),
         read_only: false,
@@ -3359,7 +3340,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
                         subagent_index: 0,
                         total_subagents: 1,
                         title: title.clone(),
-                        role: AgentRole::Researcher,
+                        allow_writes: false,
                         status: "running".into(),
                         worker_display_name: Some("Android".into()),
                         model_id: Some("gemma-4-e4b".into()),
@@ -3382,7 +3363,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
                         subagent_index: 0,
                         total_subagents: 1,
                         title: title.clone(),
-                        role: AgentRole::Researcher,
+                        allow_writes: false,
                         status: "tool_call".into(),
                         worker_display_name: Some("Android".into()),
                         model_id: Some("gemma-4-e4b".into()),
@@ -3401,7 +3382,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
                         subagent_index: 0,
                         total_subagents: 1,
                         title: title.clone(),
-                        role: AgentRole::Researcher,
+                        allow_writes: false,
                         status: "completed".into(),
                         worker_display_name: Some("Android".into()),
                         model_id: Some("gemma-4-e4b".into()),
@@ -3418,7 +3399,7 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
                 }
                 Ok(vec![SubagentTaskResult {
                     title,
-                    role: AgentRole::Researcher,
+                    allow_writes: false,
                     content: "Found 1 bug.".into(),
                     responder_display_name: "Android".into(),
                     model_id: "gemma-4-e4b".into(),
@@ -3500,7 +3481,6 @@ async fn backgrounded_delegate_subtasks_streams_progress_while_waiting_reactivel
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Conductor,
         max_turns: Some(5),
         context_length: Some(16_384),
         read_only: false,
@@ -3585,7 +3565,7 @@ async fn delegate_subtasks_output_fits_parent_context_cap_without_dropping_tail(
                     .enumerate()
                     .map(|(i, s)| SubagentTaskResult {
                         title: s.title,
-                        role: s.role,
+                        allow_writes: s.allow_writes,
                         content: format!(
                             "FINDING_{}_START {} FINDING_{}_END",
                             i + 1,
@@ -3717,7 +3697,6 @@ async fn agent_loop_surfaces_malformed_tool_args_error_without_executing() {
         .unwrap();
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(32_768),
         read_only: false,
@@ -3887,7 +3866,6 @@ async fn mesh_status_shows_android_battery_temp_and_guidance_specs() {
         .unwrap();
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(6),
         context_length: Some(32_768),
         read_only: false,
@@ -4120,7 +4098,7 @@ async fn delegate_subtasks_supports_line_ranged_target_files_grounding_prompt_an
                 guard.push(s.clone());
                 results.push(SubagentTaskResult {
                     title: s.title,
-                    role: s.role,
+                    allow_writes: s.allow_writes,
                     content: "No verified bugs found in lines 151-220.".into(),
                     responder_display_name: "Android".into(),
                     model_id: "gemma-4-e4b".into(),
@@ -4282,7 +4260,6 @@ async fn history_and_turn_think_blocks_are_stripped_from_llm_messages_while_emit
     ];
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(16_384),
         read_only: false,
@@ -4450,7 +4427,6 @@ async fn calibrated_prompt_tokens_detects_underestimation_and_nudges_early() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(4),
         context_length: Some(10_000),
         read_only: true,
@@ -4585,7 +4561,6 @@ async fn proactive_mechanical_compaction_stubs_older_read_file_outputs_while_kee
     // files together crosses the 68% local mechanical compaction trigger on Turn 1, causing Turn 0's
     // `a.js` read to be mechanically stubbed while Turn 1's fresh `b.js` read stays verbatim.
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(5),
         context_length: Some(8_000),
         read_only: true,
@@ -4784,7 +4759,6 @@ async fn truncated_compact_context_recovers_mechanically_instead_of_looping() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(5),
         context_length: Some(8_192),
         read_only: false,
@@ -4929,7 +4903,6 @@ async fn exceed_context_size_error_triggers_automatic_recovery_and_completes() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(5),
         context_length: Some(8_192),
         read_only: true,
@@ -5087,7 +5060,6 @@ async fn truncated_empty_think_turn_recovers_mechanically_and_continues() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(5),
         context_length: Some(8_192),
         read_only: false,
@@ -5192,7 +5164,6 @@ async fn truncated_empty_think_turn_exhausted_exits_with_visible_notice() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: None,
         context_length: Some(8_192),
         read_only: true,
@@ -5334,7 +5305,6 @@ async fn partial_kv_cached_prompt_tokens_does_not_reset_calibrated_token_scale()
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(4),
         context_length: Some(10_000),
         read_only: true,
@@ -5878,7 +5848,6 @@ async fn cyclic_same_file_reads_trigger_nudge_and_graceful_wrap_up() {
     let registry = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(&repo));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Conductor,
         max_turns: Some(30),
         context_length: Some(65_536),
         read_only: false,
@@ -6064,7 +6033,6 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(dir.path()));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Conductor,
         max_turns: Some(6),
         context_length: Some(16_384),
         read_only: true,
@@ -6239,7 +6207,6 @@ async fn load_skill_keeps_openai_tools_invariant_on_small_context_and_respects_r
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(dir.path()));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(8_192),
         read_only: false,
@@ -6360,7 +6327,6 @@ async fn multimodal_prompt_auto_matches_and_dedupes_skill_loaded_events_and_tool
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(dir.path()));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(2),
         context_length: Some(32_768),
         read_only: false,
@@ -6533,7 +6499,6 @@ async fn non_git_workspace_omits_git_tools_from_agent_loop() {
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(None, Some(dir.path()));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Conductor,
         max_turns: Some(2),
         context_length: Some(65_536),
         read_only: false,
@@ -6653,7 +6618,6 @@ async fn disabled_skill_is_rejected_by_load_skill_and_omitted_from_system_prompt
     let reg = ToolRegistry::with_builtins();
     let catalog = SkillCatalog::discover(Some(&global_skills), Some(dir.path()));
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(3),
         context_length: Some(8_192),
         read_only: false,
@@ -6811,7 +6775,6 @@ async fn mesh_delegation_playbook_hidden_without_free_remote_slot() {
         };
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(1),
         context_length: Some(16_384),
         read_only: false,
@@ -6967,7 +6930,6 @@ async fn system_prompt_and_tools_remain_cache_stable_across_volatile_turns() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(32_768),
         read_only: false,
@@ -7120,7 +7082,6 @@ async fn markdown_questions_block_queues_questions_and_strips_fence() {
     };
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Researcher,
         max_turns: Some(4),
         context_length: Some(32_768),
         read_only: true,
@@ -7284,7 +7245,6 @@ async fn in_flight_approval_suspends_and_resumes_transparently() {
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(16_384),
         model_tier: None,
@@ -7439,7 +7399,6 @@ async fn gated_file_delete_pauses_with_approval_and_executes_after_approved_once
     }
 
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(4),
         context_length: Some(16_384),
         model_tier: None,
@@ -7871,7 +7830,6 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         description: "Demo MCP tool".into(),
         category: ToolCategory::Mcp,
         parameters_schema: json!({"type": "object", "properties": {}}),
-        allowed_roles: vec![AgentRole::Conductor],
         permissions: vec![ToolPermission::Read],
         read_only: true,
         requires_code_exec: false,
@@ -7893,7 +7851,6 @@ async fn android_hosted_agent_mode_allows_file_tools_and_strips_shell_git_mcp_an
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
-        role: AgentRole::Conductor,
         read_only: false,
         max_turns: Some(2),
         include_xml_tool_guide: false,
@@ -8031,7 +7988,6 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
-        role: AgentRole::Coder,
         read_only: false,
         max_turns: Some(4),
         include_xml_tool_guide: false,
@@ -8433,7 +8389,6 @@ async fn agent_loop_recovers_from_unparsed_raw_tool_call_markup_without_leaking(
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
-        role: AgentRole::Coder,
         read_only: false,
         max_turns: Some(4),
         include_xml_tool_guide: true,
@@ -8561,7 +8516,6 @@ async fn cancelled_turn_preserves_reasoning_and_tool_history_for_interjection() 
         task_id: None,
         workspace: ws.clone(),
         worktree_path: ws.root_path.clone(),
-        role: AgentRole::Coder,
         read_only: false,
         max_turns: Some(6),
         include_xml_tool_guide: false,
@@ -8743,7 +8697,6 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
     let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
     let catalog = SkillCatalog::discover(None, None);
     let cfg = AgentLoopConfig {
-        role: AgentRole::Coder,
         max_turns: Some(2),
         context_length: Some(32_768),
         read_only: false,

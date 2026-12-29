@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use symphony_core::domain::{AgentRole, NodeCapability, RegisteredWorkspace};
+use symphony_core::domain::{NodeCapability, RegisteredWorkspace};
 use symphony_core::permissions::{
     FileAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
     PermissionApprovalStatus, PermissionDecision, PermissionMatcher, PermissionPolicy,
@@ -65,8 +65,8 @@ where
         return ToolExecutionOutput::err(
             &call.name,
             format!(
-                "tool '{}' is not permitted for role {:?} (read_only={})",
-                call.name, config.role, config.read_only
+                "tool '{}' is not permitted in this mode (read_only={})",
+                call.name, config.read_only
             ),
             0,
         );
@@ -74,7 +74,7 @@ where
 
     let sig_key = approval_call_signature(&canon_name, &canon_args);
     if !approved_once_calls.contains(&call.id) && !approved_once_calls.contains(&sig_key) {
-        let eval = evaluate_tool_call(policy, config.role, &canon_name, &canon_args);
+        let eval = evaluate_tool_call(policy, config.read_only, &canon_name, &canon_args);
         match eval.decision {
             PermissionDecision::Allow => {}
             PermissionDecision::Deny => {
@@ -533,15 +533,13 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
     }
 }
 
-/// Evaluates a canonical tool call against the active [`PermissionPolicy`] and agent role.
+/// Evaluates a canonical tool call against the active [`PermissionPolicy`] and session mode.
 pub(super) fn evaluate_tool_call(
     policy: &PermissionPolicy,
-    role: AgentRole,
+    read_only: bool,
     canon_name: &str,
     canon_args: &Value,
 ) -> PolicyEvaluation {
-    let is_writer_role = matches!(role, AgentRole::Conductor | AgentRole::Coder);
-
     match canon_name {
         "run_shell" => {
             let cmd = canon_args
@@ -566,11 +564,11 @@ pub(super) fn evaluate_tool_call(
                 "edit" => FileAction::Edit,
                 "delete" => FileAction::Delete,
                 "move" => {
-                    if !is_writer_role {
+                    if read_only {
                         return PolicyEvaluation {
                             decision: PermissionDecision::Deny,
                             matched_rule_id: None,
-                            reason: format!("file move is not permitted for role {role:?}"),
+                            reason: "file move is not permitted in read-only mode".into(),
                             suggested_rule: None,
                         };
                     }
@@ -593,12 +591,12 @@ pub(super) fn evaluate_tool_call(
                     };
                 }
             };
-            if !action.is_read_only() && !is_writer_role {
+            if !action.is_read_only() && read_only {
                 return PolicyEvaluation {
                     decision: PermissionDecision::Deny,
                     matched_rule_id: None,
                     reason: format!(
-                        "file {} is not permitted for role {role:?}",
+                        "file {} is not permitted in read-only mode",
                         action.as_str()
                     ),
                     suggested_rule: None,
@@ -1212,10 +1210,10 @@ pub(super) fn build_static_orchestration_guidance(
     let write_hint = if read_only {
         ""
     } else {
-        " For `role: \"coder\"` subtasks that should create or edit files directly on disk, declare disjoint `target_files` (including new file paths to create) so the subagent automatically receives scoped `file` (`write`/`edit`) access (pass `\"allow_writes\": false` to keep a coder read-only)."
+        " Subagents are read-only by default; to promote a subtask to create or edit files directly on disk, pass `\"allow_writes\": true` with disjoint `target_files` (including new file paths to create) so it receives scoped `file` (`write`/`edit`) access."
     };
     lines.push(format!(
-        "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local `role: \"researcher\"` subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
+        "- Subagent Delegation (`delegate_subtasks`): When remote peers are ready, proactively fan out self-contained subagents in parallel across independent files, crates, modules, or analysis angles (up to 24 per call, automatically paced across available peers; attach `target_files`, and pass `\"background\": true` to keep inspecting locally in parallel). When running solo (no remote peers online), handle small reads locally and use a focused local read-only subtask only for noisy multi-file exploration that would bloat the main context.{write_hint}"
     ));
 
     Some(format!("Mesh Orchestration:\n{}", lines.join("\n")))
@@ -1505,11 +1503,10 @@ pub(super) async fn execute_get_mesh_status(
                 out.push_str("\nActive Worker Delegations:\n");
                 for del in &report.active_delegations {
                     out.push_str(&format!(
-                        "- Goal `{}` ({}) / Task `{}` ({:?}) -> {} ({}) | handoffs={}\n",
+                        "- Goal `{}` ({}) / Task `{}` -> {} ({}) | handoffs={}\n",
                         del.goal_title,
                         del.goal_id,
                         del.task_title,
-                        del.role,
                         del.worker_display_name,
                         if del.is_remote_worker {
                             "remote"
@@ -1706,27 +1703,12 @@ pub(super) async fn execute_delegate_subtasks(
         if raw_prompt.is_empty() {
             continue;
         }
-        let role = match item
-            .get("role")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("coder") => AgentRole::Coder,
-            _ => AgentRole::Researcher,
-        };
-        let explicit_item_writes = item.get("allow_writes").and_then(Value::as_bool);
-        if explicit_item_writes == Some(true) && role != AgentRole::Coder {
-            return ToolExecutionOutput::err(
-                "delegate_subtasks",
-                format!(
-                    "subtask '{title}' requested allow_writes=true with role={role:?}; scoped writes are only permitted for role='coder'"
-                ),
-                started.elapsed().as_millis() as u64,
-            );
-        }
-        let explicit_writes = explicit_item_writes.or(batch_allow_writes);
-        if explicit_writes == Some(true) && role == AgentRole::Coder && session_read_only {
+        let requested_writes = item
+            .get("allow_writes")
+            .and_then(Value::as_bool)
+            .or(batch_allow_writes)
+            .unwrap_or(false);
+        if requested_writes && session_read_only {
             return ToolExecutionOutput::err(
                 "delegate_subtasks",
                 "write-enabled subagents are not permitted in a read-only session",
@@ -1746,7 +1728,7 @@ pub(super) async fn execute_delegate_subtasks(
                 .map(parse_target_file_spec)
                 .collect();
             let paths: Vec<String> = file_specs.iter().map(|(p, _)| p.clone()).collect();
-            if role == AgentRole::Coder && explicit_writes == Some(true) {
+            if requested_writes {
                 allow_writes = true;
                 for p in &paths {
                     let Some(norm) = normalize_rel_path(p) else {
@@ -1762,35 +1744,13 @@ pub(super) async fn execute_delegate_subtasks(
                         return ToolExecutionOutput::err(
                             "delegate_subtasks",
                             format!(
-                                "overlapping write target_file '{norm}' claimed by both '{other_title}' and '{title}'; write-enabled coder subtasks must own disjoint target_files"
+                                "overlapping write target_file '{norm}' claimed by both '{other_title}' and '{title}'; write-enabled subtasks must own disjoint target_files"
                             ),
                             started.elapsed().as_millis() as u64,
                         );
                     }
                     claimed_write_files.insert(norm.clone(), title.clone());
                     owned_target_files.push(norm);
-                }
-            } else if role == AgentRole::Coder
-                && explicit_writes.is_none()
-                && !session_read_only
-                && !paths.is_empty()
-            {
-                // Auto-enable scoped writes for Coder subtasks that declare valid, disjoint
-                // target_files in a writable session (unless the caller opted out with allow_writes=false).
-                let normalized: Option<Vec<String>> =
-                    paths.iter().map(|p| normalize_rel_path(p)).collect();
-                if let Some(norms) = normalized {
-                    let mut seen_local = HashSet::new();
-                    let all_disjoint = norms.iter().all(|n| {
-                        !claimed_write_files.contains_key(n) && seen_local.insert(n.clone())
-                    });
-                    if all_disjoint {
-                        allow_writes = true;
-                        for norm in norms {
-                            claimed_write_files.insert(norm.clone(), title.clone());
-                            owned_target_files.push(norm);
-                        }
-                    }
                 }
             }
             if !file_specs.is_empty() {
@@ -1857,14 +1817,10 @@ pub(super) async fn execute_delegate_subtasks(
             &attached_files,
             parent_context_length.filter(|&c| c >= 24_000),
         );
-        if (allow_writes || (role == AgentRole::Coder && explicit_writes == Some(true)))
-            && owned_target_files.is_empty()
-        {
+        if requested_writes && owned_target_files.is_empty() {
             return ToolExecutionOutput::err(
                 "delegate_subtasks",
-                format!(
-                    "write-enabled coder subtask '{title}' must declare at least one target_file"
-                ),
+                format!("write-enabled subtask '{title}' must declare at least one target_file"),
                 started.elapsed().as_millis() as u64,
             );
         }
@@ -1872,25 +1828,21 @@ pub(super) async fn execute_delegate_subtasks(
         // Keep `sys_prompt` invariant across sibling subtasks (putting `Subtask: {title}` in the
         // user prompt instead) so remote workers reuse the entire system + tool KV-cache prefix
         // across chunks in a batch.
-        let sys_prompt = match (role, allow_writes) {
-            (AgentRole::Coder, true) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
+        let sys_prompt = if allow_writes {
+            format!(
+                "You are a Symphony write-enabled subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) plus scoped `file` (`edit`/`write`) access strictly confined to your owned target files: [{}]. Do not attempt to modify any other files. Apply your changes cleanly and return a concise summary of what you edited.",
                 workspace.name,
                 owned_target_files.join(", ")
-            ),
-            (AgentRole::Coder, false) => format!(
-                "You are a Symphony Coder subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. Ground every defect or code claim in the exact verbatim source line(s) you observed; never speculate about unread lines, and say explicitly if no verified issues were found. Provide concise, accurate code or technical analysis for your assigned subtask.",
+            )
+        } else {
+            format!(
+                "You are a Symphony read-only subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
                 workspace.name
-            ),
-            _ => format!(
-                "You are a Symphony Researcher subagent working inside workspace `{}`. You have read-only workspace tools (`file` with `action: \"read\"`, `files` with `action: \"list\"`/`\"find\"`/`\"grep\"`, `git`) — if an attached file is truncated or another referenced file is missing, use those tools to inspect the remaining lines or files before answering. For every bug, defect, or code finding you report, quote the exact verbatim source line(s) from the file you inspected. Never claim a defect in unread or truncated lines — read them first or state which lines were not inspected. If no genuine defects are found, briefly state the specific checks you verified rather than inventing speculative issues. Return a concise, high-signal technical brief.",
-                workspace.name
-            ),
+            )
         };
 
         specs.push(SubagentTaskSpec {
             title,
-            role,
             system_prompt: sys_prompt,
             user_prompt: full_prompt,
             workspace: Some(workspace.clone()),
@@ -1998,11 +1950,12 @@ pub(super) async fn execute_delegate_subtasks(
                 } else {
                     String::new()
                 };
+                let access_label = if r.allow_writes { "write" } else { "read-only" };
                 rendered.push_str(&format!(
-                    "### Subagent {}: {} ({:?} on {} · {}, {:.1} tok/s)\n{}{}{}{}{}{}",
+                    "### Subagent {}: {} ({} on {} · {}, {:.1} tok/s)\n{}{}{}{}{}{}",
                     i + 1,
                     r.title,
-                    r.role,
+                    access_label,
                     r.responder_display_name,
                     r.model_id,
                     r.tok_per_sec,

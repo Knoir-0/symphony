@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{AgentRole, NodeId, RegisteredWorkspace};
+use symphony_core::domain::{NodeId, RegisteredWorkspace};
 use symphony_core::protocol::YieldEvent;
 use symphony_core::{Result, SymphonyError, SymphonyStore};
 use symphony_exec::{
@@ -36,7 +36,6 @@ pub struct ActiveDelegationView {
     pub goal_title: String,
     pub task_id: Uuid,
     pub task_title: String,
-    pub role: AgentRole,
     pub worker_node_id: String,
     pub worker_display_name: String,
     pub is_remote_worker: bool,

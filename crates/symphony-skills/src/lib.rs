@@ -31,7 +31,7 @@ pub use symphony_core::permissions::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symphony_core::domain::{AgentRole, ModelTier};
+    use symphony_core::domain::ModelTier;
 
     #[test]
     fn discovers_all_23_builtin_skills_and_respects_workspace_override_and_manifests() {
@@ -63,11 +63,6 @@ mod tests {
             catalog.get("shell-devops-engineer").unwrap().domain,
             "git_docs_ops"
         );
-        assert!(catalog
-            .get("implementation-planner")
-            .unwrap()
-            .roles
-            .contains(&AgentRole::Coder));
 
         let overridden = catalog.get("bug-hunter-debugger").unwrap();
         assert_eq!(overridden.scope, SkillScope::Workspace);
@@ -75,7 +70,7 @@ mod tests {
 
         // Manifest detection: Rust skill active, other language skills and shell-devops-engineer
         // (no ops/CI manifests present) hidden for this Cargo-only workspace.
-        let index = catalog.format_skill_index_for_role(AgentRole::Coder);
+        let index = catalog.format_skill_index();
         assert!(index.contains("rust-systems-engineer"));
         assert!(index.contains("implementation-planner"));
         assert!(!index.contains("shell-devops-engineer"));
@@ -87,14 +82,14 @@ mod tests {
         assert!(!index.contains("csharp-dotnet-engineer"));
 
         // Word-boundary auto_match: "specific" / "build" / "require" must not false-match short keywords.
-        let no_false = catalog.auto_match("explain this specific requirement", AgentRole::Coder, 3);
+        let no_false = catalog.auto_match("explain this specific requirement", 3);
         assert!(
             no_false.is_empty(),
             "unexpected matches: {:?}",
             no_false.iter().map(|s| &s.name).collect::<Vec<_>>()
         );
 
-        let matched = catalog.auto_match("Please fix this rust clippy bug", AgentRole::Coder, 3);
+        let matched = catalog.auto_match("Please fix this rust clippy bug", 3);
         assert!(!matched.is_empty());
         assert!(matched
             .iter()
@@ -130,32 +125,25 @@ mod tests {
         assert!(reg.get("symphony_status").is_some());
         assert!(reg.get("manage_goal").is_none());
 
-        let researcher_tools = reg.tools_for_role(AgentRole::Researcher, true);
-        assert!(researcher_tools.iter().all(|t| t.read_only));
-        assert!(researcher_tools.iter().any(|t| t.name == "memory"));
-        assert!(researcher_tools.iter().any(|t| t.name == "files"));
-        assert!(researcher_tools.iter().any(|t| t.name == "file"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "git"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "run_shell"));
+        let plan_tools = reg.tools_for_mode(true);
+        assert!(plan_tools.iter().all(|t| t.read_only));
+        assert!(plan_tools.iter().any(|t| t.name == "memory"));
+        assert!(plan_tools.iter().any(|t| t.name == "files"));
+        assert!(plan_tools.iter().any(|t| t.name == "file"));
+        assert!(!plan_tools.iter().any(|t| t.name == "git"));
+        assert!(!plan_tools.iter().any(|t| t.name == "run_shell"));
         // Web tools are hidden by default.
-        assert!(!researcher_tools.iter().any(|t| t.name == "web"));
+        assert!(!plan_tools.iter().any(|t| t.name == "web"));
 
-        let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
-        assert!(coder_tools.iter().any(|t| t.name == "file"));
-        assert!(!coder_tools.iter().any(|t| t.name == "git"));
-        assert!(coder_tools.iter().any(|t| t.name == "run_shell"));
-        // manage_goal is restricted to Conductor only.
-        assert!(!coder_tools.iter().any(|t| t.name == "manage_goal"));
-
-        let conductor_tools = reg.tools_for_role(AgentRole::Conductor, false);
-        assert!(conductor_tools.iter().any(|t| t.name == "symphony_status"));
-        assert!(conductor_tools
-            .iter()
-            .any(|t| t.name == "delegate_subtasks"));
-        assert!(!conductor_tools.iter().any(|t| t.name == "manage_goal"));
+        let agent_tools = reg.tools_for_mode(false);
+        assert!(agent_tools.iter().any(|t| t.name == "file"));
+        assert!(!agent_tools.iter().any(|t| t.name == "git"));
+        assert!(agent_tools.iter().any(|t| t.name == "run_shell"));
+        assert!(agent_tools.iter().any(|t| t.name == "symphony_status"));
+        assert!(agent_tools.iter().any(|t| t.name == "delegate_subtasks"));
+        assert!(!agent_tools.iter().any(|t| t.name == "manage_goal"));
 
         let opted_in = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Coder),
             read_only: false,
             allow_web_tools: true,
             allow_git_push: true,
@@ -169,17 +157,15 @@ mod tests {
         assert!(!opted_in.iter().any(|t| t.name == "manage_goal"));
 
         // Plan/read-only mode with delegation enabled exposes read-only context tools, not mutating goal lifecycle tools.
-        assert!(researcher_tools.iter().any(|t| t.name == "symphony_status"));
-        assert!(researcher_tools
-            .iter()
-            .any(|t| t.name == "delegate_subtasks"));
-        assert!(!researcher_tools.iter().any(|t| t.name == "manage_goal"));
+        assert!(plan_tools.iter().any(|t| t.name == "symphony_status"));
+        assert!(plan_tools.iter().any(|t| t.name == "delegate_subtasks"));
+        assert!(!plan_tools.iter().any(|t| t.name == "manage_goal"));
 
-        let openai_json = ToolRegistry::to_openai_tools_json(&coder_tools);
-        assert_eq!(openai_json.len(), coder_tools.len());
+        let openai_json = ToolRegistry::to_openai_tools_json(&agent_tools);
+        assert_eq!(openai_json.len(), agent_tools.len());
         assert_eq!(openai_json[0]["type"], "function");
 
-        let xml_prompt = ToolRegistry::to_xml_tool_instructions(&researcher_tools);
+        let xml_prompt = ToolRegistry::to_xml_tool_instructions(&plan_tools);
         assert!(xml_prompt.contains("<tool_call name="));
         assert!(xml_prompt.contains("files"));
 
@@ -283,11 +269,11 @@ mod tests {
         }
 
         // Manifest detection finds Cargo.toml under crates/* and package.json under frontend/*.
-        let conductor_index = catalog.format_skill_index_for_role(AgentRole::Conductor);
-        assert!(conductor_index.contains("rust-systems-engineer"));
-        assert!(conductor_index.contains("typescript-js-engineer"));
-        assert!(!conductor_index.contains("python-backend-engineer"));
-        assert!(!conductor_index.contains("go-backend-engineer"));
+        let index = catalog.format_skill_index();
+        assert!(index.contains("rust-systems-engineer"));
+        assert!(index.contains("typescript-js-engineer"));
+        assert!(!index.contains("python-backend-engineer"));
+        assert!(!index.contains("go-backend-engineer"));
     }
 
     #[test]
@@ -300,44 +286,41 @@ mod tests {
         let catalog = SkillCatalog::discover(None, Some(&ws_root));
 
         // Noisy prompts should not pull in unrelated playbooks.
-        let build_fail = catalog.auto_match("why did the build fail?", AgentRole::Coder, 2);
+        let build_fail = catalog.auto_match("why did the build fail?", 2);
         assert!(
             !build_fail.iter().any(|s| s.name == "tdd-and-testing"),
             "unexpected tdd-and-testing match: {:?}",
             build_fail.iter().map(|s| &s.name).collect::<Vec<_>>()
         );
 
-        let failing_test = catalog.auto_match("fix the failing rust test", AgentRole::Coder, 2);
+        let failing_test = catalog.auto_match("fix the failing rust test", 2);
         let names: Vec<&str> = failing_test.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"bug-hunter-debugger"));
         assert!(names.contains(&"rust-systems-engineer"));
         assert!(!names.contains(&"tdd-and-testing"));
 
-        let which_commit = catalog.auto_match("which commit broke this?", AgentRole::Coder, 2);
+        let which_commit = catalog.auto_match("which commit broke this?", 2);
         assert!(!which_commit.iter().any(|s| s.name == "git-pr-author"));
 
-        let design_doc = catalog.auto_match("read the design document", AgentRole::Researcher, 2);
+        let design_doc = catalog.auto_match("read the design document", 2);
         assert!(!design_doc.iter().any(|s| s.name == "api-docs-writer"));
 
-        let ws_mem = catalog.auto_match("save this note to workspace memory", AgentRole::Coder, 2);
+        let ws_mem = catalog.auto_match("save this note to workspace memory", 2);
         assert!(!ws_mem.iter().any(|s| s.name == "performance-profiler"));
 
         // Plural and verb inflection matching works at word boundaries.
-        let inflected = catalog.auto_match(
-            "fix these bugs across multiple crates while refactoring",
-            AgentRole::Coder,
-            3,
-        );
+        let inflected =
+            catalog.auto_match("fix these bugs across multiple crates while refactoring", 3);
         let inflected_names: Vec<&str> = inflected.iter().map(|s| s.name.as_str()).collect();
         assert!(inflected_names.contains(&"bug-hunter-debugger"));
         assert!(inflected_names.contains(&"rust-systems-engineer"));
         assert!(inflected_names.contains(&"safe-refactor"));
 
-        let vulns = catalog.auto_match("scan for security vulnerabilities", AgentRole::Verifier, 2);
+        let vulns = catalog.auto_match("scan for security vulnerabilities", 2);
         assert_eq!(vulns[0].name, "security-auditor");
 
         // Multi-word phrase outranks a single-word match.
-        let add_unit = catalog.auto_match("write unit tests for parser", AgentRole::Coder, 2);
+        let add_unit = catalog.auto_match("write unit tests for parser", 2);
         assert_eq!(add_unit[0].name, "tdd-and-testing");
     }
 
@@ -352,10 +335,10 @@ mod tests {
         )
         .unwrap();
         let dotnet_catalog = SkillCatalog::discover(None, Some(dotnet_tmp.path()));
-        let dotnet_idx = dotnet_catalog.format_skill_index_for_role(AgentRole::Coder);
+        let dotnet_idx = dotnet_catalog.format_skill_index();
         assert!(dotnet_idx.contains("csharp-dotnet-engineer"));
         assert!(!dotnet_idx.contains("swift-apple-engineer"));
-        let dotnet_match = dotnet_catalog.auto_match("fix c# async handler", AgentRole::Coder, 2);
+        let dotnet_match = dotnet_catalog.auto_match("fix c# async handler", 2);
         assert!(dotnet_match
             .iter()
             .any(|s| s.name == "csharp-dotnet-engineer"));
@@ -364,7 +347,7 @@ mod tests {
         let swift_tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(swift_tmp.path().join("MyApp.xcodeproj")).unwrap();
         let swift_catalog = SkillCatalog::discover(None, Some(swift_tmp.path()));
-        let swift_idx = swift_catalog.format_skill_index_for_role(AgentRole::Coder);
+        let swift_idx = swift_catalog.format_skill_index();
         assert!(swift_idx.contains("swift-apple-engineer"));
         assert!(!swift_idx.contains("csharp-dotnet-engineer"));
 
@@ -376,16 +359,14 @@ mod tests {
         )
         .unwrap();
         let cpp_catalog = SkillCatalog::discover(None, Some(cpp_tmp.path()));
-        let cpp_match =
-            cpp_catalog.auto_match("debug c++ segfault in cmake build", AgentRole::Coder, 2);
+        let cpp_match = cpp_catalog.auto_match("debug c++ segfault in cmake build", 2);
         assert!(cpp_match.iter().any(|s| s.name == "cpp-systems-engineer"));
 
         // JVM / Kotlin via build.gradle.kts
         let jvm_tmp = tempfile::tempdir().unwrap();
         std::fs::write(jvm_tmp.path().join("build.gradle.kts"), "plugins {}\n").unwrap();
         let jvm_catalog = SkillCatalog::discover(None, Some(jvm_tmp.path()));
-        let jvm_match =
-            jvm_catalog.auto_match("update kotlin gradle coroutine tests", AgentRole::Coder, 2);
+        let jvm_match = jvm_catalog.auto_match("update kotlin gradle coroutine tests", 2);
         assert!(jvm_match
             .iter()
             .any(|s| s.name == "jvm-kotlin-java-engineer"));
@@ -405,39 +386,28 @@ mod tests {
         std::fs::write(tmp.path().join("libs/net/go.mod"), "module example/net\n").unwrap();
 
         let catalog = SkillCatalog::discover(None, Some(tmp.path()));
-        let idx = catalog.format_skill_index_for_role(AgentRole::Coder);
+        let idx = catalog.format_skill_index();
         assert!(idx.contains("rust-systems-engineer"));
         assert!(idx.contains("go-backend-engineer"));
         assert!(!idx.contains("python-backend-engineer"));
 
         // Multi-intent prompt hits 2 workflow skills (bug-hunter-debugger + performance-profiler)
         // plus rust-systems-engineer; auto_match_with_stack(2, 1, None) keeps all three.
-        let matched = catalog.auto_match_with_stack(
-            "fix the slow rust performance bug",
-            AgentRole::Coder,
-            2,
-            1,
-            None,
-        );
+        let matched =
+            catalog.auto_match_with_stack("fix the slow rust performance bug", 2, 1, None);
         let names: Vec<&str> = matched.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"bug-hunter-debugger"), "names: {names:?}");
         assert!(names.contains(&"performance-profiler"), "names: {names:?}");
         assert!(names.contains(&"rust-systems-engineer"), "names: {names:?}");
 
         // Go keyword additions match go build / gofmt.
-        let go_match = catalog.auto_match_with_stack(
-            "run go build and gofmt on libs/net",
-            AgentRole::Coder,
-            2,
-            2,
-            None,
-        );
+        let go_match =
+            catalog.auto_match_with_stack("run go build and gofmt on libs/net", 2, 2, None);
         assert!(go_match.iter().any(|s| s.name == "go-backend-engineer"));
 
         // Polyglot prompt loads up to 2 language_stack playbooks alongside workflow playbooks.
         let polyglot = catalog.auto_match_with_stack(
             "fix the rust cargo bug and update go build in libs/net",
-            AgentRole::Coder,
             2,
             2,
             None,
@@ -457,13 +427,8 @@ mod tests {
         );
 
         // Database & API contract playbooks auto-match cleanly alongside language stack.
-        let db_match = catalog.auto_match_with_stack(
-            "fix the rust sqlite migration bug",
-            AgentRole::Coder,
-            2,
-            1,
-            None,
-        );
+        let db_match =
+            catalog.auto_match_with_stack("fix the rust sqlite migration bug", 2, 1, None);
         let db_names: Vec<&str> = db_match.iter().map(|s| s.name.as_str()).collect();
         assert!(
             db_names.contains(&"database-sql-engineer"),
@@ -480,7 +445,6 @@ mod tests {
 
         let api_match = catalog.auto_match_with_stack(
             "update the ipc request schema and endpoint payload",
-            AgentRole::Coder,
             2,
             1,
             None,
@@ -491,23 +455,23 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("scripts")).unwrap();
         let ops_catalog = SkillCatalog::discover(None, Some(tmp.path()));
         assert!(ops_catalog
-            .format_skill_index_for_role(AgentRole::Coder)
+            .format_skill_index()
             .contains("shell-devops-engineer"));
 
         // dependency-upgrader is active here (Cargo.toml / go.mod exist), but hidden in a manifest-free workspace.
         assert!(ops_catalog
-            .format_skill_index_for_role(AgentRole::Coder)
+            .format_skill_index()
             .contains("dependency-upgrader"));
         let empty_ws = tempfile::tempdir().unwrap();
         let empty_catalog = SkillCatalog::discover(None, Some(empty_ws.path()));
         assert!(!empty_catalog
-            .format_skill_index_for_role(AgentRole::Coder)
+            .format_skill_index()
             .contains("dependency-upgrader"));
 
         // Unscanned / None workspace_root also hides manifest-gated stack skills so Android/remote
         // workspaces do not flood the system prompt with all 8 language playbooks.
         let unscanned_catalog = SkillCatalog::discover(None, None);
-        let unscanned_idx = unscanned_catalog.format_skill_index_for_role(AgentRole::Coder);
+        let unscanned_idx = unscanned_catalog.format_skill_index();
         assert!(unscanned_idx.contains("bug-hunter-debugger"));
         assert!(!unscanned_idx.contains("rust-systems-engineer"));
         assert!(!unscanned_idx.contains("python-backend-engineer"));
@@ -536,7 +500,6 @@ mod tests {
 
         // Strict Read-only explicit permission filter excludes mutating/exec tools.
         let strict_read = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Conductor),
             read_only: false,
             allow_web_tools: false,
             allow_git_push: false,
@@ -553,7 +516,6 @@ mod tests {
 
         // Read + Write + Execute blocks Delete (`run_shell`) and Network (`web`).
         let no_delete = reg.tools_for_filter(&ToolFilter {
-            role: Some(AgentRole::Conductor),
             read_only: false,
             allow_web_tools: false,
             allow_git_push: false,
@@ -578,7 +540,7 @@ mod tests {
         std::fs::write(
             tmp.path()
                 .join(".symphony/skills/deep-architecture-audit/SKILL.md"),
-            "---\nname: deep-architecture-audit\ndescription: Large-model deep audit\nroles: [coder, researcher]\nauto_match: [deep audit]\nmin_model_tier: large\n---\nDeep audit steps",
+            "---\nname: deep-architecture-audit\ndescription: Large-model deep audit\nauto_match: [deep audit]\nmin_model_tier: large\n---\nDeep audit steps",
         )
         .unwrap();
 
@@ -586,24 +548,17 @@ mod tests {
 
         // Small and Medium models do not see or auto-match a `large` skill.
         for tier in [ModelTier::Small, ModelTier::Medium] {
-            let idx = catalog.format_skill_index_for_role_and_tier(AgentRole::Coder, Some(tier));
+            let idx = catalog.format_skill_index_for_tier(Some(tier));
             assert!(!idx.contains("deep-architecture-audit"));
-            let matched = catalog.auto_match_with_stack(
-                "run a deep audit",
-                AgentRole::Coder,
-                2,
-                1,
-                Some(tier),
-            );
+            let matched = catalog.auto_match_with_stack("run a deep audit", 2, 1, Some(tier));
             assert!(!matched.iter().any(|s| s.name == "deep-architecture-audit"));
         }
 
         // Large models (and unknown `None` tier) see and auto-match it.
         for tier in [Some(ModelTier::Large), None] {
-            let idx = catalog.format_skill_index_for_role_and_tier(AgentRole::Coder, tier);
+            let idx = catalog.format_skill_index_for_tier(tier);
             assert!(idx.contains("deep-architecture-audit"));
-            let matched =
-                catalog.auto_match_with_stack("run a deep audit", AgentRole::Coder, 2, 1, tier);
+            let matched = catalog.auto_match_with_stack("run a deep audit", 2, 1, tier);
             assert!(matched.iter().any(|s| s.name == "deep-architecture-audit"));
         }
     }
@@ -616,9 +571,7 @@ mod tests {
         // Initially enabled
         let initial = SkillCatalog::discover(Some(&global_dir), None);
         assert!(initial.get_enabled("bug-hunter-debugger").is_some());
-        assert!(initial
-            .format_skill_index_for_role(AgentRole::Coder)
-            .contains("bug-hunter-debugger"));
+        assert!(initial.format_skill_index().contains("bug-hunter-debugger"));
 
         // Disable a built-in playbook
         assert!(!set_skill_enabled(&global_dir, "bug-hunter-debugger", false).unwrap());
@@ -627,9 +580,9 @@ mod tests {
         assert!(!doc.enabled);
         assert!(after_disable.get_enabled("bug-hunter-debugger").is_none());
         assert!(!after_disable
-            .format_skill_index_for_role(AgentRole::Coder)
+            .format_skill_index()
             .contains("bug-hunter-debugger"));
-        let matched = after_disable.auto_match("fix this crash bug", AgentRole::Coder, 5);
+        let matched = after_disable.auto_match("fix this crash bug", 5);
         assert!(!matched.iter().any(|s| s.name == "bug-hunter-debugger"));
         assert!(after_disable
             .list_summaries()
@@ -641,7 +594,7 @@ mod tests {
         let after_enable = SkillCatalog::discover(Some(&global_dir), None);
         assert!(after_enable.get_enabled("bug-hunter-debugger").is_some());
         assert!(after_enable
-            .format_skill_index_for_role(AgentRole::Coder)
+            .format_skill_index()
             .contains("bug-hunter-debugger"));
     }
 
@@ -668,7 +621,7 @@ mod tests {
         .unwrap();
 
         let catalog = SkillCatalog::discover(None, Some(tmp.path()));
-        let idx = catalog.format_skill_index_for_role(AgentRole::Coder);
+        let idx = catalog.format_skill_index();
         assert!(idx.contains("typescript-js-engineer"));
         assert!(!idx.contains("cpp-systems-engineer"));
         assert!(!idx.contains("rust-systems-engineer"));
@@ -687,13 +640,8 @@ mod tests {
         let rust_catalog = SkillCatalog::discover(None, Some(rust_tmp.path()));
 
         // Workflow match without explicit "rust" keyword falls back to the sole workspace stack.
-        let implicit = rust_catalog.auto_match_with_stack(
-            "add a unit test for the parser",
-            AgentRole::Coder,
-            2,
-            2,
-            None,
-        );
+        let implicit =
+            rust_catalog.auto_match_with_stack("add a unit test for the parser", 2, 2, None);
         let implicit_names: Vec<&str> = implicit.iter().map(|s| s.name.as_str()).collect();
         assert!(
             implicit_names.contains(&"tdd-and-testing"),
@@ -705,14 +653,12 @@ mod tests {
         );
 
         // Non-coding / unmatched prompt should NOT trigger the fallback.
-        let unmatched =
-            rust_catalog.auto_match_with_stack("hello there", AgentRole::Coder, 2, 2, None);
+        let unmatched = rust_catalog.auto_match_with_stack("hello there", 2, 2, None);
         assert!(unmatched.is_empty(), "unexpected matches: {unmatched:?}");
 
         // Docs/planning workflows in a single-language repo should NOT pull in the stack playbook.
         let docs_only = rust_catalog.auto_match_with_stack(
             "update docs and readme for this project",
-            AgentRole::Coder,
             2,
             2,
             None,
@@ -727,7 +673,6 @@ mod tests {
         // max_total caps combined workflow + stack selections cleanly.
         let capped = rust_catalog.auto_match_with_budget_excluding(
             "fix the rust performance bug",
-            AgentRole::Coder,
             1,
             1,
             1,
@@ -739,7 +684,6 @@ mod tests {
         // Informational question about error handling should not pull in bug-hunter-debugger.
         let info_q = rust_catalog.auto_match_with_stack(
             "how does error handling work in this repo?",
-            AgentRole::Researcher,
             2,
             1,
             None,
@@ -761,13 +705,8 @@ mod tests {
         std::fs::write(poly_tmp.path().join("package.json"), "{}").unwrap();
         let poly_catalog = SkillCatalog::discover(None, Some(poly_tmp.path()));
 
-        let poly_generic = poly_catalog.auto_match_with_stack(
-            "add a unit test for the parser",
-            AgentRole::Coder,
-            2,
-            2,
-            None,
-        );
+        let poly_generic =
+            poly_catalog.auto_match_with_stack("add a unit test for the parser", 2, 2, None);
         let poly_generic_names: Vec<&str> = poly_generic.iter().map(|s| s.name.as_str()).collect();
         assert!(poly_generic_names.contains(&"tdd-and-testing"));
         assert!(!poly_generic_names.contains(&"rust-systems-engineer"));
@@ -775,7 +714,6 @@ mod tests {
 
         let rs_ext = poly_catalog.auto_match_with_stack(
             "refactor supervisor.rs:42 to simplify lock handling",
-            AgentRole::Coder,
             2,
             2,
             None,
@@ -786,7 +724,6 @@ mod tests {
 
         let tsx_ext = poly_catalog.auto_match_with_stack(
             "clean up `SkillsView.tsx` state updates",
-            AgentRole::Coder,
             2,
             2,
             None,
@@ -801,7 +738,6 @@ mod tests {
         // URL path segment like https://example.rs/docs should not false-match `.rs`.
         let url_only = poly_catalog.auto_match_with_stack(
             "check https://example.rs/docs for details",
-            AgentRole::Researcher,
             2,
             2,
             None,
@@ -817,9 +753,6 @@ description: >
   Multi-line folded description
   for a custom playbook.
 domain: custom
-roles:
-  - conductor
-  - coder
 tools:
   - read_file
   - "edit_file"
@@ -840,7 +773,6 @@ min_model_tier: medium
             "Multi-line folded description for a custom playbook."
         );
         assert_eq!(doc.domain, "custom");
-        assert_eq!(doc.roles, vec![AgentRole::Conductor, AgentRole::Coder]);
         assert_eq!(doc.recommended_tools, vec!["read_file", "edit_file"]);
         assert_eq!(doc.auto_match, vec!["custom workflow", ".xyz"]);
         assert_eq!(doc.detect_files, vec!["custom.toml"]);
@@ -899,17 +831,17 @@ min_model_tier: medium
         assert!(!reg.get("run_shell").unwrap().enabled);
         assert!(reg.get("file").unwrap().enabled);
 
-        let coder_tools = reg.tools_for_role(AgentRole::Coder, false);
-        assert!(!coder_tools.iter().any(|t| t.name == "run_shell"));
-        assert!(coder_tools.iter().any(|t| t.name == "file"));
+        let agent_tools = reg.tools_for_mode(false);
+        assert!(!agent_tools.iter().any(|t| t.name == "run_shell"));
+        assert!(agent_tools.iter().any(|t| t.name == "file"));
 
-        // Re-enable run_shell and verify it returns to role tools.
+        // Re-enable run_shell and verify it returns to agent tools.
         assert!(set_tool_enabled(&global_dir, "run_shell", true).unwrap());
         let disabled_after = load_disabled_tools(&global_dir);
         assert!(!disabled_after.contains("run_shell"));
         let reg_after = ToolRegistry::with_builtins_and_disabled(&disabled_after);
         assert!(reg_after.get("run_shell").unwrap().enabled);
-        let coder_tools_after = reg_after.tools_for_role(AgentRole::Coder, false);
-        assert!(coder_tools_after.iter().any(|t| t.name == "run_shell"));
+        let agent_tools_after = reg_after.tools_for_mode(false);
+        assert!(agent_tools_after.iter().any(|t| t.name == "run_shell"));
     }
 }

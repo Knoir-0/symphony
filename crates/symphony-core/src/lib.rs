@@ -28,10 +28,10 @@ mod tests {
         PairingTicket, SecretStore,
     };
     use crate::domain::{
-        AgentRole, ArtifactKind, CapabilityManifest, ComputeTelemetry, ConductorScore,
-        ConductorWeights, CpuArch, GoalStatus, HardwareFitBadge, MessageRole, ModelCatalogEntry,
-        NodeCapability, NodeId, NodeLifecycleState, OsFamily, PlatformTarget, PowerTelemetry,
-        TaskPacket, TaskStatus, ThermalStatus, YieldReason,
+        ArtifactKind, CapabilityManifest, ComputeTelemetry, ConductorScore, ConductorWeights,
+        CpuArch, GoalStatus, HardwareFitBadge, MessageRole, ModelCatalogEntry, NodeCapability,
+        NodeId, NodeLifecycleState, OsFamily, PlatformTarget, PowerTelemetry, TaskPacket,
+        TaskStatus, ThermalStatus, YieldReason,
     };
     use crate::protocol::MdnsTxtRecord;
     use crate::store::SymphonyStore;
@@ -304,14 +304,7 @@ mod tests {
             max_context_tokens: 8_192,
         };
         let task = store
-            .create_task(
-                goal.id,
-                None,
-                AgentRole::Coder,
-                "Draft refresh unit tests",
-                vec![],
-                packet,
-            )
+            .create_task(goal.id, None, "Draft refresh unit tests", vec![], packet)
             .expect("create ready task");
         assert_eq!(task.status, TaskStatus::Ready);
 

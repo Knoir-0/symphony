@@ -656,8 +656,7 @@ export function IntelligenceRailPanel({
                           )}
                         </div>
                         <div className="text-[0.6875rem] font-mono text-zinc-500 truncate mt-0.5 leading-tight">
-                          {tool.category} · {tool.allowed_roles.length}{" "}
-                          {tool.allowed_roles.length === 1 ? "role" : "roles"}
+                          {tool.category}
                           {tool.mcp_server ? ` · mcp:${tool.mcp_server}` : ""}
                         </div>
                       </div>

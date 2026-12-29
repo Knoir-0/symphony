@@ -594,7 +594,7 @@ export interface SubagentProgressUpdate {
   subagent_index: number;
   total_subagents: number;
   title: string;
-  role: AgentRole;
+  allow_writes?: boolean;
   status: "queued" | "running" | "tool_call" | "yielded" | "completed" | "failed" | string;
   worker_display_name?: string | null;
   model_id?: string | null;
@@ -617,7 +617,7 @@ export interface LiveSubagentToolEntry {
 export interface LiveSubagentState {
   index: number;
   title: string;
-  role: AgentRole;
+  allow_writes: boolean;
   status: "queued" | "running" | "yielded" | "completed" | "failed";
   worker_display_name: string | null;
   model_id: string | null;
@@ -696,8 +696,6 @@ export type LiveStreamBlock =
   | { kind: "tools"; id: string; items: LiveToolCallItem[] }
   | { kind: "text"; id: string; content: string };
 
-export type AgentRole = "conductor" | "coder" | "researcher" | "verifier";
-
 export interface RegisteredWorkspace {
   id: string;
   name: string;
@@ -753,7 +751,6 @@ export interface ActiveDelegationView {
   goal_title: string;
   task_id: string;
   task_title: string;
-  role: AgentRole;
   worker_node_id: string;
   worker_display_name: string;
   is_remote_worker: boolean;
@@ -788,7 +785,6 @@ export interface SkillSummary {
   description: string;
   scope: SkillScope;
   domain: string;
-  roles: AgentRole[];
   recommended_tools: string[];
   auto_match: string[];
   enabled: boolean;
@@ -827,7 +823,6 @@ export interface AgentToolDefinition {
   description: string;
   category: ToolCategory;
   parameters_schema: Record<string, unknown>;
-  allowed_roles: AgentRole[];
   permissions?: ToolPermission[];
   read_only: boolean;
   requires_code_exec: boolean;
@@ -841,7 +836,6 @@ export interface CustomToolDocument {
   description: string;
   parameters_schema: Record<string, unknown>;
   permissions: ToolPermission[];
-  allowed_roles: AgentRole[];
   requires_code_exec: boolean;
   enabled: boolean;
   source_path?: string | null;

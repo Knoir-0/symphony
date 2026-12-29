@@ -105,7 +105,6 @@ interface PlaybookDraft {
   name: string;
   domain: string;
   description: string;
-  roles: string;
   recommendedTools: string;
   autoMatch: string;
   detectFiles: string[];
@@ -126,18 +125,16 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
   summary: string;
   domain: string;
   description: string;
-  roles: string;
   recommendedTools: string;
   autoMatch: string;
   instructions: string;
 }> = [
   {
     name: "code-review-checklist",
-    summary: "Custom · coder, verifier",
+    summary: "Custom · review",
     domain: "custom",
     description:
       "Structured review pass checking architecture, edge cases, and test coverage.",
-    roles: "coder, verifier",
     recommendedTools: "file, files, run_shell",
     autoMatch: "code review, pull request, diff",
     instructions: `# Code Review Workflow
@@ -148,11 +145,10 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
   },
   {
     name: "debug-triage",
-    summary: "Custom · researcher, coder",
+    summary: "Custom · debugging",
     domain: "custom",
     description:
       "Reproduce failures, isolate root cause, and verify a minimal surgical fix.",
-    roles: "researcher, coder",
     recommendedTools: "files, file, run_shell",
     autoMatch: "debug, bug, regression, crash",
     instructions: `# Debug Triage
@@ -163,11 +159,10 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
   },
   {
     name: "docs-and-release-sync",
-    summary: "Custom · researcher",
+    summary: "Custom · documentation",
     domain: "custom",
     description:
       "Keep README, design docs, and release notes aligned with recent changes.",
-    roles: "researcher",
     recommendedTools: "file, files, run_shell",
     autoMatch: "docs, readme, changelog, release notes",
     instructions: `# Docs & Release Sync
@@ -183,7 +178,6 @@ function createEmptyPlaybookDraft(domain = "custom"): PlaybookDraft {
     name: "",
     domain,
     description: "",
-    roles: "conductor, researcher, coder, verifier",
     recommendedTools: "files, file, run_shell",
     autoMatch: "",
     detectFiles: [],
@@ -201,7 +195,6 @@ function playbookDraftFromDocument(doc: SkillDocument): PlaybookDraft {
     name: doc.name,
     domain: doc.domain || "custom",
     description: doc.description || "",
-    roles: doc.roles.join(", "),
     recommendedTools: doc.recommended_tools.join(", "),
     autoMatch: doc.auto_match.join(", "),
     detectFiles: doc.detect_files ?? [],
@@ -225,7 +218,6 @@ function serializeSkillMarkdown(draft: PlaybookDraft): string {
   const cleanName = draft.name.trim();
   const cleanDescription = draft.description.replace(/\s+/g, " ").trim();
   const cleanDomain = draft.domain.trim() || "custom";
-  const roles = parseCsvList(draft.roles);
   const tools = parseCsvList(draft.recommendedTools);
   const autoMatch = parseCsvList(draft.autoMatch);
 
@@ -234,7 +226,6 @@ function serializeSkillMarkdown(draft: PlaybookDraft): string {
     `name: ${cleanName}`,
     `description: ${cleanDescription || "Custom playbook."}`,
     `domain: ${cleanDomain}`,
-    `roles: [${roles.map(formatYamlInlineItem).join(", ")}]`,
     `tools: [${tools.map(formatYamlInlineItem).join(", ")}]`,
     `auto_match: [${autoMatch.map(formatYamlInlineItem).join(", ")}]`,
   ];
@@ -727,7 +718,6 @@ export function SkillsView({
       name: tpl.name,
       domain: tpl.domain,
       description: tpl.description,
-      roles: tpl.roles,
       recommendedTools: tpl.recommendedTools,
       autoMatch: tpl.autoMatch,
       detectFiles: [],
@@ -1806,38 +1796,6 @@ export function SkillsView({
                     )}
 
                     {renderSettingRow(
-                      "Roles",
-                      selectedSkill && selectedSkill.roles.length > 0 ? (
-                        <div className="flex flex-wrap sm:justify-end gap-1">
-                          {selectedSkill.roles.map((r) => (
-                            <span
-                              key={r}
-                              className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[0.6875rem]"
-                            >
-                              {r}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-xs text-zinc-500">All roles</span>
-                      ),
-                      <input
-                        id="playbook-draft-roles"
-                        type="text"
-                        value={playbookDraft.roles}
-                        onChange={(e) =>
-                          setPlaybookDraft((prev) => ({
-                            ...prev,
-                            roles: e.target.value,
-                          }))
-                        }
-                        placeholder="conductor, researcher, coder, verifier"
-                        className={monoInputClass}
-                      />,
-                      "playbook-draft-roles",
-                    )}
-
-                    {renderSettingRow(
                       "Recommended Tools",
                       selectedSkill &&
                         selectedSkill.recommended_tools.length > 0 ? (
@@ -2009,7 +1967,7 @@ export function SkillsView({
                     Select a playbook
                   </p>
                   <p className="text-xs text-zinc-500 max-w-xs mt-1">
-                    Inspect SKILL.md workflows, roles, and recommended tools in
+                    Inspect SKILL.md workflows and recommended tools in
                     the rail.
                   </p>
                 </div>
@@ -2230,20 +2188,6 @@ export function SkillsView({
                     )}
 
                     {renderSettingRow(
-                      "Allowed Roles",
-                      <div className="flex flex-wrap sm:justify-end gap-1">
-                        {selectedTool.allowed_roles.map((role) => (
-                          <span
-                            key={role}
-                            className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[0.6875rem]"
-                          >
-                            {role}
-                          </span>
-                        ))}
-                      </div>,
-                    )}
-
-                    {renderSettingRow(
                       "Source",
                       <div className="sm:text-right space-y-0.5">
                         <div className="font-mono text-xs text-zinc-200 break-all">
@@ -2356,7 +2300,7 @@ export function SkillsView({
                     Select a tool
                   </p>
                   <p className="text-xs text-zinc-500 max-w-xs mt-1">
-                    Inspect permissions, allowed roles, and parameter schemas.
+                    Inspect permissions and parameter schemas.
                   </p>
                 </div>
               ))}

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use symphony_core::domain::AgentRole;
 use symphony_core::{Result, SymphonyError};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -474,12 +473,6 @@ fn map_mcp_tools(server_name: &str, resp: &Value) -> Vec<ToolDefinition> {
                 description: format!("[MCP:{server_name}] {description}"),
                 category: ToolCategory::Mcp,
                 parameters_schema: schema,
-                allowed_roles: vec![
-                    AgentRole::Conductor,
-                    AgentRole::Researcher,
-                    AgentRole::Coder,
-                    AgentRole::Verifier,
-                ],
                 permissions,
                 read_only: read_only_hint,
                 requires_code_exec: false,

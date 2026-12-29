@@ -10,7 +10,6 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
-  AgentRole,
   LiveSubagentState,
   LiveToolCallItem,
   ToolInvocationRecord,
@@ -158,17 +157,16 @@ function resolveSubagentsForItem(item: LiveToolCallItem): LiveSubagentState[] {
   if (item.arguments_json && item.arguments_json !== "{}") {
     try {
       const parsed = JSON.parse(item.arguments_json) as {
-        subtasks?: Array<{ title?: string; role?: string }>;
+        allow_writes?: boolean;
+        subtasks?: Array<{ title?: string; allow_writes?: boolean }>;
       };
       if (Array.isArray(parsed?.subtasks)) {
         parsed.subtasks.forEach((s, idx) => {
-          const role = (
-            s.role?.toLowerCase() === "coder" ? "coder" : "researcher"
-          ) as AgentRole;
+          const allowWrites = Boolean(s.allow_writes ?? parsed.allow_writes);
           byIndex.set(idx, {
             index: idx,
             title: s.title?.trim() || `Subtask ${idx + 1}`,
-            role,
+            allow_writes: allowWrites,
             status:
               item.status === "running"
                 ? "queued"
@@ -196,12 +194,13 @@ function resolveSubagentsForItem(item: LiveToolCallItem): LiveSubagentState[] {
     const sections = item.output_preview.split(/(?=^### Subagent \d+:)/m);
     for (const sec of sections) {
       const m = sec.match(
-        /^### Subagent (\d+):\s*(.+?)\s*\((\w+)\s+on\s+(.+?)\s*·\s*([^,]+),\s*([\d.]+)\s*tok\/s\)\r?\n?([\s\S]*)$/,
+        /^### Subagent (\d+):\s*(.+?)\s*\(([\w-]+)\s+on\s+(.+?)\s*·\s*([^,]+),\s*([\d.]+)\s*tok\/s\)\r?\n?([\s\S]*)$/,
       );
       if (!m) continue;
       const idx = Math.max(0, Number(m[1]) - 1);
       const title = m[2].trim();
-      const role = m[3].toLowerCase() as AgentRole;
+      const modeTag = m[3].toLowerCase();
+      const allowWrites = modeTag === "write" || modeTag === "coder";
       const worker = m[4].trim();
       const model = m[5].trim();
       const tps = Number(m[6]);
@@ -211,7 +210,7 @@ function resolveSubagentsForItem(item: LiveToolCallItem): LiveSubagentState[] {
       byIndex.set(idx, {
         index: idx,
         title: title || existing?.title || `Subtask ${idx + 1}`,
-        role: existing?.role ?? role,
+        allow_writes: existing?.allow_writes ?? allowWrites,
         status: isUnavailable ? "failed" : "completed",
         worker_display_name: isUnavailable ? null : worker,
         model_id: isUnavailable ? null : model,

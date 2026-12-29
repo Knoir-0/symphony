@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use symphony_core::domain::{AgentRole, NodeId, RegisteredWorkspace};
+use symphony_core::domain::{NodeId, RegisteredWorkspace};
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{parse_xml_tool_calls, AgentChatMessage, ToolCallRequest};
 use symphony_skills::{load_disabled_tools, ToolRegistry};
@@ -13,7 +13,7 @@ use crate::agent_loop::{
     normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
     strip_think_blocks, suggested_read_chunk_lines_for_ctx, SubagentAttachedFile,
 };
-use crate::{rank_workers_for_role_with_load, ElectionCandidate};
+use crate::{rank_workers_for_subtask_with_load, ElectionCandidate};
 
 use super::{
     delegation::summarize_subagent_tool_args, flatten_agent_messages, OrchestratorEngine,
@@ -88,7 +88,7 @@ fn remote_candidate_fits_prompt(
     estimated_prompt_tokens <= worker_prompt_token_ceiling(ctx)
 }
 
-const SINGLE_SHOT_RESEARCHER_SYSTEM_PROMPT: &str = "You are a Symphony Researcher subagent. All required source excerpts are attached directly in the user message; answer in a single concise response without requesting external tools. For every bug, defect, or code claim you report, quote the exact verbatim source line(s) you observed. Never speculate beyond the attached lines. If no genuine defects are found, briefly state the specific checks you verified rather than guessing.";
+const SINGLE_SHOT_READ_ONLY_SYSTEM_PROMPT: &str = "You are a Symphony read-only subagent. All required source excerpts are attached directly in the user message; answer in a single concise response without requesting external tools. For every bug, defect, or code claim you report, quote the exact verbatim source line(s) you observed. Never speculate beyond the attached lines. If no genuine defects are found, briefly state the specific checks you verified rather than guessing.";
 
 fn is_small_edge_candidate(candidate: &ElectionCandidate) -> bool {
     let ctx = candidate.manifest.compute.context_length;
@@ -175,7 +175,7 @@ fn estimated_prompt_tokens_for_candidate(
     turn0_attachments: Option<(&str, &[SubagentAttachedFile])>,
     default_estimated_tokens: usize,
     candidate: &ElectionCandidate,
-    role: AgentRole,
+    allow_writes: bool,
     single_shot: Option<bool>,
 ) -> usize {
     let candidate_ctx = candidate.manifest.compute.context_length;
@@ -186,7 +186,7 @@ fn estimated_prompt_tokens_for_candidate(
         let all_complete = rendered
             .as_ref()
             .is_some_and(|r| r.all_attachments_complete);
-        let omit_tools = role == AgentRole::Researcher
+        let omit_tools = !allow_writes
             && (single_shot == Some(true)
                 || (single_shot.is_none() && is_small_edge_candidate(candidate) && all_complete));
         let tools_slice = if omit_tools { &[][..] } else { openai_tools };
@@ -269,18 +269,18 @@ fn trim_subagent_messages_to_budget(
 }
 
 impl OrchestratorEngine {
-    /// Atomically selects the highest-ranked available remote worker for `role` that still has free
-    /// concurrency capacity (`< max_slots_per_worker`) and reserves a slot via an RAII `WorkerSlotGuard`.
+    /// Atomically selects the highest-ranked available remote worker for a subtask that still has
+    /// free concurrency capacity (`< max_slots_per_worker`) and reserves a slot via an RAII `WorkerSlotGuard`.
     fn try_reserve_best_worker(
         &self,
-        role: AgentRole,
+        allow_writes: bool,
         remote_candidates: &[ElectionCandidate],
         excluded: &[NodeId],
         preferred_worker: Option<&NodeId>,
     ) -> Option<(NodeId, WorkerSlotGuard)> {
         let mut slots = self.in_flight_slots.lock().ok()?;
-        let ranked = rank_workers_for_role_with_load(
-            role,
+        let ranked = rank_workers_for_subtask_with_load(
+            allow_writes,
             remote_candidates,
             excluded,
             &slots,
@@ -302,7 +302,7 @@ impl OrchestratorEngine {
     /// yielded/failed task if local Conductor fallback is unavailable).
     fn has_busy_eligible_remote_worker(
         &self,
-        role: AgentRole,
+        allow_writes: bool,
         remote_candidates: &[ElectionCandidate],
         excluded: &[NodeId],
     ) -> bool {
@@ -313,8 +313,8 @@ impl OrchestratorEngine {
             return false;
         }
         let empty = HashMap::new();
-        let all_eligible = rank_workers_for_role_with_load(
-            role,
+        let all_eligible = rank_workers_for_subtask_with_load(
+            allow_writes,
             remote_candidates,
             excluded,
             &empty,
@@ -387,22 +387,28 @@ impl OrchestratorEngine {
     }
 
     /// Executes an ad-hoc subagent inference subtask (e.g. from Workspace Chat's `delegate_subtasks`
-    /// tool) across idle connected devices using the same per-worker slot reservation, role-aware
-    /// ranking, and `<500ms` preemption handoff as Autonomous Coding Goals.
+    /// tool) across idle connected devices using the same per-worker slot reservation, subtask-aware
+    /// ranking, and `<500ms` preemption handoff.
     pub async fn execute_ad_hoc_subtask(
         &self,
-        role: AgentRole,
+        allow_writes: bool,
         title: &str,
         system_prompt: String,
         user_prompt: String,
     ) -> Result<WorkerCompletionPayload> {
-        self.execute_ad_hoc_subtask_with_preference(role, title, system_prompt, user_prompt, false)
-            .await
+        self.execute_ad_hoc_subtask_with_preference(
+            allow_writes,
+            title,
+            system_prompt,
+            user_prompt,
+            false,
+        )
+        .await
     }
 
     pub(super) async fn execute_ad_hoc_subtask_with_preference(
         &self,
-        role: AgentRole,
+        allow_writes: bool,
         title: &str,
         system_prompt: String,
         user_prompt: String,
@@ -419,80 +425,76 @@ impl OrchestratorEngine {
 
         for _wait_round in 0..=max_wait_rounds {
             let mut waited_for_busy_remote = false;
-            if role != AgentRole::Conductor {
-                for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
-                    let candidates = self
-                        .mesh_port
-                        .list_worker_candidates()
-                        .await
-                        .unwrap_or_default();
-                    let remote_candidates: Vec<ElectionCandidate> = candidates
-                        .into_iter()
-                        .filter(|c| c.manifest.node_id != local_conductor_id)
-                        .collect();
+            for _attempt in 0..MAX_WORKER_HANDOFFS_PER_TASK {
+                let candidates = self
+                    .mesh_port
+                    .list_worker_candidates()
+                    .await
+                    .unwrap_or_default();
+                let remote_candidates: Vec<ElectionCandidate> = candidates
+                    .into_iter()
+                    .filter(|c| c.manifest.node_id != local_conductor_id)
+                    .collect();
 
-                    let Some((worker_id, _slot_guard)) =
-                        self.try_reserve_best_worker(role, &remote_candidates, &excluded, None)
-                    else {
-                        if prefer_remote_workers
-                            && self.has_busy_eligible_remote_worker(
-                                role,
-                                &remote_candidates,
-                                &excluded,
-                            )
-                        {
-                            let _ = tokio::time::timeout(
-                                std::time::Duration::from_secs(30),
-                                self.slot_released.notified(),
-                            )
-                            .await;
-                            waited_for_busy_remote = true;
-                        }
-                        break;
-                    };
-
-                    let lease_id = Uuid::new_v4();
-                    let step_res = self
-                        .mesh_port
-                        .execute_on_remote_worker(
-                            worker_id.clone(),
-                            task_id,
-                            lease_id,
-                            system_prompt.clone(),
-                            user_prompt.clone(),
+                let Some((worker_id, _slot_guard)) =
+                    self.try_reserve_best_worker(allow_writes, &remote_candidates, &excluded, None)
+                else {
+                    if prefer_remote_workers
+                        && self.has_busy_eligible_remote_worker(
+                            allow_writes,
+                            &remote_candidates,
+                            &excluded,
+                        )
+                    {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(30),
+                            self.slot_released.notified(),
                         )
                         .await;
+                        waited_for_busy_remote = true;
+                    }
+                    break;
+                };
 
-                    match step_res {
-                        Ok(WorkerSubtaskStep::Completed(done))
-                            if is_empty_worker_completion(&done) =>
-                        {
-                            warn!(
-                                task = %title,
-                                worker = %worker_id,
-                                "ad-hoc subagent returned empty output; failing over"
-                            );
-                            excluded.push(worker_id);
-                        }
-                        Ok(WorkerSubtaskStep::Completed(done)) => return Ok(done),
-                        Ok(WorkerSubtaskStep::Yielded(ev)) => {
-                            info!(
-                                task = %title,
-                                worker = %worker_id,
-                                reason = ?ev.reason,
-                                "ad-hoc subagent yielded; failing over to next eligible device"
-                            );
-                            excluded.push(worker_id);
-                        }
-                        Err(err) => {
-                            warn!(
-                                task = %title,
-                                worker = %worker_id,
-                                error = %err,
-                                "ad-hoc subagent failed; failing over"
-                            );
-                            excluded.push(worker_id);
-                        }
+                let lease_id = Uuid::new_v4();
+                let step_res = self
+                    .mesh_port
+                    .execute_on_remote_worker(
+                        worker_id.clone(),
+                        task_id,
+                        lease_id,
+                        system_prompt.clone(),
+                        user_prompt.clone(),
+                    )
+                    .await;
+
+                match step_res {
+                    Ok(WorkerSubtaskStep::Completed(done)) if is_empty_worker_completion(&done) => {
+                        warn!(
+                            task = %title,
+                            worker = %worker_id,
+                            "ad-hoc subagent returned empty output; failing over"
+                        );
+                        excluded.push(worker_id);
+                    }
+                    Ok(WorkerSubtaskStep::Completed(done)) => return Ok(done),
+                    Ok(WorkerSubtaskStep::Yielded(ev)) => {
+                        info!(
+                            task = %title,
+                            worker = %worker_id,
+                            reason = ?ev.reason,
+                            "ad-hoc subagent yielded; failing over to next eligible device"
+                        );
+                        excluded.push(worker_id);
+                    }
+                    Err(err) => {
+                        warn!(
+                            task = %title,
+                            worker = %worker_id,
+                            error = %err,
+                            "ad-hoc subagent failed; failing over"
+                        );
+                        excluded.push(worker_id);
                     }
                 }
             }
@@ -518,9 +520,11 @@ impl OrchestratorEngine {
                         .into_iter()
                         .filter(|c| c.manifest.node_id != local_conductor_id)
                         .collect();
-                    if role != AgentRole::Conductor
-                        && self.has_busy_eligible_remote_worker(role, &remote_candidates, &excluded)
-                    {
+                    if self.has_busy_eligible_remote_worker(
+                        allow_writes,
+                        &remote_candidates,
+                        &excluded,
+                    ) {
                         info!(
                             task = %title,
                             error = %local_err,
@@ -551,7 +555,7 @@ impl OrchestratorEngine {
     async fn execute_ad_hoc_turn(
         &self,
         task_id: Uuid,
-        role: AgentRole,
+        allow_writes: bool,
         title: &str,
         turn_index: usize,
         max_turns: usize,
@@ -596,7 +600,7 @@ impl OrchestratorEngine {
             let pinned_to_local =
                 preferred_worker.as_ref() == Some(&local_conductor_id) && messages.len() > 2;
 
-            if role != AgentRole::Conductor && !pinned_to_local {
+            if !pinned_to_local {
                 let max_attempts = if allow_failover {
                     MAX_WORKER_HANDOFFS_PER_TASK
                 } else {
@@ -620,7 +624,7 @@ impl OrchestratorEngine {
                             turn0_attachments,
                             estimated_prompt_tokens,
                             &c,
-                            role,
+                            allow_writes,
                             single_shot,
                         );
                         if remote_candidate_fits_prompt(&c, cand_est_tokens) {
@@ -645,7 +649,7 @@ impl OrchestratorEngine {
                         .and_then(|m| m.get(&task_id).cloned());
 
                     let Some((worker_id, _slot_guard)) = self.try_reserve_best_worker(
-                        role,
+                        allow_writes,
                         &remote_candidates,
                         &excluded,
                         preferred_worker.as_ref(),
@@ -653,7 +657,7 @@ impl OrchestratorEngine {
                         if prefer_remote_workers
                             && allow_failover
                             && self.has_busy_eligible_remote_worker(
-                                role,
+                                allow_writes,
                                 &remote_candidates,
                                 &excluded,
                             )
@@ -714,7 +718,7 @@ impl OrchestratorEngine {
                         .as_ref()
                         .is_some_and(|r| r.all_attachments_complete);
                     let is_small_edge = selected_cand.is_some_and(is_small_edge_candidate);
-                    let omit_tools_single_shot = role == AgentRole::Researcher
+                    let omit_tools_single_shot = !allow_writes
                         && turn_index == 0
                         && (single_shot == Some(true)
                             || (single_shot.is_none() && is_small_edge && all_complete));
@@ -722,8 +726,7 @@ impl OrchestratorEngine {
                         if let Some(sys_msg) =
                             dispatch_msgs.first_mut().filter(|m| m.role == "system")
                         {
-                            sys_msg.content =
-                                Some(SINGLE_SHOT_RESEARCHER_SYSTEM_PROMPT.to_string());
+                            sys_msg.content = Some(SINGLE_SHOT_READ_ONLY_SYSTEM_PROMPT.to_string());
                         }
                         Vec::new()
                     } else {
@@ -988,15 +991,17 @@ impl OrchestratorEngine {
                                 turn0_attachments,
                                 estimated_prompt_tokens,
                                 c,
-                                role,
+                                allow_writes,
                                 single_shot,
                             );
                             remote_candidate_fits_prompt(c, cand_est_tokens)
                         })
                         .collect();
-                    if role != AgentRole::Conductor
-                        && self.has_busy_eligible_remote_worker(role, &remote_candidates, &excluded)
-                    {
+                    if self.has_busy_eligible_remote_worker(
+                        allow_writes,
+                        &remote_candidates,
+                        &excluded,
+                    ) {
                         info!(
                             task = %title,
                             error = %local_err,
@@ -1042,14 +1047,13 @@ impl OrchestratorEngine {
 
     /// Executes an ad-hoc delegated subagent with a bounded workspace tool loop:
     /// - Always exposes read-only tools (`file`, `files`, `git`).
-    /// - When `allow_writes` is true and `role == AgentRole::Coder` with non-empty `owned_target_files`,
+    /// - When `allow_writes` is true with non-empty `owned_target_files`,
     ///   also exposes `edit_file` and `write_file` strictly confined to `owned_target_files`,
     ///   serialized via `exec_port` (wrapped in `WorktreeWriteLockExecPort`), and halts blind
     ///   preemption failover after any write occurs.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute_ad_hoc_subtask_with_tools(
         &self,
-        role: AgentRole,
         title: &str,
         system_prompt: String,
         user_prompt: String,
@@ -1070,7 +1074,7 @@ impl OrchestratorEngine {
             .iter()
             .filter_map(|p| normalize_rel_path(p))
             .collect();
-        let writes_enabled = allow_writes && role == AgentRole::Coder && !owned_set.is_empty();
+        let writes_enabled = allow_writes && !owned_set.is_empty();
 
         let disabled_tools = self
             .global_skills_dir
@@ -1090,11 +1094,6 @@ impl OrchestratorEngine {
         }
         let tool_defs: Vec<_> = registry
             .tools_for_filter(&symphony_skills::ToolFilter {
-                role: Some(if writes_enabled {
-                    AgentRole::Coder
-                } else {
-                    AgentRole::Researcher
-                }),
                 read_only: !writes_enabled,
                 allow_web_tools: false,
                 allow_git_push: false,
@@ -1122,7 +1121,7 @@ impl OrchestratorEngine {
         let mut attachment_summary: Vec<String> = Vec::new();
         let mut yielded_partial_output: Option<String> = None;
 
-        let max_turns = if single_shot == Some(true) && role == AgentRole::Researcher {
+        let max_turns = if single_shot == Some(true) && !writes_enabled {
             1
         } else {
             MAX_SUBAGENT_TOOL_TURNS
@@ -1130,12 +1129,11 @@ impl OrchestratorEngine {
         for turn in 0..max_turns {
             let turn_num = turn + 1;
             let is_final_turn = turn_num >= max_turns;
-            let turn_tools =
-                if is_final_turn || (single_shot == Some(true) && role == AgentRole::Researcher) {
-                    Vec::new()
-                } else {
-                    openai_tools.clone()
-                };
+            let turn_tools = if is_final_turn || (single_shot == Some(true) && !writes_enabled) {
+                Vec::new()
+            } else {
+                openai_tools.clone()
+            };
             let turn0_attachments = if turn == 0 && !attached_files.is_empty() {
                 base_user_prompt
                     .as_deref()
@@ -1148,7 +1146,7 @@ impl OrchestratorEngine {
             let completion = self
                 .execute_ad_hoc_turn(
                     task_id,
-                    role,
+                    writes_enabled,
                     title,
                     turn,
                     max_turns,

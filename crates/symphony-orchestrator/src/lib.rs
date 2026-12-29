@@ -7,8 +7,8 @@ pub mod engine;
 use std::collections::HashMap;
 
 use symphony_core::domain::{
-    AgentRole, CapabilityManifest, ConductorScore, ConductorWeights, ModelTier, NodeCapability,
-    NodeId, NodeLifecycleState, PeerModelProfile, PlatformTarget, ThermalStatus,
+    CapabilityManifest, ConductorScore, ConductorWeights, ModelTier, NodeCapability, NodeId,
+    NodeLifecycleState, PeerModelProfile, PlatformTarget, ThermalStatus,
 };
 
 pub use agent_loop::{
@@ -81,24 +81,23 @@ pub fn rank_idle_workers(
     candidates: &[ElectionCandidate],
     excluded_nodes: &[NodeId],
 ) -> Vec<NodeId> {
-    rank_workers_for_role(AgentRole::Coder, candidates, excluded_nodes)
+    rank_workers_for_subtask(true, candidates, excluded_nodes)
 }
 
-/// Role-aware worker ranking (`PLAN.md` §6.3):
-/// - `AgentRole::Researcher` favors `Small` / `Medium` idle workers (`Android`, `Linux (arm64)`) first;
-/// - `AgentRole::Coder` favors `Medium` / `Large` idle workers (`Linux (x86_64)`, `macOS`);
-/// - `AgentRole::Conductor` favors `Large` high-context nodes.
+/// Subtask-aware worker ranking:
+/// - Read-only subtasks (`allow_writes = false`) favor `Small` / `Medium` idle workers (`Android`, `Linux (arm64)`) first;
+/// - Write-enabled subtasks (`allow_writes = true`) favor `Medium` / `Large` idle workers (`Linux (x86_64)`, `macOS`).
 ///
 /// Peers with `has_cached_models == true` are also eligible for on-demand model loading even when
 /// `loaded_model` is `None`, scored below already-warm peers.
-pub fn rank_workers_for_role(
-    role: AgentRole,
+pub fn rank_workers_for_subtask(
+    allow_writes: bool,
     candidates: &[ElectionCandidate],
     excluded_nodes: &[NodeId],
 ) -> Vec<NodeId> {
     let empty_slots = HashMap::new();
-    rank_workers_for_role_with_load(
-        role,
+    rank_workers_for_subtask_with_load(
+        allow_writes,
         candidates,
         excluded_nodes,
         &empty_slots,
@@ -107,11 +106,11 @@ pub fn rank_workers_for_role(
     )
 }
 
-/// Role-aware worker ranking that also enforces per-worker concurrency caps (`busy_slots` /
+/// Subtask-aware worker ranking that also enforces per-worker concurrency caps (`busy_slots` /
 /// `max_slots_per_worker`) and applies a sticky-affinity bonus for `preferred_worker` so multi-turn
 /// ReAct subtasks reuse KV cache on the same peer.
-pub fn rank_workers_for_role_with_load(
-    role: AgentRole,
+pub fn rank_workers_for_subtask_with_load(
+    allow_writes: bool,
     candidates: &[ElectionCandidate],
     excluded_nodes: &[NodeId],
     busy_slots: &HashMap<NodeId, usize>,
@@ -139,7 +138,7 @@ pub fn rank_workers_for_role_with_load(
             let warm_bonus = if c.manifest.state == NodeLifecycleState::ModelWarm
                 && c.manifest.compute.loaded_model.is_some()
             {
-                if role == AgentRole::Researcher {
+                if !allow_writes {
                     8.0
                 } else {
                     25.0
@@ -159,20 +158,17 @@ pub fn rank_workers_for_role_with_load(
             let load_penalty =
                 (busy_slots.get(&c.manifest.node_id).copied().unwrap_or(0) as f64) * 30.0;
             let tier = ModelTier::from_param_billions(c.manifest.compute.param_billions);
-            let role_tier_score = match (role, tier) {
-                (AgentRole::Researcher, ModelTier::Small) => 28.0,
-                (AgentRole::Researcher, ModelTier::Medium) => 18.0,
-                (AgentRole::Researcher, ModelTier::Large) => 8.0,
-                (AgentRole::Coder, ModelTier::Medium) => 24.0,
-                (AgentRole::Coder, ModelTier::Large) => 20.0,
-                (AgentRole::Coder, ModelTier::Small) => 8.0,
-                (_, ModelTier::Large) => 25.0,
-                (_, ModelTier::Medium) => 15.0,
-                (_, ModelTier::Small) => 5.0,
+            let tier_score = match (allow_writes, tier) {
+                (false, ModelTier::Small) => 28.0,
+                (false, ModelTier::Medium) => 18.0,
+                (false, ModelTier::Large) => 8.0,
+                (true, ModelTier::Medium) => 24.0,
+                (true, ModelTier::Large) => 20.0,
+                (true, ModelTier::Small) => 8.0,
             };
             let worker_affinity = match c.platform {
                 PlatformTarget::LinuxArm64 => {
-                    if role == AgentRole::Researcher {
+                    if !allow_writes {
                         18.0
                     } else {
                         12.0
@@ -181,7 +177,7 @@ pub fn rank_workers_for_role_with_load(
                 PlatformTarget::LinuxX86_64 => 14.0,
                 PlatformTarget::Macos => 10.0,
                 PlatformTarget::Android => {
-                    if role == AgentRole::Researcher {
+                    if !allow_writes {
                         16.0
                     } else {
                         4.0
@@ -213,7 +209,7 @@ pub fn rank_workers_for_role_with_load(
             }
             (
                 c,
-                warm_bonus + sticky_bonus + role_tier_score + worker_affinity + tps_score
+                warm_bonus + sticky_bonus + tier_score + worker_affinity + tps_score
                     - load_penalty
                     - health_penalty,
             )
@@ -400,16 +396,16 @@ mod tests {
             ),
         ];
 
-        let res_ranked = rank_workers_for_role(AgentRole::Researcher, &candidates, &[]);
+        let res_ranked = rank_workers_for_subtask(false, &candidates, &[]);
         assert_eq!(res_ranked[0].as_str(), "node_android");
 
-        let coder_ranked = rank_workers_for_role(AgentRole::Coder, &candidates, &[]);
+        let coder_ranked = rank_workers_for_subtask(true, &candidates, &[]);
         assert_eq!(coder_ranked[0].as_str(), "node_linux_x86");
         // Small Android worker remains eligible for Coder (ranked behind larger desktop nodes,
         // and selected immediately when it is the only idle remote peer).
         assert_eq!(coder_ranked[1].as_str(), "node_android");
         let android_only = vec![candidates[0].clone()];
-        let android_coder = rank_workers_for_role(AgentRole::Coder, &android_only, &[]);
+        let android_coder = rank_workers_for_subtask(true, &android_only, &[]);
         assert_eq!(android_coder, vec![NodeId::new("node_android").unwrap()]);
 
         // Adding a Linux (arm64) node (7B Q4_K_M) gives top Researcher affinity while keeping 14B Linux (x86_64) #1 for Coder
@@ -424,9 +420,9 @@ mod tests {
             ),
             PlatformTarget::LinuxArm64,
         ));
-        let res_with_arm64 = rank_workers_for_role(AgentRole::Researcher, &with_arm64, &[]);
+        let res_with_arm64 = rank_workers_for_subtask(false, &with_arm64, &[]);
         assert_eq!(res_with_arm64[0].as_str(), "node_linux_arm64");
-        let coder_with_arm64 = rank_workers_for_role(AgentRole::Coder, &with_arm64, &[]);
+        let coder_with_arm64 = rank_workers_for_subtask(true, &with_arm64, &[]);
         assert_eq!(coder_with_arm64[0].as_str(), "node_linux_x86");
         assert_eq!(coder_with_arm64[1].as_str(), "node_linux_arm64");
         assert_eq!(coder_with_arm64[2].as_str(), "node_android");
@@ -469,7 +465,7 @@ mod tests {
         ];
 
         // Warm peer ranks first, cold-with-cache ranks second, empty peer is excluded.
-        let ranked = rank_workers_for_role(AgentRole::Coder, &candidates, &[]);
+        let ranked = rank_workers_for_subtask(true, &candidates, &[]);
         assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].as_str(), "node_warm");
         assert_eq!(ranked[1].as_str(), "node_cold_cached");
@@ -478,8 +474,7 @@ mod tests {
         // automatically spreads to node_cold_cached instead of piling onto node_warm!
         let mut busy = HashMap::new();
         busy.insert(NodeId::new("node_warm").unwrap(), 1);
-        let spread =
-            rank_workers_for_role_with_load(AgentRole::Coder, &candidates, &[], &busy, 1, None);
+        let spread = rank_workers_for_subtask_with_load(true, &candidates, &[], &busy, 1, None);
         assert_eq!(spread.len(), 1);
         assert_eq!(spread[0].as_str(), "node_cold_cached");
 
@@ -506,8 +501,8 @@ mod tests {
             ElectionCandidate::new(warm_b, PlatformTarget::LinuxX86_64),
         ];
         let pref = NodeId::new("node_warm_b").unwrap();
-        let sticky = rank_workers_for_role_with_load(
-            AgentRole::Coder,
+        let sticky = rank_workers_for_subtask_with_load(
+            true,
             &two_warm,
             &[],
             &HashMap::new(),
@@ -635,7 +630,6 @@ mod tests {
             .delegate_subtasks(vec![
                 SubagentTaskSpec {
                     title: "Analyze module A".into(),
-                    role: AgentRole::Coder,
                     system_prompt: "sys".into(),
                     user_prompt: "A".into(),
                     workspace: None,
@@ -650,7 +644,6 @@ mod tests {
                 },
                 SubagentTaskSpec {
                     title: "Analyze module B".into(),
-                    role: AgentRole::Coder,
                     system_prompt: "sys".into(),
                     user_prompt: "B".into(),
                     workspace: None,
@@ -809,7 +802,6 @@ mod tests {
             .delegate_subtasks(vec![
                 SubagentTaskSpec {
                     title: "Research Slice 1".into(),
-                    role: AgentRole::Researcher,
                     system_prompt: "sys".into(),
                     user_prompt: "slice-1".into(),
                     workspace: None,
@@ -824,7 +816,6 @@ mod tests {
                 },
                 SubagentTaskSpec {
                     title: "Research Slice 2".into(),
-                    role: AgentRole::Researcher,
                     system_prompt: "sys".into(),
                     user_prompt: "slice-2".into(),
                     workspace: None,
@@ -1158,7 +1149,6 @@ mod tests {
         let results = engine
             .delegate_subtasks(vec![SubagentTaskSpec {
                 title: "Audit script.js".into(),
-                role: AgentRole::Researcher,
                 system_prompt: "You are a researcher.".into(),
                 user_prompt: "Inspect script.js".into(),
                 workspace: Some(ws),
@@ -1372,7 +1362,6 @@ mod tests {
         let results = engine
             .delegate_subtasks(vec![SubagentTaskSpec {
                 title: "Update owned.js".into(),
-                role: AgentRole::Coder,
                 system_prompt: "You are a scoped coder.".into(),
                 user_prompt: "Bump version in owned.js".into(),
                 workspace: Some(ws),
@@ -1571,7 +1560,6 @@ mod tests {
         let results = engine
             .delegate_subtasks(vec![SubagentTaskSpec {
                 title: "Audit game.js".into(),
-                role: AgentRole::Researcher,
                 system_prompt: "You are a researcher.".into(),
                 user_prompt: "Audit game.js".into(),
                 workspace: Some(ws),
@@ -1710,7 +1698,6 @@ mod tests {
         let specs: Vec<SubagentTaskSpec> = (1..=3)
             .map(|i| SubagentTaskSpec {
                 title: format!("Game {i}"),
-                role: AgentRole::Researcher,
                 system_prompt: "sys".into(),
                 user_prompt: format!("game-{i}"),
                 workspace: None,
@@ -1908,7 +1895,6 @@ mod tests {
         let res1 = engine
             .delegate_subtasks(vec![SubagentTaskSpec {
                 title: "Audit big.js".into(),
-                role: AgentRole::Researcher,
                 system_prompt: "You are a researcher.".into(),
                 user_prompt: "Inspect big.js".into(),
                 workspace: Some(ws.clone()),
@@ -1936,7 +1922,6 @@ mod tests {
         let res2 = engine
             .delegate_subtasks(vec![SubagentTaskSpec {
                 title: "Oversized audit".into(),
-                role: AgentRole::Researcher,
                 system_prompt: "You are a researcher.".into(),
                 user_prompt: huge_prompt,
                 workspace: Some(ws),
@@ -2135,7 +2120,6 @@ mod tests {
         let js_content = format!("// start\n{}JS_TAIL_MARKER", "const x = 1;\n".repeat(1_400));
         let make_spec = |title: &str| SubagentTaskSpec {
             title: title.into(),
-            role: AgentRole::Researcher,
             system_prompt: "You are a researcher.".into(),
             user_prompt: "fallback".into(),
             workspace: Some(ws.clone()),
@@ -2380,7 +2364,6 @@ mod tests {
             .delegate_subtasks_with_progress(
                 vec![SubagentTaskSpec {
                     title: "Bug-scan Pong".into(),
-                    role: AgentRole::Researcher,
                     system_prompt: "You are a researcher.".into(),
                     user_prompt: "Scan script.js for bugs.".into(),
                     workspace: Some(ws),
@@ -2700,7 +2683,6 @@ mod tests {
         let results = engine
             .delegate_subtasks(vec![SubagentTaskSpec {
                 title: "Audit pong".into(),
-                role: AgentRole::Researcher,
                 system_prompt: "You are a researcher.".into(),
                 user_prompt: "Audit pong files.".into(),
                 workspace: Some(ws),
@@ -2886,7 +2868,6 @@ mod tests {
         let engine = OrchestratorEngine::new(store, mesh, exec_port);
         let mk_spec = |title: &str, file: &str, body: &str| SubagentTaskSpec {
             title: title.into(),
-            role: AgentRole::Researcher,
             system_prompt: "Original tool-enabled system prompt.".into(),
             user_prompt: format!("Subtask: {title}\n\nCheck {file}."),
             workspace: Some(ws.clone()),
@@ -2984,7 +2965,7 @@ mod tests {
             ElectionCandidate::new(healthy.clone(), PlatformTarget::Android),
         ];
 
-        let ranked = rank_workers_for_role(AgentRole::Researcher, &candidates, &[]);
+        let ranked = rank_workers_for_subtask(false, &candidates, &[]);
         assert_eq!(
             ranked.first().map(NodeId::as_str),
             Some("node_android_cool"),

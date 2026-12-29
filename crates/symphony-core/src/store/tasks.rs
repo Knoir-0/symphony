@@ -3,8 +3,8 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::domain::{
-    AgentRole, LeaseStatus, NodeId, RunStatus, TaskLease, TaskNode, TaskPacket, TaskRun,
-    TaskStatus, YieldReason,
+    LeaseStatus, NodeId, RunStatus, TaskLease, TaskNode, TaskPacket, TaskRun, TaskStatus,
+    YieldReason,
 };
 use crate::error::{Result, SymphonyError};
 
@@ -15,7 +15,6 @@ impl SymphonyStore {
         &self,
         goal_id: Uuid,
         parent_task_id: Option<Uuid>,
-        role: AgentRole,
         title: impl Into<String>,
         depends_on: Vec<Uuid>,
         packet: TaskPacket,
@@ -53,7 +52,6 @@ impl SymphonyStore {
             id: Uuid::now_v7(),
             goal_id,
             parent_task_id,
-            role,
             title: title.into(),
             status: initial_status,
             depends_on,
@@ -65,14 +63,13 @@ impl SymphonyStore {
         };
         tx.execute(
             "INSERT INTO tasks (
-                id, goal_id, parent_task_id, role, title, status,
+                id, goal_id, parent_task_id, title, status,
                 depends_on_json, packet_json, assigned_node_id, retry_count, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 task.id.to_string(),
                 task.goal_id.to_string(),
                 task.parent_task_id.map(|u| u.to_string()),
-                to_json_enum(task.role)?,
                 &task.title,
                 to_json_enum(task.status)?,
                 serde_json::to_string(&task.depends_on)?,
@@ -96,31 +93,11 @@ impl SymphonyStore {
     pub fn list_tasks_for_goal(&self, goal_id: Uuid) -> Result<Vec<TaskNode>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT id, goal_id, parent_task_id, role, title, status,
+            "SELECT id, goal_id, parent_task_id, title, status,
                     depends_on_json, packet_json, assigned_node_id, retry_count, created_at, updated_at
              FROM tasks WHERE goal_id = ?1 ORDER BY created_at ASC",
         )?;
-        let rows = stmt.query_map(params![goal_id.to_string()], |row| {
-            let role_s: String = row.get(3)?;
-            let status_s: String = row.get(5)?;
-            let deps_s: String = row.get(6)?;
-            let packet_s: String = row.get(7)?;
-            let assigned: Option<String> = row.get(8)?;
-            Ok(TaskNode {
-                id: parse_uuid(&row.get::<_, String>(0)?),
-                goal_id: parse_uuid(&row.get::<_, String>(1)?),
-                parent_task_id: row.get::<_, Option<String>>(2)?.as_deref().map(parse_uuid),
-                role: from_json_enum(&role_s).unwrap_or(AgentRole::Coder),
-                title: row.get(4)?,
-                status: from_json_enum(&status_s).unwrap_or(TaskStatus::Pending),
-                depends_on: serde_json::from_str(&deps_s).unwrap_or_default(),
-                packet: serde_json::from_str(&packet_s).unwrap_or_default(),
-                assigned_node_id: assigned.and_then(|s| NodeId::new(s).ok()),
-                retry_count: row.get(9)?,
-                created_at: parse_dt(&row.get::<_, String>(10)?),
-                updated_at: parse_dt(&row.get::<_, String>(11)?),
-            })
-        })?;
+        let rows = stmt.query_map(params![goal_id.to_string()], map_task_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
@@ -283,7 +260,7 @@ impl SymphonyStore {
         let guard = self.lock()?;
         let row = guard
             .query_row(
-                "SELECT id, goal_id, parent_task_id, role, title, status,
+                "SELECT id, goal_id, parent_task_id, title, status,
                         depends_on_json, packet_json, assigned_node_id, retry_count, created_at, updated_at
                  FROM tasks WHERE id = ?1",
                 params![task_id.to_string()],
@@ -370,7 +347,7 @@ impl SymphonyStore {
         // Promote any `pending` tasks in this goal whose `depends_on` tasks are all `completed`.
         let all_tasks: Vec<TaskNode> = {
             let mut stmt = tx.prepare(
-                "SELECT id, goal_id, parent_task_id, role, title, status,
+                "SELECT id, goal_id, parent_task_id, title, status,
                         depends_on_json, packet_json, assigned_node_id, retry_count, created_at, updated_at
                  FROM tasks WHERE goal_id = ?1 ORDER BY created_at ASC",
             )?;
@@ -683,23 +660,21 @@ impl SymphonyStore {
 }
 
 pub(super) fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskNode> {
-    let role_s: String = row.get(3)?;
-    let status_s: String = row.get(5)?;
-    let deps_s: String = row.get(6)?;
-    let packet_s: String = row.get(7)?;
-    let assigned: Option<String> = row.get(8)?;
+    let status_s: String = row.get(4)?;
+    let deps_s: String = row.get(5)?;
+    let packet_s: String = row.get(6)?;
+    let assigned: Option<String> = row.get(7)?;
     Ok(TaskNode {
         id: parse_uuid(&row.get::<_, String>(0)?),
         goal_id: parse_uuid(&row.get::<_, String>(1)?),
         parent_task_id: row.get::<_, Option<String>>(2)?.as_deref().map(parse_uuid),
-        role: from_json_enum(&role_s).unwrap_or(AgentRole::Coder),
-        title: row.get(4)?,
+        title: row.get(3)?,
         status: from_json_enum(&status_s).unwrap_or(TaskStatus::Pending),
         depends_on: serde_json::from_str(&deps_s).unwrap_or_default(),
         packet: serde_json::from_str(&packet_s).unwrap_or_default(),
         assigned_node_id: assigned.and_then(|s| NodeId::new(s).ok()),
-        retry_count: row.get(9)?,
-        created_at: parse_dt(&row.get::<_, String>(10)?),
-        updated_at: parse_dt(&row.get::<_, String>(11)?),
+        retry_count: row.get(8)?,
+        created_at: parse_dt(&row.get::<_, String>(9)?),
+        updated_at: parse_dt(&row.get::<_, String>(10)?),
     })
 }

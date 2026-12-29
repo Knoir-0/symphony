@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::Value;
 use symphony_core::domain::{
-    AgentRole, ChatAttachmentInput, GoalDetailBundle, MessageRole, ModelTier, NodeCapability,
-    NodeId, RegisteredWorkspace, ThinkingLevel,
+    ChatAttachmentInput, GoalDetailBundle, MessageRole, ModelTier, NodeCapability, NodeId,
+    RegisteredWorkspace, ThinkingLevel,
 };
 use symphony_core::{Result, SymphonyError};
 use symphony_inference::{
@@ -1139,11 +1139,6 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
     }
 
     let loop_cfg = AgentLoopConfig {
-        role: if read_only {
-            AgentRole::Researcher
-        } else {
-            AgentRole::Coder
-        },
         max_turns: None,
         context_length: Some(active_context_length),
         model_tier: active_model_tier,

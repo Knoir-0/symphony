@@ -14,7 +14,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use symphony_core::domain::{
-    AgentRole, ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget, RegisteredWorkspace,
+    ModelTier, NodeCapability, NodeLifecycleState, PlatformTarget, RegisteredWorkspace,
     ThermalStatus,
 };
 use symphony_core::permissions::{
@@ -68,7 +68,8 @@ pub struct SubagentProgressUpdate {
     /// Total number of subagents in this batch.
     pub total_subagents: usize,
     pub title: String,
-    pub role: AgentRole,
+    #[serde(default)]
+    pub allow_writes: bool,
     /// Lifecycle state: `"queued" | "running" | "tool_call" | "yielded" | "completed" | "failed"`.
     pub status: String,
     #[serde(default)]
@@ -146,7 +147,6 @@ pub enum AgentLoopEvent {
 /// Configuration for a multi-turn ReAct agent loop execution.
 #[derive(Debug, Clone)]
 pub struct AgentLoopConfig {
-    pub role: AgentRole,
     /// Optional upper bound on ReAct turns. `None` runs uncapped (bounded instead by model
     /// completion, duplicate-call loop detection, and context-window wrap-up).
     pub max_turns: Option<usize>,
@@ -246,7 +246,6 @@ pub struct SubagentAttachedFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentTaskSpec {
     pub title: String,
-    pub role: AgentRole,
     pub system_prompt: String,
     pub user_prompt: String,
     /// Optional workspace + worktree context enabling bounded tool calls inside the subagent.
@@ -254,7 +253,7 @@ pub struct SubagentTaskSpec {
     pub workspace: Option<RegisteredWorkspace>,
     #[serde(default)]
     pub worktree_path: Option<String>,
-    /// Opt-in flag enabling scoped `edit_file`/`write_file` tools for `AgentRole::Coder` subagents.
+    /// Opt-in flag enabling scoped `edit_file`/`write_file` tools for subagents promoted to write.
     #[serde(default)]
     pub allow_writes: bool,
     /// Normalized workspace-relative file paths this write-enabled Coder subagent exclusively owns.
@@ -284,7 +283,8 @@ pub struct SubagentTaskSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentTaskResult {
     pub title: String,
-    pub role: AgentRole,
+    #[serde(default)]
+    pub allow_writes: bool,
     pub content: String,
     pub responder_display_name: String,
     pub model_id: String,
@@ -468,11 +468,8 @@ where
     // current tail user turn (`<turn_context>`) so the prompt prefix stays byte-identical.
     let mut enriched_system = base_system_prompt.to_string();
 
-    let skill_index = skill_catalog.format_skill_index_for_role_and_tier_excluding(
-        config.role,
-        config.model_tier,
-        &["mesh-delegation"],
-    );
+    let skill_index = skill_catalog
+        .format_skill_index_for_tier_excluding(config.model_tier, &["mesh-delegation"]);
     if !skill_index.is_empty() {
         enriched_system.push_str("\n\n");
         enriched_system.push_str(&skill_index);
@@ -483,7 +480,6 @@ where
 
     let is_android_hosted = config.workspace.is_android_hosted();
     let mut role_tools = tool_registry.tools_for_filter(&ToolFilter {
-        role: Some(config.role),
         read_only: config.read_only,
         allow_web_tools: config.allow_web_tools,
         allow_git_push: false,
@@ -629,7 +625,6 @@ where
 
     let candidate_auto_skills = skill_catalog.auto_match_with_budget_excluding(
         &match_prompt_text,
-        config.role,
         max_workflow,
         max_stack,
         max_total,
@@ -1159,8 +1154,8 @@ where
                         let out = ToolExecutionOutput::err(
                             &call.name,
                             format!(
-                                "tool '{}' is not permitted for role {:?} (read_only={})",
-                                call.name, config.role, config.read_only
+                                "tool '{}' is not permitted in this mode (read_only={})",
+                                call.name, config.read_only
                             ),
                             0,
                         );
@@ -1173,7 +1168,7 @@ where
                     {
                         let eval = tool_dispatch::evaluate_tool_call(
                             &permission_policy,
-                            config.role,
+                            config.read_only,
                             &canon_name,
                             &canon_args,
                         );
@@ -1612,7 +1607,7 @@ where
                             || approved_once_calls.contains(&sig_key)
                             || tool_dispatch::evaluate_tool_call(
                                 &permission_policy,
-                                config.role,
+                                config.read_only,
                                 &canon_name,
                                 &canon_args,
                             )
@@ -2034,9 +2029,7 @@ where
         }
 
         if wrap_up_reason.is_none() {
-            let has_write_tools = allowed_tool_names.contains("file")
-                && !config.read_only
-                && matches!(config.role, AgentRole::Conductor | AgentRole::Coder);
+            let has_write_tools = allowed_tool_names.contains("file") && !config.read_only;
             let max_file_read = reads_per_file_since_mutation
                 .iter()
                 .max_by_key(|(_, count)| **count)

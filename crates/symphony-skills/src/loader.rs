@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use symphony_core::domain::{AgentRole, ModelTier};
+use symphony_core::domain::ModelTier;
 use symphony_core::{Result, SymphonyError};
 
 use crate::builtin_skills::embedded_builtin_skills;
@@ -47,8 +47,6 @@ pub struct SkillDocument {
     #[serde(default)]
     pub domain: String,
     #[serde(default)]
-    pub roles: Vec<AgentRole>,
-    #[serde(default)]
     pub recommended_tools: Vec<String>,
     #[serde(default)]
     pub auto_match: Vec<String>,
@@ -73,7 +71,6 @@ pub struct SkillSummary {
     pub description: String,
     pub scope: SkillScope,
     pub domain: String,
-    pub roles: Vec<AgentRole>,
     pub recommended_tools: Vec<String>,
     pub auto_match: Vec<String>,
     #[serde(default = "default_true")]
@@ -87,7 +84,6 @@ impl From<&SkillDocument> for SkillSummary {
             description: doc.description.clone(),
             scope: doc.scope,
             domain: doc.domain.clone(),
-            roles: doc.roles.clone(),
             recommended_tools: doc.recommended_tools.clone(),
             auto_match: doc.auto_match.clone(),
             enabled: doc.enabled,
@@ -292,14 +288,14 @@ impl SkillCatalog {
     }
 
     /// Automatically selects up to `limit` high-confidence skills whose `auto_match` keywords
-    /// appear at word boundaries in `goal_text` and match `role` + workspace manifests.
+    /// appear at word boundaries in `goal_text` and match workspace manifests.
     ///
     /// Scoring prefers multi-word phrases over single-word matches, deduplicates shorter keywords
     /// subsumed by a longer matched phrase in the same skill, and breaks ties by specificity
     /// (multi-word match count, longest matched keyword), scope precedence (`Workspace > Global > Builtin`),
     /// and finally skill name.
-    pub fn auto_match(&self, goal_text: &str, role: AgentRole, limit: usize) -> Vec<SkillDocument> {
-        self.score_auto_match(goal_text, role, None)
+    pub fn auto_match(&self, goal_text: &str, limit: usize) -> Vec<SkillDocument> {
+        self.score_auto_match(goal_text, None)
             .into_iter()
             .take(limit)
             .cloned()
@@ -312,19 +308,11 @@ impl SkillCatalog {
     pub fn auto_match_with_stack(
         &self,
         goal_text: &str,
-        role: AgentRole,
         max_workflow: usize,
         max_stack: usize,
         model_tier: Option<ModelTier>,
     ) -> Vec<SkillDocument> {
-        self.auto_match_with_stack_excluding(
-            goal_text,
-            role,
-            max_workflow,
-            max_stack,
-            model_tier,
-            &[],
-        )
+        self.auto_match_with_stack_excluding(goal_text, max_workflow, max_stack, model_tier, &[])
     }
 
     /// Like [`Self::auto_match_with_stack`], but excludes skills listed in `excluded_names`
@@ -332,7 +320,6 @@ impl SkillCatalog {
     pub fn auto_match_with_stack_excluding(
         &self,
         goal_text: &str,
-        role: AgentRole,
         max_workflow: usize,
         max_stack: usize,
         model_tier: Option<ModelTier>,
@@ -340,7 +327,6 @@ impl SkillCatalog {
     ) -> Vec<SkillDocument> {
         self.auto_match_with_budget_excluding(
             goal_text,
-            role,
             max_workflow,
             max_stack,
             max_workflow.saturating_add(max_stack),
@@ -351,12 +337,11 @@ impl SkillCatalog {
 
     /// Selects up to `max_workflow` non-stack skills and up to `max_stack` `language_stack` skills,
     /// capped at `max_total` overall in relevance order, excluding `excluded_names` and filtering by
-    /// `role`, workspace manifests, and `model_tier`.
+    /// workspace manifests and `model_tier`.
     #[allow(clippy::too_many_arguments)]
     pub fn auto_match_with_budget_excluding(
         &self,
         goal_text: &str,
-        role: AgentRole,
         max_workflow: usize,
         max_stack: usize,
         max_total: usize,
@@ -369,7 +354,7 @@ impl SkillCatalog {
         let mut selected = Vec::with_capacity(max_total.min(max_workflow + max_stack));
         let mut workflow_count = 0usize;
         let mut stack_count = 0usize;
-        for doc in self.score_auto_match(goal_text, role, model_tier) {
+        for doc in self.score_auto_match(goal_text, model_tier) {
             if excluded_names.contains(&doc.name.as_str()) {
                 continue;
             }
@@ -389,9 +374,9 @@ impl SkillCatalog {
             }
         }
 
-        // Single-language workspace fallback: for Coder/Verifier turns where a code-oriented
-        // workflow playbook matched, no `language_stack` matched explicitly, budget remains, and
-        // the workspace has exactly one active language stack for this role/tier, attach it.
+        // Single-language workspace fallback: when a code-oriented workflow playbook matched, no
+        // `language_stack` matched explicitly, budget remains, and the workspace has exactly one
+        // active language stack for this tier, attach it.
         const STACK_FALLBACK_WORKFLOWS: &[&str] = &[
             "bug-hunter-debugger",
             "tdd-and-testing",
@@ -407,7 +392,6 @@ impl SkillCatalog {
             && max_stack > 0
             && selected.len() < max_total
             && workflow_count > 0
-            && matches!(role, AgentRole::Coder | AgentRole::Verifier)
             && self.manifest_index.is_some()
             && selected
                 .iter()
@@ -417,7 +401,6 @@ impl SkillCatalog {
                 s.enabled
                     && s.domain == "language_stack"
                     && !excluded_names.contains(&s.name.as_str())
-                    && (s.roles.is_empty() || s.roles.contains(&role))
                     && self.matches_workspace(s)
                     && Self::matches_model_tier(s, model_tier)
             });
@@ -434,7 +417,6 @@ impl SkillCatalog {
     fn score_auto_match(
         &self,
         goal_text: &str,
-        role: AgentRole,
         model_tier: Option<ModelTier>,
     ) -> Vec<&SkillDocument> {
         let lower = goal_text.to_ascii_lowercase();
@@ -442,7 +424,6 @@ impl SkillCatalog {
             .skills
             .values()
             .filter(|s| s.enabled)
-            .filter(|s| s.roles.is_empty() || s.roles.contains(&role))
             .filter(|s| self.matches_workspace(s))
             .filter(|s| Self::matches_model_tier(s, model_tier))
             .filter_map(|s| {
@@ -495,25 +476,20 @@ impl SkillCatalog {
 
     /// Formats a compact, progressive-disclosure skill index for an agent's system prompt,
     /// filtering out language/stack skills that do not match the workspace's detected manifests.
-    pub fn format_skill_index_for_role(&self, role: AgentRole) -> String {
-        self.format_skill_index_for_role_and_tier(role, None)
+    pub fn format_skill_index(&self) -> String {
+        self.format_skill_index_for_tier(None)
     }
 
     /// Formats a compact, progressive-disclosure skill index for an agent's system prompt,
-    /// filtering by role, workspace manifests, and optional active `model_tier`.
-    pub fn format_skill_index_for_role_and_tier(
-        &self,
-        role: AgentRole,
-        model_tier: Option<ModelTier>,
-    ) -> String {
-        self.format_skill_index_for_role_and_tier_excluding(role, model_tier, &[])
+    /// filtering by workspace manifests and optional active `model_tier`.
+    pub fn format_skill_index_for_tier(&self, model_tier: Option<ModelTier>) -> String {
+        self.format_skill_index_for_tier_excluding(model_tier, &[])
     }
 
-    /// Like [`Self::format_skill_index_for_role_and_tier`], omitting any skill whose name appears
+    /// Like [`Self::format_skill_index_for_tier`], omitting any skill whose name appears
     /// in `excluded_names`.
-    pub fn format_skill_index_for_role_and_tier_excluding(
+    pub fn format_skill_index_for_tier_excluding(
         &self,
-        role: AgentRole,
         model_tier: Option<ModelTier>,
         excluded_names: &[&str],
     ) -> String {
@@ -521,7 +497,6 @@ impl SkillCatalog {
         for s in self.skills.values() {
             if s.enabled
                 && !excluded_names.contains(&s.name.as_str())
-                && (s.roles.is_empty() || s.roles.contains(&role))
                 && self.matches_workspace(s)
                 && Self::matches_model_tier(s, model_tier)
             {
@@ -646,7 +621,6 @@ pub fn parse_skill_markdown(
     let mut name = String::new();
     let mut description = String::new();
     let mut domain = "general".to_string();
-    let mut roles = Vec::new();
     let mut recommended_tools = Vec::new();
     let mut auto_match = Vec::new();
     let mut detect_files = Vec::new();
@@ -746,18 +720,6 @@ pub fn parse_skill_markdown(
             "name" => name = scalar_val,
             "description" => description = scalar_val,
             "domain" => domain = scalar_val,
-            "roles" => {
-                roles = items()
-                    .into_iter()
-                    .filter_map(|r| match r.to_ascii_lowercase().as_str() {
-                        "conductor" => Some(AgentRole::Conductor),
-                        "coder" => Some(AgentRole::Coder),
-                        "researcher" => Some(AgentRole::Researcher),
-                        "verifier" => Some(AgentRole::Verifier),
-                        _ => None,
-                    })
-                    .collect();
-            }
             "tools" | "recommended_tools" => {
                 recommended_tools = items();
             }
@@ -787,21 +749,12 @@ pub fn parse_skill_markdown(
     if description.is_empty() {
         description = format!("Workflow playbook for {name}");
     }
-    if roles.is_empty() {
-        roles = vec![
-            AgentRole::Conductor,
-            AgentRole::Researcher,
-            AgentRole::Coder,
-            AgentRole::Verifier,
-        ];
-    }
 
     Ok(SkillDocument {
         name,
         description,
         scope,
         domain,
-        roles,
         recommended_tools,
         auto_match,
         detect_files,

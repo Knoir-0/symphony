@@ -255,7 +255,7 @@ function mergeSubagentProgress(
       : {
           index: u.subagent_index,
           title: u.title,
-          role: u.role,
+          allow_writes: Boolean(u.allow_writes),
           status: "queued",
           worker_display_name: null,
           model_id: null,
@@ -291,7 +291,7 @@ function mergeSubagentProgress(
   const merged: LiveSubagentState = {
     index: u.subagent_index,
     title: u.title || prev.title,
-    role: u.role || prev.role,
+    allow_writes: u.allow_writes ?? prev.allow_writes,
     status: normalizedStatus,
     worker_display_name: u.worker_display_name ?? prev.worker_display_name,
     model_id: u.model_id ?? prev.model_id,

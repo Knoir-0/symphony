@@ -3,7 +3,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use symphony_core::domain::AgentRole;
 use symphony_core::{Result, SymphonyError};
 
 const DISABLED_TOOLS_FILE: &str = "disabled_tools.json";
@@ -48,7 +47,6 @@ pub struct ToolDefinition {
     pub description: String,
     pub category: ToolCategory,
     pub parameters_schema: Value,
-    pub allowed_roles: Vec<AgentRole>,
     pub permissions: Vec<ToolPermission>,
     /// Whether this tool is available in read-only/Plan mode (its `permissions` only require
     /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
@@ -95,7 +93,6 @@ impl ToolDefinition {
 /// Policy filter used to scope tools exposed to a specific agent turn.
 #[derive(Debug, Clone, Default)]
 pub struct ToolFilter {
-    pub role: Option<AgentRole>,
     /// Whether this tool is available in read-only/Plan mode (its `permissions` only require
     /// `Read`/`Network`; multi-action tools like `file`, `memory`, and `delegate_subtasks` gate
     /// mutating actions per-action via `PermissionPolicy`).
@@ -161,11 +158,9 @@ impl ToolRegistry {
         self.tools.values().cloned().collect()
     }
 
-    /// Returns tools permitted for a specific `AgentRole`, optionally restricted to read-only tools
-    /// (used by Mission Control's `Plan` read-only mode or Researcher agents).
-    pub fn tools_for_role(&self, role: AgentRole, read_only_only: bool) -> Vec<ToolDefinition> {
+    /// Returns tools permitted for read-only (Plan) or writable (Agent) mode.
+    pub fn tools_for_mode(&self, read_only_only: bool) -> Vec<ToolDefinition> {
         self.tools_for_filter(&ToolFilter {
-            role: Some(role),
             read_only: read_only_only,
             allow_web_tools: false,
             allow_git_push: false,
@@ -174,7 +169,7 @@ impl ToolRegistry {
         })
     }
 
-    /// Returns tools permitted under a full [`ToolFilter`] policy (role, granular permissions,
+    /// Returns tools permitted under a full [`ToolFilter`] policy (granular permissions,
     /// read-only mode, web opt-in, git push opt-in, and delegation availability).
     pub fn tools_for_filter(&self, filter: &ToolFilter) -> Vec<ToolDefinition> {
         let effective_permissions: Vec<ToolPermission> =
@@ -201,11 +196,6 @@ impl ToolRegistry {
             .filter(|t| {
                 if !t.enabled {
                     return false;
-                }
-                if let Some(role) = filter.role {
-                    if !t.allowed_roles.contains(&role) {
-                        return false;
-                    }
                 }
                 if !filter.allow_delegation && t.category == ToolCategory::Orchestration {
                     return false;
@@ -317,15 +307,6 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
     }
 }
 
-fn all_roles() -> Vec<AgentRole> {
-    vec![
-        AgentRole::Conductor,
-        AgentRole::Researcher,
-        AgentRole::Coder,
-        AgentRole::Verifier,
-    ]
-}
-
 fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
@@ -352,7 +333,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "max_matches": { "type": "integer", "description": "For 'grep': max matches to return globally (1-200, default 50)." }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
@@ -394,7 +374,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "dest_path": { "type": "string", "description": "For 'move': destination relative file path inside the workspace." }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: true,
@@ -415,7 +394,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "background": { "type": "boolean", "description": "If true, immediately run in the background and return a job_id so you can continue working." }
                 }
             }),
-            allowed_roles: vec![AgentRole::Conductor, AgentRole::Coder, AgentRole::Verifier],
             permissions: vec![
                 ToolPermission::Write,
                 ToolPermission::Execute,
@@ -446,7 +424,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "max_chars": { "type": "integer", "description": "For 'fetch': character cap (500-32000, default 12000)." }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read, ToolPermission::Network],
             read_only: true,
             requires_code_exec: false,
@@ -465,7 +442,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "name": { "type": "string", "description": "Exact skill name from the available skills list." }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
@@ -507,7 +483,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save', 'append' (merged with existing tags), or 'edit' (replaces tags only if provided)." }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
@@ -533,7 +508,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
@@ -558,7 +532,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "include_all_workspaces": { "type": "boolean", "description": "For 'workspace': list other registered workspaces (default true)." }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,
@@ -568,7 +541,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delegate_subtasks".into(),
-            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Coder subtasks (`role: 'coder'`) automatically receive scoped `file` (`write`/`edit`) access to their disjoint `target_files` in writable sessions (set `allow_writes: false` to keep a coder read-only). Long delegations may detach to a background job and return a job_id.".into(),
+            description: "Fan out 1 to 24 independent subagent tasks concurrently across connected Symphony LAN devices (idle/warm peers), automatically paced to fleet capacity, and return their combined outputs. Prefer this over serial local reads whenever a task spans 2+ independent files, crates, modules, or analysis angles (audits, reviews, comparisons, architecture exploration) and idle peers are available. Subagents are read-only by default; in writable Agent sessions, set `allow_writes: true` with disjoint `target_files` to grant scoped `file` (`write`/`edit`) access to those files. Long delegations may detach to a background job and return a job_id.".into(),
             category: ToolCategory::Orchestration,
             parameters_schema: json!({
                 "type": "object",
@@ -580,11 +553,11 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "allow_writes": {
                         "type": "boolean",
-                        "description": "Optional batch override. In writable sessions, 'coder' subtasks with disjoint target_files auto-enable scoped writes unless set to false."
+                        "description": "Optional batch default (default false). In writable Agent sessions, setting true grants scoped file write/edit access to each subtask's disjoint target_files."
                     },
                     "single_shot": {
                         "type": "boolean",
-                        "description": "Optional batch default. When true on 'researcher' subtasks with self-contained target_files, omits workspace tool schemas for faster single-turn prefill on small/edge peers."
+                        "description": "Optional batch default. When true on read-only subtasks with self-contained target_files, omits workspace tool schemas for faster single-turn prefill on small/edge peers."
                     },
                     "subtasks": {
                         "type": "array",
@@ -594,27 +567,25 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                             "required": ["title", "prompt"],
                             "properties": {
                                 "title": { "type": "string", "description": "Short subtask title." },
-                                "role": { "type": "string", "description": "Optional role: 'researcher' (default) or 'coder'." },
                                 "allow_writes": {
                                     "type": "boolean",
-                                    "description": "Optional per-subtask override. Only valid when role is 'coder' and target_files is non-empty and disjoint; auto-enabled in writable sessions unless set to false."
+                                    "description": "Optional per-subtask override (default false). When true in a writable Agent session with non-empty disjoint target_files, promotes this subagent from read-only to scoped file write/edit."
                                 },
                                 "single_shot": {
                                     "type": "boolean",
-                                    "description": "Optional. When true on a 'researcher' subtask, disables workspace tool schemas and runs a single-turn response against attached target_files."
+                                    "description": "Optional. When true on a read-only subtask, disables workspace tool schemas and runs a single-turn response against attached target_files."
                                 },
                                 "prompt": { "type": "string", "description": "Self-contained instructions for the subagent." },
                                 "target_files": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "Optional workspace-relative file paths to read and attach as context (supports optional line ranges like 'src/app.js:1-200' for chunking large files onto small-context peers; required and must be disjoint across write-enabled coder subtasks)."
+                                    "description": "Optional workspace-relative file paths to read and attach as context (supports optional line ranges like 'src/app.js:1-200' for chunking large files onto small-context peers; required and must be disjoint across write-enabled subtasks)."
                                 }
                             }
                         }
                     }
                 }
             }),
-            allowed_roles: all_roles(),
             permissions: vec![ToolPermission::Read],
             read_only: true,
             requires_code_exec: false,

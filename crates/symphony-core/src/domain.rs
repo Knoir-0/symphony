@@ -1197,16 +1197,6 @@ impl ConductorScore {
     }
 }
 
-/// Specialized multi-agent roles within the Symphony orchestrator (PLAN.md §6.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentRole {
-    Conductor,
-    Coder,
-    Researcher,
-    Verifier,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalStatus {
@@ -1261,7 +1251,6 @@ pub struct TaskNode {
     pub id: Uuid,
     pub goal_id: Uuid,
     pub parent_task_id: Option<Uuid>,
-    pub role: AgentRole,
     pub title: String,
     pub status: TaskStatus,
     pub depends_on: Vec<Uuid>,

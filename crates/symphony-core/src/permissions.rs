@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::domain::AgentRole;
-
 /// Runtime outcome of evaluating a tool invocation against a [`PermissionPolicy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -780,17 +778,15 @@ impl PermissionPolicy {
     }
 
     /// Returns `true` if a tool has at least one action that is not unconditionally `Deny`
-    /// under this policy + role, so prompt schemas omit completely forbidden tools.
-    pub fn tool_may_be_allowed(&self, tool_name: &str, role: AgentRole) -> bool {
+    /// under this policy, so prompt schemas omit completely forbidden tools.
+    pub fn tool_may_be_allowed(&self, tool_name: &str) -> bool {
         match tool_name {
             "manage_goal" => {
-                role == AgentRole::Conductor
-                    && self
-                        .evaluate(&ToolInvocation::Orchestration {
-                            action: OrchestrationAction::ManageGoal,
-                        })
-                        .decision
-                        != PermissionDecision::Deny
+                self.evaluate(&ToolInvocation::Orchestration {
+                    action: OrchestrationAction::ManageGoal,
+                })
+                .decision
+                    != PermissionDecision::Deny
             }
             "symphony_status" => {
                 self.evaluate(&ToolInvocation::Orchestration {
@@ -808,14 +804,12 @@ impl PermissionPolicy {
             }
             "file" | "files" | "read_file" | "list_dir" | "find_files" | "grep_search" => true,
             "edit_file" | "write_file" => {
-                matches!(role, AgentRole::Conductor | AgentRole::Coder)
-                    && self
-                        .evaluate(&ToolInvocation::File {
-                            action: FileAction::Edit,
-                            path: "probe.txt".into(),
-                        })
-                        .decision
-                        != PermissionDecision::Deny
+                self.evaluate(&ToolInvocation::File {
+                    action: FileAction::Edit,
+                    path: "probe.txt".into(),
+                })
+                .decision
+                    != PermissionDecision::Deny
             }
             "git" | "git_read" | "git_commit" | "git_remote" => false,
             "run_shell" => {

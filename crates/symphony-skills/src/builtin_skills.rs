@@ -8,7 +8,6 @@ pub fn embedded_builtin_skills() -> Vec<(&'static str, &'static str)> {
 name: codebase-explorer
 description: Rapidly map an unfamiliar repository's architecture, entrypoints, data flow, and test harness.
 domain: core_engineering
-roles: [researcher, conductor, coder]
 tools: [files, file, memory]
 auto_match: [explore, architecture, understand codebase, codebase overview, where is, how does, codebase layout, walk through]
 min_model_tier: small
@@ -28,7 +27,6 @@ min_model_tier: small
 name: implementation-planner
 description: Produce a concrete, file-level architecture and implementation plan in read-only Plan mode before editing code.
 domain: core_engineering
-roles: [researcher, conductor, coder]
 tools: [files, file]
 auto_match: [architect, proposal, spec, breakdown, implementation plan, architecture plan, design doc, design plan]
 min_model_tier: small
@@ -50,7 +48,6 @@ min_model_tier: small
 name: mesh-delegation
 description: Proactively orchestrate work across connected Symphony LAN devices via parallel subagents (`delegate_subtasks`).
 domain: core_engineering
-roles: [conductor, researcher, coder]
 tools: [symphony_status, delegate_subtasks, files, file]
 auto_match: [orchestrate, orchestration, parallel, delegate, subagent, multi-file, multi-crate, across devices, across crates, across modules, whole codebase, entire codebase, all crates, frontend and backend, backend and frontend, mesh, fan out, connected devices, fleet]
 min_model_tier: small
@@ -64,7 +61,7 @@ min_model_tier: small
    - Call `symphony_status` (`scope: "mesh"`) for capacity, models, context, and thermals; attach exact `target_files` and output format.
    - **Uncalibrated peers** (0 turns): send 1 canary (`<=200` lines) first.
    - **Edge peers** (`<=12K` ctx / `<15 tok/s`): chunk >200-line files with ~15-line overlap (`file.js:1-200`, `file.js:186-399`), cap output, and ask for 1-line invariant checks (avoid "find bugs or say NO BUGS").
-   - **Writes & Async**: For `role: "coder"` (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` to work locally in parallel (results arrive automatically when finished).
+   - **Writes & Async**: In Agent mode (non-Plan), set `"allow_writes": true` with disjoint `target_files`. Use `"background": true` to work locally in parallel (results arrive automatically when finished).
 3. **Synthesis**:
    - Scout paths/symbols first and merge subagent outputs into one deduplicated answer with `file:line` refs.
 "#,
@@ -75,7 +72,6 @@ min_model_tier: small
 name: bug-hunter-debugger
 description: Systematically reproduce, root-cause, and fix software bugs, CI build/compile failures, lint errors, and regressions.
 domain: core_engineering
-roles: [researcher, coder, conductor, verifier]
 tools: [files, file, run_shell]
 auto_match: [bug, crash, panic, failing, broken, regression, debug, runtime error, error message, throws error, compile error, lint error, build failed, clippy error, typecheck failed, stack trace]
 min_model_tier: small
@@ -96,7 +92,6 @@ min_model_tier: small
 name: tdd-and-testing
 description: Implement features with TDD and expand deterministic test coverage for edge cases and error paths.
 domain: core_engineering
-roles: [conductor, coder, researcher, verifier]
 tools: [files, file, run_shell]
 auto_match: [add feature, new feature, build feature, create feature, add support, add endpoint, add command, tdd, add test, write test, test coverage, coverage, unit test, integration test, edge case, missing test]
 min_model_tier: small
@@ -116,7 +111,6 @@ min_model_tier: small
 name: safe-refactor
 description: Refactor code structure without changing external behavior, verified at every step by tests and diffs.
 domain: core_engineering
-roles: [conductor, coder, verifier]
 tools: [files, file, run_shell]
 auto_match: [refactor, clean up, simplify, deduplicate, modularize]
 min_model_tier: small
@@ -135,7 +129,6 @@ min_model_tier: small
 name: ui-mockup-designer
 description: Design self-contained interactive HTML/CSS/SVG mockups and widgets rendered inline in Symphony's sandboxed preview and Canvas Focus.
 domain: core_engineering
-roles: [conductor, coder, researcher]
 tools: [file, files]
 auto_match: [mockup, mock-up, wireframe, prototype, ui design, layout options, interactive widget, html preview, visual demo, svg diagram]
 min_model_tier: small
@@ -155,7 +148,6 @@ min_model_tier: small
 name: api-contract-engineer
 description: Evolve REST, RPC, GraphQL, and IPC contracts safely with boundary validation and synced client/server types.
 domain: core_engineering
-roles: [conductor, coder, researcher, verifier]
 tools: [files, file, run_shell]
 auto_match: [api contract, ipc, endpoint, rest api, graphql, rpc, breaking change, request schema, response schema, payload, webhook, openapi]
 min_model_tier: small
@@ -174,7 +166,6 @@ min_model_tier: small
 name: database-sql-engineer
 description: Design safe SQLite/Postgres/MySQL schemas, additive migrations, indexed queries, and transactional data access.
 domain: core_engineering
-roles: [conductor, coder, researcher, verifier]
 tools: [files, file, run_shell]
 auto_match: [sql, sqlite, postgres, postgresql, mysql, database, migration, schema migration, query plan, sqlx, diesel, rusqlite, prisma, drizzle, alembic, orm]
 min_model_tier: small
@@ -194,7 +185,6 @@ min_model_tier: small
 name: rust-systems-engineer
 description: Idiomatic Rust development covering ownership, async Tokio, error handling, Cargo workspaces, and Clippy.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [Cargo.toml]
 auto_match: [rust, cargo, crate, tokio, clippy, borrow, lifetime, trait, serde, rustc, rustfmt, ".rs"]
@@ -216,7 +206,6 @@ min_model_tier: small
 name: typescript-js-engineer
 description: Modern TypeScript, JavaScript, Node.js, and React/Vite/Tailwind engineering with strict type safety.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [package.json, tsconfig.json]
 auto_match: [react, typescript, javascript, node, nodejs, tsx, vite, nextjs, tailwind, css, ".ts", ".tsx", ".js", ".jsx"]
@@ -236,7 +225,6 @@ min_model_tier: small
 name: python-backend-engineer
 description: Clean Python 3.10+ engineering with type hints, pytest/unittest, ruff linting, and virtual environment awareness.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [pyproject.toml, requirements.txt, setup.py, Pipfile, uv.lock]
 auto_match: [python, pytest, fastapi, django, flask, pyproject, ruff, pip, ".py"]
@@ -255,7 +243,6 @@ min_model_tier: small
 name: go-backend-engineer
 description: Idiomatic Go engineering with explicit error handling, context propagation, go test, and go vet.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [go.mod]
 auto_match: [golang, go.mod, goroutine, channel, go test, go vet, go build, go run, go mod, gofmt, ".go"]
@@ -276,7 +263,6 @@ min_model_tier: small
 name: cpp-systems-engineer
 description: Modern C and C++ systems engineering covering CMake/Meson builds, RAII/memory safety, clang-tidy, and ctest.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [CMakeLists.txt, meson.build, compile_commands.json, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [cmake, meson, c++, cpp, clang, gcc, ctest, segfault, valgrind, sanitizer, header file, ".c", ".cc", ".cpp", ".h", ".hpp"]
@@ -297,7 +283,6 @@ min_model_tier: small
 name: jvm-kotlin-java-engineer
 description: Idiomatic Java and Kotlin engineering for JVM backends and Android apps using Gradle or Maven wrappers.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [pom.xml, build.gradle, build.gradle.kts, settings.gradle, settings.gradle.kts]
 auto_match: [java, kotlin, gradle, maven, jvm, spring boot, junit, android, coroutine, ktlint, checkstyle, ".java", ".kt", ".kts"]
@@ -318,7 +303,6 @@ min_model_tier: small
 name: swift-apple-engineer
 description: Idiomatic Swift engineering for macOS, iOS, and SwiftPM packages with strict concurrency and XCTest/Swift Testing.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: [Package.swift, "*.xcodeproj", "*.xcworkspace"]
 auto_match: [swift, swiftpm, swiftui, xcode, xctest, cocoa, appkit, uikit, sendable, mainactor, ".swift"]
@@ -339,7 +323,6 @@ min_model_tier: small
 name: csharp-dotnet-engineer
 description: Modern C# and .NET engineering with nullable reference types, async/CancellationToken propagation, and dotnet test.
 domain: language_stack
-roles: [conductor, coder, researcher, verifier]
 tools: [file, files, run_shell]
 detect_files: ["*.csproj", "*.sln", Directory.Build.props, global.json]
 auto_match: [csharp, "c#", dotnet, aspnet, nuget, csproj, xunit, nunit, mstest, blazor, linq, ".cs"]
@@ -360,7 +343,6 @@ min_model_tier: small
 name: pr-code-reviewer
 description: Conduct a thorough, actionable code review of diffs focusing on correctness, edge cases, and maintainability.
 domain: quality_security
-roles: [verifier, conductor, researcher]
 tools: [file, files, run_shell]
 auto_match: [code review, review diff, review pr, audit diff, check pr, inspect changes, review changes]
 min_model_tier: small
@@ -379,7 +361,6 @@ min_model_tier: small
 name: security-auditor
 description: Audit code and diffs for injection, path traversal, auth bypass, secret leaks, and unsafe command execution.
 domain: quality_security
-roles: [verifier, researcher, conductor]
 tools: [files, file]
 auto_match: [security, vulnerability, security audit, auth bypass, injection, path traversal, tls, secret leak, cve, xss, csrf]
 min_model_tier: small
@@ -398,7 +379,6 @@ min_model_tier: small
 name: performance-profiler
 description: Identify algorithmic bottlenecks, excessive allocations, blocking I/O on async threads, and N+1 queries.
 domain: quality_security
-roles: [conductor, researcher, coder, verifier]
 tools: [files, file, run_shell]
 auto_match: [performance, latency, memory leak, memory usage, benchmark, bottleneck, profile]
 min_model_tier: small
@@ -417,7 +397,6 @@ min_model_tier: small
 name: shell-devops-engineer
 description: Safe shell scripting, CI workflows, Dockerfiles, systemd/launchd services, and packaging automation.
 domain: git_docs_ops
-roles: [conductor, coder, verifier]
 tools: [file, files, run_shell]
 detect_files: [Dockerfile, docker-compose.yml, compose.yml, Makefile, Justfile, .github, .gitlab-ci.yml, mise.toml, scripts, packaging]
 auto_match: [bash, shell script, dockerfile, docker, ci workflow, github actions, systemd, launchd, packaging, deploy]
@@ -436,7 +415,6 @@ min_model_tier: small
 name: dependency-upgrader
 description: Safely check and upgrade project dependencies using package registries, changelog research, and test verification.
 domain: git_docs_ops
-roles: [conductor, coder, researcher]
 tools: [file, web, run_shell]
 detect_files: [Cargo.toml, package.json, pyproject.toml, requirements.txt, Pipfile, uv.lock, go.mod, pom.xml, build.gradle, build.gradle.kts, Package.swift, "*.csproj", CMakeLists.txt, vcpkg.json, conanfile.py, conanfile.txt]
 auto_match: [upgrade dependency, update dependency, bump version, outdated, crate version, npm update, upgrade crate, upgrade package]
@@ -456,7 +434,6 @@ min_model_tier: small
 name: api-docs-writer
 description: Write accurate, concise READMEs, API docs, architecture notes, and inline doc comments grounded in actual code.
 domain: git_docs_ops
-roles: [conductor, coder, researcher]
 tools: [files, file]
 auto_match: [write docs, update docs, documentation, readme, docstring, api docs, changelog, doc comment]
 min_model_tier: small

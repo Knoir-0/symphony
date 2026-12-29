@@ -760,9 +760,9 @@ impl SymphonyStore {
         for t in &bundle.tasks {
             tx.execute(
                 "INSERT INTO tasks (
-                    id, goal_id, parent_task_id, role, title, status,
+                    id, goal_id, parent_task_id, title, status,
                     depends_on_json, packet_json, assigned_node_id, retry_count, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                     status = excluded.status,
                     depends_on_json = excluded.depends_on_json,
@@ -774,7 +774,6 @@ impl SymphonyStore {
                     t.id.to_string(),
                     t.goal_id.to_string(),
                     t.parent_task_id.map(|u| u.to_string()),
-                    to_json_enum(t.role)?,
                     &t.title,
                     to_json_enum(t.status)?,
                     serde_json::to_string(&t.depends_on)?,
