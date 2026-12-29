@@ -2250,7 +2250,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           data-user-turn-id={entry.id}
                           className="flex justify-end scroll-mt-4"
                         >
-                          <div className="max-w-[85%] rounded-2xl rounded-br-md border border-violet-400/35 bg-violet-500/15 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-zinc-100 space-y-2">
+                          <div className="max-w-[85%] min-w-0 rounded-2xl rounded-br-md border border-violet-400/35 bg-violet-500/15 px-4 py-2.5 text-sm leading-relaxed break-words text-zinc-100 space-y-2">
                             {msgAttachments.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
                                 {msgAttachments.map((att) => (
@@ -2262,7 +2262,12 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               </div>
                             )}
                             {entry.message.content && (
-                              <div>{entry.message.content}</div>
+                              <MarkdownContent
+                                content={entry.message.content}
+                                disableThinking
+                                preserveLineBreaks
+                                className="[&_ol]:space-y-2"
+                              />
                             )}
                           </div>
                         </div>

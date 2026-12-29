@@ -40,7 +40,52 @@ import { JsonTreeBlock } from "./markdown/JsonTreeBlock";
 import { MermaidBlock } from "./markdown/MermaidBlock";
 import { MathBlock } from "./markdown/MathBlock";
 
+interface MdastNode {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+}
+
+function transformSoftBreaks(node: MdastNode): void {
+  if (!Array.isArray(node.children)) return;
+  const next: MdastNode[] = [];
+  let changed = false;
+
+  for (const child of node.children) {
+    if (
+      child.type === "text" &&
+      typeof child.value === "string" &&
+      child.value.includes("\n")
+    ) {
+      changed = true;
+      const parts = child.value.split(/\r?\n/);
+      for (let i = 0; i < parts.length; i += 1) {
+        if (parts[i].length > 0) {
+          next.push({ type: "text", value: parts[i] });
+        }
+        if (i < parts.length - 1) {
+          next.push({ type: "break" });
+        }
+      }
+    } else {
+      transformSoftBreaks(child);
+      next.push(child);
+    }
+  }
+
+  if (changed) {
+    node.children = next;
+  }
+}
+
+function remarkSoftBreaks() {
+  return (tree: MdastNode) => {
+    transformSoftBreaks(tree);
+  };
+}
+
 const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS_WITH_BREAKS = [remarkGfm, remarkSoftBreaks];
 
 const DIFF_LANGUAGES = new Set(["diff", "patch"]);
 const CSV_LANGUAGES = new Set(["csv", "tsv"]);
@@ -602,6 +647,8 @@ interface MarkdownContentProps {
   content: string;
   compact?: boolean;
   isStreaming?: boolean;
+  disableThinking?: boolean;
+  preserveLineBreaks?: boolean;
   onExpandPreview?: (payload: ExpandPreviewPayload) => void;
   className?: string;
 }
@@ -721,10 +768,19 @@ export const MarkdownContent = memo(function MarkdownContent({
   content,
   compact = false,
   isStreaming = false,
+  disableThinking = false,
+  preserveLineBreaks = false,
   onExpandPreview,
   className = "",
 }: MarkdownContentProps) {
-  const segments = splitThinkingSegments(content);
+  const segments: ContentSegment[] = disableThinking
+    ? content.trim().length > 0
+      ? [{ kind: "markdown", text: content }]
+      : []
+    : splitThinkingSegments(content);
+  const remarkPlugins = preserveLineBreaks
+    ? REMARK_PLUGINS_WITH_BREAKS
+    : REMARK_PLUGINS;
   const components = compact
     ? isStreaming
       ? COMPACT_STREAMING_COMPONENTS
@@ -749,7 +805,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           ) : (
             <ReactMarkdown
               key={`md-${idx}`}
-              remarkPlugins={REMARK_PLUGINS}
+              remarkPlugins={remarkPlugins}
               components={components}
             >
               {seg.text}

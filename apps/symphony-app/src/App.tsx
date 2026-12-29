@@ -2643,9 +2643,12 @@ export default function App() {
       for (const q of [...existing, ...updated]) {
         byId.set(q.id, q);
       }
+      const isSingle = answers.length === 1;
       const lines = answers.map((ans, idx) => {
         const q = byId.get(ans.question_id);
-        const promptTitle = q?.question ?? `Question ${idx + 1}`;
+        const promptTitle = (q?.question ?? `Question ${idx + 1}`)
+          .replace(/\r?\n+/g, " ")
+          .trim();
         const parts: string[] = [];
         if (ans.selected_options.length > 0) {
           parts.push(ans.selected_options.join(", "));
@@ -2654,7 +2657,11 @@ export default function App() {
           parts.push(ans.custom_answer.trim());
         }
         const answerText = parts.join(" — ") || "(no reply)";
-        return `${idx + 1}. **${promptTitle}**\n   ${answerText}`;
+        if (isSingle) {
+          return `**${promptTitle}**  \n${answerText}`;
+        }
+        const indentedAnswer = answerText.replace(/\r?\n/g, "  \n   ");
+        return `${idx + 1}. **${promptTitle}**  \n   ${indentedAnswer}`;
       });
       const formattedReply = lines.join("\n\n");
       await dispatchChatPrompt(goalId, formattedReply);
