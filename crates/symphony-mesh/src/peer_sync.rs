@@ -33,11 +33,11 @@ use crate::{
     build_local_txt_record, build_mtls_http_client, build_pairing_http_client,
     detect_primary_lan_ip, probe_mtls_websocket_roundtrip, AbortedGoalRecord,
     ActiveChatStreamSnapshot, AutomationSyncDelegate, ChatSyncDigest, ElectedConductorView,
-    FleetLocalNodeView, FleetOverviewSnapshot, IdleSharePreset, JoinAuthMethod, JoinMeshRequest,
-    LanCachedModelBlob, LivePeerEntry, MeshInner, MeshLiveChatEvent, MeshManager,
-    NodeAnnouncementBundle, PairJoinRequest, PairJoinResponse, PairedPeerStatusView,
-    PairingTicketWithQr, RemoteActiveAutomationRunsPayload, RemoteAutomationCancelResponse,
-    RemoteLiveChatEventsBatch,
+    FleetLocalNodeView, FleetOverviewSnapshot, GoalReadStateEntry, GoalReadStateSyncPayload,
+    IdleSharePreset, JoinAuthMethod, JoinMeshRequest, LanCachedModelBlob, LivePeerEntry, MeshInner,
+    MeshLiveChatEvent, MeshManager, NodeAnnouncementBundle, PairJoinRequest, PairJoinResponse,
+    PairedPeerStatusView, PairingTicketWithQr, RemoteActiveAutomationRunsPayload,
+    RemoteAutomationCancelResponse, RemoteLiveChatEventsBatch,
 };
 
 const ABORTED_GOAL_GRACE_WINDOW: Duration = Duration::from_secs(8);
@@ -191,11 +191,14 @@ impl MeshInner {
             .list_chat_digests()
             .unwrap_or_default()
             .into_iter()
-            .map(|(goal_id, updated_at, message_count)| ChatSyncDigest {
-                goal_id,
-                updated_at,
-                message_count,
-            })
+            .map(
+                |(goal_id, updated_at, message_count, last_read_at)| ChatSyncDigest {
+                    goal_id,
+                    updated_at,
+                    message_count,
+                    last_read_at,
+                },
+            )
             .collect()
     }
 
@@ -256,6 +259,34 @@ impl MeshInner {
         });
     }
 
+    pub(crate) async fn broadcast_goal_read_states(&self, entries: Vec<GoalReadStateEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let Ok(identity) = self.current_identity() else {
+            return;
+        };
+        let peers = self.online_workspace_sync_peers();
+        if peers.is_empty() {
+            return;
+        }
+
+        let payload = GoalReadStateSyncPayload { entries };
+        tokio::spawn(async move {
+            for (pid, addr) in peers {
+                if let Ok((client, base_url)) = build_mtls_http_client(&identity, Some(&pid), addr)
+                {
+                    let _ = client
+                        .post(format!("{base_url}/mesh/v1/goals/read-state"))
+                        .timeout(Duration::from_secs(4))
+                        .json(&payload)
+                        .send()
+                        .await;
+                }
+            }
+        });
+    }
+
     pub(crate) async fn broadcast_goal_deleted(&self, goal_id: Uuid) {
         let Ok(identity) = self.current_identity() else {
             return;
@@ -309,16 +340,18 @@ impl MeshInner {
             .into_iter()
             .collect();
 
-        let local_map: BTreeMap<Uuid, (DateTime<Utc>, usize)> = self
+        type ChatDigestState = (DateTime<Utc>, usize, Option<DateTime<Utc>>);
+
+        let local_map: BTreeMap<Uuid, ChatDigestState> = self
             .runtime
             .store()
             .list_chat_digests()
             .unwrap_or_default()
             .into_iter()
-            .map(|(id, ts, cnt)| (id, (ts, cnt)))
+            .map(|(id, ts, cnt, read_at)| (id, (ts, cnt, read_at)))
             .collect();
 
-        let mut remote_map: BTreeMap<Uuid, (DateTime<Utc>, usize)> = BTreeMap::new();
+        let mut remote_map: BTreeMap<Uuid, ChatDigestState> = BTreeMap::new();
         for d in remote_digests {
             if local_deleted_set.contains(&d.goal_id) {
                 let _ = client
@@ -328,10 +361,10 @@ impl MeshInner {
                     .await;
                 continue;
             }
-            remote_map.insert(d.goal_id, (d.updated_at, d.message_count));
+            remote_map.insert(d.goal_id, (d.updated_at, d.message_count, d.last_read_at));
             let need_pull = match local_map.get(&d.goal_id) {
                 None => true,
-                Some((local_ts, local_cnt)) => {
+                Some((local_ts, local_cnt, _)) => {
                     d.message_count > *local_cnt || d.updated_at > *local_ts
                 }
             };
@@ -344,20 +377,45 @@ impl MeshInner {
                 {
                     if resp.status().is_success() {
                         if let Ok(bundle) = resp.json::<GoalDetailBundle>().await {
-                            let _ = self.runtime.store().sync_goal_bundle(&bundle);
+                            if self.runtime.store().sync_goal_bundle(&bundle).is_ok() {
+                                self.publish_live_chat_event(
+                                    MeshLiveChatEvent::BundleSynced { goal_id: d.goal_id },
+                                    false,
+                                );
+                            }
                         }
+                    }
+                }
+            } else if let Some(remote_read) = d.last_read_at {
+                let local_read = local_map.get(&d.goal_id).and_then(|(_, _, r)| *r);
+                if local_read.map_or(true, |lr| remote_read > lr) {
+                    if let Ok(true) = self
+                        .runtime
+                        .store()
+                        .merge_goal_read_state(d.goal_id, remote_read)
+                    {
+                        self.publish_live_chat_event(
+                            MeshLiveChatEvent::ReadStateUpdated {
+                                goal_id: d.goal_id,
+                                last_read_at: remote_read,
+                            },
+                            false,
+                        );
                     }
                 }
             }
         }
 
-        for (goal_id, (local_ts, local_cnt)) in local_map {
+        let mut read_state_pushes: Vec<GoalReadStateEntry> = Vec::new();
+        for (goal_id, (local_ts, local_cnt, local_read)) in local_map {
             if remote_deleted_set.contains(&goal_id) || local_deleted_set.contains(&goal_id) {
                 continue;
             }
             let need_push = match remote_map.get(&goal_id) {
                 None => true,
-                Some((remote_ts, remote_cnt)) => local_cnt > *remote_cnt || local_ts > *remote_ts,
+                Some((remote_ts, remote_cnt, _)) => {
+                    local_cnt > *remote_cnt || local_ts > *remote_ts
+                }
             };
             if need_push {
                 if let Ok(Some(bundle)) = self.runtime.store().get_goal_bundle(goal_id) {
@@ -368,7 +426,27 @@ impl MeshInner {
                         .send()
                         .await;
                 }
+            } else if let Some(lr) = local_read {
+                let remote_read = remote_map.get(&goal_id).and_then(|(_, _, r)| *r);
+                if remote_read.map_or(true, |rr| lr > rr) {
+                    read_state_pushes.push(GoalReadStateEntry {
+                        goal_id,
+                        last_read_at: lr,
+                    });
+                }
             }
+        }
+
+        if !read_state_pushes.is_empty() {
+            let payload = GoalReadStateSyncPayload {
+                entries: read_state_pushes,
+            };
+            let _ = client
+                .post(format!("{base_url}/mesh/v1/goals/read-state"))
+                .timeout(Duration::from_secs(4))
+                .json(&payload)
+                .send()
+                .await;
         }
     }
 
@@ -1066,7 +1144,9 @@ impl MeshInner {
                 MeshLiveChatEvent::TurnFinished { .. } => {
                     map.remove(&goal_id);
                 }
-                MeshLiveChatEvent::TitleUpdated { .. } | MeshLiveChatEvent::BundleSynced { .. } => {
+                MeshLiveChatEvent::TitleUpdated { .. }
+                | MeshLiveChatEvent::BundleSynced { .. }
+                | MeshLiveChatEvent::ReadStateUpdated { .. } => {
                     // Metadata / sync notifications do not create or mutate active stream blocks.
                 }
                 MeshLiveChatEvent::Delta { delta, .. } => {
@@ -1121,7 +1201,9 @@ impl MeshInner {
             let gid = evt.goal_id();
             if matches!(
                 evt,
-                MeshLiveChatEvent::TitleUpdated { .. } | MeshLiveChatEvent::BundleSynced { .. }
+                MeshLiveChatEvent::TitleUpdated { .. }
+                    | MeshLiveChatEvent::BundleSynced { .. }
+                    | MeshLiveChatEvent::ReadStateUpdated { .. }
             ) {
                 self.publish_live_chat_event(evt, false);
                 continue;

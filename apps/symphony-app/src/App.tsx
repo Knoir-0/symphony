@@ -50,6 +50,8 @@ import {
   listPendingQuestionGoalIds,
   listPermissionApprovals,
   listSkills,
+  markAllChatsRead,
+  markChatRead,
   recordErrorLog,
   resolvePermissionApproval,
   sendChatMessage,
@@ -725,33 +727,83 @@ export default function App() {
   const [unreadGoalIds, setUnreadGoalIds] = useState<Record<string, boolean>>(
     {},
   );
+  const unreadGoalIdsRef = useRef<Record<string, boolean>>({});
   const [chatErrorByGoal, setChatErrorByGoal] = useState<
     Record<string, string>
   >({});
 
-  const markGoalUnreadIfBackground = useCallback((goalId: string) => {
-    if (
-      pendingDeleteGoalIdsRef.current.has(goalId) ||
-      activeGoalRef.current === goalId
-    ) {
-      return;
-    }
-    setUnreadGoalIds((prev) =>
-      prev[goalId] ? prev : { ...prev, [goalId]: true },
-    );
+  const persistGoalRead = useCallback((goalId: string) => {
+    if (pendingDeleteGoalIdsRef.current.has(goalId)) return;
+    void markChatRead(goalId)
+      .then((readAt) => {
+        if (!readAt) return;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === goalId
+              ? { ...s, last_read_at: readAt, is_unread: false }
+              : s,
+          ),
+        );
+      })
+      .catch(() => {});
   }, []);
 
-  const clearGoalUnread = useCallback((goalId: string) => {
-    setUnreadGoalIds((prev) => {
-      if (!(goalId in prev)) return prev;
-      const next = { ...prev };
-      delete next[goalId];
-      return next;
-    });
-  }, []);
+  const markGoalUnreadIfBackground = useCallback(
+    (goalId: string) => {
+      if (pendingDeleteGoalIdsRef.current.has(goalId)) {
+        return;
+      }
+      if (activeGoalRef.current === goalId) {
+        persistGoalRead(goalId);
+        return;
+      }
+      setUnreadGoalIds((prev) => {
+        if (prev[goalId]) return prev;
+        const next = { ...prev, [goalId]: true };
+        unreadGoalIdsRef.current = next;
+        return next;
+      });
+    },
+    [persistGoalRead],
+  );
+
+  const clearGoalUnread = useCallback(
+    (goalId: string) => {
+      const wasUnread = Boolean(unreadGoalIdsRef.current[goalId]);
+      setUnreadGoalIds((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        unreadGoalIdsRef.current = next;
+        return next;
+      });
+      if (wasUnread && !pendingDeleteGoalIdsRef.current.has(goalId)) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === goalId && s.is_unread ? { ...s, is_unread: false } : s,
+          ),
+        );
+        persistGoalRead(goalId);
+      }
+    },
+    [persistGoalRead],
+  );
 
   const clearAllUnread = useCallback(() => {
+    unreadGoalIdsRef.current = {};
     setUnreadGoalIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setSessions((prev) =>
+      prev.some((s) => s.is_unread)
+        ? prev.map((s) => (s.is_unread ? { ...s, is_unread: false } : s))
+        : prev,
+    );
+    void markAllChatsRead()
+      .then((count) => {
+        if (count > 0) {
+          void refreshSessionsRef.current();
+        }
+      })
+      .catch(() => {});
   }, []);
   const [lastTurnTpsByGoal, setLastTurnTpsByGoal] = useState<
     Record<string, number>
@@ -1030,7 +1082,33 @@ export default function App() {
       const filtered = list.filter(
         (s) => !pendingDeleteGoalIdsRef.current.has(s.id),
       );
-      setSessions(filtered);
+      const effectiveActiveId =
+        activeGoalRef.current &&
+        filtered.some((s) => s.id === activeGoalRef.current)
+          ? activeGoalRef.current
+          : (filtered[0]?.id ?? null);
+      const nextUnread: Record<string, boolean> = {};
+      let shouldMarkActiveRead = false;
+      for (const s of filtered) {
+        if (!s.is_unread) continue;
+        if (s.id === effectiveActiveId) {
+          shouldMarkActiveRead = true;
+        } else {
+          nextUnread[s.id] = true;
+        }
+      }
+      unreadGoalIdsRef.current = nextUnread;
+      setUnreadGoalIds(nextUnread);
+      setSessions(
+        shouldMarkActiveRead && effectiveActiveId
+          ? filtered.map((s) =>
+              s.id === effectiveActiveId ? { ...s, is_unread: false } : s,
+            )
+          : filtered,
+      );
+      if (shouldMarkActiveRead && effectiveActiveId) {
+        persistGoalRead(effectiveActiveId);
+      }
       setPendingQuestionGoalIds(() => {
         const next: Record<string, boolean> = {};
         for (const gid of pendingQGoalIds) {
@@ -1077,7 +1155,7 @@ export default function App() {
         details: String(err),
       });
     }
-  }, [setActiveProjectId, setExpandedProjectIds]);
+  }, [persistGoalRead, setActiveProjectId, setExpandedProjectIds]);
   refreshSessionsRef.current = refreshSessions;
 
   const {
@@ -1577,6 +1655,21 @@ export default function App() {
             })
             .catch(() => {});
         }
+      } else if (payload.kind === "read_state_updated") {
+        setUnreadGoalIds((prev) => {
+          if (!(gid in prev)) return prev;
+          const next = { ...prev };
+          delete next[gid];
+          unreadGoalIdsRef.current = next;
+          return next;
+        });
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === gid
+              ? { ...s, is_unread: false, last_read_at: payload.last_read_at }
+              : s,
+          ),
+        );
       } else if (payload.kind === "bundle_synced") {
         setBundleSyncNonceByGoal((prev) => ({
           ...prev,

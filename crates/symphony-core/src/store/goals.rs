@@ -14,6 +14,16 @@ use super::{
     SymphonyStore,
 };
 
+pub type ChatDigestRow = (Uuid, DateTime<Utc>, usize, Option<DateTime<Utc>>);
+
+struct GoalReadCandidate {
+    goal_id: Uuid,
+    updated_at: DateTime<Utc>,
+    existing_read: Option<DateTime<Utc>>,
+    latest_assistant: Option<DateTime<Utc>>,
+    latest_msg: Option<DateTime<Utc>>,
+}
+
 impl SymphonyStore {
     pub fn create_goal(
         &self,
@@ -34,6 +44,8 @@ impl SymphonyStore {
             conductor_node_id,
             created_at: now,
             updated_at: now,
+            last_read_at: Some(now),
+            is_unread: false,
         };
 
         let mut guard = self.lock()?;
@@ -41,8 +53,8 @@ impl SymphonyStore {
         tx.execute(
             "INSERT INTO goals (
                 id, workspace_id, title, prompt, status,
-                worktree_path, branch_name, conductor_node_id, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                worktree_path, branch_name, conductor_node_id, created_at, updated_at, last_read_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 goal.id.to_string(),
                 goal.workspace_id.map(|u| u.to_string()),
@@ -54,6 +66,7 @@ impl SymphonyStore {
                 goal.conductor_node_id.as_ref().map(|n| n.as_str()),
                 goal.created_at.to_rfc3339(),
                 goal.updated_at.to_rfc3339(),
+                goal.last_read_at.map(|ts| ts.to_rfc3339()),
             ],
         )?;
         append_event_tx(
@@ -91,9 +104,14 @@ impl SymphonyStore {
         let guard = self.lock()?;
         let goal = guard
             .query_row(
-                "SELECT id, workspace_id, title, prompt, status, worktree_path,
-                        branch_name, conductor_node_id, created_at, updated_at
-                 FROM goals WHERE id = ?1",
+                "SELECT g.id, g.workspace_id, g.title, g.prompt, g.status, g.worktree_path,
+                        g.branch_name, g.conductor_node_id, g.created_at, g.updated_at,
+                        g.last_read_at,
+                        (SELECT m.created_at FROM messages m
+                         WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
+                         ORDER BY julianday(m.created_at) DESC, m.id DESC
+                         LIMIT 1)
+                 FROM goals g WHERE g.id = ?1",
                 params![goal_id.to_string()],
                 map_goal_row,
             )
@@ -104,9 +122,14 @@ impl SymphonyStore {
     pub fn list_goals(&self) -> Result<Vec<Goal>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT id, workspace_id, title, prompt, status, worktree_path,
-                    branch_name, conductor_node_id, created_at, updated_at
-             FROM goals ORDER BY created_at DESC",
+            "SELECT g.id, g.workspace_id, g.title, g.prompt, g.status, g.worktree_path,
+                    g.branch_name, g.conductor_node_id, g.created_at, g.updated_at,
+                    g.last_read_at,
+                    (SELECT m.created_at FROM messages m
+                     WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
+                     ORDER BY julianday(m.created_at) DESC, m.id DESC
+                     LIMIT 1)
+             FROM goals g ORDER BY g.created_at DESC",
         )?;
         let rows = stmt.query_map([], map_goal_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -116,13 +139,152 @@ impl SymphonyStore {
     pub fn list_chat_goals(&self) -> Result<Vec<Goal>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT id, workspace_id, title, prompt, status, worktree_path,
-                    branch_name, conductor_node_id, created_at, updated_at
-             FROM goals WHERE workspace_id IS NULL ORDER BY created_at DESC",
+            "SELECT g.id, g.workspace_id, g.title, g.prompt, g.status, g.worktree_path,
+                    g.branch_name, g.conductor_node_id, g.created_at, g.updated_at,
+                    g.last_read_at,
+                    (SELECT m.created_at FROM messages m
+                     WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
+                     ORDER BY julianday(m.created_at) DESC, m.id DESC
+                     LIMIT 1)
+             FROM goals g WHERE g.workspace_id IS NULL ORDER BY g.created_at DESC",
         )?;
         let rows = stmt.query_map([], map_goal_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// Marks `goal_id` as read by advancing `last_read_at` to at least `max(now, updated_at, latest_message_at)`
+    /// so clock skew between peers can never leave a freshly-read chat marked unread.
+    /// Does not modify `goals.updated_at`.
+    pub fn mark_goal_read(&self, goal_id: Uuid) -> Result<Option<DateTime<Utc>>> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let existing: Option<(String, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT g.updated_at, g.last_read_at,
+                        (SELECT m.created_at FROM messages m
+                         WHERE m.goal_id = g.id
+                         ORDER BY julianday(m.created_at) DESC, m.id DESC
+                         LIMIT 1)
+                 FROM goals g WHERE g.id = ?1",
+                params![goal_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((updated_raw, last_read_raw, latest_msg_raw)) = existing else {
+            return Ok(None);
+        };
+        let updated_at = parse_dt(&updated_raw);
+        let existing_read = last_read_raw.as_deref().map(parse_dt);
+        let latest_msg = latest_msg_raw.as_deref().map(parse_dt);
+        let target_read = [Some(now), existing_read, Some(updated_at), latest_msg]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(now);
+
+        if existing_read.map_or(true, |cur| target_read > cur) {
+            tx.execute(
+                "UPDATE goals SET last_read_at = ?1 WHERE id = ?2",
+                params![target_read.to_rfc3339(), goal_id.to_string()],
+            )?;
+            tx.commit()?;
+        }
+        Ok(Some(target_read))
+    }
+
+    /// Marks all currently unread goals as read in a single transaction, returning the updated
+    /// `(goal_id, last_read_at)` pairs for mesh broadcast.
+    pub fn mark_all_goals_read(&self) -> Result<Vec<(Uuid, DateTime<Utc>)>> {
+        let now = Utc::now();
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let rows: Vec<GoalReadCandidate> = {
+            let mut stmt = tx.prepare(
+                "SELECT g.id, g.updated_at, g.last_read_at,
+                        (SELECT m.created_at FROM messages m
+                         WHERE m.goal_id = g.id AND m.sender_role IN ('conductor', 'worker')
+                         ORDER BY julianday(m.created_at) DESC, m.id DESC
+                         LIMIT 1),
+                        (SELECT m.created_at FROM messages m
+                         WHERE m.goal_id = g.id
+                         ORDER BY julianday(m.created_at) DESC, m.id DESC
+                         LIMIT 1)
+                 FROM goals g",
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                Ok(GoalReadCandidate {
+                    goal_id: parse_uuid(&row.get::<_, String>(0)?),
+                    updated_at: parse_dt(&row.get::<_, String>(1)?),
+                    existing_read: row.get::<_, Option<String>>(2)?.as_deref().map(parse_dt),
+                    latest_assistant: row.get::<_, Option<String>>(3)?.as_deref().map(parse_dt),
+                    latest_msg: row.get::<_, Option<String>>(4)?.as_deref().map(parse_dt),
+                })
+            })?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut updated = Vec::new();
+        for row in rows {
+            let is_unread = match (row.latest_assistant, row.existing_read) {
+                (Some(latest), Some(read_at)) => latest > read_at,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if !is_unread {
+                continue;
+            }
+            let target_read = [
+                Some(now),
+                row.existing_read,
+                Some(row.updated_at),
+                row.latest_assistant,
+                row.latest_msg,
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(now);
+            tx.execute(
+                "UPDATE goals SET last_read_at = ?1 WHERE id = ?2",
+                params![target_read.to_rfc3339(), row.goal_id.to_string()],
+            )?;
+            updated.push((row.goal_id, target_read));
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Monotonically advances `last_read_at` for `goal_id` when a peer reports a newer read timestamp.
+    /// Returns `true` if local `last_read_at` was advanced.
+    pub fn merge_goal_read_state(
+        &self,
+        goal_id: Uuid,
+        remote_last_read_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction()?;
+        let existing: Option<Option<String>> = tx
+            .query_row(
+                "SELECT last_read_at FROM goals WHERE id = ?1",
+                params![goal_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(existing_raw) = existing else {
+            return Ok(false);
+        };
+        let existing_dt = existing_raw.as_deref().map(parse_dt);
+        if existing_dt.is_some_and(|cur| cur >= remote_last_read_at) {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE goals SET last_read_at = ?1 WHERE id = ?2",
+            params![remote_last_read_at.to_rfc3339(), goal_id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn set_goal_worktree(
@@ -361,12 +523,12 @@ impl SymphonyStore {
             .map_err(Into::into)
     }
 
-    /// Returns lightweight `(goal_id, updated_at, message_count)` summaries for all goals/chats
-    /// to drive network-wide bidirectional chat synchronization across paired peers.
-    pub fn list_chat_digests(&self) -> Result<Vec<(Uuid, DateTime<Utc>, usize)>> {
+    /// Returns lightweight `(goal_id, updated_at, message_count, last_read_at)` summaries for all
+    /// goals/chats to drive network-wide bidirectional chat synchronization across paired peers.
+    pub fn list_chat_digests(&self) -> Result<Vec<ChatDigestRow>> {
         let guard = self.lock()?;
         let mut stmt = guard.prepare(
-            "SELECT g.id, g.updated_at, COUNT(m.id)
+            "SELECT g.id, g.updated_at, COUNT(m.id), g.last_read_at
              FROM goals g
              LEFT JOIN messages m ON m.goal_id = g.id
              GROUP BY g.id
@@ -376,7 +538,8 @@ impl SymphonyStore {
             let id = parse_uuid(&row.get::<_, String>(0)?);
             let updated_at = parse_dt(&row.get::<_, String>(1)?);
             let count: i64 = row.get(2)?;
-            Ok((id, updated_at, count.max(0) as usize))
+            let last_read_at = row.get::<_, Option<String>>(3)?.as_deref().map(parse_dt);
+            Ok((id, updated_at, count.max(0) as usize, last_read_at))
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
@@ -721,11 +884,27 @@ impl SymphonyStore {
         if is_tombstoned.is_some() {
             return Ok(());
         }
+        let existing_last_read: Option<DateTime<Utc>> = tx
+            .query_row(
+                "SELECT last_read_at FROM goals WHERE id = ?1",
+                params![g.id.to_string()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .as_deref()
+            .map(parse_dt);
+        let merged_last_read = match (existing_last_read, g.last_read_at) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         tx.execute(
             "INSERT INTO goals (
                 id, workspace_id, title, prompt, status,
-                worktree_path, branch_name, conductor_node_id, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                worktree_path, branch_name, conductor_node_id, created_at, updated_at, last_read_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                 workspace_id = COALESCE(excluded.workspace_id, goals.workspace_id),
                 title = CASE
@@ -742,7 +921,8 @@ impl SymphonyStore {
                 updated_at = CASE
                     WHEN excluded.updated_at > goals.updated_at THEN excluded.updated_at
                     ELSE goals.updated_at
-                END",
+                END,
+                last_read_at = excluded.last_read_at",
             params![
                 g.id.to_string(),
                 g.workspace_id.map(|u| u.to_string()),
@@ -754,6 +934,7 @@ impl SymphonyStore {
                 g.conductor_node_id.as_ref().map(|n| n.as_str()),
                 g.created_at.to_rfc3339(),
                 g.updated_at.to_rfc3339(),
+                merged_last_read.map(|ts| ts.to_rfc3339()),
             ],
         )?;
 
@@ -998,6 +1179,13 @@ impl SymphonyStore {
 pub(super) fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
     let status_s: String = row.get(4)?;
     let conductor: Option<String> = row.get(7)?;
+    let last_read_at = row.get::<_, Option<String>>(10)?.as_deref().map(parse_dt);
+    let latest_assistant_at = row.get::<_, Option<String>>(11)?.as_deref().map(parse_dt);
+    let is_unread = match (latest_assistant_at, last_read_at) {
+        (Some(latest), Some(read_at)) => latest > read_at,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
     Ok(Goal {
         id: parse_uuid(&row.get::<_, String>(0)?),
         workspace_id: row.get::<_, Option<String>>(1)?.as_deref().map(parse_uuid),
@@ -1009,6 +1197,8 @@ pub(super) fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
         conductor_node_id: conductor.and_then(|s| NodeId::new(s).ok()),
         created_at: parse_dt(&row.get::<_, String>(8)?),
         updated_at: parse_dt(&row.get::<_, String>(9)?),
+        last_read_at,
+        is_unread,
     })
 }
 
@@ -1360,5 +1550,78 @@ mod tests {
         // Upserting for a non-existent goal is a safe no-op.
         store.upsert_goal_transcript(&updated).unwrap();
         assert!(store.get_goal_transcript(goal.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn goal_read_state_tracking_mark_read_and_monotonic_merge() {
+        let store_a = SymphonyStore::open_in_memory().unwrap();
+        let store_b = SymphonyStore::open_in_memory().unwrap();
+
+        let goal = store_a
+            .create_goal(None, "Read state test", "hello", None)
+            .unwrap();
+        assert!(!goal.is_unread, "newly created goal should start read");
+        assert!(goal.last_read_at.is_some());
+
+        // User messages alone do not make a goal unread.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        store_a
+            .append_message(goal.id, None, MessageRole::User, None, "Hi there")
+            .unwrap();
+        assert!(!store_a.get_goal(goal.id).unwrap().unwrap().is_unread);
+
+        // Assistant message marks the goal unread.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        store_a
+            .append_message(goal.id, None, MessageRole::Conductor, None, "Hello back!")
+            .unwrap();
+        let unread_goal = store_a.get_goal(goal.id).unwrap().unwrap();
+        assert!(unread_goal.is_unread);
+        let updated_before_read = unread_goal.updated_at;
+
+        // Replicate bundle to store_b: store_b also sees it unread.
+        let bundle = store_a.get_goal_bundle(goal.id).unwrap().unwrap();
+        store_b.sync_goal_bundle(&bundle).unwrap();
+        assert!(store_b.get_goal(goal.id).unwrap().unwrap().is_unread);
+
+        // Marking read on store_b clears unread without modifying updated_at.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let read_ts = store_b.mark_goal_read(goal.id).unwrap().unwrap();
+        let read_goal_b = store_b.get_goal(goal.id).unwrap().unwrap();
+        assert!(!read_goal_b.is_unread);
+        assert_eq!(read_goal_b.updated_at, updated_before_read);
+        assert_eq!(read_goal_b.last_read_at, Some(read_ts));
+
+        // Merging newer read_ts into store_a advances store_a and clears unread.
+        assert!(store_a.merge_goal_read_state(goal.id, read_ts).unwrap());
+        assert!(!store_a.get_goal(goal.id).unwrap().unwrap().is_unread);
+
+        // Merging an older timestamp is a no-op and never un-reads the goal.
+        let older_ts = read_ts - chrono::Duration::seconds(60);
+        assert!(!store_a.merge_goal_read_state(goal.id, older_ts).unwrap());
+        assert!(!store_a.get_goal(goal.id).unwrap().unwrap().is_unread);
+
+        // Re-syncing an older bundle from before read_ts also preserves monotonic last_read_at.
+        store_b.sync_goal_bundle(&bundle).unwrap();
+        assert!(!store_b.get_goal(goal.id).unwrap().unwrap().is_unread);
+
+        // mark_all_goals_read clears multiple unread goals in one call.
+        let goal2 = store_a
+            .create_goal(None, "Second chat", "yo", None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        store_a
+            .append_message(goal.id, None, MessageRole::Conductor, None, "Follow-up 1")
+            .unwrap();
+        store_a
+            .append_message(goal2.id, None, MessageRole::Worker, None, "Follow-up 2")
+            .unwrap();
+        assert!(store_a.get_goal(goal.id).unwrap().unwrap().is_unread);
+        assert!(store_a.get_goal(goal2.id).unwrap().unwrap().is_unread);
+
+        let cleared = store_a.mark_all_goals_read().unwrap();
+        assert_eq!(cleared.len(), 2);
+        assert!(!store_a.get_goal(goal.id).unwrap().unwrap().is_unread);
+        assert!(!store_a.get_goal(goal2.id).unwrap().unwrap().is_unread);
     }
 }

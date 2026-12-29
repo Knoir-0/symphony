@@ -53,6 +53,16 @@ export async function deleteChatSession(goalId: string): Promise<boolean> {
   return invoke<boolean>("delete_chat_session", { goalId });
 }
 
+export async function markChatRead(goalId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return new Date().toISOString();
+  return invoke<string | null>("mark_chat_read", { goalId });
+}
+
+export async function markAllChatsRead(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>("mark_all_chats_read");
+}
+
 export async function listChatMessages(
   goalId: string,
 ): Promise<AgentMessage[]> {

@@ -510,6 +510,8 @@ pub fn run() {
             commands::chat::list_chat_sessions,
             commands::chat::create_chat_session,
             commands::chat::delete_chat_session,
+            commands::chat::mark_chat_read,
+            commands::chat::mark_all_chats_read,
             commands::chat::list_chat_messages,
             commands::chat::list_active_chat_streams,
             commands::chat::send_chat_message,

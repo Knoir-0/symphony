@@ -35,6 +35,10 @@ pub enum ChatStateEventPayload {
     BundleSynced {
         goal_id: String,
     },
+    ReadStateUpdated {
+        goal_id: String,
+        last_read_at: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -130,6 +134,18 @@ pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent)
                 CHAT_STATE_EVENT,
                 ChatStateEventPayload::BundleSynced {
                     goal_id: goal_id.to_string(),
+                },
+            );
+        }
+        MeshLiveChatEvent::ReadStateUpdated {
+            goal_id,
+            last_read_at,
+        } => {
+            let _ = app.emit(
+                CHAT_STATE_EVENT,
+                ChatStateEventPayload::ReadStateUpdated {
+                    goal_id: goal_id.to_string(),
+                    last_read_at: last_read_at.to_rfc3339(),
                 },
             );
         }

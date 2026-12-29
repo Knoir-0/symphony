@@ -54,6 +54,43 @@ pub async fn delete_chat_session(
 }
 
 #[tauri::command]
+pub async fn mark_chat_read(
+    goal_id: String,
+    state: State<'_, AppCoreState>,
+) -> Result<Option<String>, String> {
+    let parsed = Uuid::parse_str(&goal_id).map_err(|e| format!("invalid goal UUID: {e}"))?;
+    match state.ensure_embedded_mesh().await {
+        Ok(mesh) => mesh
+            .mark_chat_read(parsed)
+            .await
+            .map(|opt| opt.map(|ts| ts.to_rfc3339()))
+            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
+        Err(_) => state
+            .embedded_runtime
+            .store()
+            .mark_goal_read(parsed)
+            .map(|opt| opt.map(|ts| ts.to_rfc3339()))
+            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
+    }
+}
+
+#[tauri::command]
+pub async fn mark_all_chats_read(state: State<'_, AppCoreState>) -> Result<usize, String> {
+    match state.ensure_embedded_mesh().await {
+        Ok(mesh) => mesh
+            .mark_all_chats_read()
+            .await
+            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
+        Err(_) => state
+            .embedded_runtime
+            .store()
+            .mark_all_goals_read()
+            .map(|v| v.len())
+            .map_err(|e| log_cmd_err("symphony_app::chat", e)),
+    }
+}
+
+#[tauri::command]
 pub async fn list_chat_messages(
     goal_id: String,
     state: State<'_, AppCoreState>,

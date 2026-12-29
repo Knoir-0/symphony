@@ -91,6 +91,21 @@ pub struct ChatSyncDigest {
     pub goal_id: Uuid,
     pub updated_at: chrono::DateTime<Utc>,
     pub message_count: usize,
+    #[serde(default)]
+    pub last_read_at: Option<chrono::DateTime<Utc>>,
+}
+
+/// Single chat read-state entry replicated across peers over `/mesh/v1/goals/read-state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalReadStateEntry {
+    pub goal_id: Uuid,
+    pub last_read_at: chrono::DateTime<Utc>,
+}
+
+/// Batched chat read-state update pushed to peers over mTLS 1.3 (`POST /mesh/v1/goals/read-state`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GoalReadStateSyncPayload {
+    pub entries: Vec<GoalReadStateEntry>,
 }
 
 /// Full peer announcement exchanged over authenticated mTLS 1.3 `/mesh/v1/announce`.
@@ -407,6 +422,10 @@ pub enum MeshLiveChatEvent {
     BundleSynced {
         goal_id: Uuid,
     },
+    ReadStateUpdated {
+        goal_id: Uuid,
+        last_read_at: chrono::DateTime<Utc>,
+    },
     TurnFinished {
         goal_id: Uuid,
         #[serde(default)]
@@ -427,6 +446,7 @@ impl MeshLiveChatEvent {
             | Self::BackgroundJobCompleted { goal_id, .. }
             | Self::SubagentProgress { goal_id, .. }
             | Self::BundleSynced { goal_id }
+            | Self::ReadStateUpdated { goal_id, .. }
             | Self::TurnFinished { goal_id, .. } => *goal_id,
         }
     }
@@ -522,6 +542,10 @@ pub fn build_mesh_router(inner: Arc<MeshInner>) -> Router {
         .route(
             "/mesh/v1/goals/sync-bundle",
             post(handle_mesh_sync_goal_bundle),
+        )
+        .route(
+            "/mesh/v1/goals/read-state",
+            post(handle_mesh_sync_goal_read_state),
         )
         .route(
             "/mesh/v1/goals/:goal_id",
@@ -1746,6 +1770,31 @@ async fn handle_mesh_sync_goal_bundle(
         .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
     inner.publish_live_chat_event(MeshLiveChatEvent::BundleSynced { goal_id }, false);
     Ok(Json(BundleSyncAck { synced: true }))
+}
+
+async fn handle_mesh_sync_goal_read_state(
+    State(inner): State<Arc<MeshInner>>,
+    Json(payload): Json<GoalReadStateSyncPayload>,
+) -> MeshApiResult<BundleSyncAck> {
+    let mut synced_any = false;
+    for entry in payload.entries {
+        let advanced = inner
+            .runtime
+            .store()
+            .merge_goal_read_state(entry.goal_id, entry.last_read_at)
+            .map_err(|e| mesh_err(StatusCode::BAD_REQUEST, e))?;
+        if advanced {
+            synced_any = true;
+            inner.publish_live_chat_event(
+                MeshLiveChatEvent::ReadStateUpdated {
+                    goal_id: entry.goal_id,
+                    last_read_at: entry.last_read_at,
+                },
+                false,
+            );
+        }
+    }
+    Ok(Json(BundleSyncAck { synced: synced_any }))
 }
 
 async fn handle_mesh_delete_goal(

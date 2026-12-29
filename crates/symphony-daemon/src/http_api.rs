@@ -518,7 +518,15 @@ pub fn build_daemon_router(state: DaemonHttpState) -> Router {
             "/v1/chat/sessions",
             get(handle_list_sessions).post(handle_create_session),
         )
+        .route(
+            "/v1/chat/sessions/read-all",
+            post(handle_mark_all_sessions_read),
+        )
         .route("/v1/chat/sessions/:goal_id", delete(handle_delete_session))
+        .route(
+            "/v1/chat/sessions/:goal_id/read",
+            post(handle_mark_session_read),
+        )
         .route(
             "/v1/chat/sessions/:goal_id/messages",
             get(handle_list_messages),
@@ -1148,6 +1156,29 @@ async fn handle_delete_session(
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(DeleteResponse { deleted }))
+}
+
+async fn handle_mark_session_read(
+    State(st): State<Arc<DaemonHttpState>>,
+    Path(goal_id): Path<Uuid>,
+) -> ApiResult<serde_json::Value> {
+    let last_read_at = st
+        .mesh
+        .mark_chat_read(goal_id)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(serde_json::json!({ "last_read_at": last_read_at })))
+}
+
+async fn handle_mark_all_sessions_read(
+    State(st): State<Arc<DaemonHttpState>>,
+) -> ApiResult<serde_json::Value> {
+    let updated_count = st
+        .mesh
+        .mark_all_chats_read()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "updated_count": updated_count })))
 }
 
 async fn handle_list_messages(

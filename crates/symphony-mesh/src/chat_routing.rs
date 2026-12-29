@@ -17,10 +17,10 @@ use uuid::Uuid;
 use crate::agent_chat;
 use crate::transport::format_reqwest_error;
 use crate::{
-    build_mtls_http_client, LivePeerEntry, LiveTurnGuard, MeshLiveChatEvent, MeshManager,
-    RemoteAbortRequest, RemoteAbortResponse, RemoteAgentChatSseEvent, RemoteChatDonePayload,
-    RemoteChatRequest, RemoteChatSseEvent, RemoteSubtaskRequest, RemoteSubtaskSseEvent,
-    SendChatTurnRequest, SubtaskDispatchRequest, SubtaskDispatchResult,
+    build_mtls_http_client, GoalReadStateEntry, LivePeerEntry, LiveTurnGuard, MeshLiveChatEvent,
+    MeshManager, RemoteAbortRequest, RemoteAbortResponse, RemoteAgentChatSseEvent,
+    RemoteChatDonePayload, RemoteChatRequest, RemoteChatSseEvent, RemoteSubtaskRequest,
+    RemoteSubtaskSseEvent, SendChatTurnRequest, SubtaskDispatchRequest, SubtaskDispatchResult,
 };
 
 impl MeshManager {
@@ -46,6 +46,42 @@ impl MeshManager {
             self.inner.broadcast_goal_deleted(goal_id).await;
         }
         Ok(deleted)
+    }
+
+    /// Marks `goal_id` as read locally and broadcasts the updated `last_read_at` watermark
+    /// to all online workspace-sync peers.
+    pub async fn mark_chat_read(
+        &self,
+        goal_id: Uuid,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let read_at = self.inner.runtime.store().mark_goal_read(goal_id)?;
+        if let Some(ts) = read_at {
+            self.inner
+                .broadcast_goal_read_states(vec![GoalReadStateEntry {
+                    goal_id,
+                    last_read_at: ts,
+                }])
+                .await;
+        }
+        Ok(read_at)
+    }
+
+    /// Marks all currently unread chats as read locally and broadcasts the updated watermarks
+    /// in a single batch to all online workspace-sync peers.
+    pub async fn mark_all_chats_read(&self) -> Result<usize> {
+        let updated = self.inner.runtime.store().mark_all_goals_read()?;
+        let count = updated.len();
+        if !updated.is_empty() {
+            let entries = updated
+                .into_iter()
+                .map(|(goal_id, last_read_at)| GoalReadStateEntry {
+                    goal_id,
+                    last_read_at,
+                })
+                .collect();
+            self.inner.broadcast_goal_read_states(entries).await;
+        }
+        Ok(count)
     }
 
     /// Broadcasts the current `GoalDetailBundle` (messages, tool invocations, tasks, artifacts)

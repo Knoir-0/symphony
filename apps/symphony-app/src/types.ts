@@ -526,6 +526,8 @@ export interface ChatSession {
   worktree_path?: string | null;
   created_at: string;
   updated_at: string;
+  last_read_at?: string | null;
+  is_unread?: boolean;
 }
 
 export interface AgentMessage {
@@ -574,6 +576,11 @@ export type ChatStateEventPayload =
   | {
       kind: "bundle_synced";
       goal_id: string;
+    }
+  | {
+      kind: "read_state_updated";
+      goal_id: string;
+      last_read_at: string;
     };
 
 export type MeshLiveChatEvent =

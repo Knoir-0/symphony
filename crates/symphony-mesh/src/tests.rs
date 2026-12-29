@@ -2501,3 +2501,162 @@ async fn permission_approval_remote_resolution_and_question_dismissal_sync_acros
     host_a.shutdown();
     peer_b.shutdown();
 }
+
+#[tokio::test]
+async fn chat_read_state_syncs_realtime_and_reconciles_across_peers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir_a = tmp.path().join("repo-read-sync");
+    std::fs::create_dir_all(&ws_dir_a).unwrap();
+
+    let host_a = spawn_test_mesh_node(
+        &tmp.path().join("host_a"),
+        "Read Sync Host A",
+        PlatformTarget::Macos,
+        None,
+    )
+    .await;
+    let peer_b = spawn_test_mesh_node(
+        &tmp.path().join("peer_b"),
+        "Read Sync Peer B",
+        PlatformTarget::LinuxX86_64,
+        None,
+    )
+    .await;
+
+    let ticket = host_a.generate_pairing_ticket().await.unwrap();
+    peer_b
+        .join_mesh(JoinMeshRequest::EndpointPin {
+            endpoint: format!("127.0.0.1:{}", host_a.mesh_port()),
+            pin_code: ticket.pin_code,
+            expected_mesh_fingerprint: Some(ticket.mesh_fingerprint),
+            sync_scope: PeerSyncScope::ComputeAndWorkspaces,
+        })
+        .await
+        .unwrap();
+
+    let ws_a = host_a
+        .register_workspace(
+            &ws_dir_a.display().to_string(),
+            Some("Repo Read Sync".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    let goal = host_a
+        .create_chat_session(Some(ws_a.id), Some("Read Sync Chat".into()))
+        .await
+        .unwrap();
+
+    // Append an assistant reply on Host A and sync to Peer B.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    host_a
+        .runtime()
+        .store()
+        .append_message(
+            goal.id,
+            None,
+            symphony_core::domain::MessageRole::Conductor,
+            None,
+            "Assistant response 1",
+        )
+        .unwrap();
+    host_a.broadcast_goal_bundle(goal.id).await;
+    peer_b.sync_peers_now().await.unwrap();
+
+    assert!(
+        host_a
+            .runtime()
+            .store()
+            .get_goal(goal.id)
+            .unwrap()
+            .unwrap()
+            .is_unread,
+        "Host A should see unread after assistant reply"
+    );
+    assert!(
+        peer_b
+            .runtime()
+            .store()
+            .get_goal(goal.id)
+            .unwrap()
+            .unwrap()
+            .is_unread,
+        "Peer B should see unread after syncing bundle"
+    );
+
+    // Subscribe to Host A live events, then mark read on Peer B -> Host A clears unread in real time.
+    let mut rx_a = host_a.subscribe_live_chat_events();
+    let read_at = peer_b.mark_chat_read(goal.id).await.unwrap();
+    assert!(read_at.is_some());
+
+    let got_event = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match rx_a.recv().await {
+                Ok(MeshLiveChatEvent::ReadStateUpdated { goal_id, .. }) if goal_id == goal.id => {
+                    return true;
+                }
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        got_event,
+        "Host A should receive real-time ReadStateUpdated event when Peer B marks chat read"
+    );
+    assert!(
+        !host_a
+            .runtime()
+            .store()
+            .get_goal(goal.id)
+            .unwrap()
+            .unwrap()
+            .is_unread,
+        "Host A should no longer show chat as unread"
+    );
+
+    // Now test digest reconciliation via mark_all_goals_read:
+    // append another assistant reply on Host A, sync to Peer B so both are unread,
+    // mark read locally in Host A's store (simulating offline read), then reconcile via sync_peers_now.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    host_a
+        .runtime()
+        .store()
+        .append_message(
+            goal.id,
+            None,
+            symphony_core::domain::MessageRole::Conductor,
+            None,
+            "Assistant response 2",
+        )
+        .unwrap();
+    peer_b.sync_peers_now().await.unwrap();
+    assert!(
+        peer_b
+            .runtime()
+            .store()
+            .get_goal(goal.id)
+            .unwrap()
+            .unwrap()
+            .is_unread
+    );
+
+    let cleared = host_a.runtime().store().mark_all_goals_read().unwrap();
+    assert_eq!(cleared.len(), 1);
+    peer_b.sync_peers_now().await.unwrap();
+    assert!(
+        !peer_b
+            .runtime()
+            .store()
+            .get_goal(goal.id)
+            .unwrap()
+            .unwrap()
+            .is_unread,
+        "Peer B should reconcile read state via ChatSyncDigest on reconnect"
+    );
+
+    host_a.shutdown();
+    peer_b.shutdown();
+}

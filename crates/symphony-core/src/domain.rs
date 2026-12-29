@@ -1222,6 +1222,10 @@ pub struct Goal {
     pub conductor_node_id: Option<NodeId>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub last_read_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub is_unread: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

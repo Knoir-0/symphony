@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS goals (
     branch_name TEXT,
     conductor_node_id TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    last_read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status, updated_at DESC);
 
@@ -467,6 +468,12 @@ pub(super) fn run_migrations(conn: &Connection) -> Result<()> {
         "sync_scope",
         "TEXT NOT NULL DEFAULT 'compute_and_workspaces'",
     )?;
+    if ensure_column_exists(conn, "goals", "last_read_at", "TEXT")? {
+        conn.execute(
+            "UPDATE goals SET last_read_at = updated_at WHERE last_read_at IS NULL",
+            [],
+        )?;
+    }
 
     // Clean up legacy unused tables/columns on pre-existing databases.
     conn.execute_batch(
@@ -502,7 +509,7 @@ fn ensure_column_exists(
     table: &str,
     column: &str,
     col_type: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
     let mut found = false;
@@ -520,8 +527,9 @@ fn ensure_column_exists(
             &format!("ALTER TABLE {table} ADD COLUMN {column} {col_type}"),
             [],
         )?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
