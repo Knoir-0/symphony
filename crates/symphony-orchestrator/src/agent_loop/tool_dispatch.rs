@@ -1582,7 +1582,7 @@ pub(super) async fn execute_get_mesh_status(
 }
 
 /// Executes the `get_workspace_context` tool, surfacing current workspace configuration,
-/// `code_exec` host locality, active worktree path, and other registered workspaces.
+/// `code_exec` host locality, and other registered workspaces without exposing host paths.
 pub(super) fn execute_get_workspace_context(
     store: &SymphonyStore,
     config: &AgentLoopConfig,
@@ -1609,17 +1609,10 @@ pub(super) fn execute_get_workspace_context(
         }
     };
 
-    let active_path = if !config.worktree_path.trim().is_empty() {
-        config.worktree_path.as_str()
-    } else {
-        ws.root_path.as_str()
-    };
-
     let mut out = format!(
-        "Current Workspace: {} (`{}`)\nPath: `{}`\nDefault Branch: `{}`\nConfigured Test Command: {}\ncode_exec Host: {}\n",
+        "Current Workspace: {} (`{}`)\nDefault Branch: `{}`\nConfigured Test Command: {}\ncode_exec Host: {}\n",
         ws.name,
         ws.id,
-        active_path,
         ws.default_branch,
         ws.test_command
             .as_deref()
@@ -1643,8 +1636,8 @@ pub(super) fn execute_get_workspace_context(
                         .or_else(|| other.owner_node_id.as_ref().map(|id| id.as_str()))
                         .unwrap_or("local");
                     out.push_str(&format!(
-                        "- {} (`{}`) | branch=`{}` | host={} | path=`{}`\n",
-                        other.name, other.id, other.default_branch, owner, other.root_path
+                        "- {} (`{}`) | branch=`{}` | host={}\n",
+                        other.name, other.id, other.default_branch, owner
                     ));
                 }
             }

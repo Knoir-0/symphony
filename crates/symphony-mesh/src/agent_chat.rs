@@ -1157,13 +1157,13 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
 
     let sys_prompt = if read_only {
         format!(
-            "{DEFAULT_SYSTEM_PROMPT}\nYou are in Plan mode inside the registered workspace `{}` (`{}`). Use your read-only tools and skills to inspect the codebase, research requirements, and produce a clear, actionable implementation plan without modifying any files.",
-            workspace.name, workspace.root_path
+            "{DEFAULT_SYSTEM_PROMPT}\nYou are in Plan mode inside the registered workspace `{}`. Use your read-only tools and skills to inspect the codebase, research requirements, and produce a clear, actionable implementation plan without modifying any files.",
+            workspace.name
         )
     } else {
         format!(
-            "{DEFAULT_SYSTEM_PROMPT}\nYou are operating in Agent mode inside the registered workspace `{}` (`{}`). Use your tools and skills to inspect code, verify answers, and complete tasks autonomously.",
-            workspace.name, workspace.root_path
+            "{DEFAULT_SYSTEM_PROMPT}\nYou are operating in Agent mode inside the registered workspace `{}`. Use your tools and skills to inspect code, verify answers, and complete tasks autonomously.",
+            workspace.name
         )
     };
 

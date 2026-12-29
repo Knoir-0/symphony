@@ -2276,6 +2276,8 @@ async fn tier1_and_tier2_orchestration_tools_execute_end_to_end() {
     assert!(all_outputs.contains("Pixel 9"));
     assert!(all_outputs.contains("OFFLINE"));
     assert!(all_outputs.contains(&other_ws.name));
+    assert!(!all_outputs.contains(&ws.root_path));
+    assert!(!all_outputs.contains(&other_ws.root_path));
 }
 
 #[tokio::test]
