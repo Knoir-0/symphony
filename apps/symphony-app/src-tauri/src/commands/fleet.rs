@@ -1,13 +1,13 @@
-use symphony_core::domain::{IdlePolicyConfig, NodeLifecycleState, PeerSyncScope, YieldReason};
+use symphony_core::domain::{IdlePolicyConfig, PeerSyncScope, YieldReason};
 use symphony_daemon::http_api::TriggerYieldResponse;
-use symphony_idle::{get_android_bridge_state, IdleRuntimeStatus};
+use symphony_idle::IdleRuntimeStatus;
 use symphony_mesh::{
     FleetOverviewSnapshot, IdleSharePreset, JoinMeshRequest, PairedPeerStatusView,
     PairingTicketWithQr,
 };
 use tauri::State;
 
-use crate::android_bridge::sync_kotlin_foreground_service;
+use crate::android_bridge::reconcile_android_power_state;
 use crate::commands::log_cmd_err;
 use crate::AppCoreState;
 
@@ -86,16 +86,7 @@ pub async fn set_idle_share_preset(
         .set_share_preset(preset)
         .map_err(|e| log_cmd_err("symphony_app::fleet", e))?;
     if cfg!(target_os = "android") {
-        let fgs = get_android_bridge_state();
-        let service_enabled = fgs.service_running || policy.share_enabled;
-        let is_computing =
-            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-        let _ = sync_kotlin_foreground_service(
-            service_enabled,
-            policy.share_enabled && is_computing,
-            &policy,
-            "",
-        );
+        reconcile_android_power_state(&state.embedded_runtime);
     }
     let _ = state
         .embedded_runtime
@@ -121,22 +112,12 @@ pub async fn update_idle_policy(
     policy.schedule_days.dedup();
 
     let mesh = state.ensure_embedded_mesh().await?;
-    let updated_policy = state
+    let _updated_policy = state
         .embedded_runtime
         .update_idle_policy(policy)
         .map_err(|e| log_cmd_err("symphony_app::fleet", e))?;
     if cfg!(target_os = "android") {
-        let fgs = get_android_bridge_state();
-        if fgs.service_running {
-            let is_computing =
-                state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-            let _ = sync_kotlin_foreground_service(
-                true,
-                updated_policy.share_enabled && is_computing,
-                &updated_policy,
-                "",
-            );
-        }
+        reconcile_android_power_state(&state.embedded_runtime);
     }
     let status = state
         .embedded_runtime

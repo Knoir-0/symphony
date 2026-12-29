@@ -27,8 +27,8 @@ use symphony_idle::{
     AndroidForegroundServiceState,
 };
 use symphony_inference::{
-    register_embedded_driver, ChatCompletionOutput, ChatMessageInput, EmbeddedLlamaDriver,
-    LocalInferenceRuntime,
+    register_embedded_driver, ChatCompletionOutput, ChatMessageInput, DownloadState,
+    EmbeddedLlamaDriver, LocalInferenceRuntime,
 };
 use symphony_mesh::MeshManager;
 use tokio_util::sync::CancellationToken;
@@ -74,6 +74,7 @@ static EMBEDDED_RUNTIME_HOOK: OnceLock<RwLock<Option<LocalInferenceRuntime>>> = 
 static EMBEDDED_MESH_HOOK: OnceLock<RwLock<Option<MeshManager>>> = OnceLock::new();
 static NOTIFICATION_CACHE: OnceLock<RwLock<AndroidNotificationRuntimeCache>> = OnceLock::new();
 static KOTLIN_POLICY_SYNCED: AtomicBool = AtomicBool::new(false);
+static APP_IN_FOREGROUND: AtomicBool = AtomicBool::new(true);
 
 fn runtime_hook_cell() -> &'static RwLock<Option<LocalInferenceRuntime>> {
     EMBEDDED_RUNTIME_HOOK.get_or_init(|| RwLock::new(None))
@@ -87,11 +88,64 @@ fn notification_cache_cell() -> &'static RwLock<AndroidNotificationRuntimeCache>
     NOTIFICATION_CACHE.get_or_init(|| RwLock::new(AndroidNotificationRuntimeCache::default()))
 }
 
+/// Returns true when the Android Foreground Service should stay alive: either Share Compute is
+/// enabled, or an on-device local inference / model download is actively running.
+pub fn should_run_android_foreground_service(
+    runtime: &LocalInferenceRuntime,
+    policy: &IdlePolicyConfig,
+) -> bool {
+    if policy.share_enabled || runtime.has_active_local_inference() {
+        return true;
+    }
+    runtime.downloader().list_downloads().iter().any(|d| {
+        matches!(
+            d.state,
+            DownloadState::ResolvingMetadata
+                | DownloadState::Downloading
+                | DownloadState::VerifyingSha256
+        )
+    })
+}
+
+/// Reconciles Android Foreground Service state and background mesh suspension against current
+/// foreground visibility, sharing policy, and active local work.
+pub fn reconcile_android_power_state(runtime: &LocalInferenceRuntime) {
+    let Ok(cfg) = runtime.node_config() else {
+        return;
+    };
+    let policy = cfg.idle_policy;
+    let should_run_fgs = should_run_android_foreground_service(runtime, &policy);
+    let is_computing =
+        policy.share_enabled && runtime.idle_status().state == NodeLifecycleState::Computing;
+    let _ = sync_kotlin_foreground_service(should_run_fgs, is_computing, &policy, "");
+
+    let in_foreground = APP_IN_FOREGROUND.load(Ordering::Acquire);
+    let suspend_mesh = !in_foreground && !should_run_fgs;
+    if let Ok(guard) = mesh_hook_cell().read() {
+        if let Some(ref mesh) = *guard {
+            mesh.set_background_suspended(suspend_mesh);
+        }
+    }
+}
+
 /// Registers the active `MeshManager` so Android notification actions can immediately
 /// propagate sharing-mode changes to paired peers and keep online peer counts synced.
 pub fn attach_embedded_mesh_hook(mesh: MeshManager) {
     if let Ok(mut guard) = mesh_hook_cell().write() {
-        *guard = Some(mesh);
+        *guard = Some(mesh.clone());
+    }
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(rt_guard) = runtime_hook_cell().read() {
+            if let Some(ref rt) = *rt_guard {
+                if let Ok(cfg) = rt.node_config() {
+                    let should_run_fgs =
+                        should_run_android_foreground_service(rt, &cfg.idle_policy);
+                    let in_foreground = APP_IN_FOREGROUND.load(Ordering::Acquire);
+                    mesh.set_background_suspended(!in_foreground && !should_run_fgs);
+                }
+            }
+        }
     }
 }
 
@@ -202,19 +256,13 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
     }
     #[cfg(target_os = "android")]
     {
-        if let Ok(cfg) = runtime.node_config() {
-            let is_computing = runtime.idle_status().state == NodeLifecycleState::Computing;
-            let _ = sync_kotlin_foreground_service(
-                true,
-                cfg.idle_policy.share_enabled && is_computing,
-                &cfg.idle_policy,
-                "",
-            );
-        }
+        reconcile_android_power_state(&runtime);
         let rt_for_listener = runtime;
         tauri::async_runtime::spawn(async move {
             let mut rx = rt_for_listener.ensure_idle_engine().subscribe();
-            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            // Coarse 30s refresh for peer count / loaded model in the foreground notification;
+            // skipped entirely when the FGS is stopped or Share Compute is off.
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut last_pushed_json: Option<String> = None;
 
@@ -231,13 +279,26 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
                         }
                     }
                     _ = ticker.tick() => {
+                        let fgs = get_android_bridge_state();
+                        if !fgs.service_running {
+                            continue;
+                        }
+                        if let Ok(cfg) = rt_for_listener.node_config() {
+                            if !should_run_android_foreground_service(&rt_for_listener, &cfg.idle_policy) {
+                                reconcile_android_power_state(&rt_for_listener);
+                                last_pushed_json = None;
+                                continue;
+                            }
+                        }
                         let mesh_opt = mesh_hook_cell().read().ok().and_then(|g| g.clone());
                         if let Some(mesh) = mesh_opt {
-                            if let Ok(fleet) = mesh.fleet_overview().await {
-                                let online = fleet.paired_peers.iter().filter(|p| p.online).count();
-                                let sup = rt_for_listener.supervisor().status().await;
-                                let model_name = sup.loaded_model_name.or(sup.loaded_model_id);
-                                update_android_notification_runtime_cache(online, model_name);
+                            if !mesh.is_background_suspended() {
+                                if let Ok(fleet) = mesh.fleet_overview().await {
+                                    let online = fleet.paired_peers.iter().filter(|p| p.online).count();
+                                    let sup = rt_for_listener.supervisor().status().await;
+                                    let model_name = sup.loaded_model_name.or(sup.loaded_model_id);
+                                    update_android_notification_runtime_cache(online, model_name);
+                                }
                             }
                         }
                         None
@@ -249,6 +310,11 @@ pub fn attach_embedded_runtime_hook(runtime: LocalInferenceRuntime) {
                     continue;
                 }
                 if let Ok(cfg) = rt_for_listener.node_config() {
+                    if !should_run_android_foreground_service(&rt_for_listener, &cfg.idle_policy) {
+                        reconcile_android_power_state(&rt_for_listener);
+                        last_pushed_json = None;
+                        continue;
+                    }
                     let state_json = build_notification_sync_json(
                         is_computing_override.map(|c| cfg.idle_policy.share_enabled && c),
                         &cfg.idle_policy,
@@ -1464,9 +1530,9 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativePushTe
     // If the foreground service started before Rust attached its runtime hook, push the
     // persisted `IdlePolicyConfig` to Kotlin immediately so lock discipline matches `node_config`.
     if !KOTLIN_POLICY_SYNCED.load(Ordering::Acquire) {
-        if let Some(cfg_policy) = policy.clone() {
+        if let Some(rt_clone) = runtime_hook_cell().read().ok().and_then(|g| g.clone()) {
             tauri::async_runtime::spawn(async move {
-                let _ = sync_kotlin_foreground_service(true, false, &cfg_policy, "");
+                reconcile_android_power_state(&rt_clone);
             });
         }
     }
@@ -1551,15 +1617,12 @@ fn apply_sharing_mode_from_notification(rt: &LocalInferenceRuntime, mode: &str) 
     tauri::async_runtime::spawn(async move {
         let _ = rt_refresh.ensure_idle_engine().refresh_now().await;
         if let Some(mesh) = mesh_opt {
+            if updated.as_ref().map(|p| p.share_enabled).unwrap_or(false) {
+                mesh.set_background_suspended(false);
+            }
             let _ = mesh.sync_peers_now().await;
         }
-        if let Some(policy) =
-            updated.or_else(|| rt_refresh.node_config().ok().map(|c| c.idle_policy))
-        {
-            let is_computing = policy.share_enabled
-                && rt_refresh.idle_status().state == NodeLifecycleState::Computing;
-            let _ = sync_kotlin_foreground_service(true, is_computing, &policy, "");
-        }
+        reconcile_android_power_state(&rt_refresh);
     });
 
     should_evict_weights
@@ -1613,6 +1676,24 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetSha
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeSetAppForeground(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    in_foreground: jboolean,
+) {
+    let fg = in_foreground != 0;
+    APP_IN_FOREGROUND.store(fg, Ordering::Release);
+    if let Ok(guard) = runtime_hook_cell().read() {
+        if let Some(ref rt) = *guard {
+            let rt_clone = rt.clone();
+            tauri::async_runtime::spawn(async move {
+                reconcile_android_power_state(&rt_clone);
+            });
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTriggerEmergencyYield(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -1633,9 +1714,7 @@ pub extern "system" fn Java_dev_knoir_symphony_SymphonyNativeBridge_nativeTrigge
                     if let Some(mesh) = mesh_opt {
                         let _ = mesh.sync_peers_now().await;
                     }
-                    if let Ok(cfg) = rt_clone.node_config() {
-                        let _ = sync_kotlin_foreground_service(true, false, &cfg.idle_policy, "");
-                    }
+                    reconcile_android_power_state(&rt_clone);
                 });
                 let _ = rt.abort_supervisor_generation();
             } else if rt.idle_status().state == NodeLifecycleState::ModelWarm

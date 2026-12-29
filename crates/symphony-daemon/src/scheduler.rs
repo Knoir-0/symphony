@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, Notify};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-const SCHEDULER_TICK_SECS: u64 = 15;
+const SCHEDULER_MAX_SLEEP_SECS: u64 = 3600;
 const OUTPUT_PREVIEW_MAX_CHARS: usize = 420;
 
 /// API/UI projection of an [`Automation`] enriched with live in-flight execution state.
@@ -166,22 +166,65 @@ impl AutomationScheduler {
     }
 
     async fn run_loop(self) {
-        let mut interval = tokio::time::interval(Duration::from_secs(SCHEDULER_TICK_SECS));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.dispatch_due_automations().await;
 
         loop {
-            tokio::select! {
-                _ = self.inner.shutdown_notify.notified() => {
-                    info!("automation scheduler loop shutting down");
-                    break;
+            let next_wait = self.next_sleep_duration();
+            if let Some(wait_dur) = next_wait {
+                tokio::select! {
+                    _ = self.inner.shutdown_notify.notified() => {
+                        info!("automation scheduler loop shutting down");
+                        break;
+                    }
+                    _ = tokio::time::sleep(wait_dur) => {
+                        self.dispatch_due_automations().await;
+                    }
+                    _ = self.inner.wake_notify.notified() => {
+                        self.dispatch_due_automations().await;
+                    }
                 }
-                _ = interval.tick() => {
-                    self.dispatch_due_automations().await;
-                }
-                _ = self.inner.wake_notify.notified() => {
-                    self.dispatch_due_automations().await;
+            } else {
+                tokio::select! {
+                    _ = self.inner.shutdown_notify.notified() => {
+                        info!("automation scheduler loop shutting down");
+                        break;
+                    }
+                    _ = self.inner.wake_notify.notified() => {
+                        self.dispatch_due_automations().await;
+                    }
                 }
             }
+        }
+    }
+
+    fn next_sleep_duration(&self) -> Option<Duration> {
+        let local_node_id = self.local_node_id();
+        if local_node_id.is_empty() {
+            return None;
+        }
+        let automations = match self.inner.runtime.store().list_automations() {
+            Ok(list) => list,
+            Err(e) => {
+                warn!(error = %e, "failed querying automations for next wake time");
+                return Some(Duration::from_secs(60));
+            }
+        };
+        let earliest = automations
+            .into_iter()
+            .filter(|a| a.enabled && a.owner_node_id == local_node_id)
+            .filter_map(|a| a.next_run_at)
+            .min()?;
+
+        let now = Utc::now();
+        if earliest <= now {
+            Some(Duration::from_secs(1))
+        } else {
+            let delta = (earliest - now).to_std().unwrap_or(Duration::from_secs(1));
+            Some(
+                delta
+                    .max(Duration::from_secs(1))
+                    .min(Duration::from_secs(SCHEDULER_MAX_SLEEP_SECS)),
+            )
         }
     }
 

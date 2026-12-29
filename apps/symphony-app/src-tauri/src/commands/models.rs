@@ -29,10 +29,14 @@ pub async fn start_catalog_model_download(
     state: State<'_, AppCoreState>,
 ) -> Result<DownloadProgress, String> {
     let _ = state.ensure_embedded_mesh().await;
-    state
+    let progress = state
         .embedded_runtime
         .start_catalog_download(&model_id)
-        .map_err(|e| log_cmd_err("symphony_app::models", e))
+        .map_err(|e| log_cmd_err("symphony_app::models", e))?;
+    if cfg!(target_os = "android") {
+        crate::android_bridge::reconcile_android_power_state(&state.embedded_runtime);
+    }
+    Ok(progress)
 }
 
 #[tauri::command]
@@ -51,6 +55,9 @@ pub async fn start_custom_model_download(
             let _ = mesh.sync_peers_now().await;
         });
     }
+    if cfg!(target_os = "android") {
+        crate::android_bridge::reconcile_android_power_state(&state.embedded_runtime);
+    }
     Ok(progress)
 }
 
@@ -60,10 +67,14 @@ pub async fn start_custom_catalog_download(
     state: State<'_, AppCoreState>,
 ) -> Result<DownloadProgress, String> {
     let _ = state.ensure_embedded_mesh().await;
-    state
+    let progress = state
         .embedded_runtime
         .start_custom_catalog_download(&entry_id)
-        .map_err(|e| log_cmd_err("symphony_app::models", e))
+        .map_err(|e| log_cmd_err("symphony_app::models", e))?;
+    if cfg!(target_os = "android") {
+        crate::android_bridge::reconcile_android_power_state(&state.embedded_runtime);
+    }
+    Ok(progress)
 }
 
 #[tauri::command]

@@ -553,11 +553,20 @@ export function AutomateView({
   const [draft, setDraft] = useState<AutomationDraft>(() => createEmptyDraft(workspaces[0]?.id));
   const isEditing = editorMode === "edit" || editorMode === "create";
 
-  // Clock tick for live countdowns & running durations
+  // Clock tick for live countdowns & running durations (paused while backgrounded)
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 5000);
+    const onVis = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 
   const workspaceMap = useMemo(() => {
@@ -660,14 +669,24 @@ export function AutomateView({
     });
 
     const poll = window.setInterval(() => {
+      if (document.hidden) return;
       void refreshAutomations();
       if (selectedId) void refreshRuns(selectedId);
     }, 15000);
+
+    const onVis = () => {
+      if (!document.hidden) {
+        void refreshAutomations();
+        if (selectedId) void refreshRuns(selectedId);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
 
     return () => {
       active = false;
       if (unlisten) unlisten();
       window.clearInterval(poll);
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, [refreshAutomations, refreshRuns, selectedId]);
 

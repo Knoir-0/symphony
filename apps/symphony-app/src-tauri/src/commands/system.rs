@@ -5,9 +5,7 @@ use symphony_core::config::{
     detect_system_display_name, sanitize_display_name, WebSearchConfig, WebSearchConfigStatus,
     WebSearchConfigUpdate,
 };
-use symphony_core::domain::{
-    CpuArch, IdlePolicyConfig, NodeLifecycleState, OsFamily, PlatformTarget,
-};
+use symphony_core::domain::{CpuArch, NodeLifecycleState, OsFamily, PlatformTarget};
 use symphony_core::error_log::{
     clear_error_logs as clear_global_error_logs, list_error_logs as list_global_error_logs,
     record_error_log as record_global_error_log, ErrorLogEntry, ErrorLogLevel,
@@ -21,8 +19,8 @@ use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 
 use crate::android_bridge::{
-    launch_android_battery_exemption_prompt, sync_kotlin_foreground_service,
-    update_android_notification_runtime_cache,
+    launch_android_battery_exemption_prompt, reconcile_android_power_state,
+    sync_kotlin_foreground_service, update_android_notification_runtime_cache,
 };
 use crate::commands::log_cmd_err;
 use crate::events::RuntimeConnectionMode;
@@ -196,17 +194,7 @@ pub async fn set_share_idle_compute(
         .set_share_enabled(enabled)
         .map_err(|e| log_cmd_err("symphony_app::system", e))?;
     if cfg!(target_os = "android") {
-        let fgs = get_android_bridge_state();
-        let service_enabled = fgs.service_running || res;
-        let mut policy = state
-            .embedded_runtime
-            .node_config()
-            .map(|c| c.idle_policy)
-            .unwrap_or_else(|_| IdlePolicyConfig::default_for_platform(PlatformTarget::Android));
-        policy.share_enabled = res;
-        let is_computing =
-            state.embedded_runtime.idle_status().state == NodeLifecycleState::Computing;
-        let _ = sync_kotlin_foreground_service(service_enabled, res && is_computing, &policy, "");
+        reconcile_android_power_state(&state.embedded_runtime);
     }
     let _ = state
         .embedded_runtime

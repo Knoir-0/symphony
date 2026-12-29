@@ -1767,7 +1767,7 @@ export default function App() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const intervalMs = hasActiveDownloads ? 1100 : 3500;
-    const timer = window.setInterval(() => {
+    const runRefreshTick = () => {
       void refreshAll();
       void refreshProjects();
       void refreshSessions();
@@ -1776,8 +1776,21 @@ export default function App() {
       if (polledGoalId && !generatingGoalIdsRef.current[polledGoalId]) {
         void refreshGoalHistory(polledGoalId);
       }
+    };
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      runRefreshTick();
     }, intervalMs);
-    return () => window.clearInterval(timer);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        runRefreshTick();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [
     hasActiveDownloads,
     refreshAll,

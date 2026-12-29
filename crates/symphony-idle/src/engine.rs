@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::android::subscribe_android_sensor_interrupts;
+use crate::android::{current_epoch_ms, subscribe_android_sensor_interrupts};
 use crate::{
     effective_thermal_status, evaluate_active_preemption_with_debounce,
     evaluate_effective_tok_per_sec_cap_with_debounce, evaluate_idle_guardrails_with_debounce,
@@ -295,31 +295,123 @@ impl IdlePreemptionEngine {
             bg_engine.evaluate_tick().await;
 
             loop {
-                let wait_dur = if matches!(
+                let wait_dur_opt = if cfg!(target_os = "android")
+                    && bg_engine.inner.platform == PlatformTarget::Android
+                {
+                    bg_engine.compute_android_event_driven_wait()
+                } else if matches!(
                     bg_engine.current_state(),
                     NodeLifecycleState::Computing | NodeLifecycleState::ModelWarm
                 ) {
-                    poll_interval.min(Duration::from_millis(75))
+                    Some(poll_interval.min(Duration::from_millis(75)))
                 } else {
-                    poll_interval
+                    Some(poll_interval)
                 };
 
-                tokio::select! {
-                    _ = shutdown.cancelled() => break,
-                    _ = bg_engine.inner.wakeup.notified() => {
-                        bg_engine.evaluate_tick().await;
+                if let Some(wait_dur) = wait_dur_opt {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = bg_engine.inner.wakeup.notified() => {
+                            bg_engine.evaluate_tick().await;
+                        }
+                        recv = android_irq_rx.recv() => {
+                            if !matches!(recv, Err(broadcast::error::RecvError::Closed)) {
+                                bg_engine.evaluate_tick().await;
+                            }
+                        }
+                        _ = tokio::time::sleep(wait_dur) => {
+                            bg_engine.evaluate_tick().await;
+                        }
                     }
-                    Ok(()) = android_irq_rx.recv() => {
-                        bg_engine.evaluate_tick().await;
-                    }
-                    _ = tokio::time::sleep(wait_dur) => {
-                        bg_engine.evaluate_tick().await;
+                } else {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = bg_engine.inner.wakeup.notified() => {
+                            bg_engine.evaluate_tick().await;
+                        }
+                        recv = android_irq_rx.recv() => {
+                            if !matches!(recv, Err(broadcast::error::RecvError::Closed)) {
+                                bg_engine.evaluate_tick().await;
+                            }
+                        }
                     }
                 }
             }
         });
 
         engine
+    }
+
+    /// Computes the next timer deadline on Android where all OS sensor transitions
+    /// (`ACTION_SCREEN_ON/OFF`, `ACTION_BATTERY_CHANGED`, `OnThermalStatusChangedListener`,
+    /// `onTrimMemory`) are delivered via `android_irq_rx` interrupts.
+    ///
+    /// Returns `None` when the engine can park completely with zero periodic wakeups until
+    /// an OS interrupt or policy update arrives.
+    pub fn compute_android_event_driven_wait(&self) -> Option<Duration> {
+        let guard = self.inner.state.read().ok()?;
+        let now = Instant::now();
+        let mut next_wait: Option<Duration> = None;
+
+        fn consider(next_wait: &mut Option<Duration>, d: Duration) {
+            let clamped = d.max(Duration::from_millis(50));
+            *next_wait = Some(match *next_wait {
+                Some(cur) => cur.min(clamped),
+                None => clamped,
+            });
+        }
+
+        if let Some(until) = guard.thermal_cooldown_until {
+            consider(&mut next_wait, until.saturating_duration_since(now));
+        }
+        if let Some(since) = guard.thermal_spike_since {
+            let target = since + guard.thermal_spike_debounce_duration;
+            consider(&mut next_wait, target.saturating_duration_since(now));
+        }
+
+        if !guard.policy.share_enabled
+            && guard.lifecycle == NodeLifecycleState::ActiveUser
+            && next_wait.is_none()
+        {
+            return None;
+        }
+
+        if let Some(paused_until) = guard.policy.paused_until_epoch_secs {
+            let now_secs = current_epoch_ms() / 1000;
+            if paused_until > now_secs {
+                consider(&mut next_wait, Duration::from_secs(paused_until - now_secs));
+            }
+        }
+
+        if guard.policy.share_enabled
+            && !guard.policy.share_while_active
+            && !guard.last_snapshot.screen_interactive
+            && guard.last_snapshot.user_idle_secs < guard.policy.idle_delay_secs
+        {
+            let rem = guard
+                .policy
+                .idle_delay_secs
+                .saturating_sub(guard.last_snapshot.user_idle_secs);
+            consider(&mut next_wait, Duration::from_secs(rem.max(1)));
+        }
+
+        if guard.policy.share_enabled && guard.policy.schedule_enabled {
+            consider(&mut next_wait, Duration::from_secs(60));
+        }
+
+        if next_wait.is_none()
+            && matches!(
+                guard.lifecycle,
+                NodeLifecycleState::Computing
+                    | NodeLifecycleState::ModelWarm
+                    | NodeLifecycleState::IdleEligible
+            )
+        {
+            // Gentle 60s safety heartbeat while active/eligible; instant preemption comes from `android_irq_rx`.
+            next_wait = Some(Duration::from_secs(60));
+        }
+
+        next_wait
     }
 
     pub fn shutdown(&self) {

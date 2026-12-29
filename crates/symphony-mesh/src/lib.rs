@@ -16,6 +16,7 @@ pub mod transport;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -329,6 +330,9 @@ pub struct MeshInner {
     pub(crate) server_tls_config: Arc<RwLock<Arc<ServerConfig>>>,
     pub(crate) pairing_book: PairingSessionBook,
     pub(crate) mdns: RwLock<MdnsDiscoveryService>,
+    pub(crate) enable_mdns: bool,
+    pub(crate) background_suspended: AtomicBool,
+    pub(crate) sync_wakeup: tokio::sync::Notify,
     pub(crate) bound_addr: RwLock<SocketAddr>,
     pub(crate) live_peers: RwLock<BTreeMap<NodeId, LivePeerEntry>>,
     pub(crate) recent_yield_events: RwLock<VecDeque<YieldEvent>>,
@@ -773,6 +777,9 @@ impl MeshManager {
             server_tls_config: server_tls_config.clone(),
             pairing_book: PairingSessionBook::new(),
             mdns: RwLock::new(placeholder_mdns),
+            enable_mdns: endpoint_cfg.enable_mdns,
+            background_suspended: AtomicBool::new(false),
+            sync_wakeup: tokio::sync::Notify::new(),
             bound_addr: RwLock::new(endpoint_cfg.bind_addr),
             live_peers: RwLock::new(seeded_peers),
             recent_yield_events: RwLock::new(VecDeque::with_capacity(32)),
@@ -885,13 +892,51 @@ impl MeshManager {
         let static_seed = endpoint_cfg.static_peers;
         let stop = mgr.inner.shutdown.clone();
         tokio::spawn(async move {
-            let _ = sync_mgr.sync_peers_with_extra(&static_seed).await;
-            let mut ticker = tokio::time::interval(Duration::from_secs(4));
+            if !sync_mgr.is_background_suspended() {
+                let _ = sync_mgr.sync_peers_with_extra(&static_seed).await;
+            }
             loop {
+                if sync_mgr.is_background_suspended() {
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = sync_mgr.inner.sync_wakeup.notified() => {
+                            if !sync_mgr.is_background_suspended() {
+                                let _ = sync_mgr.sync_peers_with_extra(&static_seed).await;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                let wait_dur = if cfg!(target_os = "android") {
+                    let has_active_streams = sync_mgr
+                        .inner
+                        .active_chat_streams
+                        .read()
+                        .map(|g| !g.is_empty())
+                        .unwrap_or(false);
+                    let is_computing =
+                        sync_mgr.inner.runtime.idle_status().state == NodeLifecycleState::Computing;
+                    if has_active_streams || is_computing {
+                        Duration::from_secs(5)
+                    } else {
+                        Duration::from_secs(15)
+                    }
+                } else {
+                    Duration::from_secs(4)
+                };
+
                 tokio::select! {
                     _ = stop.cancelled() => break,
-                    _ = ticker.tick() => {
-                        let _ = sync_mgr.sync_peers_with_extra(&static_seed).await;
+                    _ = sync_mgr.inner.sync_wakeup.notified() => {
+                        if !sync_mgr.is_background_suspended() {
+                            let _ = sync_mgr.sync_peers_with_extra(&static_seed).await;
+                        }
+                    }
+                    _ = tokio::time::sleep(wait_dur) => {
+                        if !sync_mgr.is_background_suspended() {
+                            let _ = sync_mgr.sync_peers_with_extra(&static_seed).await;
+                        }
                     }
                 }
             }
@@ -906,6 +951,55 @@ impl MeshManager {
         );
 
         Ok(mgr)
+    }
+
+    pub fn is_background_suspended(&self) -> bool {
+        self.inner.background_suspended.load(Ordering::Acquire)
+    }
+
+    /// Suspends or resumes periodic peer-sync probes and mDNS multicast discovery.
+    /// Used on Android when the app is backgrounded with Share Compute off so the Wi-Fi radio
+    /// and CPU can sleep completely, then immediately re-syncs upon foreground resume.
+    pub fn set_background_suspended(&self, suspended: bool) {
+        let prev = self
+            .inner
+            .background_suspended
+            .swap(suspended, Ordering::AcqRel);
+        if prev == suspended {
+            return;
+        }
+        if suspended {
+            if let Ok(mut mdns_guard) = self.inner.mdns.write() {
+                mdns_guard.shutdown();
+                if let Ok(id) = self.inner.current_identity() {
+                    let txt = build_local_txt_record(&id);
+                    *mdns_guard = MdnsDiscoveryService::start(
+                        txt,
+                        self.inner.bound_socket_addr().port(),
+                        false,
+                    );
+                }
+            }
+            self.inner.sync_wakeup.notify_one();
+            info!("Symphony mesh background sync & mDNS suspended for power saving");
+        } else {
+            if self.inner.enable_mdns {
+                if let Ok(id) = self.inner.current_identity() {
+                    let txt = build_local_txt_record(&id);
+                    let live_mdns = MdnsDiscoveryService::start(
+                        txt,
+                        self.inner.bound_socket_addr().port(),
+                        true,
+                    );
+                    if let Ok(mut mdns_guard) = self.inner.mdns.write() {
+                        mdns_guard.shutdown();
+                        *mdns_guard = live_mdns;
+                    }
+                }
+            }
+            self.inner.sync_wakeup.notify_one();
+            info!("Symphony mesh background sync & mDNS resumed");
+        }
     }
 
     pub fn runtime(&self) -> &LocalInferenceRuntime {

@@ -44,6 +44,9 @@ object SymphonyNativeBridge {
     private external fun nativeTriggerEmergencyYield(): Boolean
 
     @JvmStatic
+    private external fun nativeSetAppForeground(inForeground: Boolean)
+
+    @JvmStatic
     external fun nativeOnLiteRtToken(callbackHandle: Long, tokenDelta: String)
 
     @Synchronized
@@ -107,6 +110,15 @@ object SymphonyNativeBridge {
         }
         if (shouldEvict) {
             LiteRtLmEngine.emergencyAbortAndUnload()
+        }
+    }
+
+    fun notifyAppForegroundChanged(inForeground: Boolean) {
+        if (!rustAttached) return
+        try {
+            nativeSetAppForeground(inForeground)
+        } catch (err: Throwable) {
+            Log.w(TAG, "notifyAppForegroundChanged failed: ${err.message}")
         }
     }
 

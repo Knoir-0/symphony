@@ -71,6 +71,11 @@ class SymphonyMeshForegroundService : Service() {
         @Volatile
         private var activeInstance: SymphonyMeshForegroundService? = null
 
+        fun isPersistedShareEnabled(context: Context): Boolean {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(PREF_SHARE_ENABLED, true)
+        }
+
         fun dispatchStateJsonIfRunning(stateJson: String): Boolean {
             val svc = activeInstance ?: return false
             if (!svc.serviceRunning) return false
@@ -125,6 +130,7 @@ class SymphonyMeshForegroundService : Service() {
     private var batteryTempC: Float = 31.0f
     private var osThermalStatus: Int = PowerManager.THERMAL_STATUS_NONE
     private var memoryPressure: Boolean = false
+    private var lastNotificationPresentation: NotificationPresentation? = null
     @Volatile
     private var serviceRunning: Boolean = false
 
@@ -154,6 +160,9 @@ class SymphonyMeshForegroundService : Service() {
                 }
                 Intent.ACTION_BATTERY_CHANGED -> {
                     applyBatteryIntent(intent)
+                    if (!shareEnabled && !isActiveLocal && !lockController.isWakeLockHeld) {
+                        return
+                    }
                     val powerBlocked =
                         !onAcCharging && (requireAcPower || batteryPct < minBatteryPctWhenUnplugged)
                     val overTemp = batteryTempC > maxBatteryTempC || powerBlocked
@@ -240,7 +249,7 @@ class SymphonyMeshForegroundService : Service() {
         }
 
         evaluateGuardsAndPublish(emergencyWake = false)
-        return START_STICKY
+        return if (shareEnabled || isActiveLocal) START_STICKY else START_NOT_STICKY
     }
 
     private fun applyShareModeFromAction(mode: String?) {
@@ -265,8 +274,14 @@ class SymphonyMeshForegroundService : Service() {
         }
         persistPolicy()
         val shouldEvict = SymphonyNativeBridge.notifySharingModeFromNotification(mode)
-        if (mode == "off" && (shouldEvict || wasServing)) {
-            LiteRtLmEngine.emergencyAbortAndUnload()
+        if (mode == "off") {
+            if (shouldEvict || wasServing) {
+                LiteRtLmEngine.emergencyAbortAndUnload()
+            }
+            if (!isActiveLocal) {
+                lockController.releaseAll()
+                stopSelf()
+            }
         }
     }
 
@@ -508,9 +523,7 @@ class SymphonyMeshForegroundService : Service() {
         if (shouldHold) {
             mainHandler.removeCallbacks(deferredLockRelease)
             lockController.reconcileLocks(true)
-            if (serviceRunning) {
-                notificationManager.notify(NOTIFICATION_ID, buildStatusNotification())
-            }
+            publishNotificationIfChanged()
             publishBridgeSnapshot(freeMemMb)
             return
         }
@@ -545,8 +558,15 @@ class SymphonyMeshForegroundService : Service() {
             lockController.reconcileLocks(false)
         }
 
-        if (serviceRunning) {
-            notificationManager.notify(NOTIFICATION_ID, buildStatusNotification())
+        publishNotificationIfChanged()
+    }
+
+    private fun publishNotificationIfChanged() {
+        if (!serviceRunning) return
+        val (presentation, notif) = buildStatusNotificationWithPresentation()
+        if (presentation != lastNotificationPresentation) {
+            lastNotificationPresentation = presentation
+            notificationManager.notify(NOTIFICATION_ID, notif)
         }
     }
 
@@ -648,6 +668,12 @@ class SymphonyMeshForegroundService : Service() {
     }
 
     private fun buildStatusNotification(): Notification {
+        val (presentation, notif) = buildStatusNotificationWithPresentation()
+        lastNotificationPresentation = presentation
+        return notif
+    }
+
+    private fun buildStatusNotificationWithPresentation(): Pair<NotificationPresentation, Notification> {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -705,6 +731,6 @@ class SymphonyMeshForegroundService : Service() {
             builder.addAction(0, actionSpec.label, pendingIntentForAction(actionSpec.kind))
         }
 
-        return builder.build()
+        return presentation to builder.build()
     }
 }

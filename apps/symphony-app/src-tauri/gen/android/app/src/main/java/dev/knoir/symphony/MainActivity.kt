@@ -135,13 +135,29 @@ class MainActivity : TauriActivity() {
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         requestNotificationPermissionIfNeeded()
-        startMeshForegroundService()
+        if (SymphonyMeshForegroundService.isPersistedShareEnabled(applicationContext)) {
+            startMeshForegroundService()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         SymphonyNativeBridge.attachActivity(this)
-        startMeshForegroundService()
+        appWebView?.onResume()
+        appWebView?.resumeTimers()
+        SymphonyNativeBridge.notifyAppForegroundChanged(true)
+        if (SymphonyMeshForegroundService.isPersistedShareEnabled(applicationContext)) {
+            startMeshForegroundService()
+        }
+    }
+
+    override fun onStop() {
+        SymphonyNativeBridge.notifyAppForegroundChanged(false)
+        if (!SymphonyMeshForegroundService.isPersistedShareEnabled(applicationContext)) {
+            appWebView?.onPause()
+            appWebView?.pauseTimers()
+        }
+        super.onStop()
     }
 
     override fun onDestroy() {
