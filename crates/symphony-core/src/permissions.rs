@@ -952,6 +952,44 @@ pub fn hard_denied_path(raw_path: &str, is_mutating: bool) -> Option<String> {
     None
 }
 
+/// Returns `true` if a shell argument references a path outside the workspace
+/// (absolute path, home dir `~`/`$HOME`, drive prefix, or `..` traversal) or,
+/// when `is_mutating` is `true`, targets `.git`/`.symphony`.
+pub fn shell_arg_escapes_workspace(raw_arg: &str, is_mutating: bool) -> bool {
+    let trimmed = raw_arg.trim().trim_matches(|c| c == '\'' || c == '"');
+    if trimmed.is_empty() || trimmed == "-" || trimmed == "/dev/null" {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("$home") || lower.starts_with("${home}") {
+        return true;
+    }
+    if hard_denied_path(trimmed, is_mutating).is_some() {
+        return true;
+    }
+    false
+}
+
+/// Checks whether any path-like argument in `args` escapes the workspace.
+/// Inspects both bare positional arguments and `--flag=value` forms.
+fn any_shell_arg_escapes_workspace(args: &[&str], is_mutating: bool) -> bool {
+    for &arg in args {
+        if let Some((_, val)) = arg.strip_prefix("--").and_then(|s| s.split_once('=')) {
+            if shell_arg_escapes_workspace(val, is_mutating) {
+                return true;
+            }
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        if shell_arg_escapes_workspace(arg, is_mutating) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Rejects catastrophic privilege-escalation or host-destroying shell commands.
 pub fn hard_denied_shell_segment(command: &str) -> Option<String> {
     let trimmed = command.trim();
@@ -997,21 +1035,22 @@ pub fn hard_denied_shell_segment(command: &str) -> Option<String> {
     }
 
     if bin == "rm" {
-        let has_recursive = tokens.iter().skip(1).any(|t| {
+        let raw_tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let has_recursive = raw_tokens.iter().skip(1).any(|t| {
             *t == "--recursive"
                 || (t.starts_with('-')
                     && !t.starts_with("--")
                     && (t.contains('r') || t.contains('R')))
         });
-        let targets_root_or_home = tokens.iter().skip(1).any(|t| {
-            matches!(*t, "/" | "/*" | "~" | "~/*" | "$HOME" | "$HOME/*" | "..")
-                || t.starts_with("/etc")
-                || t.starts_with("/usr")
-                || t.starts_with("/System")
-                || t.starts_with("/bin")
-        });
-        if has_recursive && targets_root_or_home {
-            return Some("destructive `rm` targeting root/system/home path is forbidden".into());
+        let targets_outside_workspace = raw_tokens
+            .iter()
+            .skip(1)
+            .any(|t| !t.starts_with('-') && shell_arg_escapes_workspace(t, true));
+        if has_recursive && targets_outside_workspace {
+            return Some(
+                "destructive recursive `rm` targeting a path outside the workspace is forbidden"
+                    .into(),
+            );
         }
     }
 
@@ -1116,6 +1155,11 @@ fn evaluate_agent_preset(
                 if is_safe_readonly_shell_command(command) || is_safe_build_or_test_command(command)
                 {
                     allow("read-only or build/test shell command allowed in Agent mode")
+                } else if is_likely_network_shell_command(command) {
+                    ask(
+                        format!("network shell command `{command}` requires user approval"),
+                        suggest_grant_rule(invocation),
+                    )
                 } else {
                     ask(
                         format!("shell command `{command}` requires user approval"),
@@ -1129,6 +1173,11 @@ fn evaluate_agent_preset(
                     || is_safe_dev_shell_command(command)
                 {
                     allow("local dev shell command allowed by Standard Dev trust profile")
+                } else if is_likely_network_shell_command(command) {
+                    ask(
+                        format!("network shell command `{command}` requires user approval"),
+                        suggest_grant_rule(invocation),
+                    )
                 } else {
                     ask(
                         format!("shell command `{command}` requires user approval"),
@@ -1278,55 +1327,78 @@ pub fn suggest_grant_rule(invocation: &ToolInvocation) -> Option<PermissionMatch
     }
 }
 
-/// Returns `true` if a single parsed shell command segment is a known read-only inspection command.
+/// Returns `true` if a single parsed shell command segment is a known read-only inspection command
+/// confined to the workspace (no arguments escaping via `/`, `~`, `$HOME`, or `..`).
 pub fn is_safe_readonly_shell_command(command: &str) -> bool {
     let tokens: Vec<&str> = command.split_whitespace().collect();
     let Some(first) = tokens.first().copied() else {
         return false;
     };
     let bin = first.rsplit('/').next().unwrap_or(first);
+    let rest = &tokens[1..];
 
-    // Reject `find` with mutating flags (`-exec`, `-execdir`, `-delete`, `-ok`).
+    // Reject `find` with mutating flags (`-exec`, `-execdir`, `-delete`, `-ok`) or out-of-workspace roots.
     if bin == "find" {
-        return !tokens
+        if rest
             .iter()
-            .any(|t| matches!(*t, "-exec" | "-execdir" | "-delete" | "-ok" | "-okdir"));
+            .any(|t| matches!(*t, "-exec" | "-execdir" | "-delete" | "-ok" | "-okdir"))
+        {
+            return false;
+        }
+        return !any_shell_arg_escapes_workspace(rest, false);
     }
 
-    // Reject `sed -i` (in-place mutation).
+    // Reject `sed -i` (in-place mutation) or file arguments escaping the workspace.
     if bin == "sed" {
-        return !tokens
+        if rest
             .iter()
-            .any(|t| *t == "-i" || t.starts_with("-i") || *t == "--in-place");
+            .any(|t| *t == "-i" || t.starts_with("-i") || *t == "--in-place")
+        {
+            return false;
+        }
+        return !sed_or_search_args_escape_workspace(rest, true);
     }
 
+    // Search commands where the first positional argument is a pattern (unless `-e`/`-f` is used).
+    if matches!(bin, "rg" | "grep" | "egrep" | "fgrep") {
+        return !sed_or_search_args_escape_workspace(rest, false);
+    }
+
+    // Read-only file/directory inspection commands whose positional arguments are paths.
     if matches!(
         bin,
-        "ls" | "pwd"
-            | "cat"
+        "ls" | "cat"
             | "head"
             | "tail"
             | "wc"
-            | "rg"
-            | "grep"
-            | "egrep"
-            | "fgrep"
             | "fd"
             | "tree"
             | "stat"
             | "file"
+            | "sort"
+            | "uniq"
+            | "cut"
+            | "diff"
+    ) {
+        return !any_shell_arg_escapes_workspace(rest, false);
+    }
+
+    // `jq` takes a filter expression as first positional arg, followed by optional file paths.
+    if bin == "jq" {
+        return !sed_or_search_args_escape_workspace(rest, false);
+    }
+
+    // Pure stdout/metadata utilities that do not read arbitrary filesystem paths.
+    if matches!(
+        bin,
+        "pwd"
             | "which"
             | "whereis"
             | "echo"
             | "printf"
             | "uname"
             | "date"
-            | "sort"
-            | "uniq"
-            | "cut"
             | "tr"
-            | "diff"
-            | "jq"
             | "true"
             | "false"
     ) {
@@ -1345,6 +1417,80 @@ pub fn is_safe_readonly_shell_command(command: &str) -> bool {
         }
     }
 
+    false
+}
+
+/// Checks file path arguments for `rg`/`grep`/`sed`/`jq`, skipping the pattern/filter positional
+/// argument while still inspecting `-f`/`--file` values and all subsequent path arguments.
+fn sed_or_search_args_escape_workspace(args: &[&str], is_sed: bool) -> bool {
+    let mut i = 0;
+    let mut saw_explicit_pattern = false;
+    let mut skipped_first_positional = false;
+
+    while i < args.len() {
+        let arg = args[i];
+        if arg == "--" {
+            return any_shell_arg_escapes_workspace(&args[i + 1..], false);
+        }
+        if matches!(arg, "-f" | "--file") {
+            saw_explicit_pattern = true;
+            if let Some(next) = args.get(i + 1) {
+                if shell_arg_escapes_workspace(next, false) {
+                    return true;
+                }
+                i += 2;
+                continue;
+            }
+        }
+        if let Some(val) = arg.strip_prefix("--file=") {
+            saw_explicit_pattern = true;
+            if shell_arg_escapes_workspace(val, false) {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "-e" | "--regexp" | "--expression") {
+            saw_explicit_pattern = true;
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--regexp=") || arg.starts_with("--expression=") {
+            saw_explicit_pattern = true;
+            i += 1;
+            continue;
+        }
+        if !is_sed
+            && matches!(
+                arg,
+                "-g" | "--glob" | "-t" | "--type" | "-m" | "-A" | "-B" | "-C"
+            )
+        {
+            i += 2;
+            continue;
+        }
+        if let Some((_, val)) = arg.strip_prefix("--").and_then(|s| s.split_once('=')) {
+            if shell_arg_escapes_workspace(val, false) {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        // First positional argument is the pattern/filter unless `-e`/`-f` was already provided.
+        if !saw_explicit_pattern && !skipped_first_positional {
+            skipped_first_positional = true;
+            i += 1;
+            continue;
+        }
+        if shell_arg_escapes_workspace(arg, false) {
+            return true;
+        }
+        i += 1;
+    }
     false
 }
 
@@ -1390,9 +1536,70 @@ pub fn is_safe_build_or_test_command(command: &str) -> bool {
     }
 }
 
+/// Returns `true` if a single parsed shell command segment is likely to make outbound network
+/// requests (HTTP clients, remote shells, package downloads/installs) and should pause for
+/// approval unless explicitly allowed.
+pub fn is_likely_network_shell_command(command: &str) -> bool {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let Some(first) = tokens.first().copied() else {
+        return false;
+    };
+    let bin = first.rsplit('/').next().unwrap_or(first);
+    let sub = tokens.get(1).copied().unwrap_or("");
+
+    if matches!(
+        bin,
+        "curl"
+            | "wget"
+            | "ssh"
+            | "scp"
+            | "sftp"
+            | "rsync"
+            | "nc"
+            | "ncat"
+            | "netcat"
+            | "telnet"
+            | "ftp"
+            | "dig"
+            | "nslookup"
+            | "host"
+            | "ping"
+            | "gh"
+    ) {
+        return true;
+    }
+
+    match bin {
+        "cargo" => matches!(
+            sub,
+            "add" | "update" | "fetch" | "install" | "publish" | "search"
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            matches!(
+                sub,
+                "install" | "i" | "ci" | "add" | "update" | "create" | "publish"
+            )
+        }
+        "pip" | "pip3" | "uv" | "poetry" => matches!(sub, "install" | "sync" | "add" | "download"),
+        "go" => {
+            sub == "get"
+                || (sub == "mod"
+                    && matches!(tokens.get(2).copied().unwrap_or(""), "download" | "tidy"))
+        }
+        "mise" => matches!(sub, "install" | "upgrade"),
+        "rustup" => matches!(sub, "update" | "install" | "component" | "target"),
+        "brew" | "apt" | "apt-get" | "dnf" | "pacman" | "apk" => {
+            matches!(sub, "install" | "upgrade" | "update" | "fetch" | "search")
+        }
+        "docker" | "podman" => matches!(sub, "pull" | "push" | "login"),
+        _ => false,
+    }
+}
+
 /// Returns `true` if a single parsed shell command segment is a common local development
-/// command (filesystem manipulation, local git workflows, package installs) auto-allowed
-/// under [`TrustProfile::StandardDev`]. Hard Safety checks run before this function.
+/// command (workspace-confined filesystem manipulation and offline local tool subcommands)
+/// auto-allowed under [`TrustProfile::StandardDev`]. Hard Safety checks run before this function,
+/// and network-hitting package installs/downloads require approval unless explicitly allowed.
 pub fn is_safe_dev_shell_command(command: &str) -> bool {
     let tokens: Vec<&str> = command.split_whitespace().collect();
     let Some(first) = tokens.first().copied() else {
@@ -1401,22 +1608,17 @@ pub fn is_safe_dev_shell_command(command: &str) -> bool {
     let bin = first.rsplit('/').next().unwrap_or(first);
     let sub = tokens.get(1).copied().unwrap_or("");
 
+    if matches!(bin, "mkdir" | "touch" | "cp" | "mv" | "rm") {
+        return !any_shell_arg_escapes_workspace(&tokens[1..], true);
+    }
+
     match bin {
-        "mkdir" | "touch" | "cp" | "mv" | "rm" => true,
-        "cargo" => matches!(
-            sub,
-            "add" | "remove" | "update" | "fetch" | "run" | "install" | "clean"
-        ),
-        "npm" | "pnpm" | "yarn" | "bun" => matches!(
-            sub,
-            "install" | "i" | "ci" | "add" | "remove" | "update" | "exec" | "create"
-        ),
-        "pip" | "pip3" | "uv" | "poetry" => {
-            matches!(sub, "install" | "sync" | "add" | "remove" | "run" | "venv")
-        }
-        "go" => matches!(sub, "get" | "mod" | "run" | "generate"),
-        "mise" => matches!(sub, "install" | "use" | "exec"),
-        "rustup" => matches!(sub, "show" | "component" | "target"),
+        "cargo" => matches!(sub, "remove" | "run" | "clean"),
+        "npm" | "pnpm" | "yarn" | "bun" => matches!(sub, "remove" | "exec"),
+        "pip" | "pip3" | "uv" | "poetry" => matches!(sub, "remove" | "run" | "venv"),
+        "go" => matches!(sub, "run" | "generate"),
+        "mise" => matches!(sub, "use" | "exec"),
+        "rustup" => sub == "show",
         _ => false,
     }
 }
@@ -1900,6 +2102,147 @@ mod tests {
         assert_eq!(
             trusted_with_deny.evaluate(&file_del).decision,
             PermissionDecision::Deny
+        );
+    }
+
+    #[test]
+    fn shell_argument_path_escapes_and_network_commands_are_gated() {
+        let plan = PermissionPolicy::from_preset(PolicyPreset::Plan);
+        let strict = PermissionPolicy::from_preset(PolicyPreset::Agent);
+        let standard = PermissionPolicy::from_preset(PolicyPreset::Agent)
+            .with_trust_profile(TrustProfile::StandardDev);
+
+        // Read-only commands targeting outside the workspace must NOT auto-allow.
+        for cmd in [
+            "cat ~/.ssh/id_rsa",
+            "cat /etc/passwd",
+            "ls ../sibling",
+            "rg secret ~/.aws",
+            "rg -f /etc/hosts foo src/",
+            "find / -name id_rsa",
+            "sed 's/a/b/' /etc/passwd",
+            "head -n 5 $HOME/.netrc",
+        ] {
+            let inv = ToolInvocation::ShellSegment {
+                command: cmd.into(),
+                write_targets: vec![],
+            };
+            assert_eq!(
+                plan.evaluate(&inv).decision,
+                PermissionDecision::Deny,
+                "Plan mode must deny `{cmd}`"
+            );
+            assert_eq!(
+                strict.evaluate(&inv).decision,
+                PermissionDecision::Ask,
+                "Strict mode must ask for `{cmd}`"
+            );
+            assert_eq!(
+                standard.evaluate(&inv).decision,
+                PermissionDecision::Ask,
+                "StandardDev mode must ask for `{cmd}`"
+            );
+        }
+
+        // Workspace-confined read-only commands still auto-allow (including patterns with `/`).
+        for cmd in [
+            "cat src/lib.rs",
+            "rg /api/v1 src/",
+            "sed /foo/d src/lib.rs",
+            "find src -name *.rs",
+            "ls -la crates/",
+        ] {
+            let inv = ToolInvocation::ShellSegment {
+                command: cmd.into(),
+                write_targets: vec![],
+            };
+            assert_eq!(
+                plan.evaluate(&inv).decision,
+                PermissionDecision::Allow,
+                "Plan mode should allow workspace-confined `{cmd}`"
+            );
+        }
+
+        // Recursive `rm` targeting any path outside the workspace is hard-denied.
+        for cmd in [
+            "rm -rf ~/Documents",
+            "rm -rf /Users/alice/Desktop",
+            "rm -rf $HOME/projects",
+            "rm -rf ../other-repo",
+            "rm -rf .git",
+        ] {
+            let inv = ToolInvocation::ShellSegment {
+                command: cmd.into(),
+                write_targets: vec![],
+            };
+            assert_eq!(
+                standard.evaluate(&inv).decision,
+                PermissionDecision::Deny,
+                "Hard safety must deny `{cmd}`"
+            );
+        }
+
+        // Non-recursive dev file commands escaping workspace escalate to Ask in StandardDev.
+        for cmd in [
+            "cp src/a.rs /tmp/a.rs",
+            "mv src/a.rs ../a.rs",
+            "touch .git/x",
+        ] {
+            let inv = ToolInvocation::ShellSegment {
+                command: cmd.into(),
+                write_targets: vec![],
+            };
+            assert_eq!(
+                standard.evaluate(&inv).decision,
+                PermissionDecision::Ask,
+                "StandardDev must ask for `{cmd}`"
+            );
+        }
+
+        // Network-hitting package installs and HTTP tools must pause and ask unless explicitly allowed.
+        for cmd in [
+            "curl https://example.com",
+            "cargo add serde",
+            "cargo fetch",
+            "npm install lodash",
+            "pip install requests",
+            "go get example.com/mod",
+            "mise install",
+        ] {
+            let inv = ToolInvocation::ShellSegment {
+                command: cmd.into(),
+                write_targets: vec![],
+            };
+            let eval = standard.evaluate(&inv);
+            assert_eq!(
+                eval.decision,
+                PermissionDecision::Ask,
+                "StandardDev must ask for network command `{cmd}`"
+            );
+            assert!(
+                eval.reason.contains("network"),
+                "expected network reason for `{cmd}`, got: {}",
+                eval.reason
+            );
+        }
+
+        // Explicit Allow rule still permits a specific network command.
+        let allow_cargo_add = make_rule(
+            PermissionScopeLevel::Workspace,
+            PermissionMatcher::Shell {
+                pattern: "cargo add *".into(),
+            },
+            PermissionDecision::Allow,
+        );
+        let standard_with_rule = standard.with_rules(vec![], vec![allow_cargo_add], vec![]);
+        assert_eq!(
+            standard_with_rule
+                .evaluate(&ToolInvocation::ShellSegment {
+                    command: "cargo add serde".into(),
+                    write_targets: vec![],
+                })
+                .decision,
+            PermissionDecision::Allow
         );
     }
 }

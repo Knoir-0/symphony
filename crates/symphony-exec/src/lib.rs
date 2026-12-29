@@ -7,6 +7,7 @@ pub mod ingest;
 pub mod js_runtime;
 pub mod runner;
 pub mod saf;
+pub mod sandbox;
 pub mod shell_policy;
 pub mod tools;
 
@@ -37,6 +38,7 @@ pub use saf::{
     is_saf_tree_uri, register_saf_workspace_provider, saf_workspace_provider, SafWorkspaceProvider,
     MAX_SAF_READ_BYTES,
 };
+pub use sandbox::{OsShellSandbox, SandboxKind, SandboxLaunchSpec};
 pub use shell_policy::{
     evaluate_shell_command, parse_shell_command, DirectWorktreeSandbox, ParsedShellCommand,
     ParsedShellSegment, ShellSandboxBackend,

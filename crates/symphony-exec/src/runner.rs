@@ -9,7 +9,8 @@ use symphony_core::{Result, SymphonyError};
 use tokio::io::AsyncReadExt;
 
 use crate::authorize_workspace_access;
-use crate::shell_policy::{parse_shell_command, DirectWorktreeSandbox, ShellSandboxBackend};
+use crate::sandbox::{OsShellSandbox, SandboxLaunchSpec};
+use crate::shell_policy::{parse_shell_command, unwrap_command_wrappers};
 
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const HEAD_CAPTURE_BYTES: usize = 16 * 1024;
@@ -217,7 +218,8 @@ pub fn validate_verification_command(cmd: &str) -> Result<String> {
         }
     }
 
-    // Also run the parsed shell analyzer for hard safety invariants across chains & subshells.
+    // Also run the parsed shell analyzer for hard safety invariants across chains, subshells,
+    // and command wrappers (`env`, `nohup`, `command`, `timeout`, `xargs`, etc.).
     let parsed = parse_shell_command(trimmed);
     for seg in &parsed.segments {
         if let Some(reason) =
@@ -226,6 +228,15 @@ pub fn validate_verification_command(cmd: &str) -> Result<String> {
             return Err(SymphonyError::Validation(format!(
                 "verification command rejected by sandbox policy ({reason})"
             )));
+        }
+        for inner_argv in unwrap_command_wrappers(&seg.argv) {
+            if let Some(reason) =
+                symphony_core::permissions::hard_denied_shell_segment(&inner_argv.join(" "))
+            {
+                return Err(SymphonyError::Validation(format!(
+                    "verification command rejected by sandbox policy ({reason})"
+                )));
+            }
         }
     }
     Ok(trimmed.to_string())
@@ -289,8 +300,30 @@ pub async fn run_sandboxed_verification(
     }
     let started = Instant::now();
 
-    let sandbox = DirectWorktreeSandbox;
-    let mut cmd = sandbox.build_command(&safe_cmd, &canon_wt);
+    struct ScopedTempDir {
+        path: std::path::PathBuf,
+    }
+    impl ScopedTempDir {
+        fn new() -> std::io::Result<Self> {
+            let path =
+                std::env::temp_dir().join(format!("symphony-shell-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path)?;
+            Ok(Self { path })
+        }
+    }
+    impl Drop for ScopedTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    let scoped_tmp = ScopedTempDir::new().map_err(|e| {
+        SymphonyError::Exec(format!(
+            "failed to create scoped temp directory for OS sandbox: {e}"
+        ))
+    })?;
+    let launch_spec = SandboxLaunchSpec::new(&safe_cmd, &canon_wt, &scoped_tmp.path);
+    let mut cmd = OsShellSandbox.build_command(&launch_spec)?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -458,5 +491,12 @@ mod tests {
         assert!(preview.chars().count() <= SUMMARY_COMMAND_PREVIEW_CHARS);
         assert!(preview.ends_with('…'));
         assert!(preview.starts_with("echo é"));
+    }
+
+    #[test]
+    fn validate_verification_command_blocks_wrapped_hard_denied_commands() {
+        assert!(validate_verification_command("env sudo whoami").is_err());
+        assert!(validate_verification_command("nohup git push").is_err());
+        assert!(validate_verification_command("timeout 5 rm -rf ~/Documents").is_err());
     }
 }
