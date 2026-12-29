@@ -139,7 +139,7 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     autoMatch: "code review, pull request, diff",
     instructions: `# Code Review Workflow
 
-1. Inspect changed files via \`git diff\` using \`run_shell\` and \`file\` (\`action: "read"\`).
+1. Inspect target files and callers using \`files\` (\`action: "grep"\`) and \`file\` (\`action: "read"\`).
 2. Check error handling, edge cases, and cross-platform invariants.
 3. Verify relevant test suites and linters pass before approving.`,
   },
@@ -167,7 +167,7 @@ const PLAYBOOK_STARTER_TEMPLATES: ReadonlyArray<{
     autoMatch: "docs, readme, changelog, release notes",
     instructions: `# Docs & Release Sync
 
-1. Inspect recent commits using \`git log\` via \`run_shell\` (when available).
+1. Inspect current source files and manifests using \`files\` (\`action: "find"\`) and \`file\` (\`action: "read"\`).
 2. Compare changed APIs, flags, or UI patterns against project docs.
 3. Update documentation concisely and summarize user-facing changes.`,
   },

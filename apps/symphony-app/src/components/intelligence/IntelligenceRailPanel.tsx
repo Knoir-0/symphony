@@ -32,13 +32,13 @@ export const TOOL_PERMISSION_BADGE_STYLES: Record<ToolPermission, string> = {
   external: "bg-violet-500/15 text-violet-300",
 };
 
-export const SCOPED_TOOL_NAMES = new Set(["file", "git", "run_shell", "memory"]);
+export const SCOPED_TOOL_NAMES = new Set(["file", "run_shell", "memory"]);
 
 export const DOMAIN_LABELS: Record<string, string> = {
   core_engineering: "Core",
   language_stack: "Languages",
   quality_security: "Security & Quality",
-  git_docs_ops: "Git & Ops",
+  git_docs_ops: "Docs & Ops",
   custom: "Custom",
 };
 

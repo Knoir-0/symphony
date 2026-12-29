@@ -17,7 +17,7 @@ min_model_tier: small
 1. **Map the Top-Level Layout**: Call `files` (`action: "list"`, path `.`) and inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`, `build.gradle.kts`/`pom.xml`, `Package.swift`, `*.csproj`/`*.sln`, `README.md`).
 2. **Locate Entrypoints & Core Modules**: Use `files` (`action: "find"` and `"grep"`) to identify main binaries, services, routers, and domain models.
 3. **Trace Call Chains**: Use `files` (`action: "grep"`) on key symbols to follow request/data flow end-to-end.
-4. **Check Recent History**: When `run_shell` is available, run `git log -n 10 --oneline` to see recent conventions and active areas of change.
+4. **Inspect Tests & Docs**: Check `README.md`, design docs, and test directories to understand conventions and verification commands.
 5. **Deliver a Crisp Brief**: Summarize exact file paths, line ranges, key interfaces, and the test command — never guess paths you did not inspect.
 "#,
         ),
@@ -79,7 +79,7 @@ min_model_tier: small
 # Bug Hunter & Debugger Playbook
 
 1. **Reproduce First**: Run tests, linters, or a targeted command via `run_shell` to observe the exact failure, compiler diagnostic, or stack trace. (In read-only/Plan mode where shell/edit tools are unavailable, skip execution and trace the failure statically.)
-2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `files` (`action: "grep"`), `file` (`action: "read"`), and `git log` / `git show` / `git blame` via `run_shell` if a recent commit introduced the regression.
+2. **Fix Top-Down & Trace Root Cause**: Address the first compiler/type error first (downstream errors are often cascades). Use `files` (`action: "grep"`) and `file` (`action: "read"`) to trace callers, state transitions, and related modules.
 3. **Form a Minimal Hypothesis**: Identify the exact invariant being violated before editing any code.
 4. **Apply Surgical Fix (or Propose in Plan Mode)**: Use `file` (`action: "edit"`) to fix the root cause (avoid masking errors or broad rewrites). If read-only, cite exact `file:line` and the minimal patch to apply.
 5. **Add a Regression Test**: Write a focused unit/integration test that would fail before your fix and passes after.
@@ -120,7 +120,7 @@ min_model_tier: small
 1. **Establish a Green Baseline**: Run tests via `run_shell` before making any edits so you know tests pass initially.
 2. **Audit All Callers**: Use `files` (`action: "grep"`) to find every reference to symbols you plan to move or rename.
 3. **Refactor in Small Steps**: Prefer `file` (`action: "edit"` and `"move"`) over whole-file rewrites. Preserve public signatures unless explicitly asked to change them.
-4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then inspect `git diff` via `run_shell` to confirm no unintended behavioral drift.
+4. **Re-Verify Continuously**: Run tests and linters via `run_shell`, then re-read edited sections with `file` (`action: "read"`) to confirm no unintended behavioral drift.
 "#,
         ),
         (
@@ -349,7 +349,7 @@ min_model_tier: small
 ---
 # PR Code Reviewer Playbook
 
-1. **Inspect the Full Diff**: Run `git status` and `git diff` via `run_shell` to review every modified and newly added file. (In read-only/Plan mode where shell tools are unavailable, inspect the referenced files with `file` and `files`.)
+1. **Inspect Modified Files**: Read every referenced or modified file with `file` (`action: "read"`) and search callers with `files` (`action: "grep"`).
 2. **Check Correctness & Edge Cases**: Read surrounding context with `file` (`action: "read"`) for any non-trivial logic changes. Look for off-by-one errors, missing error handling, race conditions, and backwards-compatibility breaks.
 3. **Verify Tests & Lints**: Confirm tests and linters pass cleanly via `run_shell`. (In read-only/Plan mode where shell tools are unavailable, skip execution and note which test/lint commands should be run.)
 4. **Report Findings Clearly**: Categorize issues as **Blocker**, **Suggestion**, or **Nit** with exact `file:line` references.

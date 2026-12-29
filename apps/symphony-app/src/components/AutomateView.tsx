@@ -209,7 +209,7 @@ const STARTER_TEMPLATES: Array<{
     name: "Daily Repo Health Check",
     summary: "Daily at 09:00 · Agent",
     prompt:
-      "Review git status, recent commits from the last 24 hours, and run the workspace test suite. Summarize any failures, warnings, or regressions concisely.",
+      "Run the workspace test suite and linter, inspect any diagnostics or warnings, and summarize failures or regressions concisely.",
     agentMode: "agent",
     schedule: { kind: "daily", hour: 9, minute: 0 },
   },

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type {
   FileAction,
-  GitAction,
   PermissionDecision,
   PermissionMatcher,
   PermissionRule,
@@ -17,7 +16,7 @@ import {
   useAndroidBackHandler,
 } from "../../hooks/useAndroidBackHandler";
 
-type RuleDomain = "shell" | "file" | "git" | "web" | "mcp";
+type RuleDomain = "shell" | "file" | "web" | "mcp";
 
 const FILE_ACTIONS: FileAction[] = [
   "read",
@@ -27,17 +26,6 @@ const FILE_ACTIONS: FileAction[] = [
   "move",
   "list",
   "search",
-];
-
-const GIT_ACTIONS: GitAction[] = [
-  "status",
-  "diff",
-  "show",
-  "log",
-  "blame",
-  "commit",
-  "push",
-  "create_pr",
 ];
 
 const WEB_ACTIONS: WebAction[] = ["search", "fetch"];
@@ -60,7 +48,6 @@ function isEditableDomain(kind: PermissionMatcher["kind"]): kind is RuleDomain {
   return (
     kind === "shell" ||
     kind === "file" ||
-    kind === "git" ||
     kind === "web" ||
     kind === "mcp"
   );
@@ -123,12 +110,6 @@ export function InlineRuleEditor({
   );
   const [fileGlob, setFileGlob] = useState<string>(() =>
     initialMatcher?.kind === "file" ? initialMatcher.glob : "src/**",
-  );
-  const [gitActions, setGitActions] = useState<GitAction[]>(() =>
-    initialMatcher?.kind === "git" ? [...initialMatcher.actions] : ["push"],
-  );
-  const [gitTarget, setGitTarget] = useState<string>(() =>
-    initialMatcher?.kind === "git" ? (initialMatcher.target_glob ?? "") : "",
   );
   const [webActions, setWebActions] = useState<WebAction[]>(() =>
     initialMatcher?.kind === "web" ? [...initialMatcher.actions] : ["fetch"],
@@ -195,12 +176,6 @@ export function InlineRuleEditor({
         if (!glob) return null;
         return { kind: "file", actions: fileActions, glob };
       }
-      case "git":
-        return {
-          kind: "git",
-          actions: gitActions,
-          target_glob: gitTarget.trim() || null,
-        };
       case "web":
         return {
           kind: "web",
@@ -221,8 +196,6 @@ export function InlineRuleEditor({
     shellPattern,
     fileActions,
     fileGlob,
-    gitActions,
-    gitTarget,
     webActions,
     webDomain,
     mcpServer,
@@ -368,7 +341,6 @@ export function InlineRuleEditor({
               options={[
                 { value: "shell", label: "Shell" },
                 { value: "file", label: "File" },
-                { value: "git", label: "Git" },
                 { value: "web", label: "Web" },
                 { value: "mcp", label: "MCP" },
               ]}
@@ -460,44 +432,6 @@ export function InlineRuleEditor({
               value={fileGlob}
               onChange={(e) => setFileGlob(e.target.value)}
               placeholder="src/** or **/.env*"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500/30"
-            />
-          </div>
-        </div>
-      )}
-
-      {!preserveMatcher && domain === "git" && (
-        <div className="space-y-2.5">
-          <div className="space-y-1">
-            <label className="block text-[0.6875rem] font-medium text-zinc-400">
-              Git actions (empty = all)
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {GIT_ACTIONS.map((act) => (
-                <button
-                  key={act}
-                  type="button"
-                  onClick={() => toggleChip(gitActions, act, setGitActions)}
-                  className={`rounded-full border px-2 py-1 font-mono text-[0.6875rem] transition-colors ${
-                    gitActions.includes(act)
-                      ? "border-violet-400/40 bg-violet-500/20 text-violet-200"
-                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {act}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1">
-            <label className="block text-[0.6875rem] font-medium text-zinc-400">
-              Optional remote/branch glob
-            </label>
-            <input
-              type="text"
-              value={gitTarget}
-              onChange={(e) => setGitTarget(e.target.value)}
-              placeholder="origin or feat/*"
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500/30"
             />
           </div>
