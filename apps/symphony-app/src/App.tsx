@@ -116,6 +116,7 @@ import { SkillsView } from "./components/SkillsView";
 import { PermissionsView } from "./components/PermissionsView";
 import { SettingsView } from "./components/SettingsView";
 import {
+  evaluateSharingGuardrails,
   resolveSharingMode,
   type SharingMode,
 } from "./components/SharingView";
@@ -2916,6 +2917,17 @@ export default function App() {
   const sup = inventory.supervisor;
   const activeTps = lastTurnTps ?? sup.last_tok_per_sec;
   const sharingMode = resolveSharingMode(fleet.local_node.idle_policy);
+  const sharingGuardrails = evaluateSharingGuardrails(
+    fleet.local_node.idle_policy,
+    fleet.local_node.idle_status,
+    status,
+    isAndroidHost,
+  );
+  const isSharingOnHolding =
+    sharingMode === "on" && sharingGuardrails.holdingChecks.length > 0;
+  const holdingGuardrailSummary = isSharingOnHolding
+    ? sharingGuardrails.holdingChecks.map((c) => c.label).join(", ")
+    : null;
   const isServingRemoteCompute =
     status.lifecycle_state === "COMPUTING" ||
     status.idle.state === "COMPUTING" ||
@@ -3121,8 +3133,15 @@ export default function App() {
       {
         value: "on" as const,
         label: "On",
-        icon: <StatusDot tone="emerald" size="sm" />,
-        title: "Always share compute with mesh",
+        icon: (
+          <StatusDot
+            tone={isSharingOnHolding ? "amber" : "emerald"}
+            size="sm"
+          />
+        ),
+        title: holdingGuardrailSummary
+          ? `Sharing on, holding on ${holdingGuardrailSummary}`
+          : "Always share compute with mesh",
       },
       {
         value: "idle" as const,
@@ -3139,7 +3158,7 @@ export default function App() {
         title: "Pause compute sharing",
       },
     ],
-    [isAndroidHost],
+    [isAndroidHost, isSharingOnHolding, holdingGuardrailSummary],
   );
 
   const handleQuickSharingMode = useCallback(
@@ -3176,7 +3195,9 @@ export default function App() {
 
   const sharingModeSummary =
     sharingMode === "on"
-      ? "Always on"
+      ? isSharingOnHolding
+        ? "Holding"
+        : "Always on"
       : sharingMode === "idle"
         ? isAndroidHost
           ? "Screen off"
@@ -3333,13 +3354,23 @@ export default function App() {
               type="button"
               onClick={handleCycleSharingMode}
               className="h-10 w-10 rounded-full border border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 flex flex-col items-center justify-center gap-0.5 transition"
-              title={`Share Compute: ${sharingMode.toUpperCase()} (${sharingModeSummary}) · Click to cycle`}
-              aria-label={`Share Compute: ${sharingMode}. Click to cycle sharing mode`}
+              title={
+                holdingGuardrailSummary
+                  ? `Share Compute: ON (Holding on ${holdingGuardrailSummary}) · Click to cycle`
+                  : `Share Compute: ${sharingMode.toUpperCase()} (${sharingModeSummary}) · Click to cycle`
+              }
+              aria-label={
+                holdingGuardrailSummary
+                  ? `Share Compute: on, holding on ${holdingGuardrailSummary}. Click to cycle sharing mode`
+                  : `Share Compute: ${sharingMode}. Click to cycle sharing mode`
+              }
             >
               <StatusDot
                 tone={
                   sharingMode === "on"
-                    ? "emerald"
+                    ? isSharingOnHolding
+                      ? "amber"
+                      : "emerald"
                     : sharingMode === "idle"
                       ? "violet"
                       : "neutral"
@@ -3396,7 +3427,16 @@ export default function App() {
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-1.5 px-0.5 text-[0.6875rem]">
                 <span className="text-zinc-400 font-medium truncate">Share</span>
-                <span className="font-mono text-zinc-400 truncate">
+                <span
+                  className={`font-mono truncate ${
+                    isSharingOnHolding ? "text-amber-300" : "text-zinc-400"
+                  }`}
+                  title={
+                    holdingGuardrailSummary
+                      ? `Holding on ${holdingGuardrailSummary}`
+                      : undefined
+                  }
+                >
                   {sharingModeSummary}
                 </span>
               </div>
@@ -3516,7 +3556,16 @@ export default function App() {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 px-0.5 text-[0.6875rem]">
                 <span className="text-zinc-400 font-medium">Share Compute</span>
-                <span className="font-mono text-zinc-400 truncate">
+                <span
+                  className={`font-mono truncate ${
+                    isSharingOnHolding ? "text-amber-300" : "text-zinc-400"
+                  }`}
+                  title={
+                    holdingGuardrailSummary
+                      ? `Holding on ${holdingGuardrailSummary}`
+                      : undefined
+                  }
+                >
                   {sharingModeSummary}
                 </span>
               </div>
@@ -4217,7 +4266,16 @@ export default function App() {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 px-0.5 text-[0.6875rem]">
                 <span className="text-zinc-400 font-medium">Share Compute</span>
-                <span className="font-mono text-zinc-400 truncate">
+                <span
+                  className={`font-mono truncate ${
+                    isSharingOnHolding ? "text-amber-300" : "text-zinc-400"
+                  }`}
+                  title={
+                    holdingGuardrailSummary
+                      ? `Holding on ${holdingGuardrailSummary}`
+                      : undefined
+                  }
+                >
                   {sharingModeSummary}
                 </span>
               </div>

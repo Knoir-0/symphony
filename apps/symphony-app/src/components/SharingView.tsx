@@ -15,6 +15,7 @@ import type {
   FleetOverviewSnapshot,
   FoundationStatus,
   IdlePolicyConfig,
+  IdleRuntimeStatus,
   KeepModelWarmMode,
 } from "../types";
 import { MetaTag, StatusDot } from "./ui/Badge";
@@ -79,6 +80,184 @@ function formatHour(h: number): string {
 export function resolveSharingMode(policy: IdlePolicyConfig): SharingMode {
   if (!policy.share_enabled) return "off";
   return policy.share_while_active ? "on" : "idle";
+}
+
+export interface SharingGuardrailCheck {
+  label: string;
+  pass: boolean;
+  detail: string;
+}
+
+export interface SharingGuardrailEvaluation {
+  withinSchedule: boolean;
+  checks: SharingGuardrailCheck[];
+  holdingChecks: SharingGuardrailCheck[];
+  powerText: string;
+  thermalText: string;
+  maxSiliconTempC: number;
+  maxGpuTempC: number;
+}
+
+export function evaluateSharingGuardrails(
+  idlePolicy: IdlePolicyConfig,
+  idleStatus: IdleRuntimeStatus,
+  status: FoundationStatus,
+  isAndroidHost: boolean,
+): SharingGuardrailEvaluation {
+  const mode = resolveSharingMode(idlePolicy);
+  const isOff = mode === "off";
+  const shareWhileActive = mode === "on";
+  const snap = idleStatus.snapshot;
+
+  const scheduleEnabled = Boolean(idlePolicy.schedule_enabled);
+  const scheduleStart = idlePolicy.schedule_start_hour ?? 9;
+  const scheduleEnd = idlePolicy.schedule_end_hour ?? 17;
+  const scheduleDays = idlePolicy.schedule_days ?? DEFAULT_WORKDAY_SCHEDULE;
+  const scheduleDaySet = new Set(scheduleDays);
+  const now = new Date();
+  const currentDay = now.getDay();
+  const currentHour = now.getHours();
+  const withinSchedule = !scheduleEnabled
+    ? true
+    : scheduleStart === scheduleEnd
+      ? scheduleDaySet.has(currentDay)
+      : scheduleStart < scheduleEnd
+        ? scheduleDaySet.has(currentDay) &&
+          currentHour >= scheduleStart &&
+          currentHour < scheduleEnd
+        : currentHour >= scheduleStart
+          ? scheduleDaySet.has(currentDay)
+          : currentHour < scheduleEnd
+            ? scheduleDaySet.has((currentDay + 6) % 7)
+            : false;
+
+  const batteryTempC =
+    status.android_runtime?.battery_temp_c ?? snap.power.battery_temp_c ?? null;
+  const siliconTempC = snap.power.silicon_temp_c ?? null;
+  const gpuTempC = snap.power.gpu_temp_c ?? null;
+  const peakSiliconTempC =
+    siliconTempC != null && gpuTempC != null
+      ? Math.max(siliconTempC, gpuTempC)
+      : (siliconTempC ?? gpuTempC);
+  const maxSiliconTempC =
+    idlePolicy.max_silicon_temp_celsius ??
+    (status.hardware.platform === "linux_arm64"
+      ? 82
+      : isAndroidHost
+        ? 80
+        : 95);
+  const maxGpuTempC =
+    idlePolicy.max_gpu_temp_celsius ??
+    (status.hardware.platform === "linux_arm64"
+      ? 82
+      : isAndroidHost
+        ? 80
+        : 85);
+
+  const powerText = snap.power.on_ac
+    ? `AC Power (${snap.power.battery_pct}%)`
+    : `Battery ${snap.power.battery_pct}%`;
+  const siliconReadingText =
+    siliconTempC != null && gpuTempC != null
+      ? `CPU ${Math.round(siliconTempC)}°C · GPU ${Math.round(gpuTempC)}°C`
+      : siliconTempC != null
+        ? `${siliconTempC.toFixed(1)}°C`
+        : gpuTempC != null
+          ? `GPU ${gpuTempC.toFixed(1)}°C`
+          : snap.power.thermal;
+  const batteryThermalText =
+    batteryTempC != null
+      ? `${batteryTempC.toFixed(1)}°C (${snap.power.thermal})`
+      : snap.power.thermal;
+  const thermalText =
+    peakSiliconTempC != null
+      ? `${siliconReadingText} (${snap.power.thermal})`
+      : batteryThermalText;
+
+  const idlePass =
+    !isOff &&
+    (shareWhileActive || snap.user_idle_secs >= idlePolicy.idle_delay_secs);
+  const powerPass = snap.power.on_ac
+    ? true
+    : !idlePolicy.require_ac_power &&
+      snap.power.battery_pct >= idlePolicy.min_battery_pct_when_unplugged;
+  const thermalPass =
+    (idleStatus.thermal_cooldown_remaining_secs ?? 0) === 0 &&
+    idleStatus.blocking_reason !== "thermal_spike" &&
+    snap.power.thermal !== "serious" &&
+    snap.power.thermal !== "critical" &&
+    (batteryTempC == null ||
+      batteryTempC <= idlePolicy.max_battery_temp_celsius);
+  const screenGuardActive = isAndroidHost && !shareWhileActive;
+  const activityPass = isAndroidHost
+    ? !screenGuardActive || !snap.screen_interactive
+    : !snap.active_game_detected;
+
+  const thermalDetail =
+    siliconTempC != null && gpuTempC != null
+      ? `CPU ${Math.round(siliconTempC)}/${Math.round(maxSiliconTempC)}°C · GPU ${Math.round(gpuTempC)}/${Math.round(maxGpuTempC)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
+      : siliconTempC != null
+        ? `${siliconTempC.toFixed(1)}°C / ${Math.round(maxSiliconTempC)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
+        : gpuTempC != null
+          ? `GPU ${gpuTempC.toFixed(1)}°C / ${Math.round(maxGpuTempC)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
+          : batteryTempC != null
+            ? `${batteryTempC.toFixed(1)}°C / ${Math.round(idlePolicy.max_battery_temp_celsius)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
+            : `${snap.power.thermal} (≤${Math.round(isAndroidHost ? idlePolicy.max_battery_temp_celsius : maxSiliconTempC)}°C)`;
+
+  const checks: SharingGuardrailCheck[] = [
+    {
+      label: shareWhileActive ? "Mode" : "Idle",
+      pass: idlePass,
+      detail: isOff
+        ? "Off"
+        : shareWhileActive
+          ? "Always On"
+          : `${snap.user_idle_secs}s / ${idlePolicy.idle_delay_secs}s`,
+    },
+    {
+      label: "Power",
+      pass: powerPass,
+      detail: powerText,
+    },
+    {
+      label: "Thermal",
+      pass: thermalPass,
+      detail: thermalDetail,
+    },
+    {
+      label: scheduleEnabled
+        ? "Schedule"
+        : isAndroidHost
+          ? "Screen"
+          : "Game Guard",
+      pass: scheduleEnabled ? withinSchedule && activityPass : activityPass,
+      detail: scheduleEnabled
+        ? withinSchedule
+          ? `${formatHour(scheduleStart)}–${formatHour(scheduleEnd)}`
+          : scheduleDays.length === 0
+            ? "No days"
+            : `Next ${formatHour(scheduleStart)}`
+        : isAndroidHost
+          ? shareWhileActive
+            ? "Always On"
+            : snap.screen_interactive
+              ? "Screen On"
+              : "Screen Off"
+          : snap.active_game_detected
+            ? (snap.active_game_label ?? "Game Active")
+            : "Active · Clear",
+    },
+  ];
+
+  return {
+    withinSchedule,
+    checks,
+    holdingChecks: checks.filter((c) => !c.pass),
+    powerText,
+    thermalText,
+    maxSiliconTempC,
+    maxGpuTempC,
+  };
 }
 
 export function SharingView({
@@ -189,22 +368,16 @@ export function SharingView({
   const scheduleEnd = idlePolicy.schedule_end_hour ?? 17;
   const scheduleDays = idlePolicy.schedule_days ?? DEFAULT_WORKDAY_SCHEDULE;
   const scheduleDaySet = new Set(scheduleDays);
-  const now = new Date();
-  const currentDay = now.getDay();
-  const currentHour = now.getHours();
-  const withinSchedule = !scheduleEnabled
-    ? true
-    : scheduleStart === scheduleEnd
-      ? scheduleDaySet.has(currentDay)
-      : scheduleStart < scheduleEnd
-        ? scheduleDaySet.has(currentDay) &&
-          currentHour >= scheduleStart &&
-          currentHour < scheduleEnd
-        : currentHour >= scheduleStart
-          ? scheduleDaySet.has(currentDay)
-          : currentHour < scheduleEnd
-            ? scheduleDaySet.has((currentDay + 6) % 7)
-            : false;
+
+  const {
+    withinSchedule,
+    checks: guardrailChecks,
+    holdingChecks,
+    powerText,
+    thermalText,
+    maxSiliconTempC,
+    maxGpuTempC,
+  } = evaluateSharingGuardrails(idlePolicy, idleStatus, status, isAndroidHost);
 
   const keepModelWarmMode: KeepModelWarmMode =
     idlePolicy.keep_model_warm === "on" ||
@@ -278,126 +451,6 @@ export function SharingView({
                     : isAndroidHost && snap.screen_interactive
                       ? "Waiting for screen off to share"
                       : `Waiting for ${delayLabel} idle to share`;
-
-  const batteryTempC =
-    status.android_runtime?.battery_temp_c ?? snap.power.battery_temp_c ?? null;
-  const siliconTempC = snap.power.silicon_temp_c ?? null;
-  const gpuTempC = snap.power.gpu_temp_c ?? null;
-  const peakSiliconTempC =
-    siliconTempC != null && gpuTempC != null
-      ? Math.max(siliconTempC, gpuTempC)
-      : (siliconTempC ?? gpuTempC);
-  const maxSiliconTempC =
-    idlePolicy.max_silicon_temp_celsius ??
-    (status.hardware.platform === "linux_arm64"
-      ? 82
-      : isAndroidHost
-        ? 80
-        : 95);
-  const maxGpuTempC =
-    idlePolicy.max_gpu_temp_celsius ??
-    (status.hardware.platform === "linux_arm64"
-      ? 82
-      : isAndroidHost
-        ? 80
-        : 85);
-
-  const powerText = snap.power.on_ac
-    ? `AC Power (${snap.power.battery_pct}%)`
-    : `Battery ${snap.power.battery_pct}%`;
-  const siliconReadingText =
-    siliconTempC != null && gpuTempC != null
-      ? `CPU ${Math.round(siliconTempC)}°C · GPU ${Math.round(gpuTempC)}°C`
-      : siliconTempC != null
-        ? `${siliconTempC.toFixed(1)}°C`
-        : gpuTempC != null
-          ? `GPU ${gpuTempC.toFixed(1)}°C`
-          : snap.power.thermal;
-  const batteryThermalText =
-    batteryTempC != null
-      ? `${batteryTempC.toFixed(1)}°C (${snap.power.thermal})`
-      : snap.power.thermal;
-  const thermalText =
-    peakSiliconTempC != null
-      ? `${siliconReadingText} (${snap.power.thermal})`
-      : batteryThermalText;
-
-  const idlePass =
-    !isOff &&
-    (shareWhileActive || snap.user_idle_secs >= idlePolicy.idle_delay_secs);
-  const powerPass = snap.power.on_ac
-    ? true
-    : !idlePolicy.require_ac_power &&
-      snap.power.battery_pct >= idlePolicy.min_battery_pct_when_unplugged;
-  const thermalPass =
-    (idleStatus.thermal_cooldown_remaining_secs ?? 0) === 0 &&
-    idleStatus.blocking_reason !== "thermal_spike" &&
-    snap.power.thermal !== "serious" &&
-    snap.power.thermal !== "critical" &&
-    (batteryTempC == null ||
-      batteryTempC <= idlePolicy.max_battery_temp_celsius);
-  const screenGuardActive = isAndroidHost && !shareWhileActive;
-  const activityPass = isAndroidHost
-    ? !screenGuardActive || !snap.screen_interactive
-    : !snap.active_game_detected;
-
-  const thermalDetail =
-    siliconTempC != null && gpuTempC != null
-      ? `CPU ${Math.round(siliconTempC)}/${Math.round(maxSiliconTempC)}°C · GPU ${Math.round(gpuTempC)}/${Math.round(maxGpuTempC)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
-      : siliconTempC != null
-        ? `${siliconTempC.toFixed(1)}°C / ${Math.round(maxSiliconTempC)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
-        : gpuTempC != null
-          ? `GPU ${gpuTempC.toFixed(1)}°C / ${Math.round(maxGpuTempC)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
-          : batteryTempC != null
-            ? `${batteryTempC.toFixed(1)}°C / ${Math.round(idlePolicy.max_battery_temp_celsius)}°C${idleStatus.thermal_throttled ? " · Pacing" : ""}`
-            : `${snap.power.thermal} (≤${Math.round(isAndroidHost ? idlePolicy.max_battery_temp_celsius : maxSiliconTempC)}°C)`;
-
-  const guardrailChecks = [
-    {
-      label: shareWhileActive ? "Mode" : "Idle",
-      pass: idlePass,
-      detail: isOff
-        ? "Off"
-        : shareWhileActive
-          ? "Always On"
-          : `${snap.user_idle_secs}s / ${idlePolicy.idle_delay_secs}s`,
-    },
-    {
-      label: "Power",
-      pass: powerPass,
-      detail: powerText,
-    },
-    {
-      label: "Thermal",
-      pass: thermalPass,
-      detail: thermalDetail,
-    },
-    {
-      label: scheduleEnabled
-        ? "Schedule"
-        : isAndroidHost
-          ? "Screen"
-          : "Game Guard",
-      pass: scheduleEnabled ? withinSchedule && activityPass : activityPass,
-      detail: scheduleEnabled
-        ? withinSchedule
-          ? `${formatHour(scheduleStart)}–${formatHour(scheduleEnd)}`
-          : scheduleDays.length === 0
-            ? "No days"
-            : `Next ${formatHour(scheduleStart)}`
-        : isAndroidHost
-          ? shareWhileActive
-            ? "Always On"
-            : snap.screen_interactive
-              ? "Screen On"
-              : "Screen Off"
-          : snap.active_game_detected
-            ? (snap.active_game_label ?? "Game Active")
-            : "Active · Clear",
-    },
-  ];
-
-  const holdingChecks = guardrailChecks.filter((c) => !c.pass);
 
   const statePillClass = isOff
     ? "bg-zinc-800 border-zinc-700 text-zinc-300"
