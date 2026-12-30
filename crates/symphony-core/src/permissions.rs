@@ -895,7 +895,7 @@ pub fn hard_safety_deny(invocation: &ToolInvocation) -> Option<String> {
             None
         }
         ToolInvocation::Git { .. } => Some(
-            "external git operations are disabled by hard sandbox policy; manage git directly outside Symphony"
+            "external git operations are disabled by hard sandbox policy; use the `file` tool with action 'diff', 'snapshot', or 'revert' to inspect, checkpoint, or undo edits"
                 .into(),
         ),
         ToolInvocation::ShellSegment {
@@ -1003,10 +1003,16 @@ pub fn hard_denied_shell_segment(command: &str) -> Option<String> {
     // Strip path prefix like `/usr/bin/sudo` -> `sudo`
     let bin = first.rsplit('/').next().unwrap_or(first);
 
+    if bin == "git" {
+        return Some(
+            "shell command `git` is forbidden by hard sandbox policy; use the `file` tool with action 'diff', 'snapshot', or 'revert' to inspect, checkpoint, or undo workspace edits"
+                .into(),
+        );
+    }
+
     if matches!(
         bin,
-        "git"
-            | "sudo"
+        "sudo"
             | "su"
             | "doas"
             | "mkfs"

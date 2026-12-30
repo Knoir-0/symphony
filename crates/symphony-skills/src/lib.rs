@@ -284,6 +284,43 @@ mod tests {
         assert_eq!(a["action"], "search");
         assert_eq!(a["source"], "packages");
         assert_eq!(a["ecosystem"], "cargo");
+
+        // Shell-verb aliases normalize cleanly to canonical `file` / `files` actions.
+        let (n, a) = normalize_legacy_tool_call(
+            "file",
+            &serde_json::json!({"action": "restore", "path": "src/lib.rs"}),
+        );
+        assert_eq!(n, "file");
+        assert_eq!(a["action"], "revert");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "file",
+            &serde_json::json!({"action": "cp", "path": "a.rs", "dest_path": "b.rs"}),
+        );
+        assert_eq!(n, "file");
+        assert_eq!(a["action"], "copy");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "cp",
+            &serde_json::json!({"path": "a.rs", "dest_path": "b.rs"}),
+        );
+        assert_eq!(n, "file");
+        assert_eq!(a["action"], "copy");
+
+        let (n, a) = normalize_legacy_tool_call("cat", &serde_json::json!({"path": "a.rs"}));
+        assert_eq!(n, "file");
+        assert_eq!(a["action"], "read");
+
+        let (n, a) = normalize_legacy_tool_call("ls", &serde_json::json!({"path": "src"}));
+        assert_eq!(n, "files");
+        assert_eq!(a["action"], "list");
+
+        let (n, a) = normalize_legacy_tool_call(
+            "files",
+            &serde_json::json!({"action": "diff", "path": "src/lib.rs"}),
+        );
+        assert_eq!(n, "file");
+        assert_eq!(a["action"], "diff");
     }
 
     #[test]

@@ -11,6 +11,10 @@ use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 
 use crate::authorize_workspace_access;
+use crate::checkpoints::{
+    create_scratch_snapshot, diff_against_internal_ref, revert_file_from_internal_ref,
+    RevertFileOutcome,
+};
 use crate::ingest::{
     cap_grep_line, compact_command_stream, truncate_head_tail, MAX_GREP_LINE_CHARS,
 };
@@ -82,10 +86,18 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// Optional isolated internal checkpoint store context passed into [`execute_exec_tool_with_checkpoint_store`]
+/// so `file` actions `diff`, `snapshot`, and `revert` operate on Symphony's hidden internal store
+/// without touching any external `.git` repository.
+#[derive(Debug, Clone)]
+pub struct ExecCheckpointContext {
+    pub store_git_dir: std::path::PathBuf,
+    pub scope: String,
+}
+
 /// Dispatches a named built-in agent tool (`files`, `file`, `run_shell`, `web`, plus
-/// legacy aliases `list_dir`, `find_files`, `grep_search`, `grep`, `read_file`, `write_file`,
-/// `edit_file`, `delete_file`, `move_file`, `web_search`, `fetch_url`) strictly
-/// confined to `worktree_root` on an authorized `code_exec` host.
+/// legacy and shell-verb aliases) strictly confined to `worktree_root` on an authorized
+/// `code_exec` host.
 pub async fn execute_exec_tool(
     host_manifest: &CapabilityManifest,
     workspace_root: &Path,
@@ -93,21 +105,44 @@ pub async fn execute_exec_tool(
     tool_name: &str,
     arguments: &Value,
 ) -> Result<ToolExecutionOutput> {
+    execute_exec_tool_with_checkpoint_store(
+        host_manifest,
+        workspace_root,
+        worktree_root,
+        tool_name,
+        arguments,
+        None,
+    )
+    .await
+}
+
+/// Same as [`execute_exec_tool`], with optional access to Symphony's isolated internal checkpoint
+/// store for `file` actions `diff`, `snapshot`, and `revert`.
+pub async fn execute_exec_tool_with_checkpoint_store(
+    host_manifest: &CapabilityManifest,
+    workspace_root: &Path,
+    worktree_root: &Path,
+    tool_name: &str,
+    arguments: &Value,
+    checkpoint_ctx: Option<&ExecCheckpointContext>,
+) -> Result<ToolExecutionOutput> {
     let started = Instant::now();
 
     // Normalize legacy split tool names (`list_dir`, `find_files`, `grep_search`, `grep`,
-    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`,
-    // `web_search`, `fetch_url`) and `file`/`files` singular-plural mixups into canonical
-    // `files` / `file` / `web` calls.
+    // `read_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, `copy_file`,
+    // `web_search`, `fetch_url`), shell-verb aliases (`ls`, `cat`, `mv`, `cp`, `rm`, `restore`),
+    // and `file`/`files` singular-plural mixups into canonical `files` / `file` / `web` calls.
     let (canon_name_owned, canon_args_owned): (String, Value) = match tool_name {
-        "list_dir" => with_default_action("files", "list", arguments),
+        "list_dir" | "ls" => with_default_action("files", "list", arguments),
         "find_files" => with_default_action("files", "find", arguments),
         "grep_search" | "grep" => with_default_action("files", "grep", arguments),
-        "read_file" => with_default_action("file", "read", arguments),
+        "read_file" | "cat" => with_default_action("file", "read", arguments),
         "write_file" => with_default_action("file", "write", arguments),
         "edit_file" => with_default_action("file", "edit", arguments),
-        "delete_file" => with_default_action("file", "delete", arguments),
-        "move_file" => with_default_action("file", "move", arguments),
+        "delete_file" | "rm" => with_default_action("file", "delete", arguments),
+        "move_file" | "mv" => with_default_action("file", "move", arguments),
+        "copy_file" | "cp" => with_default_action("file", "copy", arguments),
+        "revert_file" | "restore_file" => with_default_action("file", "revert", arguments),
         "web_search" => with_default_action("web", "search", arguments),
         "fetch_url" => with_default_action("web", "fetch", arguments),
         "stackoverflow" | "stackoverflow_search" => {
@@ -212,12 +247,25 @@ pub async fn execute_exec_tool(
         },
         "file" => match arguments.get("action").and_then(Value::as_str) {
             Some("list" | "find" | "grep") => ("files".to_string(), arguments.clone()),
+            Some("ls") => with_forced_action("files", "list", arguments),
+            Some("cat") => with_forced_action("file", "read", arguments),
+            Some("mv") => with_forced_action("file", "move", arguments),
+            Some("cp") => with_forced_action("file", "copy", arguments),
+            Some("rm") => with_forced_action("file", "delete", arguments),
+            Some("restore") => with_forced_action("file", "revert", arguments),
             _ => ("file".to_string(), arguments.clone()),
         },
         "files" => match arguments.get("action").and_then(Value::as_str) {
-            Some("read" | "write" | "edit" | "delete" | "move") => {
-                ("file".to_string(), arguments.clone())
-            }
+            Some("ls") => with_forced_action("files", "list", arguments),
+            Some("cat") => with_forced_action("file", "read", arguments),
+            Some("mv") => with_forced_action("file", "move", arguments),
+            Some("cp") => with_forced_action("file", "copy", arguments),
+            Some("rm") => with_forced_action("file", "delete", arguments),
+            Some("restore") => with_forced_action("file", "revert", arguments),
+            Some(
+                "read" | "write" | "edit" | "delete" | "move" | "copy" | "diff" | "snapshot"
+                | "revert",
+            ) => ("file".to_string(), arguments.clone()),
             Some(_) => ("files".to_string(), arguments.clone()),
             None => {
                 let inferred = if opt_str(arguments, "query").is_some() {
@@ -433,8 +481,133 @@ pub async fn execute_exec_tool(
                         vec![from_path.to_string(), to_path.to_string()],
                     ))
                 }
+                "copy" => {
+                    let from_path = req_str(canon_args, "path")?;
+                    let to_path = req_str(canon_args, "dest_path")?;
+                    let src_abs = resolve_confined_relative_path(&canon_wt, from_path)?;
+                    let dst_abs = resolve_confined_relative_path(&canon_wt, to_path)?;
+                    if !src_abs.exists() {
+                        return Err(SymphonyError::NotFound(format!(
+                            "source file `{from_path}` does not exist"
+                        )));
+                    }
+                    if !src_abs.is_file() {
+                        return Err(SymphonyError::Validation(format!(
+                            "cannot copy `{from_path}`: source is not a regular file"
+                        )));
+                    }
+                    if src_abs == dst_abs {
+                        return Err(SymphonyError::Validation(format!(
+                            "source and destination refer to the same file `{from_path}`"
+                        )));
+                    }
+                    if let Some(parent) = dst_abs.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let bytes = std::fs::copy(&src_abs, &dst_abs)?;
+                    Ok((
+                        format!("Copied `{from_path}` to `{to_path}` ({bytes} bytes)."),
+                        vec![to_path.to_string()],
+                    ))
+                }
+                "diff" => {
+                    let ctx = checkpoint_ctx.ok_or_else(|| {
+                        SymphonyError::Validation(
+                            "file diff is unavailable because internal checkpoint storage is not configured for this workspace".into(),
+                        )
+                    })?;
+                    let store_dir = ctx.store_git_dir.clone();
+                    let scope = ctx.scope.clone();
+                    let wt = canon_wt.clone();
+                    let path = opt_str(canon_args, "path").map(str::to_string);
+                    let snapshot = opt_str(canon_args, "snapshot")
+                        .or_else(|| opt_str(canon_args, "name"))
+                        .map(str::to_string);
+                    let diff_text = tokio::task::spawn_blocking(move || {
+                        diff_against_internal_ref(
+                            &store_dir,
+                            &wt,
+                            &scope,
+                            snapshot.as_deref(),
+                            path.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|e| SymphonyError::Exec(format!("file diff join error: {e}")))??;
+                    Ok((diff_text, vec![]))
+                }
+                "snapshot" => {
+                    let ctx = checkpoint_ctx.ok_or_else(|| {
+                        SymphonyError::Validation(
+                            "file snapshot is unavailable because internal checkpoint storage is not configured for this workspace".into(),
+                        )
+                    })?;
+                    let store_dir = ctx.store_git_dir.clone();
+                    let scope = ctx.scope.clone();
+                    let wt = canon_wt.clone();
+                    let name = opt_str(canon_args, "name")
+                        .or_else(|| opt_str(canon_args, "snapshot"))
+                        .map(str::to_string);
+                    let info = tokio::task::spawn_blocking(move || {
+                        create_scratch_snapshot(&store_dir, &wt, &scope, name.as_deref())
+                    })
+                    .await
+                    .map_err(|e| SymphonyError::Exec(format!("file snapshot join error: {e}")))??;
+                    Ok((
+                        format!(
+                            "Saved hidden snapshot '{}' (use file action='revert' or 'diff' with snapshot='{}').",
+                            info.name, info.name
+                        ),
+                        vec![],
+                    ))
+                }
+                "revert" => {
+                    let ctx = checkpoint_ctx.ok_or_else(|| {
+                        SymphonyError::Validation(
+                            "file revert is unavailable because internal checkpoint storage is not configured for this workspace".into(),
+                        )
+                    })?;
+                    let path = req_str(canon_args, "path")?.to_string();
+                    let store_dir = ctx.store_git_dir.clone();
+                    let scope = ctx.scope.clone();
+                    let wt = canon_wt.clone();
+                    let snapshot = opt_str(canon_args, "snapshot")
+                        .or_else(|| opt_str(canon_args, "name"))
+                        .map(str::to_string);
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        revert_file_from_internal_ref(
+                            &store_dir,
+                            &wt,
+                            &scope,
+                            snapshot.as_deref(),
+                            &path,
+                        )
+                    })
+                    .await
+                    .map_err(|e| SymphonyError::Exec(format!("file revert join error: {e}")))??;
+                    match outcome {
+                        RevertFileOutcome::Restored {
+                            path,
+                            bytes,
+                            from_label,
+                        } => Ok((
+                            format!("Reverted `{path}` to {from_label} ({bytes} bytes)."),
+                            vec![path],
+                        )),
+                        RevertFileOutcome::RemovedCreatedFile { path, from_label } => Ok((
+                            format!(
+                                "Reverted `{path}` to {from_label} (removed newly created file)."
+                            ),
+                            vec![path],
+                        )),
+                        RevertFileOutcome::Unchanged { path, from_label } => Ok((
+                            format!("`{path}` already matches {from_label}."),
+                            vec![],
+                        )),
+                    }
+                }
                 other => Err(SymphonyError::Validation(format!(
-                    "unsupported file action '{other}'; use read, write, edit, delete, or move"
+                    "unsupported file action '{other}'; use read, write, edit, delete, move, copy, diff, snapshot, or revert"
                 ))),
             }
         }
@@ -485,6 +658,12 @@ fn with_default_action(canonical: &str, action: &str, arguments: &Value) -> (Str
     let mut obj = arguments.as_object().cloned().unwrap_or_default();
     obj.entry("action".to_string())
         .or_insert_with(|| Value::String(action.to_string()));
+    (canonical.to_string(), Value::Object(obj))
+}
+
+fn with_forced_action(canonical: &str, action: &str, arguments: &Value) -> (String, Value) {
+    let mut obj = arguments.as_object().cloned().unwrap_or_default();
+    obj.insert("action".to_string(), Value::String(action.to_string()));
     (canonical.to_string(), Value::Object(obj))
 }
 
@@ -1027,8 +1206,49 @@ async fn execute_saf_tool(
                     })??;
                     Ok((format!("Moved `{src}` to `{dest}`."), vec![src, dest]))
                 }
+                "copy" => {
+                    let src = req_str(canon_args, "path")?.to_string();
+                    let dest = req_str(canon_args, "dest_path")?.to_string();
+                    if src == dest {
+                        return Err(SymphonyError::Validation(format!(
+                            "source and destination refer to the same file `{src}`"
+                        )));
+                    }
+                    let uri_read = uri.clone();
+                    let src_read = src.clone();
+                    let provider_read = provider.clone();
+                    let bytes = tokio::task::spawn_blocking(move || {
+                        provider_read.read_file_bytes(&uri_read, &src_read, MAX_SAF_READ_BYTES)
+                    })
+                    .await
+                    .map_err(|e| {
+                        SymphonyError::Validation(format!("SAF copy read join failed: {e}"))
+                    })??;
+                    if bytes.len() > MAX_SAF_WRITE_BYTES {
+                        Err(SymphonyError::Validation(format!(
+                            "file copy exceeds Android SAF limit of {MAX_SAF_WRITE_BYTES} bytes"
+                        )))
+                    } else {
+                        let byte_len = bytes.len();
+                        let dest_write = dest.clone();
+                        tokio::task::spawn_blocking(move || {
+                            provider.write_file_bytes(&uri, &dest_write, &bytes)
+                        })
+                        .await
+                        .map_err(|e| {
+                            SymphonyError::Validation(format!("SAF copy write join failed: {e}"))
+                        })??;
+                        Ok((
+                            format!("Copied `{src}` to `{dest}` ({byte_len} bytes)."),
+                            vec![dest],
+                        ))
+                    }
+                }
+                "diff" | "snapshot" | "revert" => Err(SymphonyError::Validation(format!(
+                    "file action '{action}' requires desktop internal checkpoint storage and is unavailable for Android scoped folder workspaces"
+                ))),
                 other => Err(SymphonyError::Validation(format!(
-                    "unsupported file action '{other}'; use read, write, edit, delete, or move"
+                    "unsupported file action '{other}'; use read, write, edit, delete, move, or copy"
                 ))),
             }
         }
@@ -3287,5 +3507,135 @@ mod tests {
         let repos_out = format_github_repos_results("tokio", &gh_repos, 5);
         assert!(repos_out.contains("tokio-rs/tokio"));
         assert!(repos_out.contains("Stars: 28000 | Language: Rust"));
+    }
+
+    #[tokio::test]
+    async fn file_copy_diff_snapshot_revert_and_shell_verb_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(
+            repo.join("src/main.rs"),
+            "fn main() { println!(\"v1\"); }\n",
+        )
+        .unwrap();
+
+        let store_dir = crate::checkpoint_store_dir(&data_dir, uuid::Uuid::now_v7());
+        crate::sync_turn_baseline(&store_dir, &repo).unwrap();
+        let ctx = ExecCheckpointContext {
+            store_git_dir: store_dir,
+            scope: "test-goal".into(),
+        };
+        let manifest = CapabilityManifest {
+            node_id: symphony_core::domain::NodeId::new("node_file_ops").unwrap(),
+            display_name: "Dev".into(),
+            os: symphony_core::domain::OsFamily::Macos,
+            arch: symphony_core::domain::CpuArch::Arm64,
+            state: symphony_core::domain::NodeLifecycleState::IdleEligible,
+            power: symphony_core::domain::PowerTelemetry {
+                on_ac: true,
+                battery_pct: 100,
+                thermal: symphony_core::domain::ThermalStatus::Nominal,
+                battery_temp_c: None,
+                silicon_temp_c: None,
+                gpu_temp_c: None,
+            },
+            compute: symphony_core::domain::ComputeTelemetry {
+                share_enabled: true,
+                loaded_model: None,
+                param_billions: 8,
+                context_length: 8192,
+                bench_tok_per_sec: 20.0,
+                free_mem_mb: 8192,
+                supports_vision: false,
+                supports_audio: false,
+            },
+            capabilities: vec![NodeCapability::CodeExec],
+        };
+
+        // Copy via shell-verb alias `action: "cp"`
+        let cp_out = execute_exec_tool_with_checkpoint_store(
+            &manifest,
+            &repo,
+            &repo,
+            "file",
+            &serde_json::json!({"action": "cp", "path": "src/main.rs", "dest_path": "src/backup/main_copy.rs"}),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
+        assert!(cp_out.success, "copy failed: {}", cp_out.output);
+        assert_eq!(cp_out.modified_files, vec!["src/backup/main_copy.rs"]);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("src/backup/main_copy.rs")).unwrap(),
+            "fn main() { println!(\"v1\"); }\n"
+        );
+
+        // Edit src/main.rs, snapshot, edit again, diff, then restore via `restore` alias
+        let _ = execute_exec_tool_with_checkpoint_store(
+            &manifest,
+            &repo,
+            &repo,
+            "file",
+            &serde_json::json!({"action": "edit", "path": "src/main.rs", "target": "v1", "replacement": "v2"}),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
+        let snap_out = execute_exec_tool_with_checkpoint_store(
+            &manifest,
+            &repo,
+            &repo,
+            "file",
+            &serde_json::json!({"action": "snapshot", "name": "good"}),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
+        assert!(snap_out.success, "snapshot failed: {}", snap_out.output);
+
+        let _ = execute_exec_tool_with_checkpoint_store(
+            &manifest,
+            &repo,
+            &repo,
+            "file",
+            &serde_json::json!({"action": "edit", "path": "src/main.rs", "target": "v2", "replacement": "broken"}),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
+
+        let diff_out = execute_exec_tool_with_checkpoint_store(
+            &manifest,
+            &repo,
+            &repo,
+            "file",
+            &serde_json::json!({"action": "diff", "path": "src/main.rs", "snapshot": "good"}),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
+        assert!(diff_out.success, "diff failed: {}", diff_out.output);
+        assert!(diff_out
+            .output
+            .contains("+fn main() { println!(\"broken\"); }"));
+
+        let rev_out = execute_exec_tool_with_checkpoint_store(
+            &manifest,
+            &repo,
+            &repo,
+            "file",
+            &serde_json::json!({"action": "restore", "path": "src/main.rs", "snapshot": "good"}),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
+        assert!(rev_out.success, "revert failed: {}", rev_out.output);
+        assert_eq!(rev_out.modified_files, vec!["src/main.rs"]);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("src/main.rs")).unwrap(),
+            "fn main() { println!(\"v2\"); }\n"
+        );
     }
 }

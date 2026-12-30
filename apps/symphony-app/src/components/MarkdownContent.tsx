@@ -653,7 +653,7 @@ interface MarkdownContentProps {
   className?: string;
 }
 
-type ContentSegment =
+export type ContentSegment =
   | { kind: "markdown"; text: string }
   | { kind: "thinking"; text: string; isStreaming: boolean };
 
@@ -661,7 +661,7 @@ type ContentSegment =
  * Splits assistant text into normal markdown segments and reasoning blocks
  * (`<think>...</think>` from `llama-server` / Qwen, or `<|channel>thought...<channel|>` from Gemma 4).
  */
-function splitThinkingSegments(raw: string): ContentSegment[] {
+export function splitThinkingSegments(raw: string): ContentSegment[] {
   const segments: ContentSegment[] = [];
   let rest = raw;
 

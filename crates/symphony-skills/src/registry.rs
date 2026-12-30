@@ -237,10 +237,11 @@ impl ToolRegistry {
 }
 
 /// Normalizes legacy split tool calls (`list_dir`, `find_files`, `grep_search`, `grep`,
-/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `git_read`,
-/// `web_search`, `fetch_url`) and common singular/plural `file`/`files` mixups into canonical
-/// `files` / `file` / `git` / `web` invocations so smaller local models don't burn turns on name
-/// mismatches while still passing through the exact same scoped permission checks.
+/// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `copy_file`,
+/// `web_search`, `fetch_url`), shell-verb aliases (`ls`, `cat`, `mv`, `cp`, `rm`, `restore`),
+/// and common singular/plural `file`/`files` mixups into canonical `files` / `file` / `web`
+/// invocations so smaller local models don't burn turns on name mismatches while still passing
+/// through the exact same scoped permission checks.
 pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String, Value) {
     let with_action = |canonical: &str, action: &str| -> (String, Value) {
         let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -248,16 +249,23 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
             .or_insert_with(|| Value::String(action.to_string()));
         (canonical.to_string(), Value::Object(obj))
     };
+    let with_forced_action = |canonical: &str, action: &str| -> (String, Value) {
+        let mut obj = arguments.as_object().cloned().unwrap_or_default();
+        obj.insert("action".to_string(), Value::String(action.to_string()));
+        (canonical.to_string(), Value::Object(obj))
+    };
 
     match tool_name {
-        "list_dir" => with_action("files", "list"),
+        "list_dir" | "ls" => with_action("files", "list"),
         "find_files" => with_action("files", "find"),
         "grep_search" | "grep" => with_action("files", "grep"),
-        "read_file" => with_action("file", "read"),
+        "read_file" | "cat" => with_action("file", "read"),
         "write_file" => with_action("file", "write"),
         "edit_file" => with_action("file", "edit"),
-        "delete_file" => with_action("file", "delete"),
-        "move_file" => with_action("file", "move"),
+        "delete_file" | "rm" => with_action("file", "delete"),
+        "move_file" | "mv" => with_action("file", "move"),
+        "copy_file" | "cp" => with_action("file", "copy"),
+        "revert_file" | "restore_file" => with_action("file", "revert"),
         "web_search" => with_action("web", "search"),
         "fetch_url" => with_action("web", "fetch"),
         "stackoverflow" | "stackoverflow_search" => {
@@ -366,12 +374,25 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         },
         "file" => match arguments.get("action").and_then(Value::as_str) {
             Some("list" | "find" | "grep") => ("files".to_string(), arguments.clone()),
+            Some("ls") => with_forced_action("files", "list"),
+            Some("cat") => with_forced_action("file", "read"),
+            Some("mv") => with_forced_action("file", "move"),
+            Some("cp") => with_forced_action("file", "copy"),
+            Some("rm") => with_forced_action("file", "delete"),
+            Some("restore") => with_forced_action("file", "revert"),
             _ => ("file".to_string(), arguments.clone()),
         },
         "files" => match arguments.get("action").and_then(Value::as_str) {
-            Some("read" | "write" | "edit" | "delete" | "move") => {
-                ("file".to_string(), arguments.clone())
-            }
+            Some("ls") => with_forced_action("files", "list"),
+            Some("cat") => with_forced_action("file", "read"),
+            Some("mv") => with_forced_action("file", "move"),
+            Some("cp") => with_forced_action("file", "copy"),
+            Some("rm") => with_forced_action("file", "delete"),
+            Some("restore") => with_forced_action("file", "revert"),
+            Some(
+                "read" | "write" | "edit" | "delete" | "move" | "copy" | "diff" | "snapshot"
+                | "revert",
+            ) => ("file".to_string(), arguments.clone()),
             Some(_) => ("files".to_string(), arguments.clone()),
             None => {
                 let inferred = if arguments
@@ -400,7 +421,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "files".into(),
-            description: "Read-only workspace discovery and search: 'list' a directory tree, 'find' files matching a glob/substring pattern (e.g. '*.rs', 'auth'), or 'grep' for text/regex across files returning file:line matches.".into(),
+            description: "Read-only workspace search (prefer over ls/find/rg): 'list' dir tree, 'find' paths by glob/substring, or 'grep' regex/text returning file:line matches.".into(),
             category: ToolCategory::Filesystem,
             parameters_schema: json!({
                 "type": "object",
@@ -409,17 +430,17 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "action": {
                         "type": "string",
                         "enum": ["list", "find", "grep"],
-                        "description": "Read-only file discovery/search operation: 'list' a directory, 'find' files by path pattern, or 'grep' file contents."
+                        "description": "Operation: 'list', 'find', or 'grep'."
                     },
-                    "path": { "type": "string", "description": "For 'list': relative directory path (default '.'). For 'grep': optional relative file or directory to scope the search." },
-                    "max_depth": { "type": "integer", "description": "For 'list': directory recursion depth (1-5, default 2)." },
-                    "pattern": { "type": "string", "description": "For 'find': glob or substring pattern to match relative file paths." },
-                    "max_results": { "type": "integer", "description": "For 'find': maximum number of paths to return (1-300, default 80)." },
-                    "query": { "type": "string", "description": "For 'grep': search regex or literal string." },
-                    "file_glob": { "type": "string", "description": "For 'grep': optional filename glob filter (e.g. '*.rs', '*.tsx')." },
-                    "context_lines": { "type": "integer", "description": "For 'grep': optional lines of surrounding context (0-5, default 0)." },
-                    "case_sensitive": { "type": "boolean", "description": "For 'grep': case-sensitive search (default false)." },
-                    "max_matches": { "type": "integer", "description": "For 'grep': max matches to return globally (1-200, default 50)." }
+                    "path": { "type": "string", "description": "For 'list': relative dir (default '.'). For 'grep': optional file/dir scope." },
+                    "max_depth": { "type": "integer", "description": "For 'list': recursion depth (1-5, default 2)." },
+                    "pattern": { "type": "string", "description": "For 'find': glob or substring path pattern." },
+                    "max_results": { "type": "integer", "description": "For 'find': max paths (1-300, default 80)." },
+                    "query": { "type": "string", "description": "For 'grep': regex or literal query." },
+                    "file_glob": { "type": "string", "description": "For 'grep': filename glob filter (e.g. '*.rs')." },
+                    "context_lines": { "type": "integer", "description": "For 'grep': surrounding context lines (0-5, default 0)." },
+                    "case_sensitive": { "type": "boolean", "description": "For 'grep': case-sensitive (default false)." },
+                    "max_matches": { "type": "integer", "description": "For 'grep': max matches (1-200, default 50)." }
                 }
             }),
             permissions: vec![ToolPermission::Read],
@@ -431,18 +452,18 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "file".into(),
-            description: "Read, write, edit, delete, or move workspace files. Use action 'read' (with optional start_line/end_line), 'edit' (exact target/replacement or edits array), 'write' (create/overwrite), 'delete', or 'move' (path -> dest_path).".into(),
+            description: "Workspace file ops (prefer over cat/sed/mv/cp/rm/git): 'read', 'edit', 'write', 'delete', 'move'/'copy' (path -> dest_path), 'diff', 'snapshot' (hidden rollback point), or 'revert' (restore to baseline or snapshot).".into(),
             category: ToolCategory::Filesystem,
             parameters_schema: json!({
                 "type": "object",
-                "required": ["action", "path"],
+                "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read", "write", "edit", "delete", "move"],
-                        "description": "File operation to perform."
+                        "enum": ["read", "write", "edit", "delete", "move", "copy", "diff", "snapshot", "revert"],
+                        "description": "File operation."
                     },
-                    "path": { "type": "string", "description": "Relative path to the file inside the workspace." },
+                    "path": { "type": "string", "description": "Relative file path (optional for 'snapshot' and workspace 'diff')." },
                     "start_line": { "type": "integer", "description": "For 'read': 1-based start line (default 1)." },
                     "end_line": { "type": "integer", "description": "For 'read': 1-based inclusive end line (default start_line + 399)." },
                     "content": { "type": "string", "description": "For 'write': full file contents." },
@@ -450,7 +471,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "replacement": { "type": "string", "description": "For 'edit': replacement text." },
                     "edits": {
                         "type": "array",
-                        "description": "For 'edit': optional list of {target, replacement} pairs.",
+                        "description": "For 'edit': list of {target, replacement} pairs.",
                         "items": {
                             "type": "object",
                             "required": ["target", "replacement"],
@@ -460,7 +481,9 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                             }
                         }
                     },
-                    "dest_path": { "type": "string", "description": "For 'move': destination relative file path inside the workspace." }
+                    "dest_path": { "type": "string", "description": "For 'move'/'copy': destination relative path." },
+                    "name": { "type": "string", "description": "For 'snapshot': rollback label (default 'latest')." },
+                    "snapshot": { "type": "string", "description": "For 'diff'/'revert': snapshot label (default: turn baseline)." }
                 }
             }),
             permissions: vec![ToolPermission::Read],
@@ -472,7 +495,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "run_shell".into(),
-            description: "Execute a bounded non-interactive shell command inside the workspace (builds, tests, linters, scripts, tooling). Long commands may detach to a background job and return a job_id.".into(),
+            description: "Execute bounded workspace shell commands (builds, tests, linters, scripts; prefer files/file for file ops; git is disabled). Long commands may detach and return a job_id.".into(),
             category: ToolCategory::Shell,
             parameters_schema: json!({
                 "type": "object",

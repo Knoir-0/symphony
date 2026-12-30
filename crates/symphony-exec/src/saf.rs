@@ -296,6 +296,34 @@ mod tests {
             vec!["journal/today.md", "journal/2026.md"]
         );
 
+        // Copy file on SAF
+        let copy_out = execute_exec_tool(
+            &manifest,
+            uri,
+            uri,
+            "file",
+            &json!({"action": "copy", "path": "journal/2026.md", "dest_path": "journal/2026_copy.md"}),
+        )
+        .await
+        .unwrap();
+        assert!(copy_out.success, "copy failed: {}", copy_out.output);
+        assert_eq!(copy_out.modified_files, vec!["journal/2026_copy.md"]);
+
+        // Checkpoint-backed diff/snapshot/revert return explicit errors on SAF
+        let saf_revert = execute_exec_tool(
+            &manifest,
+            uri,
+            uri,
+            "file",
+            &json!({"action": "revert", "path": "journal/2026.md"}),
+        )
+        .await
+        .unwrap();
+        assert!(!saf_revert.success);
+        assert!(saf_revert
+            .output
+            .contains("desktop internal checkpoint storage"));
+
         // Delete file
         let del_out = execute_exec_tool(
             &manifest,

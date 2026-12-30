@@ -17,14 +17,17 @@ use symphony_core::domain::{CapabilityManifest, NodeCapability};
 use symphony_core::{Result, SymphonyError};
 
 pub use agent_tools::{
-    detect_default_linter_command, execute_exec_tool, ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
+    detect_default_linter_command, execute_exec_tool, execute_exec_tool_with_checkpoint_store,
+    ExecCheckpointContext, ToolExecutionOutput, MAX_TOOL_OUTPUT_CHARS,
 };
 pub use checkpoints::{
-    checkpoint_store_dir, create_checkpoint_commit, ensure_internal_checkpoint_repo,
-    get_checkpoint_file_diff, list_dirty_internal_files, sync_turn_baseline,
-    undo_checkpoint_commits, validate_confined_checkpoint_path, CheckpointFileStat,
-    CreateCheckpointCommitRequest, CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome,
-    UndoTargetCommit, MAX_BASELINE_FILE_BYTES,
+    checkpoint_store_dir, create_checkpoint_commit, create_scratch_snapshot,
+    diff_against_internal_ref, ensure_internal_checkpoint_repo, get_checkpoint_file_diff,
+    list_dirty_internal_files, prune_scratch_snapshots, revert_file_from_internal_ref,
+    sync_turn_baseline, undo_checkpoint_commits, validate_confined_checkpoint_path,
+    worktree_checkpoint_store_dir, CheckpointFileStat, CreateCheckpointCommitRequest,
+    CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome, RevertFileOutcome,
+    ScratchSnapshotInfo, UndoTargetCommit, MAX_BASELINE_FILE_BYTES,
 };
 pub use ingest::truncate_head_tail;
 pub use js_runtime::{

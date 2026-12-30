@@ -152,6 +152,25 @@ pub fn checkpoint_store_dir(data_dir: &Path, workspace_id: Uuid) -> PathBuf {
         .join(format!("{workspace_id}.git"))
 }
 
+/// Returns an isolated internal Git store path scoped to a specific worktree directory so
+/// autonomous goal worktrees never share or mix scratch refs with the main workspace store.
+pub fn worktree_checkpoint_store_dir(data_dir: &Path, worktree_root: &Path) -> PathBuf {
+    let key = worktree_root
+        .canonicalize()
+        .unwrap_or_else(|_| worktree_root.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    data_dir
+        .join("checkpoints")
+        .join("worktrees")
+        .join(format!("{hash:016x}.git"))
+}
+
 /// Validates and normalizes a checkpoint-relative path, rejecting empty paths, absolute paths,
 /// `..` traversal, `.git`/`.symphony`, and symlink escapes (including dangling symlinks).
 pub fn validate_confined_checkpoint_path(workspace_root: &Path, raw_path: &str) -> Result<String> {
@@ -241,12 +260,47 @@ fn collect_bounded_baseline_files(root: &Path, dir: &Path, out: &mut Vec<String>
     Ok(())
 }
 
+/// Metadata returned after creating a hidden agent-private scratch snapshot in the internal store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScratchSnapshotInfo {
+    pub name: String,
+    pub ref_name: String,
+    pub commit_sha: String,
+}
+
+/// Outcome of reverting a single confined file from an internal baseline or scratch snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevertFileOutcome {
+    Restored {
+        path: String,
+        bytes: usize,
+        from_label: String,
+    },
+    RemovedCreatedFile {
+        path: String,
+        from_label: String,
+    },
+    Unchanged {
+        path: String,
+        from_label: String,
+    },
+}
+
 /// Builds a hermetically isolated `git` command targeting `store_git_dir` + `workspace_root`.
 /// Ignores system and user `~/.gitconfig` (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`),
 /// disables hooks, external diff drivers, and path quoting.
 fn build_isolated_git_command(
     store_git_dir: &Path,
     workspace_root: &Path,
+    args: &[&str],
+) -> Command {
+    build_isolated_git_command_with_index(store_git_dir, workspace_root, None, args)
+}
+
+fn build_isolated_git_command_with_index(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    index_file: Option<&Path>,
     args: &[&str],
 ) -> Command {
     let mut cmd = Command::new("git");
@@ -260,25 +314,191 @@ fn build_isolated_git_command(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .args([
-            "-c",
-            &format!("core.hooksPath={NULL_DEVICE}"),
-            "-c",
-            &format!("core.excludesFile={NULL_DEVICE}"),
-            "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "user.name=Symphony",
-            "-c",
-            "user.email=symphony@local",
-        ])
-        .args(args);
+        .env("GIT_ATTR_NOSYSTEM", "1");
+    if let Some(idx) = index_file {
+        cmd.env("GIT_INDEX_FILE", idx);
+    }
+    cmd.args([
+        "-c",
+        &format!("core.hooksPath={NULL_DEVICE}"),
+        "-c",
+        &format!("core.excludesFile={NULL_DEVICE}"),
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Symphony",
+        "-c",
+        "user.email=symphony@local",
+    ])
+    .args(args);
     cmd
+}
+
+fn run_internal_git_with_index(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    index_file: Option<&Path>,
+    args: &[&str],
+) -> Result<String> {
+    let output =
+        build_isolated_git_command_with_index(store_git_dir, workspace_root, index_file, args)
+            .output()
+            .map_err(|e| {
+                SymphonyError::Exec(format!("failed invoking internal git {:?}: {e}", args))
+            })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(SymphonyError::Exec(format!(
+            "internal git {} failed: {detail}",
+            args.join(" ")
+        )));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn run_internal_git_raw_with_index(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    index_file: Option<&Path>,
+    args: &[&str],
+) -> Result<Vec<u8>> {
+    let output =
+        build_isolated_git_command_with_index(store_git_dir, workspace_root, index_file, args)
+            .output()
+            .map_err(|e| {
+                SymphonyError::Exec(format!("failed invoking internal git {:?}: {e}", args))
+            })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(SymphonyError::Exec(format!(
+            "internal git {} failed: {detail}",
+            args.join(" ")
+        )));
+    }
+
+    Ok(output.stdout)
+}
+
+struct TempIndexGuard(PathBuf);
+
+impl Drop for TempIndexGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let lock = self.0.with_extension("tmp.lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+fn sanitize_scratch_scope(scope: &str) -> String {
+    let cleaned: String = scope
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn sanitize_scratch_name(raw: Option<&str>) -> Result<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    let Some(name) = trimmed else {
+        return Ok("latest".to_string());
+    };
+    if name.len() > 64
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains("..")
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(SymphonyError::Validation(format!(
+            "invalid snapshot name '{name}'; use 1-64 ASCII letters, digits, '.', '-', or '_'"
+        )));
+    }
+    Ok(name.to_string())
+}
+
+fn scratch_ref_prefix(scope: &str) -> String {
+    format!("refs/symphony/scratch/{}/", sanitize_scratch_scope(scope))
+}
+
+fn list_scratch_snapshot_names_locked(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: &str,
+) -> Vec<String> {
+    let prefix = scratch_ref_prefix(scope);
+    let Ok(out) = run_internal_git(
+        store_git_dir,
+        workspace_root,
+        &["for-each-ref", "--format=%(refname)", &prefix],
+    ) else {
+        return Vec::new();
+    };
+    out.lines()
+        .filter_map(|line| line.trim().strip_prefix(&prefix))
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn resolve_internal_target_ref_locked(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: &str,
+    snapshot: Option<&str>,
+) -> Result<(String, String)> {
+    let raw = snapshot.map(str::trim).filter(|s| !s.is_empty());
+    let Some(snap) = raw else {
+        return Ok(("HEAD".to_string(), "turn baseline".to_string()));
+    };
+    if snap.eq_ignore_ascii_case("baseline") || snap == "HEAD" {
+        return Ok(("HEAD".to_string(), "turn baseline".to_string()));
+    }
+    let clean = sanitize_scratch_name(Some(snap))?;
+    let ref_name = format!("{}{clean}", scratch_ref_prefix(scope));
+    if run_internal_git(
+        store_git_dir,
+        workspace_root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{ref_name}^{{commit}}"),
+        ],
+    )
+    .is_err()
+    {
+        let available = list_scratch_snapshot_names_locked(store_git_dir, workspace_root, scope);
+        let hint = if available.is_empty() {
+            "no hidden snapshots exist yet in this turn (omit 'snapshot' to target the turn baseline, or call file action='snapshot' first)".to_string()
+        } else {
+            format!(
+                "available snapshots: {} (or omit 'snapshot' for the turn baseline)",
+                available.join(", ")
+            )
+        };
+        return Err(SymphonyError::NotFound(format!(
+            "snapshot '{clean}' not found; {hint}"
+        )));
+    }
+    Ok((ref_name, format!("snapshot '{clean}'")))
 }
 
 fn run_internal_git(store_git_dir: &Path, workspace_root: &Path, args: &[&str]) -> Result<String> {
@@ -976,6 +1196,356 @@ pub fn undo_checkpoint_commits(
     })
 }
 
+/// Creates a hidden, agent-private scratch snapshot in Symphony's isolated internal Git store
+/// under `refs/symphony/scratch/<scope>/<name>` using a temporary index file.
+///
+/// Never advances `HEAD`, never mutates the main index, never writes to SQLite `change_checkpoints`,
+/// and never touches any external `.git` directory.
+pub fn create_scratch_snapshot(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: &str,
+    name: Option<&str>,
+) -> Result<ScratchSnapshotInfo> {
+    let clean_name = sanitize_scratch_name(name)?;
+    let lock = store_mutex(store_git_dir);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_internal_checkpoint_repo_locked(store_git_dir, workspace_root)?;
+
+    let canon_root = workspace_root.canonicalize()?;
+
+    // Ensure `HEAD` exists so scratch commits always have a clean parent.
+    let head_sha = match run_internal_git(
+        store_git_dir,
+        &canon_root,
+        &["rev-parse", "--verify", "HEAD"],
+    ) {
+        Ok(sha) => sha,
+        Err(_) => {
+            let mut baseline_files = Vec::new();
+            collect_bounded_baseline_files(&canon_root, &canon_root, &mut baseline_files)?;
+            for chunk in baseline_files.chunks(GIT_ADD_CHUNK_SIZE) {
+                let mut add_args: Vec<&str> = Vec::with_capacity(chunk.len() + 3);
+                add_args.push("add");
+                add_args.push("-f");
+                add_args.push("--");
+                for p in chunk {
+                    add_args.push(p.as_str());
+                }
+                run_internal_git(store_git_dir, &canon_root, &add_args)?;
+            }
+            run_internal_git(
+                store_git_dir,
+                &canon_root,
+                &[
+                    "commit",
+                    "--no-verify",
+                    "--allow-empty",
+                    "-m",
+                    "[symphony] baseline",
+                ],
+            )?;
+            run_internal_git(store_git_dir, &canon_root, &["rev-parse", "HEAD"])?
+        }
+    };
+
+    let tmp_index =
+        TempIndexGuard(store_git_dir.join(format!("scratch-index-{}.tmp", Uuid::now_v7())));
+    run_internal_git_with_index(
+        store_git_dir,
+        &canon_root,
+        Some(&tmp_index.0),
+        &["read-tree", &head_sha],
+    )?;
+    run_internal_git_with_index(
+        store_git_dir,
+        &canon_root,
+        Some(&tmp_index.0),
+        &["add", "-u", "--", "."],
+    )?;
+
+    let mut bounded_files = Vec::new();
+    collect_bounded_baseline_files(&canon_root, &canon_root, &mut bounded_files)?;
+    for chunk in bounded_files.chunks(GIT_ADD_CHUNK_SIZE) {
+        let mut add_args: Vec<&str> = Vec::with_capacity(chunk.len() + 3);
+        add_args.push("add");
+        add_args.push("-f");
+        add_args.push("--");
+        for p in chunk {
+            add_args.push(p.as_str());
+        }
+        run_internal_git_with_index(store_git_dir, &canon_root, Some(&tmp_index.0), &add_args)?;
+    }
+
+    let tree_sha = run_internal_git_with_index(
+        store_git_dir,
+        &canon_root,
+        Some(&tmp_index.0),
+        &["write-tree"],
+    )?;
+    let msg = format!("[symphony] scratch: {clean_name}");
+    let commit_sha = run_internal_git(
+        store_git_dir,
+        &canon_root,
+        &["commit-tree", &tree_sha, "-p", &head_sha, "-m", &msg],
+    )?;
+
+    let ref_name = format!("{}{clean_name}", scratch_ref_prefix(scope));
+    run_internal_git(
+        store_git_dir,
+        &canon_root,
+        &["update-ref", &ref_name, &commit_sha],
+    )?;
+
+    Ok(ScratchSnapshotInfo {
+        name: clean_name,
+        ref_name,
+        commit_sha,
+    })
+}
+
+/// Computes a unified diff (for a single confined `path`) or a `--stat` summary (when `path` is
+/// omitted) of the current workspace against the turn baseline (`HEAD`) or a named hidden scratch
+/// snapshot in Symphony's isolated internal Git store.
+pub fn diff_against_internal_ref(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: &str,
+    snapshot: Option<&str>,
+    path: Option<&str>,
+) -> Result<String> {
+    let lock = store_mutex(store_git_dir);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    if !store_git_dir.join("HEAD").exists() {
+        return Err(SymphonyError::Validation(
+            "no workspace baseline exists yet for diffing".into(),
+        ));
+    }
+
+    let canon_root = workspace_root.canonicalize()?;
+    if run_internal_git(
+        store_git_dir,
+        &canon_root,
+        &["rev-parse", "--verify", "HEAD"],
+    )
+    .is_err()
+    {
+        return Err(SymphonyError::Validation(
+            "no workspace baseline exists yet for diffing".into(),
+        ));
+    }
+
+    let (target_ref, label) =
+        resolve_internal_target_ref_locked(store_git_dir, &canon_root, scope, snapshot)?;
+
+    let tmp_index =
+        TempIndexGuard(store_git_dir.join(format!("diff-index-{}.tmp", Uuid::now_v7())));
+    run_internal_git_with_index(
+        store_git_dir,
+        &canon_root,
+        Some(&tmp_index.0),
+        &["read-tree", &target_ref],
+    )?;
+
+    if let Some(raw_path) = path.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean_path = validate_confined_checkpoint_path(&canon_root, raw_path)?;
+        let full = resolve_confined_relative_path(&canon_root, &clean_path)?;
+        if full.is_file() {
+            let meta = std::fs::metadata(&full)?;
+            if meta.len() > MAX_BASELINE_FILE_BYTES {
+                return Err(SymphonyError::Validation(format!(
+                    "file '{clean_path}' exceeds diff size limit ({MAX_BASELINE_FILE_BYTES} bytes)"
+                )));
+            }
+            run_internal_git_with_index(
+                store_git_dir,
+                &canon_root,
+                Some(&tmp_index.0),
+                &["add", "-f", "--", &clean_path],
+            )?;
+        } else {
+            let _ = run_internal_git_with_index(
+                store_git_dir,
+                &canon_root,
+                Some(&tmp_index.0),
+                &["rm", "--cached", "--ignore-unmatch", "--", &clean_path],
+            );
+        }
+
+        let raw = run_internal_git_raw_with_index(
+            store_git_dir,
+            &canon_root,
+            Some(&tmp_index.0),
+            &[
+                "diff",
+                "--cached",
+                "--no-ext-diff",
+                &target_ref,
+                "--",
+                &clean_path,
+            ],
+        )?;
+        let diff_text = String::from_utf8_lossy(&raw).into_owned();
+        if diff_text.trim().is_empty() {
+            Ok(format!("No changes in `{clean_path}` relative to {label}."))
+        } else {
+            Ok(diff_text)
+        }
+    } else {
+        run_internal_git_with_index(
+            store_git_dir,
+            &canon_root,
+            Some(&tmp_index.0),
+            &["add", "-u", "--", "."],
+        )?;
+        let mut bounded_files = Vec::new();
+        collect_bounded_baseline_files(&canon_root, &canon_root, &mut bounded_files)?;
+        for chunk in bounded_files.chunks(GIT_ADD_CHUNK_SIZE) {
+            let mut add_args: Vec<&str> = Vec::with_capacity(chunk.len() + 3);
+            add_args.push("add");
+            add_args.push("-f");
+            add_args.push("--");
+            for p in chunk {
+                add_args.push(p.as_str());
+            }
+            run_internal_git_with_index(store_git_dir, &canon_root, Some(&tmp_index.0), &add_args)?;
+        }
+        let raw = run_internal_git_raw_with_index(
+            store_git_dir,
+            &canon_root,
+            Some(&tmp_index.0),
+            &["diff", "--cached", "--stat", "--no-ext-diff", &target_ref],
+        )?;
+        let stat_text = String::from_utf8_lossy(&raw).trim().to_string();
+        if stat_text.is_empty() {
+            Ok(format!("No workspace changes relative to {label}."))
+        } else {
+            Ok(format!("Changes relative to {label}:\n{stat_text}"))
+        }
+    }
+}
+
+/// Reverts a single confined workspace file back to its exact state in the turn baseline (`HEAD`)
+/// or a named hidden scratch snapshot in Symphony's isolated internal Git store.
+///
+/// If the file existed in the target ref, its exact bytes are restored; if the file did not exist
+/// in the target ref (i.e. it was newly created after that point), the regular file is removed.
+pub fn revert_file_from_internal_ref(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: &str,
+    snapshot: Option<&str>,
+    path: &str,
+) -> Result<RevertFileOutcome> {
+    let lock = store_mutex(store_git_dir);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let canon_root = workspace_root.canonicalize()?;
+    let clean_path = validate_confined_checkpoint_path(&canon_root, path)?;
+
+    if !store_git_dir.join("HEAD").exists()
+        || run_internal_git(
+            store_git_dir,
+            &canon_root,
+            &["rev-parse", "--verify", "HEAD"],
+        )
+        .is_err()
+    {
+        return Err(SymphonyError::Validation(
+            "no workspace baseline exists yet to revert from".into(),
+        ));
+    }
+
+    let (target_ref, label) =
+        resolve_internal_target_ref_locked(store_git_dir, &canon_root, scope, snapshot)?;
+
+    let ls_tree = run_internal_git(
+        store_git_dir,
+        &canon_root,
+        &["ls-tree", &target_ref, "--", &clean_path],
+    )?;
+
+    let full = resolve_confined_relative_path(&canon_root, &clean_path)?;
+    if let Some(entry_line) = ls_tree.lines().find(|l| !l.trim().is_empty()) {
+        // Entry format: `<mode> <type> <sha>\t<path>`
+        let entry_type = entry_line.split_whitespace().nth(1).unwrap_or("");
+        if entry_type != "blob" {
+            return Err(SymphonyError::Validation(format!(
+                "cannot revert '{clean_path}': target is a {entry_type}, not a regular file"
+            )));
+        }
+        let spec = format!("{target_ref}:{clean_path}");
+        let bytes = run_internal_git_raw(store_git_dir, &canon_root, &["show", &spec])?;
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let byte_len = bytes.len();
+        std::fs::write(&full, &bytes)?;
+        Ok(RevertFileOutcome::Restored {
+            path: clean_path,
+            bytes: byte_len,
+            from_label: label,
+        })
+    } else if !full.exists() {
+        Ok(RevertFileOutcome::Unchanged {
+            path: clean_path,
+            from_label: label,
+        })
+    } else if full.is_file() {
+        std::fs::remove_file(&full)?;
+        Ok(RevertFileOutcome::RemovedCreatedFile {
+            path: clean_path,
+            from_label: label,
+        })
+    } else {
+        Err(SymphonyError::Validation(format!(
+            "cannot revert '{clean_path}': path is not a regular file"
+        )))
+    }
+}
+
+/// Removes all hidden scratch snapshots under `refs/symphony/scratch/<scope>/` (or all scopes when
+/// `scope` is `None`). Never touches `HEAD` or user-visible checkpoints.
+pub fn prune_scratch_snapshots(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: Option<&str>,
+) -> Result<usize> {
+    let lock = store_mutex(store_git_dir);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    if !store_git_dir.join("HEAD").exists() || !workspace_root.exists() {
+        return Ok(0);
+    }
+
+    let prefix = match scope {
+        Some(s) => scratch_ref_prefix(s),
+        None => "refs/symphony/scratch/".to_string(),
+    };
+    let Ok(out) = run_internal_git(
+        store_git_dir,
+        workspace_root,
+        &["for-each-ref", "--format=%(refname)", &prefix],
+    ) else {
+        return Ok(0);
+    };
+
+    let mut pruned = 0usize;
+    for ref_name in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if run_internal_git(
+            store_git_dir,
+            workspace_root,
+            &["update-ref", "-d", ref_name],
+        )
+        .is_ok()
+        {
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
+
 fn restore_files_from_memory(
     workspace_root: &Path,
     applied_files: &BTreeSet<String>,
@@ -1338,5 +1908,145 @@ mod tests {
             let res = h.join().unwrap().expect("concurrent commit must succeed");
             assert!(res.is_some());
         }
+    }
+
+    #[test]
+    fn scratch_snapshots_diff_revert_and_prune_leave_head_and_external_git_clean() {
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workspace = tmp.path().join("ws");
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+
+        std::fs::write(workspace.join("src/lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+        let store_dir = checkpoint_store_dir(&data_dir, Uuid::now_v7());
+        sync_turn_baseline(&store_dir, &workspace).unwrap();
+        let head_before = run_internal_git(&store_dir, &workspace, &["rev-parse", "HEAD"]).unwrap();
+
+        // Step 1 edit + new file -> save hidden snapshot "step1"
+        std::fs::write(workspace.join("src/lib.rs"), "pub fn v() -> i32 { 2 }\n").unwrap();
+        std::fs::write(workspace.join("src/helper.rs"), "pub fn h() {}\n").unwrap();
+        let snap =
+            create_scratch_snapshot(&store_dir, &workspace, "goal-1", Some("step1")).unwrap();
+        assert_eq!(snap.name, "step1");
+        assert_eq!(snap.ref_name, "refs/symphony/scratch/goal-1/step1");
+
+        // HEAD must remain untouched by hidden snapshots.
+        assert_eq!(
+            run_internal_git(&store_dir, &workspace, &["rev-parse", "HEAD"]).unwrap(),
+            head_before
+        );
+
+        // Diff against turn baseline includes both modified and newly created files.
+        let stat = diff_against_internal_ref(&store_dir, &workspace, "goal-1", None, None).unwrap();
+        assert!(stat.contains("src/lib.rs"), "stat: {stat}");
+        assert!(stat.contains("src/helper.rs"), "stat: {stat}");
+
+        // Step 2 experimental edit + another new file + deleting src/helper.rs
+        std::fs::write(workspace.join("src/lib.rs"), "pub fn v() -> i32 { 999 }\n").unwrap();
+        std::fs::write(workspace.join("src/scratch.rs"), "temp\n").unwrap();
+        std::fs::remove_file(workspace.join("src/helper.rs")).unwrap();
+
+        // Diff against "step1" shows only the Step 2 deltas.
+        let lib_diff = diff_against_internal_ref(
+            &store_dir,
+            &workspace,
+            "goal-1",
+            Some("step1"),
+            Some("src/lib.rs"),
+        )
+        .unwrap();
+        assert!(
+            lib_diff.contains("-pub fn v() -> i32 { 2 }"),
+            "diff: {lib_diff}"
+        );
+        assert!(
+            lib_diff.contains("+pub fn v() -> i32 { 999 }"),
+            "diff: {lib_diff}"
+        );
+
+        // Revert src/lib.rs and src/helper.rs back to "step1", and remove src/scratch.rs.
+        let r1 = revert_file_from_internal_ref(
+            &store_dir,
+            &workspace,
+            "goal-1",
+            Some("step1"),
+            "src/lib.rs",
+        )
+        .unwrap();
+        assert!(matches!(r1, RevertFileOutcome::Restored { .. }));
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("src/lib.rs")).unwrap(),
+            "pub fn v() -> i32 { 2 }\n"
+        );
+
+        let r2 = revert_file_from_internal_ref(
+            &store_dir,
+            &workspace,
+            "goal-1",
+            Some("step1"),
+            "src/helper.rs",
+        )
+        .unwrap();
+        assert!(matches!(r2, RevertFileOutcome::Restored { .. }));
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("src/helper.rs")).unwrap(),
+            "pub fn h() {}\n"
+        );
+
+        let r3 = revert_file_from_internal_ref(
+            &store_dir,
+            &workspace,
+            "goal-1",
+            Some("step1"),
+            "src/scratch.rs",
+        )
+        .unwrap();
+        assert!(matches!(r3, RevertFileOutcome::RemovedCreatedFile { .. }));
+        assert!(!workspace.join("src/scratch.rs").exists());
+
+        // Reverting src/helper.rs all the way to baseline removes it (since it didn't exist at baseline).
+        let r4 =
+            revert_file_from_internal_ref(&store_dir, &workspace, "goal-1", None, "src/helper.rs")
+                .unwrap();
+        assert!(matches!(r4, RevertFileOutcome::RemovedCreatedFile { .. }));
+        assert!(!workspace.join("src/helper.rs").exists());
+
+        // Path confinement rejects traversal.
+        assert!(revert_file_from_internal_ref(
+            &store_dir,
+            &workspace,
+            "goal-1",
+            None,
+            "../escape.rs"
+        )
+        .is_err());
+
+        // End-of-turn user checkpoint still diffs cleanly against the original baseline HEAD!
+        let cp = create_checkpoint_commit(
+            &store_dir,
+            &workspace,
+            &CreateCheckpointCommitRequest {
+                checkpoint_id: Uuid::now_v7(),
+                goal_id: Uuid::now_v7(),
+                run_id: None,
+                agent_role: "conductor".into(),
+                agent_label: "Main Agent".into(),
+                summary: "Step 1 change".into(),
+                modified_files: vec!["src/lib.rs".into()],
+            },
+        )
+        .unwrap()
+        .expect("checkpoint should record net Step 1 diff");
+        assert_eq!(cp.parent_sha.as_deref(), Some(head_before.as_str()));
+        assert_eq!(cp.files.len(), 1);
+        assert_eq!(cp.files[0].file_path, "src/lib.rs");
+
+        // Prune removes hidden scratch refs cleanly.
+        let pruned = prune_scratch_snapshots(&store_dir, &workspace, Some("goal-1")).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(
+            diff_against_internal_ref(&store_dir, &workspace, "goal-1", Some("step1"), None)
+                .is_err()
+        );
     }
 }

@@ -25,7 +25,11 @@ impl ToolCallMeta {
 
     fn is_file_write(&self) -> bool {
         matches!(self.name.as_str(), "edit_file" | "write_file")
-            || (self.name == "file" && matches!(self.action.as_deref(), Some("edit" | "write")))
+            || (self.name == "file"
+                && matches!(
+                    self.action.as_deref(),
+                    Some("edit" | "write" | "copy" | "revert")
+                ))
     }
 }
 
@@ -147,6 +151,11 @@ fn format_ledger_entry(tc: &Value, tool_output: Option<&str>) -> String {
             let path = meta.path.as_deref().unwrap_or("file");
             format!("- file(write) `{path}` -> {outcome}")
         }
+        ("file", Some("snapshot")) => format!("- file(snapshot) -> {outcome}"),
+        ("file", Some("diff")) => match meta.path.as_deref() {
+            Some(p) => format!("- file(diff) `{p}` -> {outcome}"),
+            None => format!("- file(diff) -> {outcome}"),
+        },
         ("file", Some(act)) => {
             let path = meta.path.as_deref().unwrap_or("file");
             format!("- file({act}) `{path}` -> {outcome}")

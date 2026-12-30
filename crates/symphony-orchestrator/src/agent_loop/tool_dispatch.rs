@@ -492,18 +492,26 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("?");
-            let path = canon_args
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            if action == "move" {
+            let path = canon_args.get("path").and_then(Value::as_str).unwrap_or("");
+            if matches!(action, "move" | "copy") {
                 let dst = canon_args
                     .get("dest_path")
                     .and_then(Value::as_str)
                     .unwrap_or("?");
-                format!("file move: {path} -> {dst}")
+                format!("file {action}: {path} -> {dst}")
+            } else if action == "snapshot" {
+                let name = canon_args
+                    .get("name")
+                    .or_else(|| canon_args.get("snapshot"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("latest");
+                format!("file snapshot: {name}")
+            } else if action == "diff" && path.trim().is_empty() {
+                "file diff: workspace".to_string()
             } else {
-                format!("file {action}: {path}")
+                let target = if path.is_empty() { "?" } else { path };
+                format!("file {action}: {target}")
             }
         }
         "git" => {
@@ -581,9 +589,70 @@ pub(super) fn evaluate_tool_call(
                 .to_string();
             let action = match action_str {
                 "read" => FileAction::Read,
+                "diff" => {
+                    let target_path = if path.trim().is_empty() {
+                        ".".to_string()
+                    } else {
+                        path
+                    };
+                    return policy.evaluate(&ToolInvocation::File {
+                        action: FileAction::Read,
+                        path: target_path,
+                    });
+                }
                 "write" => FileAction::Write,
-                "edit" => FileAction::Edit,
+                "edit" | "revert" => FileAction::Edit,
                 "delete" => FileAction::Delete,
+                "snapshot" => {
+                    if read_only
+                        || matches!(
+                            policy.preset,
+                            PolicyPreset::Subagent {
+                                allow_writes: false,
+                                ..
+                            }
+                        )
+                    {
+                        return PolicyEvaluation {
+                            decision: PermissionDecision::Deny,
+                            matched_rule_id: None,
+                            reason: "file snapshot is not permitted in read-only mode".into(),
+                            suggested_rule: None,
+                        };
+                    }
+                    return policy.evaluate(&ToolInvocation::File {
+                        action: FileAction::Read,
+                        path: ".".to_string(),
+                    });
+                }
+                "copy" => {
+                    if read_only {
+                        return PolicyEvaluation {
+                            decision: PermissionDecision::Deny,
+                            matched_rule_id: None,
+                            reason: "file copy is not permitted in read-only mode".into(),
+                            suggested_rule: None,
+                        };
+                    }
+                    let dest = canon_args
+                        .get("dest_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let read_eval = policy.evaluate(&ToolInvocation::File {
+                        action: FileAction::Read,
+                        path,
+                    });
+                    let write_eval = policy.evaluate(&ToolInvocation::File {
+                        action: FileAction::Write,
+                        path: dest,
+                    });
+                    return if write_eval.decision > read_eval.decision {
+                        write_eval
+                    } else {
+                        read_eval
+                    };
+                }
                 "move" => {
                     if read_only {
                         return PolicyEvaluation {
@@ -654,7 +723,7 @@ pub(super) fn evaluate_tool_call(
         "git" => PolicyEvaluation {
             decision: PermissionDecision::Deny,
             matched_rule_id: None,
-            reason: "external git tools are disabled by sandbox policy; manage git directly outside Symphony"
+            reason: "external git tools are disabled by sandbox policy; use the `file` tool with action 'diff', 'snapshot', or 'revert' to inspect, checkpoint, or undo edits"
                 .into(),
             suggested_rule: None,
         },
@@ -2044,6 +2113,117 @@ mod tests {
         assert!(
             summary.chars().count()
                 <= "run_shell: ".len() + symphony_exec::runner::SUMMARY_COMMAND_PREVIEW_CHARS
+        );
+    }
+
+    #[test]
+    fn evaluate_tool_call_gates_file_copy_diff_snapshot_revert_and_redirects_git() {
+        let plan = PermissionPolicy::from_preset(PolicyPreset::Plan);
+        let agent = PermissionPolicy::from_preset(PolicyPreset::Agent);
+        let sub_ro = PermissionPolicy::from_preset(PolicyPreset::Subagent {
+            allow_writes: false,
+            owned_files: vec![],
+        });
+        let sub_rw = PermissionPolicy::from_preset(PolicyPreset::Subagent {
+            allow_writes: true,
+            owned_files: vec!["src/owned.rs".into()],
+        });
+
+        // diff is read-only: allowed in Plan, Agent, and Subagents
+        assert_eq!(
+            evaluate_tool_call(&plan, true, "file", &json!({"action": "diff"})).decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &sub_ro,
+                true,
+                "file",
+                &json!({"action": "diff", "path": "src/lib.rs"})
+            )
+            .decision,
+            PermissionDecision::Allow
+        );
+
+        // snapshot, revert, copy are denied in Plan and read-only subagent, allowed in Agent
+        for args in [
+            json!({"action": "snapshot", "name": "s1"}),
+            json!({"action": "revert", "path": "src/lib.rs"}),
+            json!({"action": "copy", "path": "src/a.rs", "dest_path": "src/b.rs"}),
+        ] {
+            assert_eq!(
+                evaluate_tool_call(&plan, true, "file", &args).decision,
+                PermissionDecision::Deny,
+                "plan should deny {args}"
+            );
+            assert_eq!(
+                evaluate_tool_call(&sub_ro, false, "file", &args).decision,
+                PermissionDecision::Deny,
+                "read-only subagent should deny {args}"
+            );
+            assert_eq!(
+                evaluate_tool_call(&agent, false, "file", &args).decision,
+                PermissionDecision::Allow,
+                "agent should allow {args}"
+            );
+        }
+
+        // Writable subagent can revert/copy into owned_files only
+        assert_eq!(
+            evaluate_tool_call(
+                &sub_rw,
+                false,
+                "file",
+                &json!({"action": "revert", "path": "src/owned.rs"})
+            )
+            .decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &sub_rw,
+                false,
+                "file",
+                &json!({"action": "revert", "path": "src/other.rs"})
+            )
+            .decision,
+            PermissionDecision::Deny
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &sub_rw,
+                false,
+                "file",
+                &json!({"action": "copy", "path": "src/template.rs", "dest_path": "src/owned.rs"})
+            )
+            .decision,
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &sub_rw,
+                false,
+                "file",
+                &json!({"action": "copy", "path": "src/owned.rs", "dest_path": "src/other.rs"})
+            )
+            .decision,
+            PermissionDecision::Deny
+        );
+
+        // Hard-denied git in run_shell redirects the agent to `file` diff/snapshot/revert
+        let git_eval = evaluate_tool_call(
+            &agent,
+            false,
+            "run_shell",
+            &json!({"command": "git checkout -- src/lib.rs"}),
+        );
+        assert_eq!(git_eval.decision, PermissionDecision::Deny);
+        assert!(
+            git_eval.reason.contains("file")
+                && git_eval.reason.contains("revert")
+                && git_eval.reason.contains("diff"),
+            "unexpected git deny reason: {}",
+            git_eval.reason
         );
     }
 }

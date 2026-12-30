@@ -9,6 +9,24 @@ import type {
   ToolInvocationRecord,
 } from "./types";
 import { toLiveToolCallItem } from "./components/ToolCallsPanel";
+import { splitThinkingSegments } from "./components/MarkdownContent";
+
+export type ActivityStepItem =
+  | {
+      kind: "thought";
+      id: string;
+      text: string;
+      isStreaming: boolean;
+    }
+  | {
+      kind: "tool";
+      id: string;
+      item: LiveToolCallItem;
+    };
+
+export type CondensedTurnBlock =
+  | { kind: "activity"; id: string; items: ActivityStepItem[] }
+  | { kind: "prose"; id: string; content: string };
 
 export type AssistantTimelineBlock =
   | { kind: "tools"; id: string; items: LiveToolCallItem[] }
@@ -480,4 +498,95 @@ export function buildOrchestrateTimeline(
   }
 
   return timeline;
+}
+
+function pushActivityStep(
+  out: CondensedTurnBlock[],
+  step: ActivityStepItem,
+): void {
+  const last = out[out.length - 1];
+  if (last && last.kind === "activity") {
+    last.items.push(step);
+  } else {
+    out.push({
+      kind: "activity",
+      id: `activity-${step.id}`,
+      items: [step],
+    });
+  }
+}
+
+function appendCondensedTextBlock(
+  out: CondensedTurnBlock[],
+  blockId: string,
+  content: string,
+  isLiveTrailingBlock: boolean,
+): void {
+  const segments = splitThinkingSegments(content);
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg.kind === "thinking") {
+      pushActivityStep(out, {
+        kind: "thought",
+        id: `${blockId}-thought-${i}`,
+        text: seg.text,
+        isStreaming: isLiveTrailingBlock && seg.isStreaming,
+      });
+    } else if (seg.text.trim().length > 0) {
+      out.push({
+        kind: "prose",
+        id: `${blockId}-prose-${i}`,
+        content: seg.text,
+      });
+    }
+  }
+}
+
+/**
+ * Condenses consecutive thought segments and tool invocations inside a persisted
+ * assistant turn into unified chronological `activity` blocks while keeping visible
+ * markdown prose inline.
+ */
+export function condenseTimelineBlocks(
+  blocks: AssistantTimelineBlock[],
+): CondensedTurnBlock[] {
+  const out: CondensedTurnBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind === "tools") {
+      for (const item of block.items) {
+        pushActivityStep(out, { kind: "tool", id: item.id, item });
+      }
+    } else {
+      appendCondensedTextBlock(out, block.id, block.message.content, false);
+    }
+  }
+  return out;
+}
+
+/**
+ * Condenses consecutive thought segments and tool invocations inside a live
+ * streaming turn into unified chronological `activity` blocks while keeping
+ * visible markdown prose inline.
+ */
+export function condenseLiveStreamBlocks(
+  blocks: LiveStreamBlock[],
+): CondensedTurnBlock[] {
+  const out: CondensedTurnBlock[] = [];
+  for (let idx = 0; idx < blocks.length; idx += 1) {
+    const block = blocks[idx];
+    if (block.kind === "tools") {
+      for (const item of block.items) {
+        pushActivityStep(out, { kind: "tool", id: item.id, item });
+      }
+    } else {
+      const isLiveTrailingBlock = idx === blocks.length - 1;
+      appendCondensedTextBlock(
+        out,
+        block.id,
+        block.content,
+        isLiveTrailingBlock,
+      );
+    }
+  }
+  return out;
 }

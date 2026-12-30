@@ -1,12 +1,14 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use symphony_core::domain::{CapabilityManifest, RegisteredWorkspace};
 use symphony_core::{Result, SymphonyError};
 use symphony_exec::{
-    apply_coder_llm_output, authorize_workspace_access, execute_exec_tool, read_confined_files,
-    run_sandboxed_verification, snapshot_workspace_files, ApplyChangesResult, ToolExecutionOutput,
-    VerificationReport, WorkspaceFileContent, WorkspaceSnapshot,
+    apply_coder_llm_output, authorize_workspace_access, checkpoint_store_dir,
+    execute_exec_tool_with_checkpoint_store, read_confined_files, run_sandboxed_verification,
+    snapshot_workspace_files, worktree_checkpoint_store_dir, ApplyChangesResult,
+    ExecCheckpointContext, ToolExecutionOutput, VerificationReport, WorkspaceFileContent,
+    WorkspaceSnapshot,
 };
 
 use super::{BoxFuture, WorkspaceExecPort};
@@ -18,11 +20,27 @@ use super::{BoxFuture, WorkspaceExecPort};
 #[derive(Debug, Clone)]
 pub struct LocalWorkspaceExecPort {
     manifest: CapabilityManifest,
+    data_dir: Option<PathBuf>,
+    scratch_scope: Option<String>,
 }
 
 impl LocalWorkspaceExecPort {
     pub fn new(manifest: CapabilityManifest) -> Self {
-        Self { manifest }
+        Self {
+            manifest,
+            data_dir: None,
+            scratch_scope: None,
+        }
+    }
+
+    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
+        self
+    }
+
+    pub fn with_scratch_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scratch_scope = Some(scope.into());
+        self
     }
 }
 
@@ -117,13 +135,34 @@ impl WorkspaceExecPort for LocalWorkspaceExecPort {
         arguments: serde_json::Value,
     ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
         let manifest = self.manifest.clone();
+        let data_dir = self.data_dir.clone();
+        let scratch_scope = self.scratch_scope.clone();
         Box::pin(async move {
-            execute_exec_tool(
+            let ws_root = Path::new(&workspace.root_path);
+            let wt_root = Path::new(&worktree_path);
+            let checkpoint_ctx = data_dir.map(|dir| {
+                let same_root = ws_root
+                    .canonicalize()
+                    .ok()
+                    .zip(wt_root.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b);
+                let store_git_dir = if same_root {
+                    checkpoint_store_dir(&dir, workspace.id)
+                } else {
+                    worktree_checkpoint_store_dir(&dir, wt_root)
+                };
+                ExecCheckpointContext {
+                    store_git_dir,
+                    scope: scratch_scope.unwrap_or_else(|| "default".to_string()),
+                }
+            });
+            execute_exec_tool_with_checkpoint_store(
                 &manifest,
-                Path::new(&workspace.root_path),
-                Path::new(&worktree_path),
+                ws_root,
+                wt_root,
                 &tool_name,
                 &arguments,
+                checkpoint_ctx.as_ref(),
             )
             .await
         })

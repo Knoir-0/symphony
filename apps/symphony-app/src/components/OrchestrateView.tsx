@@ -114,9 +114,13 @@ import {
   extractHtmlPreviewsFromMarkdown,
   type HtmlPreviewItem,
 } from "./HtmlPreviewFrame";
-import { ToolCallsPanel } from "./ToolCallsPanel";
+import { ActivityPanel } from "./ToolCallsPanel";
 import { ChangeCheckpointsPanel } from "./ChangeCheckpointsPanel";
-import { buildOrchestrateTimeline } from "../orchestrateTimeline";
+import {
+  buildOrchestrateTimeline,
+  condenseLiveStreamBlocks,
+  condenseTimelineBlocks,
+} from "../orchestrateTimeline";
 import {
   MemoryWorkspace,
   type MemoryWorkspaceHandle,
@@ -1079,6 +1083,11 @@ export function OrchestrateView(props: OrchestrateViewProps) {
   const timeline = useMemo(
     () => buildOrchestrateTimeline(messages, toolInvocations),
     [messages, toolInvocations],
+  );
+
+  const condensedLiveBlocks = useMemo(
+    () => condenseLiveStreamBlocks(liveStreamBlocks),
+    [liveStreamBlocks],
   );
 
   const userTurns = useMemo(
@@ -2396,6 +2405,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                       .join("\n\n")
                       .trim();
 
+                    const condensedBlocks = condenseTimelineBlocks(entry.blocks);
+
                     return (
                       <div key={entry.id} className="group flex flex-col gap-2.5">
                         {entry.hasMessageHeader && (
@@ -2416,14 +2427,14 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                             )}
                           </div>
                         )}
-                        {entry.blocks.map((block, blockIdx) => {
-                          if (block.kind === "tools") {
+                        {condensedBlocks.map((block, blockIdx) => {
+                          if (block.kind === "activity") {
                             const isTrailingLive =
                               isLastEntry &&
-                              blockIdx === entry.blocks.length - 1 &&
+                              blockIdx === condensedBlocks.length - 1 &&
                               sessionRunning;
                             return (
-                              <ToolCallsPanel
+                              <ActivityPanel
                                 key={block.id}
                                 items={block.items}
                                 isRunning={isTrailingLive}
@@ -2436,7 +2447,8 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                               className="px-0.5 py-0.5 text-zinc-100 leading-relaxed"
                             >
                               <MarkdownContent
-                                content={block.message.content}
+                                content={block.content}
+                                disableThinking
                                 onExpandPreview={handleExpandPreview}
                               />
                             </div>
@@ -2517,53 +2529,41 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                         <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse shrink-0" />
                         <span className="font-medium">Streaming…</span>
                       </div>
-                      {liveStreamBlocks.length === 0 ? (
+                      {condensedLiveBlocks.length === 0 ? (
                         <div className="px-1 py-0.5 text-sm text-zinc-400">
                           Thinking…
                         </div>
                       ) : (
-                        <>
-                          {liveStreamBlocks.map((block) => {
-                            if (block.kind === "tools") {
-                              const hasRunningTool = block.items.some(
-                                (t) => t.status === "running",
-                              );
-                              return (
-                                <ToolCallsPanel
-                                  key={block.id}
-                                  items={block.items}
-                                  isRunning={hasRunningTool}
-                                />
-                              );
-                            }
-                            return (
-                              <div
-                                key={block.id}
-                                className="px-1 py-0.5 text-zinc-100 leading-relaxed"
-                              >
-                                <MarkdownContent content={block.content} isStreaming />
-                              </div>
+                        condensedLiveBlocks.map((block, blockIdx) => {
+                          const isLastBlock =
+                            blockIdx === condensedLiveBlocks.length - 1;
+                          if (block.kind === "activity") {
+                            const hasActiveStep = block.items.some((step) =>
+                              step.kind === "thought"
+                                ? step.isStreaming
+                                : step.item.status === "running",
                             );
-                          })}
-                          {(() => {
-                            const lastBlock =
-                              liveStreamBlocks[liveStreamBlocks.length - 1];
-                            if (
-                              lastBlock &&
-                              lastBlock.kind === "tools" &&
-                              !lastBlock.items.some(
-                                (t) => t.status === "running",
-                              )
-                            ) {
-                              return (
-                                <div className="px-1 py-0.5 text-xs text-zinc-400">
-                                  Thinking…
-                                </div>
-                              );
-                            }
-                            return null;
-                          })()}
-                        </>
+                            return (
+                              <ActivityPanel
+                                key={block.id}
+                                items={block.items}
+                                isRunning={hasActiveStep || isLastBlock}
+                              />
+                            );
+                          }
+                          return (
+                            <div
+                              key={block.id}
+                              className="px-1 py-0.5 text-zinc-100 leading-relaxed"
+                            >
+                              <MarkdownContent
+                                content={block.content}
+                                disableThinking
+                                isStreaming={isLastBlock}
+                              />
+                            </div>
+                          );
+                        })
                       )}
                     </div>
                   )}

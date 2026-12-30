@@ -342,7 +342,8 @@ pub async fn execute_local_exec_rpc(
         })
     };
 
-    let local_exec = LocalWorkspaceExecPort::new(manifest);
+    let local_exec =
+        LocalWorkspaceExecPort::new(manifest).with_data_dir(inner.runtime.paths().data_dir.clone());
 
     match req {
         RemoteExecRpcRequest::SnapshotFiles {

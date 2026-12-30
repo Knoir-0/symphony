@@ -14,6 +14,7 @@ import type {
   LiveToolCallItem,
   ToolInvocationRecord,
 } from "../types";
+import type { ActivityStepItem } from "../orchestrateTimeline";
 
 export function toLiveToolCallItem(rec: ToolInvocationRecord): LiveToolCallItem {
   return {
@@ -145,6 +146,47 @@ function formatArgsPretty(argsJson: string): string {
   }
 }
 
+function summarizeThought(text: string, liveTail = false): string {
+  if (liveTail) {
+    const lines = text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const last = lines[lines.length - 1] ?? "";
+    return last.length > 140 ? `${last.slice(0, 140)}…` : last;
+  }
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  return collapsed.length > 140 ? `${collapsed.slice(0, 140)}…` : collapsed;
+}
+
+function ToolCallDetails({ item }: { item: LiveToolCallItem }) {
+  return (
+    <div className="space-y-1.5">
+      {item.arguments_json && item.arguments_json !== "{}" && (
+        <div>
+          <div className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mb-0.5">
+            Arguments
+          </div>
+          <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">
+            {formatArgsPretty(item.arguments_json)}
+          </pre>
+        </div>
+      )}
+      {item.output_preview && (
+        <div>
+          <div className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mb-0.5">
+            Output
+          </div>
+          <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap break-words">
+            {item.output_preview}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Resolves the list of subagent states for a `delegate_subtasks` tool call by combining
  * live `subagent_progress` events with fallback parsing of `arguments_json` and `output_preview`
@@ -241,7 +283,13 @@ function resolveSubagentsForItem(item: LiveToolCallItem): LiveSubagentState[] {
 
 type SubagentFilter = "all" | "active" | "done" | "yielded";
 
-function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
+function SubagentBatchFeed({
+  item,
+  embedded = false,
+}: {
+  item: LiveToolCallItem;
+  embedded?: boolean;
+}) {
   const [filter, setFilter] = useState<SubagentFilter>("all");
   const [expandedIndices, setExpandedIndices] = useState<Record<number, boolean>>({});
   const subagents = resolveSubagentsForItem(item);
@@ -290,7 +338,13 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
   };
 
   return (
-    <div className="mt-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/45 overflow-hidden text-xs">
+    <div
+      className={
+        embedded
+          ? "bg-zinc-950/65 overflow-hidden text-xs"
+          : "rounded-lg border border-zinc-800/80 bg-zinc-900/45 overflow-hidden text-xs"
+      }
+    >
       {/* Progress Strip */}
       <div className="p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -463,6 +517,619 @@ function SubagentBatchFeed({ item }: { item: LiveToolCallItem }) {
   );
 }
 
+export interface ActivityPanelProps {
+  items: ActivityStepItem[];
+  isRunning?: boolean;
+  defaultOpen?: boolean;
+}
+
+export function ActivityPanel({
+  items,
+  isRunning = false,
+  defaultOpen = false,
+}: ActivityPanelProps) {
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const [expandedItemIds, setExpandedItemIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  if (items.length === 0) return null;
+
+  const isSingle = items.length === 1;
+  const single = isSingle ? items[0] : null;
+
+  const thoughtSteps = items.filter(
+    (s): s is Extract<ActivityStepItem, { kind: "thought" }> =>
+      s.kind === "thought",
+  );
+  const toolSteps = items.filter(
+    (s): s is Extract<ActivityStepItem, { kind: "tool" }> => s.kind === "tool",
+  );
+  const toolItems = toolSteps.map((s) => s.item);
+
+  const skillCount = toolItems.filter((i) => i.is_skill).length;
+  const nonSkillToolCount = toolItems.length - skillCount;
+  const failedCount = toolItems.filter((i) => i.status === "failed").length;
+  const totalDurationMs = toolItems.reduce(
+    (sum, item) => sum + (item.duration_ms ?? 0),
+    0,
+  );
+
+  const runningTool = [...toolItems]
+    .reverse()
+    .find((i) => i.status === "running");
+  const runningDelegation = [...toolItems]
+    .reverse()
+    .find((i) => i.tool_name === "delegate_subtasks" && i.status === "running");
+  const streamingThought = [...thoughtSteps]
+    .reverse()
+    .find((t) => t.isStreaming);
+
+  const isActive =
+    isRunning || Boolean(runningTool) || Boolean(streamingThought);
+
+  // Single-item inspection metadata
+  const singleDelegationSubs =
+    single &&
+    single.kind === "tool" &&
+    single.item.tool_name === "delegate_subtasks"
+      ? resolveSubagentsForItem(single.item)
+      : [];
+  const isSingleDelegation = singleDelegationSubs.length > 0;
+  const isSingleDelegationRunning =
+    isSingleDelegation &&
+    single?.kind === "tool" &&
+    single.item.status === "running";
+
+  const singleToolParsedArgs =
+    single && single.kind === "tool" && !isSingleDelegation
+      ? parseArguments(single.item.arguments_json)
+      : null;
+  const singleToolAction = extractToolAction(singleToolParsedArgs);
+  const singleToolArgSummary = summarizeArguments(
+    singleToolParsedArgs,
+    singleToolAction,
+  );
+  const singleToolHasDetails =
+    single?.kind === "tool"
+      ? isSingleDelegation ||
+        (Boolean(single.item.arguments_json) &&
+          single.item.arguments_json !== "{}") ||
+        Boolean(single.item.output_preview)
+      : false;
+
+  const canToggle = isSingle
+    ? single!.kind === "thought" || singleToolHasDetails
+    : true;
+
+  const isOpen = canToggle
+    ? (userOpen ?? (isSingleDelegationRunning ? true : defaultOpen))
+    : false;
+
+  // Multi-item summary labels
+  const totalSubagents = toolItems.reduce((sum, item) => {
+    if (item.tool_name !== "delegate_subtasks") return sum;
+    return sum + resolveSubagentsForItem(item).length;
+  }, 0);
+
+  const countsSummary = (() => {
+    const parts: string[] = [];
+    if (thoughtSteps.length > 0) {
+      parts.push(
+        `${thoughtSteps.length} thought${thoughtSteps.length === 1 ? "" : "s"}`,
+      );
+    }
+    if (nonSkillToolCount > 0) {
+      parts.push(
+        `${nonSkillToolCount} tool${nonSkillToolCount === 1 ? "" : "s"}`,
+      );
+    }
+    if (skillCount > 0) {
+      parts.push(`${skillCount} skill${skillCount === 1 ? "" : "s"}`);
+    }
+    if (totalSubagents > 0) {
+      parts.push(
+        `${totalSubagents} subagent${totalSubagents === 1 ? "" : "s"}`,
+      );
+    }
+    return (
+      parts.join(" · ") || `${items.length} step${items.length === 1 ? "" : "s"}`
+    );
+  })();
+
+  const toolNamePreview = (() => {
+    const names = Array.from(new Set(toolItems.map((i) => i.tool_name)));
+    if (names.length === 0) return "";
+    if (names.length <= 3) return names.join(", ");
+    return `${names.slice(0, 3).join(", ")} +${names.length - 3}`;
+  })();
+
+  const toggleItem = (id: string) => {
+    setExpandedItemIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const containerToneClass = isActive
+    ? "border-violet-400/35 bg-violet-500/10"
+    : failedCount > 0
+      ? "border-amber-400/35 bg-amber-500/10"
+      : "border-zinc-800/90 bg-zinc-900/55";
+
+  const headerHoverClass = canToggle
+    ? isActive
+      ? "cursor-pointer hover:bg-violet-500/10"
+      : failedCount > 0
+        ? "cursor-pointer hover:bg-amber-500/10"
+        : "cursor-pointer hover:bg-zinc-900/80"
+    : "cursor-default";
+
+  // Header left content (shared full-width structure for single & multi)
+  const renderHeaderContent = () => {
+    if (isSingle && single?.kind === "thought") {
+      const thoughtActive = single.isStreaming || isRunning;
+      const snippet = summarizeThought(single.text, thoughtActive);
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles
+            className={`h-3.5 w-3.5 shrink-0 ${
+              thoughtActive
+                ? "text-violet-400 animate-pulse"
+                : "text-violet-400/80"
+            }`}
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">
+            {thoughtActive ? "Thinking…" : "Thought process"}
+          </span>
+          {snippet && (
+            <span className="text-[0.6875rem] text-zinc-400 truncate">
+              · {snippet}
+            </span>
+          )}
+        </div>
+      );
+    }
+
+    if (isSingle && single?.kind === "tool" && isSingleDelegation) {
+      const done = singleDelegationSubs.filter(
+        (s) => s.status === "completed" || s.status === "failed",
+      ).length;
+      const subFailed = singleDelegationSubs.filter(
+        (s) => s.status === "failed",
+      ).length;
+      const batchActive = single.item.status === "running" || isRunning;
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          {batchActive ? (
+            <Loader2
+              className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+              aria-hidden="true"
+            />
+          ) : subFailed > 0 || single.item.status === "failed" ? (
+            <AlertCircle
+              className="h-3.5 w-3.5 text-amber-400 shrink-0"
+              aria-hidden="true"
+            />
+          ) : (
+            <CheckCircle2
+              className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+              aria-hidden="true"
+            />
+          )}
+          <span className="font-medium text-zinc-200 shrink-0">
+            {single.item.status === "running"
+              ? `Running ${singleDelegationSubs.length} subagent${singleDelegationSubs.length === 1 ? "" : "s"} (${done}/${singleDelegationSubs.length} done)…`
+              : `${singleDelegationSubs.length} subagent${singleDelegationSubs.length === 1 ? "" : "s"} (${done}/${singleDelegationSubs.length} done)`}
+          </span>
+          <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
+            · delegate_subtasks
+          </span>
+        </div>
+      );
+    }
+
+    if (isSingle && single?.kind === "tool") {
+      const item = single.item;
+      const waitingNext = item.status !== "running" && isRunning;
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          {item.is_skill ? (
+            <Sparkles
+              className="h-3.5 w-3.5 text-violet-400 shrink-0"
+              aria-hidden="true"
+            />
+          ) : item.status === "running" || waitingNext ? (
+            <Loader2
+              className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+              aria-hidden="true"
+            />
+          ) : item.status === "succeeded" ? (
+            <CheckCircle2
+              className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+              aria-hidden="true"
+            />
+          ) : (
+            <XCircle
+              className="h-3.5 w-3.5 text-rose-400 shrink-0"
+              aria-hidden="true"
+            />
+          )}
+          <span className="font-mono text-[0.75rem] font-medium text-zinc-200 shrink-0">
+            {item.tool_name}
+          </span>
+          {singleToolAction && (
+            <span
+              className={`px-1.5 rounded border font-mono text-[0.625rem] leading-4 shrink-0 ${actionBadgeTone(singleToolAction)}`}
+            >
+              {singleToolAction}
+            </span>
+          )}
+          {singleToolArgSummary && (
+            <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+              {singleToolArgSummary}
+            </span>
+          )}
+          {waitingNext && (
+            <span className="text-[0.6875rem] text-violet-300 shrink-0">
+              · Thinking…
+            </span>
+          )}
+        </div>
+      );
+    }
+
+    // Multi-item header
+    if (runningDelegation) {
+      const subs = resolveSubagentsForItem(runningDelegation);
+      const done = subs.filter(
+        (s) => s.status === "completed" || s.status === "failed",
+      ).length;
+      const label =
+        subs.length > 0
+          ? `Running ${subs.length} subagent${subs.length === 1 ? "" : "s"} (${done}/${subs.length} done)…`
+          : "Running subagents…";
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <Loader2
+            className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">{label}</span>
+          <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+            ({countsSummary})
+          </span>
+        </div>
+      );
+    }
+
+    if (runningTool) {
+      const parsed = parseArguments(runningTool.arguments_json);
+      const action = extractToolAction(parsed);
+      const argSummary = summarizeArguments(parsed, action);
+      const label = action
+        ? `Running ${runningTool.tool_name} (${action})…`
+        : `Running ${runningTool.tool_name}…`;
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <Loader2
+            className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">{label}</span>
+          {argSummary && (
+            <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+              {argSummary}
+            </span>
+          )}
+          <span className="font-mono text-[0.6875rem] text-zinc-500 shrink-0">
+            ({countsSummary})
+          </span>
+        </div>
+      );
+    }
+
+    if (streamingThought) {
+      const snippet = summarizeThought(streamingThought.text, true);
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles
+            className="h-3.5 w-3.5 text-violet-400 animate-pulse shrink-0"
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">Thinking…</span>
+          {snippet && (
+            <span className="text-[0.6875rem] text-zinc-400 truncate">
+              {snippet}
+            </span>
+          )}
+          <span className="font-mono text-[0.6875rem] text-zinc-500 shrink-0">
+            ({countsSummary})
+          </span>
+        </div>
+      );
+    }
+
+    if (isRunning) {
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <Loader2
+            className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">Thinking…</span>
+          <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+            ({countsSummary})
+          </span>
+        </div>
+      );
+    }
+
+    const lastThoughtSnippet =
+      toolItems.length === 0 && thoughtSteps.length > 0
+        ? summarizeThought(thoughtSteps[thoughtSteps.length - 1].text)
+        : "";
+
+    return (
+      <div className="flex items-center gap-2 min-w-0">
+        {failedCount > 0 ? (
+          <AlertCircle
+            className="h-3.5 w-3.5 text-amber-400 shrink-0"
+            aria-hidden="true"
+          />
+        ) : toolItems.length === 0 ? (
+          <Sparkles
+            className="h-3.5 w-3.5 text-violet-400/80 shrink-0"
+            aria-hidden="true"
+          />
+        ) : (
+          <CheckCircle2
+            className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+            aria-hidden="true"
+          />
+        )}
+        <span className="font-medium text-zinc-200 shrink-0">
+          {countsSummary}
+        </span>
+        {toolNamePreview && (
+          <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
+            · {toolNamePreview}
+          </span>
+        )}
+        {!toolNamePreview && lastThoughtSnippet && (
+          <span className="text-[0.6875rem] text-zinc-400 truncate">
+            · {lastThoughtSnippet}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className={`my-0.5 w-full rounded-xl border overflow-hidden transition-colors ${containerToneClass}`}
+    >
+      <button
+        type="button"
+        disabled={!canToggle}
+        aria-expanded={canToggle ? isOpen : undefined}
+        onClick={() => canToggle && setUserOpen(!isOpen)}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${headerHoverClass}`}
+      >
+        <div className="min-w-0 flex-1">{renderHeaderContent()}</div>
+
+        <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
+          {failedCount > 0 && !isSingle && (
+            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[0.625rem] font-mono shrink-0">
+              {failedCount} failed
+            </span>
+          )}
+          {totalDurationMs > 0 && <span>{formatDuration(totalDurationMs)}</span>}
+          {canToggle &&
+            (isOpen ? (
+              <ChevronDown
+                className="h-3.5 w-3.5 text-zinc-500"
+                aria-hidden="true"
+              />
+            ) : (
+              <ChevronRight
+                className="h-3.5 w-3.5 text-zinc-500"
+                aria-hidden="true"
+              />
+            ))}
+        </div>
+      </button>
+
+      {/* Collapsed multi-item card with active delegation: dock live SubagentBatchFeed flush inside card */}
+      {!isSingle && !isOpen && runningDelegation && (
+        <div className="border-t border-zinc-800/80">
+          <SubagentBatchFeed item={runningDelegation} embedded />
+        </div>
+      )}
+
+      {/* Expanded body */}
+      {isOpen && (
+        <>
+          {isSingle && single?.kind === "thought" && (
+            <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5 whitespace-pre-wrap leading-relaxed text-xs text-zinc-400">
+              {single.text}
+            </div>
+          )}
+
+          {isSingle && single?.kind === "tool" && isSingleDelegation && (
+            <div className="border-t border-zinc-800/80">
+              <SubagentBatchFeed item={single.item} embedded />
+            </div>
+          )}
+
+          {isSingle && single?.kind === "tool" && !isSingleDelegation && (
+            <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5">
+              <ToolCallDetails item={single.item} />
+            </div>
+          )}
+
+          {!isSingle && (
+            <div className="border-t border-zinc-800/80 bg-zinc-950/65 divide-y divide-zinc-800/60">
+              {items.map((step) => {
+                if (step.kind === "thought") {
+                  const isExpanded = !!expandedItemIds[step.id];
+                  const snippet = summarizeThought(step.text, step.isStreaming);
+                  return (
+                    <div key={step.id} className="px-2.5 py-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleItem(step.id)}
+                        className="w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1 cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100 transition"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Sparkles
+                            className={`h-3 w-3 shrink-0 ${
+                              step.isStreaming
+                                ? "text-violet-400 animate-pulse"
+                                : "text-violet-400/80"
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="font-medium text-zinc-200 shrink-0">
+                            {step.isStreaming ? "Thinking…" : "Thought"}
+                          </span>
+                          {snippet && (
+                            <span className="text-[0.6875rem] text-zinc-400 truncate">
+                              {snippet}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center shrink-0 text-zinc-500">
+                          {isExpanded ? (
+                            <ChevronDown
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="mt-1.5 mb-1 ml-6 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-2 whitespace-pre-wrap leading-relaxed text-xs text-zinc-400">
+                          {step.text}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const item = step.item;
+                if (item.tool_name === "delegate_subtasks") {
+                  const subs = resolveSubagentsForItem(item);
+                  if (subs.length > 0) {
+                    return (
+                      <div key={step.id} className="p-2">
+                        <SubagentBatchFeed item={item} />
+                      </div>
+                    );
+                  }
+                }
+
+                const parsedArgs = parseArguments(item.arguments_json);
+                const action = extractToolAction(parsedArgs);
+                const argSummary = summarizeArguments(parsedArgs, action);
+                const isExpanded = !!expandedItemIds[step.id];
+                const hasDetails =
+                  (Boolean(item.arguments_json) &&
+                    item.arguments_json !== "{}") ||
+                  Boolean(item.output_preview);
+
+                return (
+                  <div key={step.id} className="px-2.5 py-1.5">
+                    <button
+                      type="button"
+                      disabled={!hasDetails}
+                      aria-expanded={hasDetails ? isExpanded : undefined}
+                      onClick={() => hasDetails && toggleItem(step.id)}
+                      className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1 transition ${
+                        hasDetails
+                          ? "cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100"
+                          : "cursor-default"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {item.is_skill ? (
+                          <Sparkles
+                            className="h-3 w-3 text-violet-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : item.status === "running" ? (
+                          <Loader2
+                            className="h-3 w-3 text-violet-400 animate-spin shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : item.status === "succeeded" ? (
+                          <CheckCircle2
+                            className="h-3 w-3 text-emerald-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <XCircle
+                            className="h-3 w-3 text-rose-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="font-mono text-[0.6875rem] font-medium text-zinc-200 shrink-0">
+                          {item.tool_name}
+                        </span>
+                        {action && (
+                          <span
+                            className={`px-1.5 rounded border font-mono text-[0.625rem] leading-4 shrink-0 ${actionBadgeTone(action)}`}
+                          >
+                            {action}
+                          </span>
+                        )}
+                        {argSummary && (
+                          <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+                            {argSummary}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
+                        {item.duration_ms != null && item.duration_ms > 0 && (
+                          <span>{formatDuration(item.duration_ms)}</span>
+                        )}
+                        {hasDetails &&
+                          (isExpanded ? (
+                            <ChevronDown
+                              className="h-3 w-3 text-zinc-500"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3 w-3 text-zinc-500"
+                              aria-hidden="true"
+                            />
+                          ))}
+                      </div>
+                    </button>
+
+                    {isExpanded && hasDetails && (
+                      <div className="mt-1.5 mb-1 ml-6">
+                        <ToolCallDetails item={item} />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export interface ToolCallsPanelProps {
   items: LiveToolCallItem[];
   isRunning?: boolean;
@@ -474,229 +1141,11 @@ export function ToolCallsPanel({
   isRunning = false,
   defaultOpen = false,
 }: ToolCallsPanelProps) {
-  const [open, setOpen] = useState(defaultOpen);
-  const [expandedItemIds, setExpandedItemIds] = useState<
-    Record<string, boolean>
-  >({});
-
-  if (items.length === 0) return null;
-
-  const skillCount = items.filter((i) => i.is_skill).length;
-  const toolItems = items.filter((i) => !i.is_skill);
-  const toolCount = toolItems.length;
-  const runningItem = [...items].reverse().find((i) => i.status === "running");
-  const failedCount = items.filter((i) => i.status === "failed").length;
-  const totalDurationMs = items.reduce(
-    (sum, item) => sum + (item.duration_ms ?? 0),
-    0,
-  );
-
-  const runningDelegation = [...items]
-    .reverse()
-    .find((i) => i.tool_name === "delegate_subtasks" && i.status === "running");
-
-  const summaryText = (() => {
-    if (runningDelegation) {
-      const subs = resolveSubagentsForItem(runningDelegation);
-      if (subs.length > 0) {
-        const done = subs.filter(
-          (s) => s.status === "completed" || s.status === "failed",
-        ).length;
-        return `Running ${subs.length} subagents (${done}/${subs.length} done)…`;
-      }
-      return "Running subagents…";
-    }
-    if (runningItem) {
-      const runningAction = extractToolAction(
-        parseArguments(runningItem.arguments_json),
-      );
-      return runningAction
-        ? `Running ${runningItem.tool_name} (${runningAction})…`
-        : `Running ${runningItem.tool_name}…`;
-    }
-    const parts: string[] = [];
-    if (toolCount > 0) {
-      parts.push(
-        `${isRunning ? "Ran" : "Used"} ${toolCount} tool${toolCount === 1 ? "" : "s"}`,
-      );
-    }
-    if (skillCount > 0) {
-      parts.push(`${skillCount} skill${skillCount === 1 ? "" : "s"}`);
-    }
-    return parts.join(" · ") || `${items.length} step${items.length === 1 ? "" : "s"}`;
-  })();
-
-  const toolNamePreview = (() => {
-    const names = Array.from(new Set(items.map((i) => i.tool_name)));
-    if (names.length === 0) return "";
-    if (names.length <= 3) return names.join(", ");
-    return `${names.slice(0, 3).join(", ")} +${names.length - 3}`;
-  })();
-
-  const toggleItem = (id: string) => {
-    setExpandedItemIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   return (
-    <div className="my-1">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={`inline-flex max-w-full items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs transition ${
-          runningItem || isRunning
-            ? "border-violet-400/35 bg-violet-500/10 hover:bg-violet-500/15"
-            : failedCount > 0
-              ? "border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/15"
-              : "border-zinc-800/90 bg-zinc-900/55 hover:border-zinc-700 hover:bg-zinc-900/80"
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {runningItem || isRunning ? (
-            <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
-          ) : failedCount > 0 ? (
-            <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
-          ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-          )}
-          <span className="font-medium text-zinc-200 shrink-0">
-            {summaryText}
-          </span>
-          {!runningItem && toolNamePreview && (
-            <span className="font-mono text-[0.6875rem] text-zinc-500 truncate">
-              · {toolNamePreview}
-            </span>
-          )}
-          {runningItem && toolCount > 1 && (
-            <span className="text-[0.6875rem] font-mono text-zinc-400 shrink-0">
-              ({toolCount} calls)
-            </span>
-          )}
-          {failedCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[0.625rem] font-mono shrink-0">
-              {failedCount} failed
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
-          {totalDurationMs > 0 && <span>· {formatDuration(totalDurationMs)}</span>}
-          {open ? (
-            <ChevronDown className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-          )}
-        </div>
-      </button>
-
-      {!open && runningDelegation && (
-        <div className="mt-1.5">
-          <SubagentBatchFeed item={runningDelegation} />
-        </div>
-      )}
-
-      {open && (
-        <div className="mt-1.5 rounded-xl border border-zinc-800/80 bg-zinc-950/65 divide-y divide-zinc-800/60 overflow-hidden">
-          {items.map((item) => {
-            if (item.tool_name === "delegate_subtasks") {
-              const subs = resolveSubagentsForItem(item);
-              if (subs.length > 0) {
-                return (
-                  <div key={item.id} className="py-1">
-                    <SubagentBatchFeed item={item} />
-                  </div>
-                );
-              }
-            }
-
-            const parsedArgs = parseArguments(item.arguments_json);
-            const action = extractToolAction(parsedArgs);
-            const argSummary = summarizeArguments(parsedArgs, action);
-            const isExpanded = !!expandedItemIds[item.id];
-            const hasDetails =
-              (item.arguments_json && item.arguments_json !== "{}") ||
-              !!item.output_preview;
-
-            return (
-              <div key={item.id} className="px-2 py-1">
-                <button
-                  type="button"
-                  disabled={!hasDetails}
-                  onClick={() => hasDetails && toggleItem(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1 transition ${
-                    hasDetails
-                      ? "cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100"
-                      : "cursor-default"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {item.is_skill ? (
-                      <Sparkles className="h-3 w-3 text-violet-400 shrink-0" aria-hidden="true" />
-                    ) : item.status === "running" ? (
-                      <Loader2 className="h-3 w-3 text-violet-400 animate-spin shrink-0" aria-hidden="true" />
-                    ) : item.status === "succeeded" ? (
-                      <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <XCircle className="h-3 w-3 text-rose-400 shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="font-mono text-[0.6875rem] font-medium text-zinc-200 shrink-0">
-                      {item.tool_name}
-                    </span>
-                    {action && (
-                      <span
-                        className={`px-1.5 rounded border font-mono text-[0.625rem] leading-4 shrink-0 ${actionBadgeTone(action)}`}
-                      >
-                        {action}
-                      </span>
-                    )}
-                    {argSummary && (
-                      <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
-                        {argSummary}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
-                    {item.duration_ms != null && item.duration_ms > 0 && (
-                      <span>{formatDuration(item.duration_ms)}</span>
-                    )}
-                    {hasDetails &&
-                      (isExpanded ? (
-                        <ChevronDown className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                      ) : (
-                        <ChevronRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                      ))}
-                  </div>
-                </button>
-
-                {isExpanded && hasDetails && (
-                  <div className="mt-1.5 mb-1 ml-6 space-y-1.5">
-                    {item.arguments_json && item.arguments_json !== "{}" && (
-                      <div>
-                        <div className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mb-0.5">
-                          Arguments
-                        </div>
-                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">
-                          {formatArgsPretty(item.arguments_json)}
-                        </pre>
-                      </div>
-                    )}
-                    {item.output_preview && (
-                      <div>
-                        <div className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mb-0.5">
-                          Output
-                        </div>
-                        <pre className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-[0.6875rem] font-mono text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap break-words">
-                          {item.output_preview}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+    <ActivityPanel
+      items={items.map((item) => ({ kind: "tool", id: item.id, item }))}
+      isRunning={isRunning}
+      defaultOpen={defaultOpen}
+    />
   );
 }

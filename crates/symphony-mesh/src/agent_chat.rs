@@ -1107,7 +1107,11 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             if !manifest.capabilities.contains(&NodeCapability::CodeExec) && read_only {
                 manifest.capabilities.push(NodeCapability::CodeExec);
             }
-            Arc::new(LocalWorkspaceExecPort::new(manifest))
+            Arc::new(
+                LocalWorkspaceExecPort::new(manifest)
+                    .with_data_dir(runtime.paths().data_dir.clone())
+                    .with_scratch_scope(goal_id.to_string()),
+            )
         }
     };
 
@@ -1263,7 +1267,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         )
     } else {
         format!(
-            "{DEFAULT_SYSTEM_PROMPT}\nYou are operating in Agent mode inside the registered workspace `{}`. Use your tools and skills to inspect code, verify answers, and complete tasks autonomously.",
+            "{DEFAULT_SYSTEM_PROMPT}\nYou are operating in Agent mode inside the registered workspace `{}`. Prefer `files` and `file` over `run_shell` for inspecting, searching, editing, copying, moving, diffing, and reverting files; reserve `run_shell` for builds, tests, linters, and scripts.",
             workspace.name
         )
     };
@@ -1790,6 +1794,14 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
                     }
                 }
             }
+        }
+
+        if checkpointing_enabled {
+            let _ = symphony_exec::prune_scratch_snapshots(
+                &checkpoint_store_dir,
+                std::path::Path::new(&workspace.root_path),
+                Some(&goal_id.to_string()),
+            );
         }
 
         let ids: Vec<Uuid> = created_checkpoint_ids
