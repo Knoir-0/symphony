@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -40,7 +41,7 @@ struct DiscoveredEntry {
 pub struct MdnsDiscoveryService {
     local_node_id: NodeId,
     mesh_port: u16,
-    daemon: Option<ServiceDaemon>,
+    daemon: Mutex<Option<ServiceDaemon>>,
     entries: Arc<Mutex<BTreeMap<NodeId, DiscoveredEntry>>>,
 }
 
@@ -54,7 +55,7 @@ impl MdnsDiscoveryService {
             return Self {
                 local_node_id,
                 mesh_port,
-                daemon: None,
+                daemon: Mutex::new(None),
                 entries,
             };
         }
@@ -69,7 +70,7 @@ impl MdnsDiscoveryService {
                 return Self {
                     local_node_id,
                     mesh_port,
-                    daemon: None,
+                    daemon: Mutex::new(None),
                     entries,
                 };
             }
@@ -158,7 +159,7 @@ impl MdnsDiscoveryService {
         Self {
             local_node_id,
             mesh_port,
-            daemon: Some(daemon),
+            daemon: Mutex::new(Some(daemon)),
             entries,
         }
     }
@@ -169,9 +170,11 @@ impl MdnsDiscoveryService {
 
     /// Re-registers the local mDNS TXT record when `mesh_fingerprint` changes after pairing into a mesh.
     pub fn update_advertisement(&self, txt: &MdnsTxtRecord) {
-        if let Some(ref daemon) = self.daemon {
-            if let Err(err) = register_txt_service(daemon, txt, self.mesh_port) {
-                warn!(error = %err, "failed updating mDNS TXT advertisement");
+        if let Ok(guard) = self.daemon.lock() {
+            if let Some(ref daemon) = *guard {
+                if let Err(err) = register_txt_service(daemon, txt, self.mesh_port) {
+                    warn!(error = %err, "failed updating mDNS TXT advertisement");
+                }
             }
         }
     }
@@ -211,8 +214,40 @@ impl MdnsDiscoveryService {
     }
 
     pub fn shutdown(&self) {
-        if let Some(ref daemon) = self.daemon {
-            let _ = daemon.shutdown();
+        let daemon = self.daemon.lock().ok().and_then(|mut guard| guard.take());
+        let Some(daemon) = daemon else {
+            return;
+        };
+
+        let status_rx = match daemon.shutdown() {
+            Ok(rx) => rx,
+            Err(mdns_sd::Error::Again) => {
+                std::thread::sleep(Duration::from_millis(20));
+                match daemon.shutdown() {
+                    Ok(rx) => rx,
+                    Err(err) => {
+                        debug!(error = %err, "mDNS daemon shutdown retry failed");
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                debug!(error = %err, "mDNS daemon shutdown returned error");
+                return;
+            }
+        };
+
+        // Keep `status_rx` alive until `mdns-sd`'s daemon thread acknowledges shutdown.
+        // Dropping the receiver immediately causes `mdns-sd` to log an error:
+        // `exit: failed to send response of shutdown: sending on a closed channel`.
+        if status_rx.recv_timeout(Duration::from_millis(500)).is_err()
+            && !status_rx.is_disconnected()
+        {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = status_rx.recv_async().await;
+                });
+            }
         }
     }
 }
@@ -238,4 +273,24 @@ fn register_txt_service(
     .enable_addr_auto();
 
     daemon.register(info).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphony_core::protocol::PROTOCOL_VERSION;
+
+    #[tokio::test]
+    async fn mdns_shutdown_waits_for_daemon_ack_and_is_idempotent() {
+        let txt = MdnsTxtRecord {
+            node_id: NodeId::new("mdns-shutdown-test-node").unwrap(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            mesh_fingerprint: "0123456789abcdef".to_string(),
+        };
+        let svc = MdnsDiscoveryService::start(txt, 0, true);
+        svc.shutdown();
+        // Second call must be a clean no-op once the daemon handle has been taken.
+        svc.shutdown();
+        assert!(svc.daemon.lock().unwrap().is_none());
+    }
 }

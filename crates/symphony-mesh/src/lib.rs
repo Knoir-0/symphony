@@ -983,16 +983,26 @@ impl MeshManager {
             return;
         }
         if suspended {
-            if let Ok(mut mdns_guard) = self.inner.mdns.write() {
-                mdns_guard.shutdown();
+            let prev_mdns = if let Ok(mut mdns_guard) = self.inner.mdns.write() {
                 if let Ok(id) = self.inner.current_identity() {
                     let txt = build_local_txt_record(&id);
-                    *mdns_guard = MdnsDiscoveryService::start(
-                        txt,
-                        self.inner.bound_socket_addr().port(),
-                        false,
-                    );
+                    Some(std::mem::replace(
+                        &mut *mdns_guard,
+                        MdnsDiscoveryService::start(
+                            txt,
+                            self.inner.bound_socket_addr().port(),
+                            false,
+                        ),
+                    ))
+                } else {
+                    mdns_guard.shutdown();
+                    None
                 }
+            } else {
+                None
+            };
+            if let Some(prev) = prev_mdns {
+                prev.shutdown();
             }
             self.inner.sync_wakeup.notify_one();
             info!("Symphony mesh background sync & mDNS suspended for power saving");
@@ -1005,9 +1015,14 @@ impl MeshManager {
                         self.inner.bound_socket_addr().port(),
                         true,
                     );
-                    if let Ok(mut mdns_guard) = self.inner.mdns.write() {
-                        mdns_guard.shutdown();
-                        *mdns_guard = live_mdns;
+                    let prev_mdns = self
+                        .inner
+                        .mdns
+                        .write()
+                        .ok()
+                        .map(|mut mdns_guard| std::mem::replace(&mut *mdns_guard, live_mdns));
+                    if let Some(prev) = prev_mdns {
+                        prev.shutdown();
                     }
                 }
             }
