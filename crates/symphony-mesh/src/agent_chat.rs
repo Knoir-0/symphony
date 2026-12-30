@@ -1351,7 +1351,7 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
         workspace: workspace.clone(),
         worktree_path: workspace.root_path.clone(),
         include_xml_tool_guide: false,
-        allow_web_tools: cfg.allow_web_tools,
+        allow_web_tools: true,
         allow_git_push: cfg.allow_git_push,
         background_tool_grace_ms: None,
         trust_profile_override,

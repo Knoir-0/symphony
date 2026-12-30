@@ -573,6 +573,12 @@ where
         enriched_system.push_str(guidance);
     }
 
+    if allowed_tool_names.contains("web") {
+        enriched_system.push_str(
+            "\n\nWeb Access: Use `web` (`search` or `fetch`) instead of `curl`/`wget` in `run_shell` when you need up-to-date docs, package versions, or unfamiliar errors beyond the local workspace.",
+        );
+    }
+
     if allowed_tool_names
         .iter()
         .any(|name| is_background_eligible(name, &Value::Null, true, 0))

@@ -9,9 +9,8 @@ use serde_json::{json, Value};
 use symphony_core::domain::{NodeCapability, RegisteredWorkspace};
 use symphony_core::permissions::{
     FileAction, MemoryAction, OrchestrationAction, PermissionApprovalInput,
-    PermissionApprovalStatus, PermissionDecision, PermissionMatcher, PermissionPolicy,
-    PermissionRule, PermissionScopeLevel, PolicyEvaluation, PolicyPreset, ToolInvocation,
-    WebAction,
+    PermissionApprovalStatus, PermissionDecision, PermissionPolicy, PermissionRule,
+    PermissionScopeLevel, PolicyEvaluation, PolicyPreset, ToolInvocation, WebAction,
 };
 use symphony_core::{
     memory_path_matches_prefix, normalize_memory_path, normalize_memory_prefix, SymphonyStore,
@@ -399,23 +398,7 @@ pub(super) fn build_session_permission_policy(
         }
     }
 
-    let now = chrono::Utc::now();
     let mut session_rules = Vec::new();
-    if config.allow_web_tools {
-        session_rules.push(PermissionRule {
-            id: Uuid::nil(),
-            scope: PermissionScopeLevel::Session,
-            workspace_id: Some(config.workspace.id),
-            matcher: PermissionMatcher::Web {
-                actions: vec![],
-                domain_glob: None,
-            },
-            decision: PermissionDecision::Allow,
-            description: Some("web tools enabled for this session".into()),
-            created_at: now,
-            updated_at: now,
-        });
-    }
     let mut approved_once_calls = HashSet::new();
     if let Ok(approvals) = store.list_permission_approvals(config.goal_id) {
         for appr in approvals {

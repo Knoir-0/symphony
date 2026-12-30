@@ -7776,3 +7776,392 @@ Follow the workspace security audit checklist.
         .collect();
     assert_eq!(persisted_snapshots.len(), 2);
 }
+
+#[tokio::test]
+async fn web_access_prompt_guidance_is_gated_on_web_tool_availability() {
+    struct CaptureSystemLlm {
+        system: Arc<std::sync::Mutex<Option<String>>>,
+    }
+    impl AgentLlmPort for CaptureSystemLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let sys = messages
+                .first()
+                .and_then(|m| m.content.clone())
+                .unwrap_or_default();
+            *self.system.lock().unwrap() = Some(sys);
+            Box::pin(async move {
+                Ok(ToolChatCompletionOutput {
+                    content: "ok".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 40.0,
+                    model_id: "test".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("web-guide-ws", "/tmp/web-guide-ws", "main")
+        .unwrap();
+    let goal = store
+        .create_goal(
+            Some(ws.id),
+            "Web guide test",
+            "Check web prompt gating",
+            None,
+        )
+        .unwrap();
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let catalog = SkillCatalog::discover(None, None);
+
+    let mut cfg = AgentLoopConfig {
+        max_turns: Some(2),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws,
+        worktree_path: "/tmp/web-guide-ws".into(),
+        include_xml_tool_guide: false,
+        allow_web_tools: true,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    // 1. Enabled (`allow_web_tools: true` and `web` enabled in registry) -> includes guidance.
+    let sys_enabled = Arc::new(std::sync::Mutex::new(None));
+    let llm_enabled = CaptureSystemLlm {
+        system: Arc::clone(&sys_enabled),
+    };
+    let reg_enabled = ToolRegistry::with_builtins();
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "hello",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_enabled,
+            tool_registry: &reg_enabled,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let enabled_prompt = sys_enabled.lock().unwrap().clone().unwrap();
+    assert!(
+        enabled_prompt.contains("Web Access:"),
+        "expected Web Access guidance when web tool is available"
+    );
+
+    // 2. Disabled in tool registry -> omits guidance even when `allow_web_tools: true`.
+    let sys_tool_disabled = Arc::new(std::sync::Mutex::new(None));
+    let llm_tool_disabled = CaptureSystemLlm {
+        system: Arc::clone(&sys_tool_disabled),
+    };
+    let disabled = std::collections::BTreeSet::from(["web".to_string()]);
+    let reg_disabled = ToolRegistry::with_builtins_and_disabled(&disabled);
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "hello",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_tool_disabled,
+            tool_registry: &reg_disabled,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let tool_disabled_prompt = sys_tool_disabled.lock().unwrap().clone().unwrap();
+    assert!(
+        !tool_disabled_prompt.contains("Web Access:"),
+        "expected Web Access guidance to be omitted when web tool is disabled in registry"
+    );
+
+    // 3. Filtered out via `allow_web_tools: false` -> omits guidance.
+    cfg.allow_web_tools = false;
+    let sys_filtered = Arc::new(std::sync::Mutex::new(None));
+    let llm_filtered = CaptureSystemLlm {
+        system: Arc::clone(&sys_filtered),
+    };
+    run_agent_loop(
+        &cfg,
+        "Base prompt.",
+        "hello",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm_filtered,
+            tool_registry: &reg_enabled,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let filtered_prompt = sys_filtered.lock().unwrap().clone().unwrap();
+    assert!(
+        !filtered_prompt.contains("Web Access:"),
+        "expected Web Access guidance to be omitted when allow_web_tools is false"
+    );
+}
+
+#[tokio::test]
+async fn web_tool_respects_trust_profile_permissions_without_blanket_session_allow() {
+    struct MockWebExecPort {
+        executed_actions: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl WorkspaceExecPort for MockWebExecPort {
+        fn snapshot_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+        ) -> BoxFuture<'_, Result<WorkspaceSnapshot>> {
+            unimplemented!()
+        }
+        fn read_files(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _p: Vec<String>,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceFileContent>>> {
+            unimplemented!()
+        }
+        fn apply_coder_output(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _o: String,
+        ) -> BoxFuture<'_, Result<ApplyChangesResult>> {
+            unimplemented!()
+        }
+        fn run_verification(
+            &self,
+            _ws: RegisteredWorkspace,
+            _wt: String,
+            _c: Option<String>,
+        ) -> BoxFuture<'_, Result<VerificationReport>> {
+            unimplemented!()
+        }
+        fn execute_tool(
+            &self,
+            _workspace: RegisteredWorkspace,
+            _worktree_path: String,
+            tool_name: String,
+            arguments: Value,
+        ) -> BoxFuture<'_, Result<ToolExecutionOutput>> {
+            let action = arguments
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            if tool_name == "web" {
+                self.executed_actions.lock().unwrap().push(action.clone());
+            }
+            Box::pin(async move {
+                Ok(ToolExecutionOutput::ok(
+                    &tool_name,
+                    format!("mock web {action} ok"),
+                    1,
+                ))
+            })
+        }
+    }
+
+    struct WebCallOnceLlm {
+        turn: AtomicUsize,
+        args: Value,
+    }
+    impl AgentLlmPort for WebCallOnceLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            let t = self.turn.fetch_add(1, Ordering::SeqCst);
+            let args = self.args.clone();
+            Box::pin(async move {
+                if t == 0 {
+                    Ok(ToolChatCompletionOutput {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRequest {
+                            id: format!("web_call_{t}"),
+                            name: "web".into(),
+                            arguments: args,
+                            thought_signature: None,
+                        }],
+                        tokens_generated: 8,
+                        tok_per_sec: 40.0,
+                        model_id: "test".into(),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(ToolChatCompletionOutput {
+                        content: "done".into(),
+                        tool_calls: vec![],
+                        tokens_generated: 4,
+                        tok_per_sec: 40.0,
+                        model_id: "test".into(),
+                        ..Default::default()
+                    })
+                }
+            })
+        }
+    }
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("web-perm-ws", "/tmp/web-perm-ws", "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Web perm test", "Check trust profiles", None)
+        .unwrap();
+    let reg = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, None);
+
+    // Case 1: Strict profile -> web search requires approval (non-interactive auto-denies).
+    let strict_actions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let strict_exec: Arc<dyn WorkspaceExecPort> = Arc::new(MockWebExecPort {
+        executed_actions: Arc::clone(&strict_actions),
+    });
+    let strict_cfg = AgentLoopConfig {
+        max_turns: Some(3),
+        context_length: Some(32_768),
+        read_only: false,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: "/tmp/web-perm-ws".into(),
+        include_xml_tool_guide: false,
+        allow_web_tools: true,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::Strict),
+        approval_timeout_secs: Some(0),
+    };
+    let strict_llm = WebCallOnceLlm {
+        turn: AtomicUsize::new(0),
+        args: json!({ "action": "search", "query": "rust tokio" }),
+    };
+    run_agent_loop(
+        &strict_cfg,
+        "Base prompt.",
+        "search tokio",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &strict_exec,
+            llm_port: &strict_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(
+        strict_actions.lock().unwrap().is_empty(),
+        "Strict profile must NOT auto-allow web search when allow_web_tools is true"
+    );
+
+    // Case 2: StandardDev profile -> web search is allowed, web fetch requires approval.
+    let std_actions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let std_exec: Arc<dyn WorkspaceExecPort> = Arc::new(MockWebExecPort {
+        executed_actions: Arc::clone(&std_actions),
+    });
+    let std_cfg = AgentLoopConfig {
+        trust_profile_override: Some(symphony_core::permissions::TrustProfile::StandardDev),
+        ..strict_cfg
+    };
+
+    let search_llm = WebCallOnceLlm {
+        turn: AtomicUsize::new(0),
+        args: json!({ "action": "search", "query": "rust tokio" }),
+    };
+    run_agent_loop(
+        &std_cfg,
+        "Base prompt.",
+        "search tokio",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &std_exec,
+            llm_port: &search_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let fetch_llm = WebCallOnceLlm {
+        turn: AtomicUsize::new(0),
+        args: json!({ "action": "fetch", "url": "https://example.com" }),
+    };
+    run_agent_loop(
+        &std_cfg,
+        "Base prompt.",
+        "fetch example",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &std_exec,
+            llm_port: &fetch_llm,
+            tool_registry: &reg,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        *std_actions.lock().unwrap(),
+        vec!["search".to_string()],
+        "StandardDev profile should auto-allow web search and block unapproved web fetch"
+    );
+}
