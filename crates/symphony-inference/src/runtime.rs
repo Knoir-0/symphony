@@ -262,7 +262,7 @@ pub fn estimate_kv_cache_mib(
     kv_quant: KvCacheQuant,
 ) -> u64 {
     let lean = is_lean_kv_architecture(&model.model_id, &model.file_path);
-    // Conservative KiB per token at Balanced (`q8_0` K / `q4_0` V).
+    // Conservative KiB per token at Balanced (`q8_0` K / `q8_0` V).
     let kib_per_tok: u64 = if lean {
         match model.param_billions {
             0..=4 => 16,
@@ -281,7 +281,7 @@ pub fn estimate_kv_cache_mib(
     let balanced_mib = ((ctx_tokens as u64).saturating_mul(kib_per_tok)) / 1_024;
     let scaled = match kv_quant {
         KvCacheQuant::Balanced => balanced_mib,
-        KvCacheQuant::Compact => (balanced_mib.saturating_mul(65)) / 100,
+        KvCacheQuant::Compact => (balanced_mib.saturating_mul(55)) / 100,
     };
     scaled.max(64)
 }

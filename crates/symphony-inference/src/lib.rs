@@ -692,10 +692,14 @@ CPU revision\t: 1
             Some(131_072)
         );
 
-        // Compact KV quant reduces estimated KV footprint by ~35%.
+        // Compact KV quant (`q4_0`/`q4_0`) reduces estimated KV footprint by ~45% vs Balanced (`q8_0`/`q8_0`).
         let kv_balanced = estimate_kv_cache_mib(&gemma_26b, 131_072, KvCacheQuant::Balanced);
         let kv_compact = estimate_kv_cache_mib(&gemma_26b, 131_072, KvCacheQuant::Compact);
         assert!(kv_compact < kv_balanced);
+        assert_eq!(KvCacheQuant::Balanced.cache_type_k(), "q8_0");
+        assert_eq!(KvCacheQuant::Balanced.cache_type_v(), "q8_0");
+        assert_eq!(KvCacheQuant::Compact.cache_type_k(), "q4_0");
+        assert_eq!(KvCacheQuant::Compact.cache_type_v(), "q4_0");
 
         // High-context `--cache-ram` shrinks when KV cache eats into host RAM headroom.
         let mac_24gb = HardwareProfile {
@@ -1746,8 +1750,8 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             "expected --cache-type-k q8_0: {args}"
         );
         assert!(
-            args.contains("--cache-type-v q4_0"),
-            "expected --cache-type-v q4_0: {args}"
+            args.contains("--cache-type-v q8_0"),
+            "expected --cache-type-v q8_0: {args}"
         );
         assert!(
             args.contains("--ubatch-size 512"),
@@ -1895,8 +1899,8 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             launches_after_text[0]
         );
         assert!(
-            launches_after_text[0].contains("--cache-type-k q8_0 --cache-type-v q4_0"),
-            "expected q8_0 K / q4_0 V KV cache: {}",
+            launches_after_text[0].contains("--cache-type-k q8_0 --cache-type-v q8_0"),
+            "expected matched q8_0 K / q8_0 V KV cache: {}",
             launches_after_text[0]
         );
 

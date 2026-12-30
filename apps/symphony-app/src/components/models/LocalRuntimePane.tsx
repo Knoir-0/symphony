@@ -308,7 +308,7 @@ export function LocalRuntimePane({
                 Compact KV Cache (<span className="font-mono">q4_0</span>)
               </div>
               <div className="text-[0.6875rem] text-zinc-400">
-                Uses ~35% less KV-cache memory for larger contexts with a small
+                Uses ~45% less KV-cache memory for larger contexts with a small
                 long-context recall tradeoff.
               </div>
             </div>

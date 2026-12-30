@@ -112,7 +112,7 @@ pub struct LlamaLaunchTuning {
     /// keep `--cache-reuse 256` active; [`LlamaServerSupervisor`] transparently hot-reloads with
     /// `load_mmproj = true` on the first turn containing image/audio media.
     pub load_mmproj: bool,
-    /// KV-cache quantization profile (`Balanced`: `q8_0`/`q4_0`, `Compact`: `q4_0`/`q4_0`).
+    /// KV-cache quantization profile (`Balanced`: `q8_0`/`q8_0`, `Compact`: `q4_0`/`q4_0`).
     pub kv_cache_quant: KvCacheQuant,
     /// Desktop GPU offload policy (`-ngl`).
     pub gpu_offload: GpuOffloadMode,
