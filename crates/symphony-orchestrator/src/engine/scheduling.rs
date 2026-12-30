@@ -9,9 +9,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::agent_loop::{
-    clip_chars_at_line_boundary, compact_subagent_turn0_attachments, estimate_messages_tokens,
-    normalize_rel_path, parse_read_file_delivered_range, render_subagent_user_prompt_with_summary,
-    strip_think_blocks, suggested_read_chunk_lines_for_ctx, SubagentAttachedFile,
+    clip_chars_at_line_boundary, estimate_messages_tokens, normalize_rel_path,
+    parse_read_file_delivered_range, render_subagent_user_prompt_with_summary, strip_think_blocks,
+    suggested_read_chunk_lines_for_ctx, SubagentAttachedFile,
 };
 use crate::{rank_workers_for_subtask_with_load, ElectionCandidate};
 
@@ -193,78 +193,6 @@ fn estimated_prompt_tokens_for_candidate(
         estimate_messages_tokens(&tailored, tools_slice)
     } else {
         default_estimated_tokens
-    }
-}
-
-/// Keeps a subagent's multi-turn message history within a worker's safe prompt budget by
-/// compacting older tool outputs (from prior turns) first, and — on Turn 2+ when Turn-0 inline
-/// `target_files` attachments still leave insufficient headroom — compacting `messages[1]`'s
-/// file bodies down to metadata stubs while preserving the system prompt, task instructions, and
-/// the latest turn's assistant + tool messages.
-fn trim_subagent_messages_to_budget(
-    messages: &mut [AgentChatMessage],
-    openai_tools: &[serde_json::Value],
-    worker_ctx: u32,
-    base_user_prompt: Option<&str>,
-    attachment_summaries: &[String],
-    reserve_tokens: usize,
-) {
-    if worker_ctx == 0 || messages.len() <= 3 {
-        return;
-    }
-    let target_tokens = ((worker_ctx as usize) * 65 / 100)
-        .min((worker_ctx as usize).saturating_sub(1_024))
-        .max((worker_ctx as usize) / 2);
-    let desired_ceiling = target_tokens.saturating_sub(reserve_tokens);
-    if estimate_messages_tokens(messages, openai_tools) <= desired_ceiling {
-        return;
-    }
-
-    // Find the start of the most recent assistant turn so we never trim the latest tool results.
-    let latest_turn_start = messages
-        .iter()
-        .rposition(|m| m.role == "assistant")
-        .unwrap_or(messages.len());
-
-    for idx in 2..latest_turn_start {
-        if messages[idx].role != "tool" {
-            continue;
-        }
-        let current_len = messages[idx]
-            .content
-            .as_deref()
-            .map(|s| s.chars().count())
-            .unwrap_or(0);
-        if current_len <= 320 {
-            continue;
-        }
-        let head: String = messages[idx]
-            .content
-            .as_deref()
-            .unwrap_or("")
-            .chars()
-            .take(240)
-            .collect();
-        messages[idx].content = Some(format!(
-            "{head}\n...[earlier tool output compacted to fit {worker_ctx}-token worker context]"
-        ));
-        if estimate_messages_tokens(messages, openai_tools) <= desired_ceiling {
-            return;
-        }
-    }
-
-    // On Turn 2+ (`latest_turn_start >= 4`, meaning at least one prior tool round already
-    // completed and reused the Turn-0 KV prefix), compact Turn-0's inline file attachments if
-    // prompt tokens still exceed `desired_ceiling` so later `read_file` pages don't starve.
-    if latest_turn_start >= 4
-        && messages.len() > 1
-        && estimate_messages_tokens(messages, openai_tools) > desired_ceiling
-    {
-        compact_subagent_turn0_attachments(
-            &mut messages[1],
-            base_user_prompt,
-            attachment_summaries,
-        );
     }
 }
 
@@ -1263,21 +1191,6 @@ impl OrchestratorEngine {
                 Some(ctx) if ctx <= 16_384 => 8_000,
                 _ => SUBAGENT_TOOL_RESULT_MAX_CHARS,
             };
-            // Compact prior turns' tool outputs (and, on Turn 2+ if still tight, Turn-0 inline
-            // attachments) BEFORE sizing the new turn's tool-result budget so paging through a
-            // file on an 8K worker doesn't collapse to the 800-char floor.
-            if let Some(ctx) = worker_ctx {
-                let reserve =
-                    ((base_per_call_cap / 3).min(1_000)).saturating_mul(capped_calls.len().min(2));
-                trim_subagent_messages_to_budget(
-                    &mut messages,
-                    &openai_tools,
-                    ctx,
-                    base_user_prompt.as_deref(),
-                    &attachment_summary,
-                    reserve,
-                );
-            }
             let tool_result_max_chars = if let Some(ctx) = worker_ctx {
                 let target_prompt_tokens = ((ctx as usize) * 65 / 100)
                     .min((ctx as usize).saturating_sub(1_024))
@@ -1478,17 +1391,6 @@ impl OrchestratorEngine {
                 format_turn_trace_metrics(&completion),
                 turn_tool_summaries.join(", "),
             ));
-
-            if let Some(ctx) = worker_ctx {
-                trim_subagent_messages_to_budget(
-                    &mut messages,
-                    &openai_tools,
-                    ctx,
-                    base_user_prompt.as_deref(),
-                    &attachment_summary,
-                    0,
-                );
-            }
 
             if turn + 2 >= MAX_SUBAGENT_TOOL_TURNS {
                 messages.push(AgentChatMessage::user(

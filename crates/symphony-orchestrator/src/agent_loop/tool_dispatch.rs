@@ -1152,13 +1152,6 @@ pub(super) fn execute_memory_tool(
                     0,
                 );
             }
-            if content.contains("[compacted:") {
-                return ToolExecutionOutput::err(
-                    "memory",
-                    "refusing to write compaction placeholder text ('[compacted: ...]') into workspace memory; provide real content",
-                    0,
-                );
-            }
             let existing = match store.get_workspace_memory_by_key(workspace_id, key) {
                 Ok(m) => m,
                 Err(e) => {
@@ -1266,18 +1259,11 @@ pub(super) fn execute_memory_tool(
                 };
                 edits.push((target, replacement));
             }
-            for (idx, (target, replacement)) in edits.iter().enumerate() {
+            for (idx, (target, _replacement)) in edits.iter().enumerate() {
                 if target.is_empty() {
                     return ToolExecutionOutput::err(
                         "memory",
                         format!("memory edit #{idx} requires a non-empty 'target'"),
-                        0,
-                    );
-                }
-                if replacement.contains("[compacted:") {
-                    return ToolExecutionOutput::err(
-                        "memory",
-                        "refusing to write compaction placeholder text ('[compacted: ...]') into workspace memory; provide real replacement text",
                         0,
                     );
                 }

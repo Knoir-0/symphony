@@ -226,23 +226,6 @@ impl BackgroundJobManager {
             .any(|j| matches!(j, ManagedJob::Running { .. }))
     }
 
-    pub(super) fn running_job_summaries(&self) -> Vec<String> {
-        self.jobs
-            .iter()
-            .filter_map(|(id, job)| match job {
-                ManagedJob::Running {
-                    tool_name,
-                    started_at,
-                    ..
-                } => Some(format!(
-                    "{id} (`{tool_name}`, running {}ms)",
-                    started_at.elapsed().as_millis()
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub(super) fn start_task(
         &mut self,
         tool_name: String,

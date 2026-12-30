@@ -683,31 +683,6 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             custom_tool_path: None,
         },
         ToolDefinition {
-            name: "compact_context".into(),
-            description: "Compact older conversation turns and tool outputs into a concise working summary to free up context window space during long multi-step tasks. Call this proactively when context usage gets high or after completing a phase of work.".into(),
-            category: ToolCategory::Memory,
-            parameters_schema: json!({
-                "type": "object",
-                "required": ["summary"],
-                "properties": {
-                    "summary": {
-                        "type": "string",
-                        "description": "High-signal working summary of everything learned, files read/edited, key findings, current state, and next steps to preserve after older turns are cleared."
-                    },
-                    "keep_recent_messages": {
-                        "type": "integer",
-                        "description": "Optional number of recent non-tool text messages to preserve verbatim (default 2, max 4)."
-                    }
-                }
-            }),
-            permissions: vec![ToolPermission::Read],
-            read_only: true,
-            requires_code_exec: false,
-            enabled: true,
-            mcp_server: None,
-            custom_tool_path: None,
-        },
-        ToolDefinition {
             name: "symphony_status".into(),
             description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh') or current workspace config/branch ('workspace').".into(),
             category: ToolCategory::Orchestration,

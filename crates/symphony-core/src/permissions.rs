@@ -203,7 +203,7 @@ pub enum PermissionMatcher {
         #[serde(default)]
         actions: Vec<OrchestrationAction>,
     },
-    /// Catch-all matcher for simple named tools (e.g. `"load_skill"`, `"compact_context"`).
+    /// Catch-all matcher for simple named tools (e.g. `"load_skill"`).
     Tool { name: String },
 }
 
@@ -853,7 +853,7 @@ impl PermissionPolicy {
                 .decision
                     != PermissionDecision::Deny
             }
-            "memory" | "memories" | "compact_context" | "load_skill" => true,
+            "memory" | "memories" | "load_skill" => true,
             other if other.starts_with("mcp__") => {
                 let mut parts = other.splitn(3, "__");
                 let _ = parts.next();
@@ -1255,7 +1255,7 @@ fn evaluate_subagent_preset(
                 ))
             }
         }
-        ToolInvocation::Tool { name } if name == "load_skill" || name == "compact_context" => {
+        ToolInvocation::Tool { name } if name == "load_skill" => {
             allow("utility tool allowed for subagent")
         }
         _ => deny("operation is not permitted for delegated subagents"),

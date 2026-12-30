@@ -741,9 +741,9 @@ impl LlamaServerSupervisor {
                 launch_args.push("--no-mmproj-offload".into());
             }
         } else {
-            // Enable KV-shift chunk reuse for text-only models so mechanical compaction or minor
-            // mid-prompt edits can salvage matching KV suffixes (`llama-server` auto-disables this
-            // cleanly on architectures whose memory cannot shift, e.g. SWA/recurrent layers).
+            // Enable KV-shift chunk reuse for text-only models so minor mid-prompt edits can
+            // salvage matching KV suffixes (`llama-server` auto-disables this cleanly on
+            // architectures whose memory cannot shift, e.g. SWA/recurrent layers).
             launch_args.push("--cache-reuse".into());
             launch_args.push("256".into());
         }
@@ -2438,7 +2438,7 @@ pub(crate) fn tool_call_args_byte_limit(tool_name: &str) -> usize {
     let name = tool_name.trim();
     if matches!(
         name,
-        "file" | "write_file" | "edit_file" | "delegate_subtasks" | "compact_context" | "memory"
+        "file" | "write_file" | "edit_file" | "delegate_subtasks" | "memory"
     ) || name.starts_with("mcp__")
     {
         131_072

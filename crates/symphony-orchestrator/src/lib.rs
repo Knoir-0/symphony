@@ -2451,8 +2451,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn small_ctx_subagent_pages_large_file_with_line_boundary_clipping_and_turn0_compaction()
-    {
+    async fn small_ctx_subagent_pages_large_file_with_line_boundary_clipping() {
         use std::sync::atomic::AtomicUsize;
         use std::sync::Mutex;
 
@@ -2737,20 +2736,6 @@ mod tests {
                 "to fit subagent context; call `file` with `action=\"read\"`, `start_line="
             ),
             "expected explicit continuation hint in capped Turn-1 file(read) output: {t1_tool_out}"
-        );
-
-        // Turn 3 (after 2nd read_file): Turn-0 attachments were compacted (or Turn 1 compacted)
-        // so the 2nd read_file received a generous budget (>2,500 chars, NOT starved to 800 chars!).
-        let t2_tool_out = turns[2]
-            .iter()
-            .rev()
-            .find(|m| m.role == "tool")
-            .and_then(|m| m.content.as_deref())
-            .unwrap_or("");
-        assert!(
-            t2_tool_out.len() > 2_500,
-            "expected Turn-2 read_file to get a generous >2.5K window instead of collapsing to 800-char floor, got {} chars",
-            t2_tool_out.len()
         );
     }
 
