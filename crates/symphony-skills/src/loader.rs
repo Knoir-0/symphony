@@ -486,6 +486,24 @@ impl SkillCatalog {
         self.format_skill_index_for_tier_excluding(model_tier, &[])
     }
 
+    /// Returns the enabled skills eligible for inclusion in an agent's system prompt index,
+    /// filtered by workspace manifests, optional active `model_tier`, and `excluded_names`.
+    pub fn indexed_skills_for_tier_excluding(
+        &self,
+        model_tier: Option<ModelTier>,
+        excluded_names: &[&str],
+    ) -> Vec<&SkillDocument> {
+        self.skills
+            .values()
+            .filter(|s| {
+                s.enabled
+                    && !excluded_names.contains(&s.name.as_str())
+                    && self.matches_workspace(s)
+                    && Self::matches_model_tier(s, model_tier)
+            })
+            .collect()
+    }
+
     /// Like [`Self::format_skill_index_for_tier`], omitting any skill whose name appears
     /// in `excluded_names`.
     pub fn format_skill_index_for_tier_excluding(
@@ -493,16 +511,11 @@ impl SkillCatalog {
         model_tier: Option<ModelTier>,
         excluded_names: &[&str],
     ) -> String {
-        let mut lines = Vec::new();
-        for s in self.skills.values() {
-            if s.enabled
-                && !excluded_names.contains(&s.name.as_str())
-                && self.matches_workspace(s)
-                && Self::matches_model_tier(s, model_tier)
-            {
-                lines.push(format!("- `{}`: {}", s.name, s.description));
-            }
-        }
+        let lines: Vec<String> = self
+            .indexed_skills_for_tier_excluding(model_tier, excluded_names)
+            .into_iter()
+            .map(|s| format!("- `{}`: {}", s.name, s.description))
+            .collect();
         if lines.is_empty() {
             return String::new();
         }

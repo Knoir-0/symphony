@@ -641,7 +641,30 @@ export interface LiveSubagentState {
   output_preview: string;
 }
 
+export interface SessionContextTool {
+  name: string;
+  category: string;
+  read_only: boolean;
+}
+
+export interface SessionContextSkill {
+  name: string;
+  scope: string;
+  auto_loaded: boolean;
+}
+
+export interface SessionContextSnapshot {
+  mode: string;
+  tools: SessionContextTool[];
+  skills: SessionContextSkill[];
+}
+
 export type ChatToolEventPayload =
+  | {
+      kind: "session_context_loaded";
+      goal_id: string;
+      snapshot: SessionContextSnapshot;
+    }
   | {
       kind: "skill_loaded";
       goal_id: string;
@@ -705,6 +728,7 @@ export interface LiveToolCallItem {
 }
 
 export type LiveStreamBlock =
+  | { kind: "session_context"; id: string; snapshot: SessionContextSnapshot }
   | { kind: "tools"; id: string; items: LiveToolCallItem[] }
   | { kind: "text"; id: string; content: string };
 

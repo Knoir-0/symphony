@@ -79,6 +79,10 @@ pub struct ChatTitleUpdatedEventPayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatToolEventPayload {
+    SessionContextLoaded {
+        goal_id: String,
+        snapshot: symphony_orchestrator::SessionContextSnapshot,
+    },
     SkillLoaded {
         goal_id: String,
         skill_name: String,
@@ -181,6 +185,15 @@ pub(crate) fn emit_mesh_live_chat_event(app: &AppHandle, evt: MeshLiveChatEvent)
                 ChatDeltaEventPayload {
                     goal_id: goal_id.to_string(),
                     delta,
+                },
+            );
+        }
+        MeshLiveChatEvent::SessionContextLoaded { goal_id, snapshot } => {
+            let _ = app.emit(
+                CHAT_TOOL_EVENT,
+                ChatToolEventPayload::SessionContextLoaded {
+                    goal_id: goal_id.to_string(),
+                    snapshot,
                 },
             );
         }

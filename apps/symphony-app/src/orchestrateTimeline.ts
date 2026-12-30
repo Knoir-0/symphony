@@ -5,13 +5,21 @@ import type {
   LiveSubagentState,
   LiveToolCallItem,
   MeshLiveChatEvent,
+  SessionContextSnapshot,
   SubagentProgressUpdate,
   ToolInvocationRecord,
 } from "./types";
 import { toLiveToolCallItem } from "./components/ToolCallsPanel";
 import { splitThinkingSegments } from "./components/MarkdownContent";
 
+export const SESSION_CONTEXT_TOOL_NAME = "__session_context";
+
 export type ActivityStepItem =
+  | {
+      kind: "session_context";
+      id: string;
+      snapshot: SessionContextSnapshot;
+    }
   | {
       kind: "thought";
       id: string;
@@ -25,12 +33,53 @@ export type ActivityStepItem =
     };
 
 export type CondensedTurnBlock =
+  | { kind: "session_context"; id: string; snapshot: SessionContextSnapshot }
   | { kind: "activity"; id: string; items: ActivityStepItem[] }
   | { kind: "prose"; id: string; content: string };
 
 export type AssistantTimelineBlock =
+  | { kind: "session_context"; id: string; snapshot: SessionContextSnapshot }
   | { kind: "tools"; id: string; items: LiveToolCallItem[] }
   | { kind: "text"; id: string; message: AgentMessage };
+
+export function parseSessionContextSnapshot(
+  argsJson: string,
+): SessionContextSnapshot | null {
+  if (!argsJson) return null;
+  try {
+    const parsed = JSON.parse(argsJson) as Partial<SessionContextSnapshot>;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (typeof parsed.mode !== "string") return null;
+    const tools = Array.isArray(parsed.tools)
+      ? parsed.tools.filter(
+          (t): t is SessionContextSnapshot["tools"][number] =>
+            Boolean(t) &&
+            typeof t === "object" &&
+            typeof t.name === "string" &&
+            typeof t.category === "string" &&
+            typeof t.read_only === "boolean",
+        )
+      : [];
+    const skills = Array.isArray(parsed.skills)
+      ? parsed.skills
+          .filter(
+            (s): s is SessionContextSnapshot["skills"][number] =>
+              Boolean(s) &&
+              typeof s === "object" &&
+              typeof s.name === "string" &&
+              typeof s.scope === "string",
+          )
+          .map((s) => ({
+            name: s.name,
+            scope: s.scope,
+            auto_loaded: Boolean(s.auto_loaded),
+          }))
+      : [];
+    return { mode: parsed.mode, tools, skills };
+  } catch {
+    return null;
+  }
+}
 
 export type OrchestrateTimelineItem =
   | { kind: "user"; id: string; message: AgentMessage }
@@ -149,7 +198,28 @@ export function applyLiveToolEvent(
   blocks: LiveStreamBlock[],
   payload: ChatToolEventPayload,
 ): LiveStreamBlock[] {
+  if (payload.kind === "session_context_loaded") {
+    return [
+      ...blocks,
+      {
+        kind: "session_context",
+        id: `live-session-context-${blocks.length}`,
+        snapshot: payload.snapshot,
+      },
+    ];
+  }
+
   if (payload.kind === "skill_loaded") {
+    const alreadyInSessionContext = blocks.some(
+      (b) =>
+        b.kind === "session_context" &&
+        b.snapshot.skills.some(
+          (s) => s.auto_loaded && s.name === payload.skill_name,
+        ),
+    );
+    if (alreadyInSessionContext) {
+      return blocks;
+    }
     const seq = countLiveToolItems(blocks);
     return appendToolItemToLiveBlocks(blocks, {
       id: `skill-${payload.skill_name}-${seq}`,
@@ -342,6 +412,7 @@ export function replayLiveStreamEvents(
     if (ev.kind === "delta") {
       blocks = appendLiveTextDelta(blocks, ev.delta);
     } else if (
+      ev.kind === "session_context_loaded" ||
       ev.kind === "skill_loaded" ||
       ev.kind === "tool_start" ||
       ev.kind === "tool_end" ||
@@ -463,6 +534,28 @@ export function buildOrchestrateTimeline(
         hasMessageHeader: true,
         blocks: [textBlock],
       });
+    } else if (evt.record.tool_name === SESSION_CONTEXT_TOOL_NAME) {
+      const snapshot = parseSessionContextSnapshot(evt.record.arguments_json);
+      if (!snapshot) continue;
+      const ctxBlock: AssistantTimelineBlock = {
+        kind: "session_context",
+        id: `session-context-${evt.record.id}`,
+        snapshot,
+      };
+      const last = timeline[timeline.length - 1];
+      if (last && last.kind === "assistant_turn") {
+        last.blocks.push(ctxBlock);
+      } else {
+        timeline.push({
+          kind: "assistant_turn",
+          id: `turn-tools-${evt.record.id}`,
+          sender_role: "conductor",
+          sender_node_id: null,
+          created_at: evt.record.created_at,
+          hasMessageHeader: false,
+          blocks: [ctxBlock],
+        });
+      }
     } else {
       const item = toLiveToolCallItem(evt.record);
       const last = timeline[timeline.length - 1];
@@ -552,7 +645,13 @@ export function condenseTimelineBlocks(
 ): CondensedTurnBlock[] {
   const out: CondensedTurnBlock[] = [];
   for (const block of blocks) {
-    if (block.kind === "tools") {
+    if (block.kind === "session_context") {
+      out.push({
+        kind: "session_context",
+        id: block.id,
+        snapshot: block.snapshot,
+      });
+    } else if (block.kind === "tools") {
       for (const item of block.items) {
         pushActivityStep(out, { kind: "tool", id: item.id, item });
       }
@@ -574,7 +673,13 @@ export function condenseLiveStreamBlocks(
   const out: CondensedTurnBlock[] = [];
   for (let idx = 0; idx < blocks.length; idx += 1) {
     const block = blocks[idx];
-    if (block.kind === "tools") {
+    if (block.kind === "session_context") {
+      out.push({
+        kind: "session_context",
+        id: block.id,
+        snapshot: block.snapshot,
+      });
+    } else if (block.kind === "tools") {
       for (const item of block.items) {
         pushActivityStep(out, { kind: "tool", id: item.id, item });
       }

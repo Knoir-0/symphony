@@ -94,6 +94,12 @@ fn emit_agent_event(
             goal_id,
             delta: delta.clone(),
         }),
+        RemoteAgentChatSseEvent::SessionContextLoaded { snapshot } => {
+            Some(MeshLiveChatEvent::SessionContextLoaded {
+                goal_id,
+                snapshot: snapshot.clone(),
+            })
+        }
         RemoteAgentChatSseEvent::SkillLoaded { skill_name, scope } => {
             Some(MeshLiveChatEvent::SkillLoaded {
                 goal_id,
@@ -1622,6 +1628,9 @@ pub(crate) async fn run_workspace_agent_turn_on_node(
             );
             let mapped = match ev {
                 AgentLoopEvent::TextDelta { .. } => None,
+                AgentLoopEvent::SessionContextLoaded { snapshot } => {
+                    Some(RemoteAgentChatSseEvent::SessionContextLoaded { snapshot })
+                }
                 AgentLoopEvent::SkillLoaded { skill_name, scope } => {
                     Some(RemoteAgentChatSseEvent::SkillLoaded { skill_name, scope })
                 }

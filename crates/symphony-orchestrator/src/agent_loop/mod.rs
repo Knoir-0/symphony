@@ -96,12 +96,64 @@ pub struct SubagentProgressUpdate {
     pub tokens_generated: Option<u32>,
 }
 
+/// Reserved internal `tool_invocations.tool_name` used to persist the system-loaded
+/// tools and skills snapshot for an Orchestrate session without a schema migration.
+pub const SESSION_CONTEXT_TOOL_NAME: &str = "__session_context";
+
+/// Single tool entry included in a [`SessionContextSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextTool {
+    pub name: String,
+    pub category: String,
+    pub read_only: bool,
+}
+
+/// Single skill entry included in a [`SessionContextSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextSkill {
+    pub name: String,
+    pub scope: String,
+    #[serde(default)]
+    pub auto_loaded: bool,
+}
+
+/// Snapshot of the tools and skills loaded by the system for an agent turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextSnapshot {
+    pub mode: String,
+    #[serde(default)]
+    pub tools: Vec<SessionContextTool>,
+    #[serde(default)]
+    pub skills: Vec<SessionContextSkill>,
+}
+
+impl SessionContextSnapshot {
+    /// Returns `true` when two snapshots expose the same mode, toolset, and available skill
+    /// catalog (ignoring per-turn `auto_loaded` differences so follow-up turns in the same
+    /// mode do not re-emit duplicate snapshots).
+    pub fn same_capabilities(&self, other: &Self) -> bool {
+        if self.mode != other.mode
+            || self.tools != other.tools
+            || self.skills.len() != other.skills.len()
+        {
+            return false;
+        }
+        self.skills
+            .iter()
+            .zip(other.skills.iter())
+            .all(|(a, b)| a.name == b.name && a.scope == b.scope)
+    }
+}
+
 /// Live event emitted by the multi-turn ReAct agent loop for SSE streaming & UI traces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum AgentLoopEvent {
     TextDelta {
         delta: String,
+    },
+    SessionContextLoaded {
+        snapshot: SessionContextSnapshot,
     },
     SkillLoaded {
         skill_name: String,
@@ -694,14 +746,135 @@ where
     }
 
     let turn_context_sections = dedupe_turn_context_sections(&messages, turn_context_sections);
+    let mut turn_auto_loaded_skills: Vec<(String, String)> = Vec::new();
     for (skill_name, scope, section) in candidate_skill_sections {
         if turn_context_sections
             .iter()
             .any(|kept| kept.trim() == section.trim())
         {
             loaded_skills.push(skill_name.clone());
-            on_event(AgentLoopEvent::SkillLoaded { skill_name, scope });
+            turn_auto_loaded_skills.push((skill_name, scope));
         }
+    }
+
+    if config.task_id.is_none() {
+        let auto_loaded_set: HashSet<&str> = turn_auto_loaded_skills
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let snapshot_tools: Vec<SessionContextTool> = role_tools
+            .iter()
+            .map(|t| {
+                let category = serde_json::to_value(t.category)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| format!("{:?}", t.category).to_lowercase());
+                SessionContextTool {
+                    name: t.name.clone(),
+                    category,
+                    read_only: t.read_only,
+                }
+            })
+            .collect();
+
+        let mut skill_map: std::collections::BTreeMap<String, SessionContextSkill> =
+            std::collections::BTreeMap::new();
+        for s in
+            skill_catalog.indexed_skills_for_tier_excluding(config.model_tier, &["mesh-delegation"])
+        {
+            let scope = format!("{:?}", s.scope).to_lowercase();
+            let auto_loaded = auto_loaded_set.contains(s.name.as_str());
+            skill_map.insert(
+                s.name.clone(),
+                SessionContextSkill {
+                    name: s.name.clone(),
+                    scope,
+                    auto_loaded,
+                },
+            );
+        }
+        if has_ready_remote_peer {
+            if let Some(mesh_skill) = skill_catalog.get_enabled("mesh-delegation") {
+                let scope = format!("{:?}", mesh_skill.scope).to_lowercase();
+                let auto_loaded = auto_loaded_set.contains(mesh_skill.name.as_str());
+                skill_map.insert(
+                    mesh_skill.name.clone(),
+                    SessionContextSkill {
+                        name: mesh_skill.name.clone(),
+                        scope,
+                        auto_loaded,
+                    },
+                );
+            }
+        }
+        for (skill_name, scope) in &turn_auto_loaded_skills {
+            skill_map
+                .entry(skill_name.clone())
+                .and_modify(|entry| entry.auto_loaded = true)
+                .or_insert_with(|| SessionContextSkill {
+                    name: skill_name.clone(),
+                    scope: scope.clone(),
+                    auto_loaded: true,
+                });
+        }
+
+        let snapshot = SessionContextSnapshot {
+            mode: if config.read_only { "plan" } else { "agent" }.to_string(),
+            tools: snapshot_tools,
+            skills: skill_map.into_values().collect(),
+        };
+
+        let last_snapshot = store
+            .list_tool_invocations_for_goal(config.goal_id)
+            .ok()
+            .and_then(|invocations| {
+                invocations
+                    .into_iter()
+                    .rev()
+                    .find(|rec| rec.tool_name == SESSION_CONTEXT_TOOL_NAME)
+                    .and_then(|rec| {
+                        serde_json::from_str::<SessionContextSnapshot>(&rec.arguments_json).ok()
+                    })
+            });
+
+        let should_emit_snapshot = match last_snapshot {
+            Some(prev) => !prev.same_capabilities(&snapshot),
+            None => true,
+        };
+
+        if should_emit_snapshot {
+            let auto_count = snapshot.skills.iter().filter(|s| s.auto_loaded).count();
+            let mode_label = if config.read_only { "Plan" } else { "Agent" };
+            let preview = if auto_count > 0 {
+                format!(
+                    "{mode_label} mode: {} tools, {} skills ({auto_count} auto-loaded)",
+                    snapshot.tools.len(),
+                    snapshot.skills.len()
+                )
+            } else {
+                format!(
+                    "{mode_label} mode: {} tools, {} skills",
+                    snapshot.tools.len(),
+                    snapshot.skills.len()
+                )
+            };
+            if let Ok(args_json) = serde_json::to_string(&snapshot) {
+                let _ = store.record_tool_invocation(
+                    config.goal_id,
+                    config.task_id,
+                    SESSION_CONTEXT_TOOL_NAME,
+                    &args_json,
+                    &preview,
+                    true,
+                    0,
+                );
+            }
+            on_event(AgentLoopEvent::SessionContextLoaded { snapshot });
+        }
+    }
+
+    for (skill_name, scope) in turn_auto_loaded_skills {
+        on_event(AgentLoopEvent::SkillLoaded { skill_name, scope });
     }
     let turn_context_block = if turn_context_sections.is_empty() {
         None

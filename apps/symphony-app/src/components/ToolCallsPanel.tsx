@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Layers,
   Loader2,
   Sparkles,
   XCircle,
@@ -12,6 +13,7 @@ import {
 import type {
   LiveSubagentState,
   LiveToolCallItem,
+  SessionContextSnapshot,
   ToolInvocationRecord,
 } from "../types";
 import type { ActivityStepItem } from "../orchestrateTimeline";
@@ -159,6 +161,117 @@ function summarizeThought(text: string, liveTail = false): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (!collapsed) return "";
   return collapsed.length > 140 ? `${collapsed.slice(0, 140)}…` : collapsed;
+}
+
+function summarizeSessionContext(snapshot: SessionContextSnapshot): string {
+  const parts: string[] = [];
+  parts.push(
+    `${snapshot.tools.length} tool${snapshot.tools.length === 1 ? "" : "s"}`,
+  );
+  const autoCount = snapshot.skills.filter((s) => s.auto_loaded).length;
+  if (snapshot.skills.length > 0) {
+    const skillLabel = `${snapshot.skills.length} skill${snapshot.skills.length === 1 ? "" : "s"}`;
+    parts.push(autoCount > 0 ? `${skillLabel} (${autoCount} auto)` : skillLabel);
+  }
+  return parts.join(" · ");
+}
+
+function sessionContextModeLabel(mode: string): string {
+  if (mode === "plan") return "Plan mode";
+  if (mode === "agent") return "Agent mode";
+  return mode;
+}
+
+function SessionContextDetails({
+  snapshot,
+}: {
+  snapshot: SessionContextSnapshot;
+}) {
+  const sortedSkills = [...snapshot.skills].sort((a, b) => {
+    if (a.auto_loaded !== b.auto_loaded) return a.auto_loaded ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  const autoCount = sortedSkills.filter((s) => s.auto_loaded).length;
+  const hasOnDemandSkills = sortedSkills.length > autoCount;
+
+  return (
+    <div className="space-y-2.5 text-xs">
+      <div>
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <span className="text-[0.625rem] uppercase tracking-wider font-medium text-zinc-400">
+            Tools ({snapshot.tools.length})
+          </span>
+          <span className="font-mono text-[0.6875rem] text-zinc-500">
+            {sessionContextModeLabel(snapshot.mode)}
+          </span>
+        </div>
+        {snapshot.tools.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {snapshot.tools.map((tool) => {
+              const toneClass =
+                tool.category === "mcp"
+                  ? "bg-violet-500/15 border-violet-400/35 text-violet-200"
+                  : !tool.read_only
+                    ? "bg-amber-500/15 border-amber-400/35 text-amber-200"
+                    : "bg-zinc-800/80 border-zinc-700/70 text-zinc-300";
+              return (
+                <span
+                  key={tool.name}
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-md border font-mono text-[0.6875rem] ${toneClass}`}
+                  title={`${tool.name} (${tool.category}${tool.read_only ? ", read-only" : ""})`}
+                >
+                  {tool.name}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-[0.6875rem] text-zinc-500">No tools loaded</div>
+        )}
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <span className="text-[0.625rem] uppercase tracking-wider font-medium text-zinc-400">
+            Skills ({sortedSkills.length}
+            {autoCount > 0 ? ` · ${autoCount} auto-loaded` : ""})
+          </span>
+          {hasOnDemandSkills && (
+            <span className="text-[0.6875rem] text-zinc-500">
+              others via <code className="font-mono text-zinc-400">load_skill</code>
+            </span>
+          )}
+        </div>
+        {sortedSkills.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {sortedSkills.map((skill) => (
+              <span
+                key={skill.name}
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[0.6875rem] ${
+                  skill.auto_loaded
+                    ? "bg-violet-500/15 border-violet-400/35 text-violet-200"
+                    : "bg-zinc-800/80 border-zinc-700/70 text-zinc-300"
+                }`}
+              >
+                {skill.auto_loaded && (
+                  <Sparkles
+                    className="h-3 w-3 text-violet-400 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="font-mono">{skill.name}</span>
+                <span className="text-[0.625rem] text-zinc-400">
+                  {skill.auto_loaded ? `auto · ${skill.scope}` : skill.scope}
+                </span>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="text-[0.6875rem] text-zinc-500">No skills enabled</div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function ToolCallDetails({ item }: { item: LiveToolCallItem }) {
@@ -600,7 +713,9 @@ export function ActivityPanel({
       : false;
 
   const canToggle = isSingle
-    ? single!.kind === "thought" || singleToolHasDetails
+    ? single!.kind === "thought" ||
+      single!.kind === "session_context" ||
+      singleToolHasDetails
     : true;
 
   const isOpen = canToggle
@@ -665,6 +780,23 @@ export function ActivityPanel({
 
   // Header left content (shared full-width structure for single & multi)
   const renderHeaderContent = () => {
+    if (isSingle && single?.kind === "session_context") {
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <Layers
+            className="h-3.5 w-3.5 text-violet-400/90 shrink-0"
+            aria-hidden="true"
+          />
+          <span className="font-medium text-zinc-200 shrink-0">
+            Session loaded
+          </span>
+          <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+            · {summarizeSessionContext(single.snapshot)}
+          </span>
+        </div>
+      );
+    }
+
     if (isSingle && single?.kind === "thought") {
       const thoughtActive = single.isStreaming || isRunning;
       const snippet = summarizeThought(single.text, thoughtActive);
@@ -918,6 +1050,11 @@ export function ActivityPanel({
         <div className="min-w-0 flex-1">{renderHeaderContent()}</div>
 
         <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
+          {isSingle && single?.kind === "session_context" && (
+            <span className="px-1.5 py-0.5 rounded-md border border-zinc-700/70 bg-zinc-800/80 text-zinc-300 text-[0.625rem] font-mono shrink-0">
+              {single.snapshot.mode === "plan" ? "Plan" : "Agent"}
+            </span>
+          )}
           {failedCount > 0 && !isSingle && (
             <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[0.625rem] font-mono shrink-0">
               {failedCount} failed
@@ -949,6 +1086,12 @@ export function ActivityPanel({
       {/* Expanded body */}
       {isOpen && (
         <>
+          {isSingle && single?.kind === "session_context" && (
+            <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5">
+              <SessionContextDetails snapshot={single.snapshot} />
+            </div>
+          )}
+
           {isSingle && single?.kind === "thought" && (
             <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5 whitespace-pre-wrap leading-relaxed text-xs text-zinc-400">
               {single.text}
@@ -970,6 +1113,52 @@ export function ActivityPanel({
           {!isSingle && (
             <div className="border-t border-zinc-800/80 bg-zinc-950/65 divide-y divide-zinc-800/60">
               {items.map((step) => {
+                if (step.kind === "session_context") {
+                  const isExpanded = !!expandedItemIds[step.id];
+                  return (
+                    <div key={step.id} className="px-2.5 py-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleItem(step.id)}
+                        className="w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1 cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100 transition"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Layers
+                            className="h-3 w-3 text-violet-400/90 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="font-medium text-zinc-200 shrink-0">
+                            Session loaded
+                          </span>
+                          <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+                            {summarizeSessionContext(step.snapshot)}
+                          </span>
+                        </div>
+                        <div className="flex items-center shrink-0 text-zinc-500">
+                          {isExpanded ? (
+                            <ChevronDown
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="mt-1.5 mb-1 ml-6 rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2.5">
+                          <SessionContextDetails snapshot={step.snapshot} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 if (step.kind === "thought") {
                   const isExpanded = !!expandedItemIds[step.id];
                   const snippet = summarizeThought(step.text, step.isStreaming);

@@ -313,6 +313,9 @@ pub enum RemoteAgentChatSseEvent {
     Delta {
         delta: String,
     },
+    SessionContextLoaded {
+        snapshot: symphony_orchestrator::SessionContextSnapshot,
+    },
     SkillLoaded {
         skill_name: String,
         scope: String,
@@ -378,6 +381,10 @@ pub enum MeshLiveChatEvent {
         goal_id: Uuid,
         delta: String,
     },
+    SessionContextLoaded {
+        goal_id: Uuid,
+        snapshot: symphony_orchestrator::SessionContextSnapshot,
+    },
     SkillLoaded {
         goal_id: Uuid,
         skill_name: String,
@@ -442,6 +449,7 @@ impl MeshLiveChatEvent {
             Self::TurnStarted { goal_id, .. }
             | Self::TitleUpdated { goal_id, .. }
             | Self::Delta { goal_id, .. }
+            | Self::SessionContextLoaded { goal_id, .. }
             | Self::SkillLoaded { goal_id, .. }
             | Self::ToolStart { goal_id, .. }
             | Self::ToolEnd { goal_id, .. }

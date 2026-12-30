@@ -6,14 +6,14 @@ Follow these rules in order before commencing work:
 
 1. **Read core docs first.** Always read `README.md` and `DESIGN.md` before commencing work.
 2. **No unsolicited redesigns.** Default to minimal, surgical changes within the existing architecture and UI. Never redesign, rewrite, or replace existing UI views, core architecture, state machines, protocols, or data models unless the user explicitly asks for a redesign.
-3. **Clarify before coding (hard stop).** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions and **stop with zero file edits**. Never guess unclear requirements and start implementing.
-4. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
-5. **Interactive HTML UI mock-ups for major UI changes (hard stop).** Before implementing new views, major layout/navigation changes, or comparing multiple visual options (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`):
-   - **Do not edit any source files first.**
+3. **Always lead with interactive HTML UI mock-ups for visual changes.** Whenever the user asks for any visual or UI change (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`) — whether a new view, layout tweak, style adjustment, or comparing options:
+   - **Lead with the mock-up(s) in your first response** — do not edit any source files first, and do not hold back mock-ups behind text-only planning or abstract visual questions.
    - **Use interactive HTML/CSS previews (generative UI), never static raster images** (do not use image-generation tools for UI mock-ups).
-   - Present the interactive preview(s) for approval, clarify any remaining non-visual requirements, and **stop and wait** for explicit user approval before writing code.
-   - Never implement major UI changes first and ask for approval afterwards.
-   - **Skip mock-ups for simple, explicit edits** (e.g., removing/renaming a button, tweaking copy/spacing/styles on an existing element, fixing a small visual bug) and for non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) — just apply them directly (or follow Rule 4 if non-trivial).
+   - Present the interactive preview(s) for approval, pair them with any concise clarifying questions if needed, and wait for explicit user approval before writing code.
+   - Never implement visual changes first and ask for approval afterwards.
+   - Only skip mock-ups for purely non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) or when the user explicitly asks to skip mock-ups.
+4. **Clarify before coding.** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions before editing any files (for visual requests, still lead with mock-ups per Rule 3 alongside any clarifying questions). Never guess unclear requirements and start implementing.
+5. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
 6. **Keep changes strictly scoped.** Only modify code required for the approved task. Do not refactor unrelated code in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and never add silent fallbacks, stubbed implementations, or swallowed errors to work around failures.
 
 ## Workspace Overview

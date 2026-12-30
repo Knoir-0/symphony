@@ -239,8 +239,15 @@ async fn multi_turn_react_loop_loads_skill_reads_edits_and_persists_invocations(
     assert!(updated_file.contains("return a + b"));
 
     let invocations = store.list_tool_invocations_for_goal(goal.id).unwrap();
-    assert_eq!(invocations.len(), 4);
-    assert!(invocations.iter().all(|i| i.success));
+    let executed: Vec<_> = invocations
+        .iter()
+        .filter(|i| i.tool_name != SESSION_CONTEXT_TOOL_NAME)
+        .collect();
+    assert_eq!(executed.len(), 4);
+    assert!(executed.iter().all(|i| i.success));
+    assert!(invocations
+        .iter()
+        .any(|i| i.tool_name == SESSION_CONTEXT_TOOL_NAME && i.success));
 
     let memories = store.list_workspace_memories(ws.id, Some("math")).unwrap();
     assert_eq!(memories.len(), 1);
@@ -8870,4 +8877,205 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
         !disabled_user.contains("Workspace Memories (") && !disabled_user.contains("secret-note"),
         "expected turn context memory list to be omitted when memory tools are disabled"
     );
+}
+
+#[tokio::test]
+async fn session_context_emits_on_first_turn_skips_unchanged_turn_and_reemits_on_mode_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".symphony/skills/custom-audit")).unwrap();
+    std::fs::write(
+        repo.join(".symphony/skills/custom-audit/SKILL.md"),
+        r#"---
+name: custom-audit
+description: Audit security invariants in this workspace.
+auto_match: ["security-audit-trigger"]
+---
+Follow the workspace security audit checklist.
+"#,
+    )
+    .unwrap();
+
+    let store = SymphonyStore::open_in_memory().unwrap();
+    let ws = store
+        .register_workspace("demo", repo.display().to_string(), "main")
+        .unwrap();
+    let goal = store
+        .create_goal(Some(ws.id), "Session context test", "Run audit", None)
+        .unwrap();
+
+    struct NoopLlm;
+    impl AgentLlmPort for NoopLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            _messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            Box::pin(async {
+                Ok(ToolChatCompletionOutput {
+                    content: "ok".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 2,
+                    tok_per_sec: 20.0,
+                    model_id: "test".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let exec_port: Arc<dyn WorkspaceExecPort> = Arc::new(LocalTestExecPort);
+    let llm = NoopLlm;
+    let registry = ToolRegistry::with_builtins();
+    let catalog = SkillCatalog::discover(None, Some(&repo));
+
+    // Turn 1: Plan mode with prompt triggering `custom-audit` auto-match
+    let mut cfg = AgentLoopConfig {
+        max_turns: Some(2),
+        context_length: Some(16_384),
+        read_only: true,
+        goal_id: goal.id,
+        task_id: None,
+        workspace: ws.clone(),
+        worktree_path: repo.display().to_string(),
+        include_xml_tool_guide: false,
+        allow_web_tools: false,
+        allow_git_push: false,
+        model_tier: None,
+        background_tool_grace_ms: None,
+        trust_profile_override: None,
+        approval_timeout_secs: None,
+    };
+
+    let mut events_turn1 = Vec::new();
+    run_agent_loop(
+        &cfg,
+        "You are Symphony.",
+        "Please run security-audit-trigger now",
+        vec![],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| events_turn1.push(ev),
+    )
+    .await
+    .unwrap();
+
+    let turn1_snapshots: Vec<_> = events_turn1
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentLoopEvent::SessionContextLoaded { snapshot } => Some(snapshot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turn1_snapshots.len(), 1);
+    let snap1 = turn1_snapshots[0];
+    assert_eq!(snap1.mode, "plan");
+    assert!(snap1.tools.iter().any(|t| t.name == "files"));
+    assert!(
+        !snap1.tools.iter().any(|t| t.name == "run_shell"),
+        "Plan mode should not load run_shell"
+    );
+    let custom_skill = snap1
+        .skills
+        .iter()
+        .find(|s| s.name == "custom-audit")
+        .expect("custom-audit skill should be included in snapshot");
+    assert!(custom_skill.auto_loaded);
+    assert_eq!(custom_skill.scope, "workspace");
+    assert!(
+        snap1.skills.len() > 1,
+        "snapshot should include indexed non-auto-loaded skills too"
+    );
+
+    // Turn 2: Same Plan mode and unchanged capabilities -> must NOT re-emit
+    let mut events_turn2 = Vec::new();
+    run_agent_loop(
+        &cfg,
+        "You are Symphony.",
+        "Follow-up question",
+        vec![
+            AgentChatMessage::user("Please run security-audit-trigger now"),
+            AgentChatMessage::assistant("ok"),
+        ],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| events_turn2.push(ev),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !events_turn2
+            .iter()
+            .any(|ev| matches!(ev, AgentLoopEvent::SessionContextLoaded { .. })),
+        "unchanged follow-up turn must not re-emit SessionContextLoaded"
+    );
+
+    // Turn 3: Switch to Agent mode -> MUST emit a fresh snapshot with write/exec tools
+    cfg.read_only = false;
+    let mut events_turn3 = Vec::new();
+    run_agent_loop(
+        &cfg,
+        "You are Symphony.",
+        "Now apply the fix",
+        vec![
+            AgentChatMessage::user("Please run security-audit-trigger now"),
+            AgentChatMessage::assistant("ok"),
+            AgentChatMessage::user("Follow-up question"),
+            AgentChatMessage::assistant("ok"),
+        ],
+        AgentLoopContext {
+            store: &store,
+            exec_port: &exec_port,
+            llm_port: &llm,
+            tool_registry: &registry,
+            skill_catalog: &catalog,
+            mcp_manager: None,
+            delegation_port: None,
+            approval_waiter: None,
+            cancel_token: None,
+        },
+        |ev| events_turn3.push(ev),
+    )
+    .await
+    .unwrap();
+
+    let turn3_snapshots: Vec<_> = events_turn3
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentLoopEvent::SessionContextLoaded { snapshot } => Some(snapshot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turn3_snapshots.len(), 1);
+    assert_eq!(turn3_snapshots[0].mode, "agent");
+    assert!(turn3_snapshots[0]
+        .tools
+        .iter()
+        .any(|t| t.name == "run_shell"));
+
+    let persisted_snapshots: Vec<_> = store
+        .list_tool_invocations_for_goal(goal.id)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.tool_name == SESSION_CONTEXT_TOOL_NAME)
+        .collect();
+    assert_eq!(persisted_snapshots.len(), 2);
 }

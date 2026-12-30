@@ -14,8 +14,9 @@ use symphony_core::domain::{
 pub use agent_loop::{
     run_agent_loop, strip_think_blocks, AgentLlmPort, AgentLoopConfig, AgentLoopContext,
     AgentLoopEvent, AgentLoopResult, ApprovalWaiterPort, MeshDeviceStatus, MeshStatusReport,
-    SubagentAttachedFile, SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult,
-    SubagentTaskSpec,
+    SessionContextSkill, SessionContextSnapshot, SessionContextTool, SubagentAttachedFile,
+    SubagentDelegationPort, SubagentProgressUpdate, SubagentTaskResult, SubagentTaskSpec,
+    SESSION_CONTEXT_TOOL_NAME,
 };
 pub use engine::{
     ActiveDelegationView, BoxFuture, InferenceMeshPort, LocalWorkspaceExecPort, OrchestratorEngine,

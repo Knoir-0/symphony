@@ -684,7 +684,11 @@ impl AutomationScheduler {
                 .runtime
                 .store()
                 .list_tool_invocations_for_goal(goal_id)
-                .map(|v| v.len() as u32)
+                .map(|v| {
+                    v.iter()
+                        .filter(|t| t.tool_name != symphony_orchestrator::SESSION_CONTEXT_TOOL_NAME)
+                        .count() as u32
+                })
                 .unwrap_or(0);
 
             let (final_status, output_preview, error_text) = if was_cancelled {

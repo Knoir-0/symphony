@@ -331,6 +331,9 @@ pub enum DaemonChatSseEvent {
     Delta {
         delta: String,
     },
+    SessionContextLoaded {
+        snapshot: symphony_orchestrator::SessionContextSnapshot,
+    },
     SkillLoaded {
         skill_name: String,
         scope: String,
@@ -1247,6 +1250,9 @@ async fn handle_chat_completions(
             let mapped = match evt {
                 RemoteAgentChatSseEvent::Delta { delta } => {
                     Some(DaemonChatSseEvent::Delta { delta })
+                }
+                RemoteAgentChatSseEvent::SessionContextLoaded { snapshot } => {
+                    Some(DaemonChatSseEvent::SessionContextLoaded { snapshot })
                 }
                 RemoteAgentChatSseEvent::SkillLoaded { skill_name, scope } => {
                     Some(DaemonChatSseEvent::SkillLoaded { skill_name, scope })

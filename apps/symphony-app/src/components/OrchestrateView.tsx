@@ -1222,7 +1222,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
     for (const entry of timeline) {
       if (entry.kind === "user") continue;
       for (const block of entry.blocks) {
-        if (block.kind === "tools") continue;
+        if (block.kind !== "text") continue;
         const extracted = extractHtmlPreviewsFromMarkdown(
           block.message.content,
         );
@@ -2428,6 +2428,20 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           </div>
                         )}
                         {condensedBlocks.map((block, blockIdx) => {
+                          if (block.kind === "session_context") {
+                            return (
+                              <ActivityPanel
+                                key={block.id}
+                                items={[
+                                  {
+                                    kind: "session_context",
+                                    id: block.id,
+                                    snapshot: block.snapshot,
+                                  },
+                                ]}
+                              />
+                            );
+                          }
                           if (block.kind === "activity") {
                             const isTrailingLive =
                               isLastEntry &&
@@ -2534,36 +2548,61 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                           Thinking…
                         </div>
                       ) : (
-                        condensedLiveBlocks.map((block, blockIdx) => {
-                          const isLastBlock =
-                            blockIdx === condensedLiveBlocks.length - 1;
-                          if (block.kind === "activity") {
-                            const hasActiveStep = block.items.some((step) =>
-                              step.kind === "thought"
-                                ? step.isStreaming
-                                : step.item.status === "running",
-                            );
+                        <>
+                          {condensedLiveBlocks.map((block, blockIdx) => {
+                            const isLastBlock =
+                              blockIdx === condensedLiveBlocks.length - 1;
+                            if (block.kind === "session_context") {
+                              return (
+                                <ActivityPanel
+                                  key={block.id}
+                                  items={[
+                                    {
+                                      kind: "session_context",
+                                      id: block.id,
+                                      snapshot: block.snapshot,
+                                    },
+                                  ]}
+                                />
+                              );
+                            }
+                            if (block.kind === "activity") {
+                              const hasActiveStep = block.items.some((step) =>
+                                step.kind === "thought"
+                                  ? step.isStreaming
+                                  : step.kind === "tool"
+                                    ? step.item.status === "running"
+                                    : false,
+                              );
+                              return (
+                                <ActivityPanel
+                                  key={block.id}
+                                  items={block.items}
+                                  isRunning={hasActiveStep || isLastBlock}
+                                />
+                              );
+                            }
                             return (
-                              <ActivityPanel
+                              <div
                                 key={block.id}
-                                items={block.items}
-                                isRunning={hasActiveStep || isLastBlock}
-                              />
+                                className="px-1 py-0.5 text-zinc-100 leading-relaxed"
+                              >
+                                <MarkdownContent
+                                  content={block.content}
+                                  disableThinking
+                                  isStreaming={isLastBlock}
+                                />
+                              </div>
                             );
-                          }
-                          return (
-                            <div
-                              key={block.id}
-                              className="px-1 py-0.5 text-zinc-100 leading-relaxed"
-                            >
-                              <MarkdownContent
-                                content={block.content}
-                                disableThinking
-                                isStreaming={isLastBlock}
-                              />
+                          })}
+                          {condensedLiveBlocks.every(
+                            (b) => b.kind === "session_context",
+                          ) && (
+                            <div className="px-1 py-0.5 text-sm text-zinc-400">
+                              Thinking…
                             </div>
-                          );
-                        })
+                          )}
+                        </>
                       )}
                     </div>
                   )}

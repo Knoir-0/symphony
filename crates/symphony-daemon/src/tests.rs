@@ -303,7 +303,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
                     DaemonChatSseEvent::Error { error } => {
                         panic!("unexpected SSE error: {error}")
                     }
-                    DaemonChatSseEvent::SkillLoaded { .. }
+                    DaemonChatSseEvent::SessionContextLoaded { .. }
+                    | DaemonChatSseEvent::SkillLoaded { .. }
                     | DaemonChatSseEvent::ToolStart { .. }
                     | DaemonChatSseEvent::ToolEnd { .. }
                     | DaemonChatSseEvent::ToolBackgrounded { .. }
