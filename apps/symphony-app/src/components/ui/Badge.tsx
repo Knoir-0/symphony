@@ -32,14 +32,34 @@ const DOT_SIZES: Record<"sm" | "md", string> = {
   md: "h-3 w-3",
 };
 
+const CIRCLE_OUTER = "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Z";
+const HEX_OUTER = "M8 .2 14.75 4.1v7.8L8 15.8 1.25 11.9V4.1L8 .2Z";
+
+const CIRCLE_CUTOUTS: Record<SemanticTone, string> = {
+  amber: "M8 3.6 12.2 11.1H3.8L8 3.6Z",
+  rose: "M5.4 3.9 8 6.5l2.6-2.6 1.5 1.5L9.5 8l2.6 2.6-1.5 1.5L8 9.5l-2.6 2.6-1.5-1.5L6.5 8 3.9 5.4 5.4 3.9Z",
+  emerald: "M6.8 3.6h2.4v3.2h3.2v2.4H9.2v3.2H6.8V9.2H3.6V6.8h3.2V3.6Z",
+  violet: "M8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z",
+  neutral: "M8 3.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z",
+};
+
+const HEX_CUTOUTS: Record<SemanticTone, string> = {
+  amber: CIRCLE_CUTOUTS.amber,
+  rose: CIRCLE_CUTOUTS.rose,
+  emerald: CIRCLE_CUTOUTS.emerald,
+  violet: "M8 5.2 10.42 6.6v2.8L8 10.8 5.58 9.4V6.6L8 5.2Z",
+  neutral: "M8 3 12.33 5.5v5L8 13 3.67 10.5v-5L8 3Z",
+};
+
 /**
  * Accessible semantic status indicator with full 5-tone shape redundancy
- * (uniform circular medallion silhouette with distinct inner cutouts):
- * - neutral: hollow ring (large cutout)
- * - violet (accent): filled circle with center dot cutout
- * - emerald (success): filled circle with plus (+) cutout
- * - amber (warning): filled circle with upward triangle cutout
- * - rose (error): filled circle with X cutout
+ * (uniform circular medallion — or pointy-top vertical hexagon under
+ * Hexagonify — with distinct inner cutouts):
+ * - neutral: hollow ring / hollow hexagon
+ * - violet (accent): center dot / mini hexagon cutout
+ * - emerald (success): plus (+) cutout
+ * - amber (warning): upward triangle cutout
+ * - rose (error): X cutout
  */
 export function StatusDot({
   tone = "neutral",
@@ -53,16 +73,8 @@ export function StatusDot({
   className?: string;
 }) {
   const colorClass = /\btext-/.test(className) ? "" : DOT_TONES[tone];
-  const pathData =
-    tone === "amber"
-      ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 2.6 4.2 7.5H3.8L8 3.6Z"
-      : tone === "rose"
-        ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM5.4 3.9 8 6.5l2.6-2.6 1.5 1.5L9.5 8l2.6 2.6-1.5 1.5L8 9.5l-2.6 2.6-1.5-1.5L6.5 8 3.9 5.4 5.4 3.9Z"
-        : tone === "emerald"
-          ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM6.8 3.6h2.4v3.2h3.2v2.4H9.2v3.2H6.8V9.2H3.6V6.8h3.2V3.6Z"
-          : tone === "violet"
-            ? "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 4.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z"
-            : "M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z";
+  const circlePath = `${CIRCLE_OUTER}${CIRCLE_CUTOUTS[tone]}`;
+  const hexPath = `${HEX_OUTER}${HEX_CUTOUTS[tone]}`;
   return (
     <svg
       viewBox="0 0 16 16"
@@ -72,7 +84,18 @@ export function StatusDot({
         pulse ? "animate-pulse" : ""
       } ${className}`}
     >
-      <path fillRule="evenodd" clipRule="evenodd" d={pathData} />
+      <path
+        className="symphony-status-dot-circle"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d={circlePath}
+      />
+      <path
+        className="symphony-status-dot-hex"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d={hexPath}
+      />
     </svg>
   );
 }

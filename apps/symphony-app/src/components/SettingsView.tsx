@@ -1384,8 +1384,7 @@ export function SettingsView({
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-zinc-100">Hexagonify</h3>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Hexagons are the bestagons. Transform rounded controls into crisp
-              hexagons.
+              Hexagons are the bestagons.
             </p>
           </div>
           <Switch

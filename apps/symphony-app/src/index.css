@@ -742,13 +742,14 @@ html[data-hexagonify="true"] [data-hex-input="true"] {
   transition-property: color, background-color, opacity, box-shadow, transform;
 }
 
-html[data-hexagonify="true"] .symphony-status-dot {
-  clip-path: polygon(
-    50% 0%,
-    93.3% 25%,
-    93.3% 75%,
-    50% 100%,
-    6.7% 75%,
-    6.7% 25%
-  );
+.symphony-status-dot-hex {
+  display: none;
+}
+
+html[data-hexagonify="true"] .symphony-status-dot-circle {
+  display: none;
+}
+
+html[data-hexagonify="true"] .symphony-status-dot-hex {
+  display: inline;
 }

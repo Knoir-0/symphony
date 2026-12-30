@@ -6,7 +6,9 @@
  * - Horizontal (wide, `w > h * 1.15`, `.hex-badge`, or horizontal selector
  *   controls such as `role="tablist"` / `role="tab"` / `role="switch"`):
  *   flat top/bottom, pointy left/right.
- * - Circular (`w ≈ h`) and vertical (tall, `h > w`): pointy top/bottom, flat left/right.
+ * - Circular (`w ≈ h`), vertical (tall, `h > w`), and compact icon-only
+ *   containers/buttons (`rounded-2xl`/`xl`/`lg`/`md` wrapping a single `<svg>`):
+ *   pointy top/bottom, flat left/right.
  *
  * For bordered elements, computes a padding-box `polygon(evenodd, ...)` mask
  * for `::before` (which uses `border-color: inherit` to stay live-synced with
@@ -17,6 +19,8 @@
  */
 
 type Point = [number, number];
+
+const MAX_ICON_HEX_SIZE_PX = 64;
 
 const HEX_SELECTOR = [
   ".rounded-full",
@@ -278,6 +282,33 @@ function clearElement(el: HTMLElement): void {
   }
 }
 
+function isSquareIconContainer(
+  el: HTMLElement,
+  w: number,
+  h: number,
+): boolean {
+  if (
+    el.tagName === "IMG" ||
+    el.tagName === "VIDEO" ||
+    el.tagName === "CANVAS"
+  ) {
+    return false;
+  }
+  const maxDim = Math.max(w, h);
+  if (maxDim > MAX_ICON_HEX_SIZE_PX) return false;
+  if (w > h * 1.15 || h > w * 1.6) return false;
+
+  if (el.children.length !== 1) return false;
+  if (el.children[0].tagName.toLowerCase() !== "svg") return false;
+  for (let i = 0; i < el.childNodes.length; i++) {
+    const node = el.childNodes[i];
+    if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function updateElement(el: HTMLElement): void {
   const spec = el.isConnected ? getShapeSpec(el) : null;
   if (!spec) {
@@ -316,9 +347,24 @@ function updateElement(el: HTMLElement): void {
       cs.overflowY === "auto" ||
       cs.overflowY === "scroll");
 
+  const isPromotedIconHex =
+    spec.kind === "oct" &&
+    !isFormControl &&
+    !isScrollContainer &&
+    spec.corners.tl > 0 &&
+    spec.corners.tr > 0 &&
+    spec.corners.br > 0 &&
+    spec.corners.bl > 0 &&
+    isSquareIconContainer(el, w, h);
+
   const { outer, inner } =
-    spec.kind === "hex"
-      ? buildHexPolygons(w, h, Math.max(bw, 1), spec.forceHorizontal)
+    spec.kind === "hex" || isPromotedIconHex
+      ? buildHexPolygons(
+          w,
+          h,
+          Math.max(bw, 1),
+          spec.kind === "hex" ? spec.forceHorizontal : false,
+        )
       : buildOctagonPolygons(w, h, Math.max(bw, 1), spec.corners);
 
   el.dataset.hexActive = "true";
@@ -477,6 +523,12 @@ export function startHexagonify(): void {
   mutationObserver = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (mutation.type === "childList") {
+        if (
+          mutation.target instanceof HTMLElement &&
+          tracked.has(mutation.target)
+        ) {
+          queueElement(mutation.target);
+        }
         mutation.addedNodes.forEach((node) => scanSubtree(node));
         mutation.removedNodes.forEach((node) => {
           if (node instanceof HTMLElement && tracked.has(node)) {

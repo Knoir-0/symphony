@@ -4281,69 +4281,76 @@ function NavButton({
   badgePulse?: boolean;
   showChevron?: boolean;
 }) {
+  if (collapsed) {
+    return (
+      <div className="relative w-full">
+        <button
+          type="button"
+          onClick={onClick}
+          title={badge ? `${label} (${badge})` : label}
+          aria-label={badge ? `${label} (${badge})` : label}
+          className={`relative flex items-center justify-center rounded-lg text-sm font-medium transition px-0 py-2.5 min-h-11 w-full ${
+            active
+              ? "bg-violet-500/15 text-violet-200"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60"
+          }`}
+        >
+          {icon}
+        </button>
+        {badge && (
+          <span
+            className={`pointer-events-none absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-zinc-900 border border-violet-400/40 text-[0.5625rem] leading-none font-mono text-violet-200 shadow-sm ${
+              badgePulse ? "animate-pulse" : ""
+            }`}
+          >
+            {badge}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   return (
     <button
       type="button"
       onClick={onClick}
-      title={collapsed ? (badge ? `${label} (${badge})` : label) : undefined}
       aria-label={badge ? `${label} (${badge})` : label}
-      className={`relative flex items-center rounded-lg text-sm font-medium transition ${
-        collapsed
-          ? "justify-center px-0 py-2.5 min-h-11 w-full"
-          : "justify-between gap-2 px-3 py-2.5 min-h-11"
-      } ${
+      className={`relative flex items-center justify-between gap-2 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
         active
           ? "bg-violet-500/15 text-violet-200"
           : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60"
       }`}
     >
-      {active && !collapsed && (
+      {active && (
         <span
           aria-hidden="true"
           className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-violet-500"
         />
       )}
-      {collapsed ? (
-        <>
-          {icon}
+      <span className="flex items-center gap-2.5 truncate">
+        {icon}
+        <span className="truncate">{label}</span>
+      </span>
+      {(badge || showChevron) && (
+        <span className="flex items-center gap-1.5 shrink-0">
           {badge && (
             <span
-              className={`pointer-events-none absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-zinc-900 border border-violet-400/40 text-[0.5625rem] leading-none font-mono text-violet-200 shadow-sm ${
-                badgePulse ? "animate-pulse" : ""
-              }`}
+              className={`hex-badge inline-flex items-center px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono ${
+                active
+                  ? "bg-violet-500/25 text-violet-200"
+                  : "bg-zinc-800 text-zinc-300"
+              } ${badgePulse ? "animate-pulse" : ""}`}
             >
               {badge}
             </span>
           )}
-        </>
-      ) : (
-        <>
-          <span className="flex items-center gap-2.5 truncate">
-            {icon}
-            <span className="truncate">{label}</span>
-          </span>
-          {(badge || showChevron) && (
-            <span className="flex items-center gap-1.5 shrink-0">
-              {badge && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono ${
-                    active
-                      ? "bg-violet-500/25 text-violet-200"
-                      : "bg-zinc-800 text-zinc-300"
-                  } ${badgePulse ? "animate-pulse" : ""}`}
-                >
-                  {badge}
-                </span>
-              )}
-              {showChevron && (
-                <ChevronRight
-                  className="h-3.5 w-3.5 text-zinc-500"
-                  aria-hidden="true"
-                />
-              )}
-            </span>
+          {showChevron && (
+            <ChevronRight
+              className="h-3.5 w-3.5 text-zinc-500"
+              aria-hidden="true"
+            />
           )}
-        </>
+        </span>
       )}
     </button>
   );

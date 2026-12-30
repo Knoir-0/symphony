@@ -190,10 +190,10 @@ export const FALLBACK_INVENTORY: ModelsInventorySnapshot = {
         display_name: "Qwen 4 35B-A3B (SSD Engram)",
         quantization: "UD-Q4_K_XL",
         param_billions: 35,
-        size_bytes: 36_239_364_384,
-        resident_size_bytes: 24_719_106_144,
+        size_bytes: 36_616_810_784,
+        resident_size_bytes: 25_096_552_544,
         sha256:
-          "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+          "a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce",
         recommended_context: 65536,
         download_url:
           "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",

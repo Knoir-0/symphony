@@ -307,7 +307,7 @@ mod tests {
         assert!(profile.cpu_cores >= 1);
 
         let catalog = curated_gguf_catalog();
-        assert!(catalog.len() >= 15);
+        assert!(catalog.len() >= 14);
         for item in &catalog {
             assert!(is_valid_sha256_hex(&item.sha256));
             assert!(item.size_bytes > 500_000_000);
@@ -457,10 +457,6 @@ CPU revision\t: 1
         );
         assert_eq!(fit_for("flint-v1.1-ud-q4_k_xl"), HardwareFitBadge::TooLarge);
         assert_eq!(
-            fit_for("qwen4-35b-a3b-ud-q5_k_xl"),
-            HardwareFitBadge::TooLarge
-        );
-        assert_eq!(
             fit_for("qwen3-coder-next-ud-q4_k_xl"),
             HardwareFitBadge::TooLarge
         );
@@ -543,13 +539,7 @@ CPU revision\t: 1
         assert_eq!(muse.evaluate_fit(18_000), HardwareFitBadge::Balanced);
         assert!(muse.supports_vision && muse.mmproj.is_some());
 
-        // On a 48 GB Mac with a 40 GiB wired Metal cap, both Qwen4 Q5 (~25.9 GiB resident)
-        // and Flint 1.1 (~23.4 GiB) fit as Balanced.
-        let qwen4_q5 = catalog
-            .iter()
-            .find(|m| m.model_id == "qwen4-35b-a3b-ud-q5_k_xl")
-            .expect("qwen4-35b-a3b-ud-q5_k_xl catalog entry present");
-        assert_eq!(qwen4_q5.evaluate_fit(40 * 1024), HardwareFitBadge::Balanced);
+        // On a 48 GB Mac with a 40 GiB wired Metal cap, Flint 1.1 (~23.4 GiB) fits as Balanced.
         let flint = catalog
             .iter()
             .find(|m| m.model_id == "flint-v1.1-ud-q4_k_xl")

@@ -815,7 +815,7 @@ export function ProjectTreePanel(props: ProjectTreePanelProps) {
                               </span>
                               {memoryCountByProject?.[proj.id] != null && (
                                 <span
-                                  className={`font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md shrink-0 ${
+                                  className={`hex-badge inline-flex items-center font-mono text-[0.625rem] px-1.5 py-0.5 rounded-md shrink-0 ${
                                     activeMemoryProjectId === proj.id
                                       ? "bg-violet-500/25 text-violet-200"
                                       : "bg-zinc-800/80 text-zinc-400"

@@ -1945,7 +1945,7 @@ export function OrchestrateView(props: OrchestrateViewProps) {
                     <span>Memory</span>
                   </span>
                   {memoryCountByProject[activeMemoryProject.id] != null && (
-                    <span className="font-mono text-[0.6875rem] px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 shrink-0">
+                    <span className="hex-badge inline-flex items-center font-mono text-[0.6875rem] px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-400 shrink-0">
                       {memoryCountByProject[activeMemoryProject.id]} note
                       {memoryCountByProject[activeMemoryProject.id] === 1
                         ? ""
