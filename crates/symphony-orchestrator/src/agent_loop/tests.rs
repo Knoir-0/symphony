@@ -5918,6 +5918,30 @@ fn concurrent_safe_tools_are_all_read_only_in_registry() {
         "file",
         &json!({"action": "delete"})
     ));
+    assert!(is_concurrent_safe_tool(
+        "memories",
+        &json!({"action": "list"})
+    ));
+    assert!(is_concurrent_safe_tool(
+        "memories",
+        &json!({"action": "search", "query": "arch"})
+    ));
+    assert!(is_concurrent_safe_tool(
+        "memory",
+        &json!({"action": "read", "key": "arch"})
+    ));
+    assert!(!is_concurrent_safe_tool(
+        "memory",
+        &json!({"action": "write", "key": "arch", "content": "x"})
+    ));
+    assert!(!is_concurrent_safe_tool(
+        "memory",
+        &json!({"action": "edit", "key": "arch"})
+    ));
+    assert!(!is_concurrent_safe_tool(
+        "memory",
+        &json!({"action": "delete", "key": "arch"})
+    ));
     assert!(is_concurrent_safe_tool("git", &json!({"action": "status"})));
     assert!(!is_concurrent_safe_tool(
         "git",
@@ -5967,9 +5991,16 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                 if messages.iter().any(|m| {
                     m.role == "tool"
                         && m.content.as_deref().is_some_and(|c| {
-                            c.contains("Workspace Memory:")
-                                && c.contains("`active-hypothesis`: race in worker loop")
-                                && c.contains("`repo-rule`: always run cargo fmt")
+                            c.contains("Workspace Memories:")
+                                && c.contains("`active-hypothesis`")
+                                && c.contains("`repo-rule`")
+                                && !c.contains("race in worker loop")
+                        })
+                }) && messages.iter().any(|m| {
+                    m.role == "tool"
+                        && m.content.as_deref().is_some_and(|c| {
+                            c.contains("Workspace Memory `active-hypothesis`")
+                                && c.contains("race in worker loop")
                         })
                 }) {
                     self.saw_recall_workspace.store(true, Ordering::SeqCst);
@@ -5983,7 +6014,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                                 id: "m1".into(),
                                 name: "memory".into(),
                                 arguments: json!({
-                                    "action": "save",
+                                    "action": "write",
                                     "key": "active-hypothesis",
                                     "content": "race in worker loop"
                                 }),
@@ -5993,7 +6024,7 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                                 id: "m2".into(),
                                 name: "memory".into(),
                                 arguments: json!({
-                                    "action": "save",
+                                    "action": "write",
                                     "key": "repo-rule",
                                     "content": "always run cargo fmt"
                                 }),
@@ -6007,12 +6038,23 @@ async fn scoped_memory_defaults_to_conversation_and_injects_on_next_turn() {
                     }),
                     1 => Ok(ToolChatCompletionOutput {
                         content: String::new(),
-                        tool_calls: vec![ToolCallRequest {
-                            id: "m3".into(),
-                            name: "memory".into(),
-                            arguments: json!({"action": "recall"}),
-                            thought_signature: None,
-                        }],
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                id: "m3".into(),
+                                name: "memories".into(),
+                                arguments: json!({"action": "list"}),
+                                thought_signature: None,
+                            },
+                            ToolCallRequest {
+                                id: "m4".into(),
+                                name: "memory".into(),
+                                arguments: json!({
+                                    "action": "read",
+                                    "key": "active-hypothesis"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
                         tokens_generated: 10,
                         tok_per_sec: 40.0,
                         model_id: "mock".into(),
@@ -8066,105 +8108,122 @@ async fn transcript_preserves_byte_identical_prefix_across_consecutive_user_turn
 }
 
 #[test]
-fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
-    use super::tool_dispatch::execute_memory_tool;
+fn memory_and_memories_tools_support_crud_edit_list_and_search() {
+    use super::tool_dispatch::{execute_memories_tool, execute_memory_tool};
     use std::time::Instant;
 
     let store = SymphonyStore::open_in_memory().unwrap();
     let ws = store
-        .register_workspace("mem-guard-ws", "/tmp/mem-guard-ws", "main")
+        .register_workspace("mem-split-ws", "/tmp/mem-split-ws", "main")
         .unwrap();
 
-    // 1. Initial save succeeds
+    // 1. Initial write creates entry with tags
     let out = execute_memory_tool(
         &store,
         ws.id,
         &json!({
-            "action": "save",
+            "action": "write",
             "key": "easter-eggs",
             "content": "Secret #1: cat",
             "tags": ["easter-egg", "launcher"]
         }),
         Instant::now(),
     );
-    assert!(out.success, "initial save should succeed: {}", out.output);
+    assert!(out.success, "initial write should succeed: {}", out.output);
 
-    // 2. Second save on same key without overwrite=true is rejected and preserves content
-    let blocked = execute_memory_tool(
+    // 2. Write on existing key overwrites cleanly
+    let overwritten = execute_memory_tool(
         &store,
         ws.id,
         &json!({
-            "action": "save",
+            "action": "write",
             "key": "easter-eggs",
-            "content": "Secret #2: dog"
-        }),
-        Instant::now(),
-    );
-    assert!(!blocked.success, "save without overwrite=true must fail");
-    assert!(blocked.output.contains("already exists"));
-    assert!(blocked.output.contains("action='append'"));
-    assert_eq!(
-        store
-            .get_workspace_memory_by_key(ws.id, "easter-eggs")
-            .unwrap()
-            .unwrap()
-            .content,
-        "Secret #1: cat"
-    );
-
-    // 3. Append adds to existing entry and merges tags without duplicates
-    let appended = execute_memory_tool(
-        &store,
-        ws.id,
-        &json!({
-            "action": "append",
-            "key": "easter-eggs",
-            "content": "Secret #2: dog",
-            "tags": ["launcher", "dog"]
+            "content": "Secret #1: cat\nSecret #2: dog",
+            "tags": ["easter-egg", "launcher"]
         }),
         Instant::now(),
     );
     assert!(
-        appended.success,
-        "append should succeed: {}",
-        appended.output
+        overwritten.success,
+        "overwrite write should succeed: {}",
+        overwritten.output
     );
-    let mem = store
-        .get_workspace_memory_by_key(ws.id, "easter-eggs")
-        .unwrap()
-        .unwrap();
-    assert_eq!(mem.content, "Secret #1: cat\n\nSecret #2: dog");
-    assert_eq!(mem.tags, vec!["easter-egg", "launcher", "dog"]);
+    assert!(overwritten.output.contains("Updated workspace memory"));
 
-    // 4. Append on missing key creates a new entry
+    // 3. Create a second entry for discovery & batch edit tests
     let created = execute_memory_tool(
         &store,
         ws.id,
         &json!({
-            "action": "append",
+            "action": "write",
             "key": "bug-report",
             "content": "== OPEN ==\nBUG-1: foo\n\n== CLOSED ==\n(none)",
             "tags": ["bugs"]
         }),
         Instant::now(),
     );
-    assert!(created.success, "append on missing key should create it");
+    assert!(created.success, "write on new key should succeed");
 
-    // 5. Recall by exact key returns only that entry
-    let recalled = execute_memory_tool(
+    // 4. Read by exact key returns only that entry; missing key errors clearly
+    let read = execute_memory_tool(
         &store,
         ws.id,
         &json!({
-            "action": "recall",
+            "action": "read",
             "key": "easter-eggs"
         }),
         Instant::now(),
     );
-    assert!(recalled.success);
-    assert!(recalled.output.contains("Secret #1: cat"));
-    assert!(!recalled.output.contains("BUG-1"));
+    assert!(read.success);
+    assert!(read.output.contains("Secret #1: cat"));
+    assert!(read.output.contains("Secret #2: dog"));
+    assert!(!read.output.contains("BUG-1"));
 
-    // 6. Edit supports atomic batch edits and preserves tags when omitted
+    let missing_key =
+        execute_memory_tool(&store, ws.id, &json!({ "action": "read" }), Instant::now());
+    assert!(!missing_key.success);
+    assert!(missing_key.output.contains("memories"));
+
+    // 5. `memories` list returns compact metadata (keys/tags/sizes) without full bodies
+    let listed = execute_memories_tool(&store, ws.id, &json!({ "action": "list" }), Instant::now());
+    assert!(listed.success);
+    assert!(listed
+        .output
+        .contains("`easter-eggs` [easter-egg, launcher]"));
+    assert!(listed.output.contains("`bug-report` [bugs]"));
+    assert!(!listed.output.contains("Secret #1: cat"));
+
+    let listed_by_tag = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "list", "tag": "bugs" }),
+        Instant::now(),
+    );
+    assert!(listed_by_tag.success);
+    assert!(listed_by_tag.output.contains("`bug-report`"));
+    assert!(!listed_by_tag.output.contains("`easter-eggs`"));
+
+    // 6. `memories` search matches across content/tags and returns compact excerpts
+    let searched = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "search", "query": "dog" }),
+        Instant::now(),
+    );
+    assert!(searched.success);
+    assert!(searched.output.contains("`easter-eggs`"));
+    assert!(searched.output.contains("Secret #2: dog"));
+    assert!(!searched.output.contains("`bug-report`"));
+
+    let empty_search = execute_memories_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "search" }),
+        Instant::now(),
+    );
+    assert!(!empty_search.success);
+
+    // 7. Edit supports atomic batch edits and preserves tags when omitted
     let edited = execute_memory_tool(
         &store,
         ws.id,
@@ -8193,7 +8252,7 @@ fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
     );
     assert_eq!(bug_mem.tags, vec!["bugs"]);
 
-    // 7. Failed batch edit is atomic (first edit does not persist when second fails)
+    // 8. Failed batch edit is atomic (first edit does not persist when second fails)
     let bad_edit = execute_memory_tool(
         &store,
         ws.id,
@@ -8208,6 +8267,7 @@ fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
         Instant::now(),
     );
     assert!(!bad_edit.success);
+    assert!(bad_edit.output.contains("memory(action='read'"));
     assert_eq!(
         store
             .get_workspace_memory_by_key(ws.id, "bug-report")
@@ -8217,34 +8277,12 @@ fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
         "== OPEN ==\n(none)\n\n== CLOSED ==\nBUG-1: fixed"
     );
 
-    // 8. Save with overwrite=true explicitly replaces the entry
-    let replaced = execute_memory_tool(
-        &store,
-        ws.id,
-        &json!({
-            "action": "save",
-            "key": "easter-eggs",
-            "content": "Consolidated secrets list",
-            "overwrite": true,
-            "tags": ["easter-egg"]
-        }),
-        Instant::now(),
-    );
-    assert!(replaced.success, "explicit overwrite should succeed");
-    assert!(replaced.output.contains("Replaced workspace memory"));
-    let updated = store
-        .get_workspace_memory_by_key(ws.id, "easter-eggs")
-        .unwrap()
-        .unwrap();
-    assert_eq!(updated.content, "Consolidated secrets list");
-    assert_eq!(updated.tags, vec!["easter-egg"]);
-
     // 9. Compaction placeholders are rejected
     let placeholder = execute_memory_tool(
         &store,
         ws.id,
         &json!({
-            "action": "append",
+            "action": "write",
             "key": "easter-eggs",
             "content": "[compacted: earlier notes]"
         }),
@@ -8252,6 +8290,19 @@ fn memory_tool_guards_overwrites_and_supports_append_edit_and_key_recall() {
     );
     assert!(!placeholder.success);
     assert!(placeholder.output.contains("compaction placeholder"));
+
+    // 10. Delete removes entry cleanly
+    let deleted = execute_memory_tool(
+        &store,
+        ws.id,
+        &json!({ "action": "delete", "key": "bug-report" }),
+        Instant::now(),
+    );
+    assert!(deleted.success);
+    assert!(store
+        .get_workspace_memory_by_key(ws.id, "bug-report")
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -8747,13 +8798,47 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
         "expected Workspace Memory guidance when memory tool is enabled"
     );
 
-    // Disabled: system prompt omits Workspace Memory guidance.
+    // Disabled: system prompt and turn context omit Workspace Memory when both tools are disabled.
+    store
+        .upsert_workspace_memory(cfg.workspace.id, "secret-note", "do not inject", vec![])
+        .unwrap();
     let sys_disabled = Arc::new(std::sync::Mutex::new(None));
-    let llm_disabled = CaptureSystemLlm {
+    let user_disabled = Arc::new(std::sync::Mutex::new(None));
+    struct CaptureSystemAndUserLlm {
+        system: Arc<std::sync::Mutex<Option<String>>>,
+        user: Arc<std::sync::Mutex<Option<String>>>,
+    }
+    impl AgentLlmPort for CaptureSystemAndUserLlm {
+        fn complete_turn<'a>(
+            &'a self,
+            messages: Vec<AgentChatMessage>,
+            _tools: Vec<Value>,
+        ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+            *self.system.lock().unwrap() = messages.first().and_then(|m| m.content.clone());
+            *self.user.lock().unwrap() = messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "user")
+                .and_then(|m| m.content.clone());
+            Box::pin(async {
+                Ok(ToolChatCompletionOutput {
+                    content: "done".into(),
+                    tool_calls: vec![],
+                    tokens_generated: 4,
+                    tok_per_sec: 10.0,
+                    model_id: "test".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+    let llm_disabled = CaptureSystemAndUserLlm {
         system: Arc::clone(&sys_disabled),
+        user: Arc::clone(&user_disabled),
     };
     let mut disabled = std::collections::BTreeSet::new();
     disabled.insert("memory".to_string());
+    disabled.insert("memories".to_string());
     let reg_disabled = ToolRegistry::with_builtins_and_disabled(&disabled);
     run_agent_loop(
         &cfg,
@@ -8778,6 +8863,11 @@ async fn workspace_memory_guidance_gated_on_memory_tool_availability() {
     let disabled_prompt = sys_disabled.lock().unwrap().clone().unwrap();
     assert!(
         !disabled_prompt.contains("Workspace Memory:"),
-        "expected Workspace Memory guidance to be omitted when memory tool is disabled"
+        "expected Workspace Memory guidance to be omitted when memory tools are disabled"
+    );
+    let disabled_user = user_disabled.lock().unwrap().clone().unwrap();
+    assert!(
+        !disabled_user.contains("Workspace Memories (") && !disabled_user.contains("secret-note"),
+        "expected turn context memory list to be omitted when memory tools are disabled"
     );
 }

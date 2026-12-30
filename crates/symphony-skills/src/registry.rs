@@ -238,10 +238,12 @@ impl ToolRegistry {
 
 /// Normalizes legacy split tool calls (`list_dir`, `find_files`, `grep_search`, `grep`,
 /// `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `copy_file`,
-/// `web_search`, `fetch_url`), shell-verb aliases (`ls`, `cat`, `mv`, `cp`, `rm`, `restore`),
-/// and common singular/plural `file`/`files` mixups into canonical `files` / `file` / `web`
-/// invocations so smaller local models don't burn turns on name mismatches while still passing
-/// through the exact same scoped permission checks.
+/// `web_search`, `fetch_url`, `recall_memory`, `save_memory`, `delete_memory`,
+/// `list_memories`, `search_memories`), shell-verb aliases (`ls`, `cat`, `mv`, `cp`, `rm`,
+/// `restore`), and common singular/plural `file`/`files` and `memory`/`memories` mixups into
+/// canonical `files` / `file` / `memories` / `memory` / `web` invocations so smaller local models
+/// don't burn turns on name mismatches while still passing through the exact same scoped
+/// permission checks.
 pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String, Value) {
     let with_action = |canonical: &str, action: &str| -> (String, Value) {
         let mut obj = arguments.as_object().cloned().unwrap_or_default();
@@ -253,6 +255,21 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         let mut obj = arguments.as_object().cloned().unwrap_or_default();
         obj.insert("action".to_string(), Value::String(action.to_string()));
         (canonical.to_string(), Value::Object(obj))
+    };
+    let has_non_empty = |field: &str| -> bool {
+        arguments
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let normalize_memory_recall = || -> (String, Value) {
+        if has_non_empty("key") {
+            with_forced_action("memory", "read")
+        } else if has_non_empty("query") || has_non_empty("pattern") {
+            with_forced_action("memories", "search")
+        } else {
+            with_forced_action("memories", "list")
+        }
     };
 
     match tool_name {
@@ -266,6 +283,11 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
         "move_file" | "mv" => with_action("file", "move"),
         "copy_file" | "cp" => with_action("file", "copy"),
         "revert_file" | "restore_file" => with_action("file", "revert"),
+        "recall_memory" => normalize_memory_recall(),
+        "save_memory" => with_forced_action("memory", "write"),
+        "delete_memory" => with_forced_action("memory", "delete"),
+        "list_memories" => with_forced_action("memories", "list"),
+        "search_memories" => with_forced_action("memories", "search"),
         "web_search" => with_action("web", "search"),
         "fetch_url" => with_action("web", "fetch"),
         "stackoverflow" | "stackoverflow_search" => {
@@ -411,6 +433,29 @@ pub fn normalize_legacy_tool_call(tool_name: &str, arguments: &Value) -> (String
                     "list"
                 };
                 with_action("files", inferred)
+            }
+        },
+        "memory" => match arguments.get("action").and_then(Value::as_str) {
+            Some("list") => ("memories".to_string(), arguments.clone()),
+            Some("search" | "find" | "grep") => with_forced_action("memories", "search"),
+            Some("recall") => normalize_memory_recall(),
+            Some("save") => with_forced_action("memory", "write"),
+            _ => ("memory".to_string(), arguments.clone()),
+        },
+        "memories" => match arguments.get("action").and_then(Value::as_str) {
+            Some("list" | "search") => ("memories".to_string(), arguments.clone()),
+            Some("find" | "grep") => with_forced_action("memories", "search"),
+            Some("recall") => normalize_memory_recall(),
+            Some("save") => with_forced_action("memory", "write"),
+            Some("read" | "write" | "edit" | "delete") => ("memory".to_string(), arguments.clone()),
+            Some(_) => ("memories".to_string(), arguments.clone()),
+            None => {
+                let inferred = if has_non_empty("query") || has_non_empty("pattern") {
+                    "search"
+                } else {
+                    "list"
+                };
+                with_action("memories", inferred)
             }
         },
         other => (other.to_string(), arguments.clone()),
@@ -574,8 +619,8 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             custom_tool_path: None,
         },
         ToolDefinition {
-            name: "memory".into(),
-            description: "Manage compact, durable workspace memory in SQLite (shared across chats and scheduled runs; no task logs or ephemeral notes). Actions: 'recall' (by exact 'key' or targeted 'query'), 'edit' (update in place), 'save' (new key, or overwrite=true to condense/replace), 'append' (use sparingly—avoid growing logs), or 'delete' (prune stale/duplicate entries).".into(),
+            name: "memories".into(),
+            description: "Read-only workspace memory discovery: 'list' keys/tags/sizes (optional 'tag') or 'search' keys/tags/content returning compact excerpts.".into(),
             category: ToolCategory::Memory,
             parameters_schema: json!({
                 "type": "object",
@@ -583,17 +628,41 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["recall", "save", "append", "edit", "delete"],
-                        "description": "Memory operation to perform."
+                        "enum": ["list", "search"],
+                        "description": "Operation: 'list' or 'search'."
                     },
-                    "key": { "type": "string", "description": "Short reusable topic key (required except 'recall'; reuse existing keys rather than duplicating)." },
-                    "content": { "type": "string", "description": "Brief distilled Markdown bullets for 'save'/'append' (no session logs or raw output)." },
-                    "overwrite": { "type": "boolean", "description": "For 'save': true to replace/condense an existing entry (default false; prefer 'edit' for small updates)." },
+                    "query": { "type": "string", "description": "For 'search': keyword query across keys, tags, and content." },
+                    "tag": { "type": "string", "description": "Optional tag filter." },
+                    "max_results": { "type": "integer", "description": "Max entries (1-200, default 50)." }
+                }
+            }),
+            permissions: vec![ToolPermission::Read],
+            read_only: true,
+            requires_code_exec: false,
+            enabled: true,
+            mcp_server: None,
+            custom_tool_path: None,
+        },
+        ToolDefinition {
+            name: "memory".into(),
+            description: "Single-entry durable workspace memory in SQLite (no task logs): 'read', 'write' (create/overwrite), 'edit' (surgical update), or 'delete'.".into(),
+            category: ToolCategory::Memory,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["action", "key"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["read", "write", "edit", "delete"],
+                        "description": "Memory operation."
+                    },
+                    "key": { "type": "string", "description": "Reusable topic key." },
+                    "content": { "type": "string", "description": "For 'write': concise Markdown bullets (prefer 'edit' for targeted updates)." },
                     "target": { "type": "string", "description": "For 'edit': exact existing text to replace." },
                     "replacement": { "type": "string", "description": "For 'edit': replacement text." },
                     "edits": {
                         "type": "array",
-                        "description": "For 'edit': optional atomic list of {target, replacement} pairs.",
+                        "description": "For 'edit': atomic list of {target, replacement} pairs.",
                         "items": {
                             "type": "object",
                             "required": ["target", "replacement"],
@@ -603,8 +672,7 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                             }
                         }
                     },
-                    "query": { "type": "string", "description": "Targeted keyword filter for 'recall' when 'key' is omitted (avoid omitting both)." },
-                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'save', 'append' (merged with existing tags), or 'edit' (replaces tags only if provided)." }
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional topic tags for 'write' or 'edit'." }
                 }
             }),
             permissions: vec![ToolPermission::Read],

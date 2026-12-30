@@ -226,7 +226,8 @@ where
                 )
             }
         }
-        "memory" => execute_memory_tool(store, config.workspace.id, &call.arguments, started),
+        "memories" => execute_memories_tool(store, config.workspace.id, &canon_args, started),
+        "memory" => execute_memory_tool(store, config.workspace.id, &canon_args, started),
         "symphony_status" => {
             execute_symphony_status(store, config, delegation_port, &call.arguments).await
         }
@@ -558,6 +559,34 @@ pub(super) fn summarize_tool_call_for_approval(canon_name: &str, canon_args: &Va
                 }
             }
         }
+        "memories" => {
+            let action = canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("list");
+            if action == "search" {
+                let q = canon_args
+                    .get("query")
+                    .or_else(|| canon_args.get("pattern"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                format!("memories search: {q}")
+            } else {
+                "memories list".to_string()
+            }
+        }
+        "memory" => {
+            let action = canon_args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let key = canon_args
+                .get("key")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("?");
+            format!("memory {action}: {key}")
+        }
         other => other.to_string(),
     }
 }
@@ -787,13 +816,17 @@ pub(super) fn evaluate_tool_call(
                 },
             }
         }
+        "memories" => policy.evaluate(&ToolInvocation::Memory {
+            action: MemoryAction::Recall,
+            scope: Some("workspace".to_string()),
+        }),
         "memory" => {
             let action = match canon_args
                 .get("action")
                 .and_then(Value::as_str)
-                .unwrap_or("recall")
+                .unwrap_or("read")
             {
-                "save" | "append" | "edit" => MemoryAction::Save,
+                "write" | "save" | "edit" => MemoryAction::Save,
                 "delete" => MemoryAction::Delete,
                 _ => MemoryAction::Recall,
             };
@@ -880,6 +913,178 @@ fn extract_memory_tags(arguments: &Value) -> Option<Vec<String>> {
     })
 }
 
+fn format_memory_tags(tags: &[String]) -> String {
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", tags.join(", "))
+    }
+}
+
+fn extract_memory_snippet(content: &str, query_lower: Option<&str>) -> String {
+    let chosen = query_lower
+        .and_then(|ql| {
+            content
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && line.to_ascii_lowercase().contains(ql))
+        })
+        .or_else(|| content.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or("");
+    const MAX_SNIPPET_CHARS: usize = 160;
+    let mut chars = chosen.chars();
+    let prefix: String = chars.by_ref().take(MAX_SNIPPET_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+pub(super) fn execute_memories_tool(
+    store: &SymphonyStore,
+    workspace_id: Uuid,
+    arguments: &Value,
+    started: Instant,
+) -> ToolExecutionOutput {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let tag = arguments
+        .get("tag")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let max_results = arguments
+        .get("max_results")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 200))
+        .unwrap_or(50);
+
+    match action {
+        "list" => {
+            let mut mems = match store.list_workspace_memories(workspace_id, None) {
+                Ok(m) => m,
+                Err(e) => {
+                    return ToolExecutionOutput::err(
+                        "memories",
+                        e.to_string(),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+            };
+            if let Some(t) = tag {
+                mems.retain(|m| m.tags.iter().any(|mt| mt.eq_ignore_ascii_case(t)));
+            }
+            if mems.is_empty() {
+                let msg = match tag {
+                    Some(t) => format!("No workspace memories found with tag `{t}`."),
+                    None => "No workspace memories found.".to_string(),
+                };
+                return ToolExecutionOutput::ok(
+                    "memories",
+                    msg,
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let total = mems.len();
+            let shown = total.min(max_results);
+            let mut lines = mems
+                .iter()
+                .take(shown)
+                .map(|m| {
+                    format!(
+                        "- `{}`{} ({} chars)",
+                        m.key,
+                        format_memory_tags(&m.tags),
+                        m.content.chars().count()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if total > shown {
+                lines.push_str(&format!("\n...({total} total; showing {shown})"));
+            }
+            ToolExecutionOutput::ok(
+                "memories",
+                format!("Workspace Memories:\n{lines}"),
+                started.elapsed().as_millis() as u64,
+            )
+        }
+        "search" => {
+            let query = arguments
+                .get("query")
+                .or_else(|| arguments.get("pattern"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if query.is_none() && tag.is_none() {
+                return ToolExecutionOutput::err(
+                    "memories",
+                    "memories search requires a non-empty 'query' (or 'tag'); use action='list' to list all keys",
+                    0,
+                );
+            }
+            let mut mems = match store.list_workspace_memories(workspace_id, query) {
+                Ok(m) => m,
+                Err(e) => {
+                    return ToolExecutionOutput::err(
+                        "memories",
+                        e.to_string(),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+            };
+            if let Some(t) = tag {
+                mems.retain(|m| m.tags.iter().any(|mt| mt.eq_ignore_ascii_case(t)));
+            }
+            if mems.is_empty() {
+                return ToolExecutionOutput::ok(
+                    "memories",
+                    "No matching workspace memories found.",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let query_lower = query.map(str::to_ascii_lowercase);
+            let total = mems.len();
+            let shown = total.min(max_results);
+            let mut lines = mems
+                .iter()
+                .take(shown)
+                .map(|m| {
+                    let snippet = extract_memory_snippet(&m.content, query_lower.as_deref());
+                    format!(
+                        "- `{}`{} ({} chars): {}",
+                        m.key,
+                        format_memory_tags(&m.tags),
+                        m.content.chars().count(),
+                        snippet
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if total > shown {
+                lines.push_str(&format!("\n...({total} total; showing {shown})"));
+            }
+            lines.push_str(
+                "\nUse `memory` (`action=\"read\"`, `key=\"...\"`) to read a full entry.",
+            );
+            ToolExecutionOutput::ok(
+                "memories",
+                format!("Matching Workspace Memories:\n{lines}"),
+                started.elapsed().as_millis() as u64,
+            )
+        }
+        other => ToolExecutionOutput::err(
+            "memories",
+            format!("unsupported memories action '{other}'; use list or search"),
+            0,
+        ),
+    }
+}
+
 pub(super) fn execute_memory_tool(
     store: &SymphonyStore,
     workspace_id: Uuid,
@@ -892,72 +1097,35 @@ pub(super) fn execute_memory_tool(
         .unwrap_or("")
         .trim();
     match action {
-        "save" => {
+        "read" => {
             let key = arguments
                 .get("key")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let content = arguments
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let overwrite = arguments
-                .get("overwrite")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let tags = extract_memory_tags(arguments).unwrap_or_default();
-            if key.is_empty() || content.is_empty() {
+            if key.is_empty() {
                 return ToolExecutionOutput::err(
                     "memory",
-                    "memory save requires non-empty 'key' and 'content'",
+                    "memory read requires a non-empty 'key'; use `memories` (`action=\"list\"` or `action=\"search\"`) to discover keys",
                     0,
                 );
             }
-            if content.contains("[compacted:") {
-                return ToolExecutionOutput::err(
+            match store.get_workspace_memory_by_key(workspace_id, key) {
+                Ok(Some(m)) => ToolExecutionOutput::ok(
                     "memory",
-                    "refusing to save compaction placeholder text ('[compacted: ...]') into workspace memory; provide real content",
-                    0,
-                );
-            }
-            let existing = match store.get_workspace_memory_by_key(workspace_id, key) {
-                Ok(m) => m,
-                Err(e) => {
-                    return ToolExecutionOutput::err(
-                        "memory",
-                        e.to_string(),
-                        started.elapsed().as_millis() as u64,
-                    );
-                }
-            };
-            if let Some(prev) = &existing {
-                if !overwrite {
-                    let prev_len = prev.content.chars().count();
-                    return ToolExecutionOutput::err(
-                        "memory",
-                        format!(
-                            "workspace memory `{key}` already exists ({prev_len} chars). Use action='append' to add to it, action='edit' for surgical changes, or pass overwrite=true to replace the entire entry."
-                        ),
-                        started.elapsed().as_millis() as u64,
-                    );
-                }
-            }
-            match store.upsert_workspace_memory(workspace_id, key, content, tags) {
-                Ok(mem) => {
-                    let msg = if let Some(prev) = existing {
-                        format!(
-                            "Replaced workspace memory `{}` ({} chars; previous {} chars).",
-                            mem.key,
-                            mem.content.chars().count(),
-                            prev.content.chars().count()
-                        )
-                    } else {
-                        format!("Saved workspace memory `{}` ({}).", mem.key, mem.id)
-                    };
-                    ToolExecutionOutput::ok("memory", msg, started.elapsed().as_millis() as u64)
-                }
+                    format!(
+                        "Workspace Memory `{}`{}:\n{}",
+                        m.key,
+                        format_memory_tags(&m.tags),
+                        m.content
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Ok(None) => ToolExecutionOutput::ok(
+                    "memory",
+                    format!("No workspace memory found with key `{key}`."),
+                    started.elapsed().as_millis() as u64,
+                ),
                 Err(e) => ToolExecutionOutput::err(
                     "memory",
                     e.to_string(),
@@ -965,7 +1133,7 @@ pub(super) fn execute_memory_tool(
                 ),
             }
         }
-        "append" => {
+        "write" => {
             let key = arguments
                 .get("key")
                 .and_then(Value::as_str)
@@ -976,18 +1144,18 @@ pub(super) fn execute_memory_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let new_tags = extract_memory_tags(arguments).unwrap_or_default();
+            let tags = extract_memory_tags(arguments).unwrap_or_default();
             if key.is_empty() || content.is_empty() {
                 return ToolExecutionOutput::err(
                     "memory",
-                    "memory append requires non-empty 'key' and 'content'",
+                    "memory write requires non-empty 'key' and 'content'",
                     0,
                 );
             }
             if content.contains("[compacted:") {
                 return ToolExecutionOutput::err(
                     "memory",
-                    "refusing to append compaction placeholder text ('[compacted: ...]') into workspace memory; provide real content",
+                    "refusing to write compaction placeholder text ('[compacted: ...]') into workspace memory; provide real content",
                     0,
                 );
             }
@@ -1001,33 +1169,18 @@ pub(super) fn execute_memory_tool(
                     );
                 }
             };
-            let (combined, merged_tags, existed) = if let Some(prev) = existing {
-                let mut tags = prev.tags;
-                for tag in new_tags {
-                    if !tags.iter().any(|t| t == &tag) {
-                        tags.push(tag);
-                    }
-                }
-                let combined = if prev.content.trim().is_empty() {
-                    content.to_string()
-                } else {
-                    format!("{}\n\n{}", prev.content.trim_end(), content)
-                };
-                (combined, tags, true)
-            } else {
-                (content.to_string(), new_tags, false)
-            };
-            match store.upsert_workspace_memory(workspace_id, key, &combined, merged_tags) {
+            match store.upsert_workspace_memory(workspace_id, key, content, tags) {
                 Ok(mem) => {
-                    let msg = if existed {
+                    let msg = if let Some(prev) = existing {
                         format!(
-                            "Appended to workspace memory `{}` (now {} chars).",
+                            "Updated workspace memory `{}` ({} chars; previous {} chars).",
                             mem.key,
-                            mem.content.chars().count()
+                            mem.content.chars().count(),
+                            prev.content.chars().count()
                         )
                     } else {
                         format!(
-                            "Created workspace memory `{}` ({} chars).",
+                            "Saved workspace memory `{}` ({} chars).",
                             mem.key,
                             mem.content.chars().count()
                         )
@@ -1135,7 +1288,7 @@ pub(super) fn execute_memory_tool(
                     return ToolExecutionOutput::err(
                         "memory",
                         format!(
-                            "workspace memory `{key}` not found; use action='save' or 'append' to create it"
+                            "workspace memory `{key}` not found; use action='write' to create it"
                         ),
                         started.elapsed().as_millis() as u64,
                     );
@@ -1156,7 +1309,7 @@ pub(super) fn execute_memory_tool(
                         return ToolExecutionOutput::err(
                             "memory",
                             format!(
-                                "memory edit #{idx} failed on `{key}`: target text not found; call memory(action='recall', key='{key}') to inspect current content"
+                                "memory edit #{idx} failed on `{key}`: target text not found; call memory(action='read', key='{key}') to inspect current content"
                             ),
                             started.elapsed().as_millis() as u64,
                         );
@@ -1205,11 +1358,6 @@ pub(super) fn execute_memory_tool(
                 ),
             }
         }
-        "recall" => {
-            let mut out = execute_recall_memory(store, workspace_id, arguments);
-            out.tool_name = "memory".to_string();
-            out
-        }
         "delete" => {
             let key = arguments
                 .get("key")
@@ -1243,69 +1391,8 @@ pub(super) fn execute_memory_tool(
         }
         other => ToolExecutionOutput::err(
             "memory",
-            format!(
-                "unsupported memory action '{other}'; use recall, save, append, edit, or delete"
-            ),
+            format!("unsupported memory action '{other}'; use read, write, edit, or delete"),
             0,
-        ),
-    }
-}
-
-pub(super) fn execute_recall_memory(
-    store: &SymphonyStore,
-    workspace_id: Uuid,
-    arguments: &Value,
-) -> ToolExecutionOutput {
-    let started = Instant::now();
-    if let Some(key) = arguments
-        .get("key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return match store.get_workspace_memory_by_key(workspace_id, key) {
-            Ok(Some(m)) => ToolExecutionOutput::ok(
-                "recall_memory",
-                format!("Workspace Memory:\n- `{}`: {}", m.key, m.content),
-                started.elapsed().as_millis() as u64,
-            ),
-            Ok(None) => ToolExecutionOutput::ok(
-                "recall_memory",
-                format!("No workspace memory found with key `{key}`."),
-                started.elapsed().as_millis() as u64,
-            ),
-            Err(e) => ToolExecutionOutput::err(
-                "recall_memory",
-                e.to_string(),
-                started.elapsed().as_millis() as u64,
-            ),
-        };
-    }
-
-    let query = arguments.get("query").and_then(Value::as_str);
-
-    match store.list_workspace_memories(workspace_id, query) {
-        Ok(mems) if !mems.is_empty() => {
-            let lines = mems
-                .iter()
-                .map(|m| format!("- `{}`: {}", m.key, m.content))
-                .collect::<Vec<_>>()
-                .join("\n");
-            ToolExecutionOutput::ok(
-                "recall_memory",
-                format!("Workspace Memory:\n{lines}"),
-                started.elapsed().as_millis() as u64,
-            )
-        }
-        Ok(_) => ToolExecutionOutput::ok(
-            "recall_memory",
-            "No workspace memories found.",
-            started.elapsed().as_millis() as u64,
-        ),
-        Err(e) => ToolExecutionOutput::err(
-            "recall_memory",
-            e.to_string(),
-            started.elapsed().as_millis() as u64,
         ),
     }
 }

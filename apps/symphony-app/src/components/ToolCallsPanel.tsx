@@ -121,6 +121,7 @@ function summarizeArguments(
     "name",
     "skill_name",
     "key",
+    "tag",
     "scope",
   ];
   for (const k of preferredKeys) {

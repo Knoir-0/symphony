@@ -413,7 +413,7 @@ pub struct AgentLoopContext<'a> {
 /// Executes a bounded multi-turn **Think → Tool Call → Observe → Repeat** agent loop.
 ///
 /// - Injects progressive-disclosure `SKILL.md` index + auto-matched skills + workspace memories.
-/// - Dispatches `load_skill`, `save_memory`, `recall_memory`, `mcp__*`, and built-in `symphony-exec` tools.
+/// - Dispatches `load_skill`, `memories`, `memory`, `mcp__*`, and built-in `symphony-exec` tools.
 /// - Optionally wires a [`SubagentDelegationPort`] and [`CancellationToken`] via [`AgentLoopContext`].
 /// - Persists every tool invocation in SQLite (`tool_invocations`) and emits `AgentLoopEvent`s for live UI traces.
 /// - Guards against infinite duplicate tool-call loops and enforces `max_turns`.
@@ -516,10 +516,16 @@ where
         }
     }
 
-    if allowed_tool_names.contains("memory") {
-        enriched_system.push_str(
-            "\n\nWorkspace Memory: Save only durable cross-session facts (preferences, decisions, gotchas)—never task logs, progress, or code-readable facts. Reuse keys, condense with `edit`/`save` (`overwrite: true`) instead of endlessly appending, `delete` stale notes, and `recall` selectively by `key`.",
-        );
+    let has_memory = allowed_tool_names.contains("memory");
+    let has_memories = allowed_tool_names.contains("memories");
+    if has_memory || has_memories {
+        let guidance = match (has_memories, has_memory) {
+            (true, true) => "\n\nWorkspace Memory: Store only durable cross-session facts (preferences, decisions, gotchas)—no task logs or code-readable facts. Use `memories` (`list`/`search`) and `memory` (`read`/`write`/`edit`/`delete`) by `key`.",
+            (true, false) => "\n\nWorkspace Memory: Use `memories` (`list`/`search`) to inspect durable cross-session workspace notes.",
+            (false, true) => "\n\nWorkspace Memory: Store only durable cross-session facts (preferences, decisions, gotchas)—no task logs or code-readable facts. Use `memory` (`read`/`write`/`edit`/`delete`) by `key`.",
+            (false, false) => unreachable!(),
+        };
+        enriched_system.push_str(guidance);
     }
 
     if allowed_tool_names
@@ -665,15 +671,17 @@ where
         }
     }
 
-    if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
-        if !memories.is_empty() {
-            let mut block = String::from(
-                "Workspace Memories (recall selectively by `key`; keep concise and prune stale entries):\n",
-            );
-            for m in &memories {
-                block.push_str(&format!("- `{}`\n", m.key));
+    if has_memory || has_memories {
+        if let Ok(memories) = store.list_workspace_memories(config.workspace.id, None) {
+            if !memories.is_empty() {
+                let mut block = String::from(
+                    "Workspace Memories (read selectively with `memory` `action=\"read\"` by `key`, or search with `memories`; keep concise and prune stale entries):\n",
+                );
+                for m in &memories {
+                    block.push_str(&format!("- `{}`\n", m.key));
+                }
+                turn_context_sections.push(block.trim_end().to_string());
             }
-            turn_context_sections.push(block.trim_end().to_string());
         }
     }
 
@@ -1430,6 +1438,22 @@ where
                                 ))
                             }));
                         }
+                    } else if canon_name == "memories" {
+                        let out = tool_dispatch::execute_memories_tool(
+                            store,
+                            config.workspace.id,
+                            &canon_args,
+                            Instant::now(),
+                        );
+                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
+                    } else if canon_name == "memory" {
+                        let out = tool_dispatch::execute_memory_tool(
+                            store,
+                            config.workspace.id,
+                            &canon_args,
+                            Instant::now(),
+                        );
+                        batch_futs.push(Box::pin(async move { BatchCallOutcome::Finished(out) }));
                     } else {
                         let exec_clone = Arc::clone(exec_port);
                         let workspace = config.workspace.clone();

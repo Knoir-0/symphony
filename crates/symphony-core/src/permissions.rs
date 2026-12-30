@@ -853,7 +853,7 @@ impl PermissionPolicy {
                 .decision
                     != PermissionDecision::Deny
             }
-            "memory" | "compact_context" | "load_skill" => true,
+            "memory" | "memories" | "compact_context" | "load_skill" => true,
             other if other.starts_with("mcp__") => {
                 let mut parts = other.splitn(3, "__");
                 let _ = parts.next();
