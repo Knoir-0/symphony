@@ -34,6 +34,150 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 10_000) return `${(tokens / 1000).toFixed(1)}k`;
+  if (tokens >= 1_000) return `${(tokens / 1000).toFixed(1)}k`;
+  return `${tokens}`;
+}
+
+interface CompactionStartMeta {
+  trigger?: string;
+  before_tokens?: number;
+  context_length?: number;
+  usage_pct?: number;
+}
+
+interface CompactionReportPayload {
+  trigger: string;
+  before_tokens: number;
+  after_tokens: number;
+  context_length?: number;
+  turns_trimmed: number;
+  modified_files?: string[];
+  snapshots?: string[];
+  handoff_summary: string;
+}
+
+function parseCompactionStartMeta(argsJson: string): CompactionStartMeta | null {
+  const parsed = parseArguments(argsJson);
+  if (!parsed) return null;
+  return {
+    trigger: typeof parsed.trigger === "string" ? parsed.trigger : undefined,
+    before_tokens:
+      typeof parsed.before_tokens === "number" ? parsed.before_tokens : undefined,
+    context_length:
+      typeof parsed.context_length === "number" ? parsed.context_length : undefined,
+    usage_pct: typeof parsed.usage_pct === "number" ? parsed.usage_pct : undefined,
+  };
+}
+
+function parseCompactionReport(outputPreview?: string): CompactionReportPayload | null {
+  if (!outputPreview) return null;
+  try {
+    const parsed = JSON.parse(outputPreview);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.before_tokens === "number" &&
+      typeof parsed.after_tokens === "number" &&
+      typeof parsed.handoff_summary === "string"
+    ) {
+      return parsed as CompactionReportPayload;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function compactionTriggerLabel(trigger?: string, usagePct?: number): string {
+  if (trigger === "auto") {
+    return usagePct != null ? `auto · ${usagePct}%` : "auto";
+  }
+  if (trigger === "overflow") return "overflow";
+  return "agent";
+}
+
+function CompactionDetails({ item }: { item: LiveToolCallItem }) {
+  const report = parseCompactionReport(item.output_preview);
+  if (!report) {
+    return <ToolCallDetails item={item} />;
+  }
+
+  const triggerText =
+    report.trigger === "auto"
+      ? "Auto (threshold)"
+      : report.trigger === "overflow"
+        ? "Auto (overflow recovery)"
+        : "Agent";
+  const beforePct =
+    report.context_length && report.context_length > 0
+      ? Math.min(100, Math.round((report.before_tokens * 100) / report.context_length))
+      : null;
+  const afterPct =
+    report.context_length && report.context_length > 0
+      ? Math.min(100, Math.round((report.after_tokens * 100) / report.context_length))
+      : null;
+  const modifiedFiles = report.modified_files ?? [];
+  const snapshots = report.snapshots ?? [];
+
+  return (
+    <div className="space-y-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[0.6875rem] font-mono text-zinc-400">
+        <span>
+          Trigger: <strong className="text-zinc-200 font-medium">{triggerText}</strong>
+        </span>
+        {beforePct != null && afterPct != null && report.context_length && (
+          <span>
+            Window:{" "}
+            <strong className="text-zinc-200 font-medium">
+              {beforePct}% → {afterPct}%
+            </strong>{" "}
+            ({formatCompactTokens(report.context_length)})
+          </span>
+        )}
+        <span>
+          Turns trimmed:{" "}
+          <strong className="text-zinc-200 font-medium">{report.turns_trimmed}</strong>
+        </span>
+      </div>
+
+      {(modifiedFiles.length > 0 || snapshots.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[0.625rem] uppercase tracking-wider text-zinc-500 mr-1">
+            Preserved:
+          </span>
+          {modifiedFiles.map((file) => (
+            <span
+              key={file}
+              className="px-1.5 py-0.5 rounded-md border border-zinc-700/70 bg-zinc-800/80 font-mono text-[0.6875rem] text-zinc-300"
+            >
+              {file}
+            </span>
+          ))}
+          {snapshots.map((snap) => (
+            <span
+              key={snap}
+              className="px-1.5 py-0.5 rounded-md border border-violet-400/35 bg-violet-500/15 font-mono text-[0.6875rem] text-violet-200"
+            >
+              snapshot: {snap}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2.5 space-y-1">
+        <div className="text-[0.625rem] uppercase tracking-wider font-medium text-zinc-400">
+          Handoff Summary
+        </div>
+        <div className="whitespace-pre-wrap leading-relaxed text-xs text-zinc-300">
+          {report.handoff_summary}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function parseArguments(argsJson: string): Record<string, unknown> | null {
   if (!argsJson || argsJson === "{}") return null;
   try {
@@ -863,6 +1007,78 @@ export function ActivityPanel({
     if (isSingle && single?.kind === "tool") {
       const item = single.item;
       const waitingNext = item.status !== "running" && isRunning;
+      if (item.tool_name === "compact") {
+        const meta = parseCompactionStartMeta(item.arguments_json);
+        const report = parseCompactionReport(item.output_preview);
+        const reductionPct =
+          report && report.before_tokens > 0
+            ? Math.max(
+                0,
+                Math.round(
+                  ((report.before_tokens - report.after_tokens) * 100) /
+                    report.before_tokens,
+                ),
+              )
+            : null;
+        return (
+          <div className="flex items-center gap-2 min-w-0">
+            {item.status === "running" ? (
+              <Loader2
+                className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+                aria-hidden="true"
+              />
+            ) : item.status === "succeeded" ? (
+              <CheckCircle2
+                className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+                aria-hidden="true"
+              />
+            ) : (
+              <XCircle
+                className="h-3.5 w-3.5 text-rose-400 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+            <span className="font-medium text-zinc-200 shrink-0">
+              {item.status === "running"
+                ? "Compacting context…"
+                : item.status === "succeeded"
+                  ? "Context compacted"
+                  : "Compaction failed"}
+            </span>
+            {item.status === "running" && (
+              <>
+                <span className="px-1.5 rounded border border-violet-400/35 bg-violet-500/15 font-mono text-[0.625rem] leading-4 text-violet-200 shrink-0">
+                  {compactionTriggerLabel(meta?.trigger, meta?.usage_pct)}
+                </span>
+                {meta?.before_tokens != null && meta?.context_length != null && (
+                  <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+                    {formatCompactTokens(meta.before_tokens)} /{" "}
+                    {formatCompactTokens(meta.context_length)}
+                  </span>
+                )}
+              </>
+            )}
+            {item.status === "succeeded" && report && (
+              <>
+                <span className="px-1.5 rounded border border-zinc-700/70 bg-zinc-800/80 font-mono text-[0.625rem] leading-4 text-zinc-200 shrink-0">
+                  {formatCompactTokens(report.before_tokens)} →{" "}
+                  {formatCompactTokens(report.after_tokens)}
+                </span>
+                {reductionPct != null && (
+                  <span className="font-mono text-[0.6875rem] text-emerald-400 shrink-0">
+                    −{reductionPct}%
+                  </span>
+                )}
+              </>
+            )}
+            {item.status === "failed" && item.output_preview && (
+              <span className="text-[0.6875rem] text-zinc-400 truncate">
+                {item.output_preview}
+              </span>
+            )}
+          </div>
+        );
+      }
       return (
         <div className="flex items-center gap-2 min-w-0">
           {item.is_skill ? (
@@ -935,6 +1151,32 @@ export function ActivityPanel({
     }
 
     if (runningTool) {
+      if (runningTool.tool_name === "compact") {
+        const meta = parseCompactionStartMeta(runningTool.arguments_json);
+        return (
+          <div className="flex items-center gap-2 min-w-0">
+            <Loader2
+              className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0"
+              aria-hidden="true"
+            />
+            <span className="font-medium text-zinc-200 shrink-0">
+              Compacting context…
+            </span>
+            <span className="px-1.5 rounded border border-violet-400/35 bg-violet-500/15 font-mono text-[0.625rem] leading-4 text-violet-200 shrink-0">
+              {compactionTriggerLabel(meta?.trigger, meta?.usage_pct)}
+            </span>
+            {meta?.before_tokens != null && meta?.context_length != null && (
+              <span className="font-mono text-[0.6875rem] text-zinc-400 truncate">
+                {formatCompactTokens(meta.before_tokens)} /{" "}
+                {formatCompactTokens(meta.context_length)}
+              </span>
+            )}
+            <span className="font-mono text-[0.6875rem] text-zinc-500 shrink-0">
+              ({countsSummary})
+            </span>
+          </div>
+        );
+      }
       const parsed = parseArguments(runningTool.arguments_json);
       const action = extractToolAction(parsed);
       const argSummary = summarizeArguments(parsed, action);
@@ -1106,7 +1348,11 @@ export function ActivityPanel({
 
           {isSingle && single?.kind === "tool" && !isSingleDelegation && (
             <div className="border-t border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5">
-              <ToolCallDetails item={single.item} />
+              {single.item.tool_name === "compact" ? (
+                <CompactionDetails item={single.item} />
+              ) : (
+                <ToolCallDetails item={single.item} />
+              )}
             </div>
           )}
 
@@ -1222,6 +1468,105 @@ export function ActivityPanel({
                       </div>
                     );
                   }
+                }
+
+                if (item.tool_name === "compact") {
+                  const meta = parseCompactionStartMeta(item.arguments_json);
+                  const report = parseCompactionReport(item.output_preview);
+                  const reductionPct =
+                    report && report.before_tokens > 0
+                      ? Math.max(
+                          0,
+                          Math.round(
+                            ((report.before_tokens - report.after_tokens) * 100) /
+                              report.before_tokens,
+                          ),
+                        )
+                      : null;
+                  const isExpanded = !!expandedItemIds[step.id];
+                  const hasDetails = Boolean(item.output_preview);
+                  return (
+                    <div key={step.id} className="px-2.5 py-1.5">
+                      <button
+                        type="button"
+                        disabled={!hasDetails}
+                        aria-expanded={hasDetails ? isExpanded : undefined}
+                        onClick={() => hasDetails && toggleItem(step.id)}
+                        className={`w-full flex items-center justify-between gap-2 text-left text-xs py-0.5 rounded px-1 transition ${
+                          hasDetails
+                            ? "cursor-pointer hover:bg-zinc-900/60 hover:text-zinc-100"
+                            : "cursor-default"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {item.status === "running" ? (
+                            <Loader2
+                              className="h-3 w-3 text-violet-400 animate-spin shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : item.status === "succeeded" ? (
+                            <CheckCircle2
+                              className="h-3 w-3 text-emerald-400 shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <XCircle
+                              className="h-3 w-3 text-rose-400 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="font-medium text-zinc-200 shrink-0">
+                            {item.status === "running"
+                              ? "Compacting context…"
+                              : item.status === "succeeded"
+                                ? "Context compacted"
+                                : "Compaction failed"}
+                          </span>
+                          {item.status === "running" && (
+                            <span className="px-1.5 rounded border border-violet-400/35 bg-violet-500/15 font-mono text-[0.625rem] leading-4 text-violet-200 shrink-0">
+                              {compactionTriggerLabel(meta?.trigger, meta?.usage_pct)}
+                            </span>
+                          )}
+                          {item.status === "succeeded" && report && (
+                            <>
+                              <span className="px-1.5 rounded border border-zinc-700/70 bg-zinc-800/80 font-mono text-[0.625rem] leading-4 text-zinc-200 shrink-0">
+                                {formatCompactTokens(report.before_tokens)} →{" "}
+                                {formatCompactTokens(report.after_tokens)}
+                              </span>
+                              {reductionPct != null && (
+                                <span className="font-mono text-[0.6875rem] text-emerald-400 shrink-0">
+                                  −{reductionPct}%
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 text-[0.6875rem] font-mono text-zinc-500">
+                          {item.duration_ms != null && item.duration_ms > 0 && (
+                            <span>{formatDuration(item.duration_ms)}</span>
+                          )}
+                          {hasDetails &&
+                            (isExpanded ? (
+                              <ChevronDown
+                                className="h-3 w-3 text-zinc-500"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRight
+                                className="h-3 w-3 text-zinc-500"
+                                aria-hidden="true"
+                              />
+                            ))}
+                        </div>
+                      </button>
+
+                      {isExpanded && hasDetails && (
+                        <div className="mt-1.5 mb-1 ml-6">
+                          <CompactionDetails item={item} />
+                        </div>
+                      )}
+                    </div>
+                  );
                 }
 
                 const parsedArgs = parseArguments(item.arguments_json);

@@ -458,6 +458,24 @@ fn list_scratch_snapshot_names_locked(
         .collect()
 }
 
+/// Lists all hidden scratch snapshot names currently saved for `scope` in Symphony's isolated
+/// internal checkpoint store. Returns an empty `Vec` if the internal store has not been initialized.
+pub fn list_scratch_snapshots(
+    store_git_dir: &Path,
+    workspace_root: &Path,
+    scope: &str,
+) -> Vec<String> {
+    if !store_git_dir.exists() {
+        return Vec::new();
+    }
+    let lock = store_mutex(store_git_dir);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(canon_root) = workspace_root.canonicalize() else {
+        return Vec::new();
+    };
+    list_scratch_snapshot_names_locked(store_git_dir, &canon_root, scope)
+}
+
 fn resolve_internal_target_ref_locked(
     store_git_dir: &Path,
     workspace_root: &Path,

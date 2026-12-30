@@ -1,4 +1,5 @@
 mod background_jobs;
+mod compaction;
 mod context;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,10 @@ use background_jobs::{
     build_backgroundable_tool_future, extract_background_flag, is_background_eligible,
     is_concurrent_safe_tool, partition_tool_batches, record_call_outcome, strip_background_arg,
     BackgroundJobManager, BatchCallOutcome, PendingResolution,
+};
+use compaction::{
+    execute_compaction_handoff, hard_compaction_threshold_tokens, is_context_overflow_error,
+    nudge_threshold_tokens, CompactionTrigger, ContextUsageTracker,
 };
 pub use context::strip_think_blocks;
 use context::{
@@ -269,6 +274,16 @@ pub trait AgentLlmPort: Send + Sync {
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<Value>,
     ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>>;
+
+    /// Silent internal completion (e.g., handoff compaction summarization) executed on the
+    /// active warm model without streaming deltas into the user-facing assistant bubble and
+    /// with thinking disabled for speed/token efficiency. Defaults to `complete_turn(messages, vec![])`.
+    fn complete_internal<'a>(
+        &'a self,
+        messages: Vec<AgentChatMessage>,
+    ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+        self.complete_turn(messages, Vec::new())
+    }
 }
 
 /// Raw `target_files` read snapshot carried on a [`SubagentTaskSpec`] so each selected worker
@@ -898,7 +913,54 @@ where
     let mut read_calls_since_mutation = 0usize;
     let mut read_thrash_nudged = false;
     let mut malformed_tool_call_recoveries = 0usize;
+    let mut usage_tracker = ContextUsageTracker::default();
+    let mut context_nudge_sent = false;
+    let mut turns_since_last_compaction: usize = 1;
+    let mut auto_overflow_compactions_in_row: usize = 0;
     let mut final_content;
+
+    // Pre-Turn 1 check: if a follow-up user turn arrives on a thread already at or above the
+    // hard context threshold, compact cleanly before invoking the model.
+    if messages.len() > 2 && !cancel_token.is_cancelled() {
+        if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+            let est_tokens = usage_tracker.estimate_used_tokens(&messages, &openai_tools);
+            if est_tokens >= hard_compaction_threshold_tokens(ctx_len) {
+                let pct = (est_tokens.saturating_mul(100) / ctx_len as usize).min(100);
+                let call_id = format!("compact_auto_pre_{}", Uuid::new_v4());
+                if let Ok(Some(outcome)) = execute_compaction_handoff(
+                    0,
+                    call_id,
+                    CompactionTrigger::AutoThreshold { pct },
+                    est_tokens,
+                    config,
+                    store,
+                    exec_port,
+                    llm_port,
+                    &mut messages,
+                    &openai_tools,
+                    &modified_files,
+                    &loaded_skills,
+                    &mut subagent_progress_rx,
+                    &cancel_token,
+                    &mut on_event,
+                )
+                .await
+                {
+                    total_tokens = total_tokens.saturating_add(outcome.tokens_generated);
+                    if outcome.tok_per_sec > 0.0 {
+                        last_tps = outcome.tok_per_sec;
+                    }
+                    if !outcome.model_id.is_empty() {
+                        last_model_id = outcome.model_id;
+                    }
+                    tool_calls_executed += 1;
+                    usage_tracker.reset();
+                    context_nudge_sent = false;
+                    turns_since_last_compaction = 0;
+                }
+            }
+        }
+    }
 
     loop {
         if cancel_token.is_cancelled() {
@@ -937,6 +999,59 @@ where
                     final_content = String::new();
                     break;
                 }
+                let can_retry_overflow = max_turns.map(|limit| turn < limit).unwrap_or(true)
+                    && messages.len() > 2
+                    && auto_overflow_compactions_in_row == 0
+                    && is_context_overflow_error(&err.to_string());
+                if can_retry_overflow {
+                    auto_overflow_compactions_in_row += 1;
+                    let est_tokens = usage_tracker.estimate_used_tokens(&messages, &openai_tools);
+                    let call_id = format!("compact_overflow_{}", Uuid::new_v4());
+                    match execute_compaction_handoff(
+                        turn,
+                        call_id,
+                        CompactionTrigger::AutoOverflow,
+                        est_tokens,
+                        config,
+                        store,
+                        exec_port,
+                        llm_port,
+                        &mut messages,
+                        &openai_tools,
+                        &modified_files,
+                        &loaded_skills,
+                        &mut subagent_progress_rx,
+                        &cancel_token,
+                        &mut on_event,
+                    )
+                    .await
+                    {
+                        Ok(Some(outcome)) => {
+                            total_tokens = total_tokens.saturating_add(outcome.tokens_generated);
+                            if outcome.tok_per_sec > 0.0 {
+                                last_tps = outcome.tok_per_sec;
+                            }
+                            if !outcome.model_id.is_empty() {
+                                last_model_id = outcome.model_id;
+                            }
+                            tool_calls_executed += 1;
+                            usage_tracker.reset();
+                            context_nudge_sent = false;
+                            turns_since_last_compaction = 0;
+                            recent_call_signatures.clear();
+                            consecutive_duplicate_turns = 0;
+                            reads_per_file_since_mutation.clear();
+                            read_calls_since_mutation = 0;
+                            read_thrash_nudged = false;
+                            continue;
+                        }
+                        Ok(None) => {
+                            final_content = String::new();
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
                 tracing::error!(
                     goal_id = %config.goal_id,
                     turn,
@@ -959,6 +1074,8 @@ where
         if !out.model_id.is_empty() {
             last_model_id = out.model_id.clone();
         }
+        auto_overflow_compactions_in_row = 0;
+        usage_tracker.record_llm_output(&out, messages.len());
 
         if cancel_token.is_cancelled() {
             final_content = out.content;
@@ -973,6 +1090,56 @@ where
                 let prose = strip_xml_tool_calls(&out.content);
                 let visible_prose = strip_think_blocks_for_history(&prose);
                 if visible_prose.is_none() {
+                    if can_continue && messages.len() > 2 && turns_since_last_compaction > 0 {
+                        let est_tokens =
+                            usage_tracker.estimate_used_tokens(&messages, &openai_tools);
+                        let call_id = format!("compact_overflow_{}", Uuid::new_v4());
+                        match execute_compaction_handoff(
+                            turn,
+                            call_id,
+                            CompactionTrigger::AutoOverflow,
+                            est_tokens,
+                            config,
+                            store,
+                            exec_port,
+                            llm_port,
+                            &mut messages,
+                            &openai_tools,
+                            &modified_files,
+                            &loaded_skills,
+                            &mut subagent_progress_rx,
+                            &cancel_token,
+                            &mut on_event,
+                        )
+                        .await
+                        {
+                            Ok(Some(outcome)) => {
+                                total_tokens =
+                                    total_tokens.saturating_add(outcome.tokens_generated);
+                                if outcome.tok_per_sec > 0.0 {
+                                    last_tps = outcome.tok_per_sec;
+                                }
+                                if !outcome.model_id.is_empty() {
+                                    last_model_id = outcome.model_id;
+                                }
+                                tool_calls_executed += 1;
+                                usage_tracker.reset();
+                                context_nudge_sent = false;
+                                turns_since_last_compaction = 0;
+                                recent_call_signatures.clear();
+                                consecutive_duplicate_turns = 0;
+                                reads_per_file_since_mutation.clear();
+                                read_calls_since_mutation = 0;
+                                read_thrash_nudged = false;
+                                continue;
+                            }
+                            Ok(None) => {
+                                final_content = String::new();
+                                break;
+                            }
+                            Err(_) => {}
+                        }
+                    }
                     tracing::warn!(
                         goal_id = %config.goal_id,
                         turn,
@@ -1083,8 +1250,20 @@ where
 
         let mut all_duplicates = true;
 
+        // Separate any `compact` calls so all other tool calls in this turn finish first
+        // before handing off to a fresh context window.
+        let mut regular_tool_calls = Vec::with_capacity(out.tool_calls.len());
+        let mut compact_tool_calls = Vec::new();
+        for call in &out.tool_calls {
+            if call.name == "compact" {
+                compact_tool_calls.push(call);
+            } else {
+                regular_tool_calls.push(call.clone());
+            }
+        }
+
         // Partition tool calls into consecutive concurrent-safe batches and serial steps.
-        let batches = partition_tool_batches(&out.tool_calls);
+        let batches = partition_tool_batches(&regular_tool_calls);
         let mut cancelled_in_tools = false;
         let mut approval_paused = false;
 
@@ -1799,6 +1978,190 @@ where
                 "Waiting for your approval on the gated action below before continuing.".to_string()
             };
             break;
+        }
+
+        // Handle explicit `compact` tool calls after all other tools in this turn completed.
+        if !compact_tool_calls.is_empty() {
+            let mut compacted_this_turn = false;
+            for (idx, call) in compact_tool_calls.iter().enumerate() {
+                if !allowed_tool_names.contains("compact") {
+                    let msg = format!(
+                        "tool 'compact' is not permitted in this mode (read_only={})",
+                        config.read_only
+                    );
+                    on_event(AgentLoopEvent::ToolStart {
+                        turn,
+                        call_id: call.id.clone(),
+                        tool_name: "compact".to_string(),
+                        arguments: json!({}),
+                    });
+                    on_event(AgentLoopEvent::ToolEnd {
+                        turn,
+                        call_id: call.id.clone(),
+                        tool_name: "compact".to_string(),
+                        success: false,
+                        duration_ms: 0,
+                        output_preview: msg.clone(),
+                        modified_files: Vec::new(),
+                    });
+                    messages.push(AgentChatMessage::tool_result(
+                        call.id.clone(),
+                        format!("ERROR: {msg}"),
+                    ));
+                    continue;
+                }
+                if idx > 0 || turns_since_last_compaction == 0 {
+                    let msg = "Context was just compacted. Continue working on the task before compacting again.".to_string();
+                    on_event(AgentLoopEvent::ToolStart {
+                        turn,
+                        call_id: call.id.clone(),
+                        tool_name: "compact".to_string(),
+                        arguments: json!({}),
+                    });
+                    on_event(AgentLoopEvent::ToolEnd {
+                        turn,
+                        call_id: call.id.clone(),
+                        tool_name: "compact".to_string(),
+                        success: false,
+                        duration_ms: 0,
+                        output_preview: msg.clone(),
+                        modified_files: Vec::new(),
+                    });
+                    messages.push(AgentChatMessage::tool_result(
+                        call.id.clone(),
+                        format!("ERROR: {msg}"),
+                    ));
+                    continue;
+                }
+                // Drop the just-appended assistant turn's trailing compact call from the
+                // handoff input if there were no other tool calls; otherwise keep tool results.
+                let before_tokens = usage_tracker.estimate_used_tokens(&messages, &openai_tools);
+                match execute_compaction_handoff(
+                    turn,
+                    call.id.clone(),
+                    CompactionTrigger::Agent,
+                    before_tokens,
+                    config,
+                    store,
+                    exec_port,
+                    llm_port,
+                    &mut messages,
+                    &openai_tools,
+                    &modified_files,
+                    &loaded_skills,
+                    &mut subagent_progress_rx,
+                    &cancel_token,
+                    &mut on_event,
+                )
+                .await
+                {
+                    Ok(Some(outcome)) => {
+                        total_tokens = total_tokens.saturating_add(outcome.tokens_generated);
+                        if outcome.tok_per_sec > 0.0 {
+                            last_tps = outcome.tok_per_sec;
+                        }
+                        if !outcome.model_id.is_empty() {
+                            last_model_id = outcome.model_id;
+                        }
+                        tool_calls_executed += 1;
+                        usage_tracker.reset();
+                        context_nudge_sent = false;
+                        turns_since_last_compaction = 0;
+                        recent_call_signatures.clear();
+                        consecutive_duplicate_turns = 0;
+                        reads_per_file_since_mutation.clear();
+                        read_calls_since_mutation = 0;
+                        read_thrash_nudged = false;
+                        compacted_this_turn = true;
+                        break;
+                    }
+                    Ok(None) => {
+                        compacted_this_turn = true;
+                        break;
+                    }
+                    Err(msg) => {
+                        messages.push(AgentChatMessage::tool_result(
+                            call.id.clone(),
+                            format!("ERROR: {msg}"),
+                        ));
+                    }
+                }
+            }
+            if cancel_token.is_cancelled() {
+                final_content = String::new();
+                break;
+            }
+            if compacted_this_turn {
+                continue;
+            }
+        }
+
+        turns_since_last_compaction = turns_since_last_compaction.saturating_add(1);
+
+        // Post-turn context budget check: force compaction at the hard threshold, or gently
+        // nudge at 80% without mutating earlier messages (KV-cache safe).
+        if let Some(ctx_len) = config.context_length.filter(|&c| c > 0) {
+            let can_continue = max_turns.map(|limit| turn < limit).unwrap_or(true);
+            let used_tokens = usage_tracker.estimate_used_tokens(&messages, &openai_tools);
+            let hard_threshold = hard_compaction_threshold_tokens(ctx_len);
+            let nudge_threshold = nudge_threshold_tokens(ctx_len);
+            let pct = (used_tokens.saturating_mul(100) / ctx_len as usize).min(100);
+
+            if used_tokens >= hard_threshold && turns_since_last_compaction > 0 && can_continue {
+                let call_id = format!("compact_auto_{}", Uuid::new_v4());
+                match execute_compaction_handoff(
+                    turn,
+                    call_id,
+                    CompactionTrigger::AutoThreshold { pct },
+                    used_tokens,
+                    config,
+                    store,
+                    exec_port,
+                    llm_port,
+                    &mut messages,
+                    &openai_tools,
+                    &modified_files,
+                    &loaded_skills,
+                    &mut subagent_progress_rx,
+                    &cancel_token,
+                    &mut on_event,
+                )
+                .await
+                {
+                    Ok(Some(outcome)) => {
+                        total_tokens = total_tokens.saturating_add(outcome.tokens_generated);
+                        if outcome.tok_per_sec > 0.0 {
+                            last_tps = outcome.tok_per_sec;
+                        }
+                        if !outcome.model_id.is_empty() {
+                            last_model_id = outcome.model_id;
+                        }
+                        tool_calls_executed += 1;
+                        usage_tracker.reset();
+                        context_nudge_sent = false;
+                        turns_since_last_compaction = 0;
+                        recent_call_signatures.clear();
+                        consecutive_duplicate_turns = 0;
+                        reads_per_file_since_mutation.clear();
+                        read_calls_since_mutation = 0;
+                        read_thrash_nudged = false;
+                        continue;
+                    }
+                    Ok(None) => {
+                        final_content = String::new();
+                        break;
+                    }
+                    Err(_) => {}
+                }
+            } else if used_tokens >= nudge_threshold && !context_nudge_sent {
+                context_nudge_sent = true;
+                push_user_notice(
+                    &mut messages,
+                    format!(
+                        "[System Notice] Context usage is around {pct}% ({used_tokens}/{ctx_len} tokens). Start wrapping up your current step or call `compact` to hand off into a fresh context window."
+                    ),
+                );
+            }
         }
 
         if all_duplicates {

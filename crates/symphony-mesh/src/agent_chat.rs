@@ -570,8 +570,15 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                     Ok(out)
                 }
                 InferenceRoute::Remote(peer_id) => {
-                    self.complete_turn_remote(peer_id, None, messages, openai_tools)
-                        .await
+                    self.complete_turn_remote(
+                        peer_id,
+                        None,
+                        messages,
+                        openai_tools,
+                        self.thinking_level,
+                        true,
+                    )
+                    .await
                 }
                 InferenceRoute::RemoteExternal {
                     peer_id,
@@ -580,7 +587,14 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
                 } => {
                     let proxy_hint = format_external_model_id(provider_id, model_id);
                     let mut out = self
-                        .complete_turn_remote(peer_id, Some(proxy_hint), messages, openai_tools)
+                        .complete_turn_remote(
+                            peer_id,
+                            Some(proxy_hint),
+                            messages,
+                            openai_tools,
+                            self.thinking_level,
+                            true,
+                        )
                         .await?;
                     out.model_id =
                         format_peer_external_model_id(peer_id.as_str(), provider_id, model_id);
@@ -632,6 +646,80 @@ impl AgentLlmPort for RoutedChatLlmAdapter {
             }
         })
     }
+
+    fn complete_internal<'a>(
+        &'a self,
+        messages: Vec<AgentChatMessage>,
+    ) -> BoxFuture<'a, Result<ToolChatCompletionOutput>> {
+        Box::pin(async move {
+            let silent_thinking = Some(ThinkingLevel::Off);
+            let empty_tools: Vec<Value> = Vec::new();
+            match &self.route {
+                InferenceRoute::Local => {
+                    let rt = &self.mesh.inner.runtime;
+                    rt.sync_thermal_throttle();
+                    rt.supervisor()
+                        .stream_chat_completion_with_tools(
+                            &messages,
+                            Some(&empty_tools),
+                            ChatCompletionOptions::new()
+                                .with_thinking(silent_thinking)
+                                .with_cancel(Some(self.cancel_token.clone())),
+                            |_| {},
+                        )
+                        .await
+                }
+                InferenceRoute::Remote(peer_id) => {
+                    self.complete_turn_remote(
+                        peer_id,
+                        None,
+                        messages,
+                        empty_tools,
+                        silent_thinking,
+                        false,
+                    )
+                    .await
+                }
+                InferenceRoute::RemoteExternal {
+                    peer_id,
+                    provider_id,
+                    model_id,
+                } => {
+                    let proxy_hint = format_external_model_id(provider_id, model_id);
+                    let mut out = self
+                        .complete_turn_remote(
+                            peer_id,
+                            Some(proxy_hint),
+                            messages,
+                            empty_tools,
+                            silent_thinking,
+                            false,
+                        )
+                        .await?;
+                    out.model_id =
+                        format_peer_external_model_id(peer_id.as_str(), provider_id, model_id);
+                    Ok(out)
+                }
+                InferenceRoute::External {
+                    provider_id,
+                    model_id,
+                } => {
+                    let rt = &self.mesh.inner.runtime;
+                    rt.stream_external_provider_chat(
+                        provider_id,
+                        model_id,
+                        &messages,
+                        &empty_tools,
+                        &ChatCompletionOptions::new()
+                            .with_thinking(silent_thinking)
+                            .with_cancel(Some(self.cancel_token.clone())),
+                        |_| {},
+                    )
+                    .await
+                }
+            }
+        })
+    }
 }
 
 impl RoutedChatLlmAdapter {
@@ -641,6 +729,8 @@ impl RoutedChatLlmAdapter {
         explicit_model_override: Option<String>,
         messages: Vec<AgentChatMessage>,
         openai_tools: Vec<Value>,
+        thinking_level: Option<ThinkingLevel>,
+        emit_deltas: bool,
     ) -> Result<ToolChatCompletionOutput> {
         let peer_entry = {
             let guard = self
@@ -701,7 +791,7 @@ impl RoutedChatLlmAdapter {
                     model_id: remote_model_hint,
                     temperature: Some(0.2),
                     stream: true,
-                    thinking_level: self.thinking_level,
+                    thinking_level,
                     agent_messages: messages,
                     tools: openai_tools,
                     goal_id: Some(self.goal_id),
@@ -760,7 +850,7 @@ impl RoutedChatLlmAdapter {
                             .await;
                     });
                     let tail = xml_filter.flush();
-                    if !tail.is_empty() {
+                    if emit_deltas && !tail.is_empty() {
                         emit_agent_event(
                             &self.mesh,
                             self.goal_id,
@@ -803,15 +893,17 @@ impl RoutedChatLlmAdapter {
                     if let Ok(evt) = serde_json::from_str::<RemoteChatSseEvent>(payload) {
                         match evt {
                             RemoteChatSseEvent::Delta { delta } => {
-                                let filtered = xml_filter.push(&delta);
-                                if !filtered.is_empty() {
-                                    emit_agent_event(
-                                        &self.mesh,
-                                        self.goal_id,
-                                        RemoteAgentChatSseEvent::Delta { delta: filtered },
-                                        self.tx.as_ref(),
-                                        true,
-                                    );
+                                if emit_deltas {
+                                    let filtered = xml_filter.push(&delta);
+                                    if !filtered.is_empty() {
+                                        emit_agent_event(
+                                            &self.mesh,
+                                            self.goal_id,
+                                            RemoteAgentChatSseEvent::Delta { delta: filtered },
+                                            self.tx.as_ref(),
+                                            true,
+                                        );
+                                    }
                                 }
                             }
                             RemoteChatSseEvent::Done { payload } => {

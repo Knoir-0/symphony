@@ -838,6 +838,12 @@ pub(super) fn evaluate_tool_call(
         "symphony_status" => policy.evaluate(&ToolInvocation::Orchestration {
             action: OrchestrationAction::Status,
         }),
+        "compact" => symphony_core::permissions::PolicyEvaluation {
+            decision: PermissionDecision::Allow,
+            matched_rule_id: None,
+            reason: "built-in context compaction tool".into(),
+            suggested_rule: None,
+        },
         "delegate_subtasks" => policy.evaluate(&ToolInvocation::Orchestration {
             action: OrchestrationAction::Delegate,
         }),

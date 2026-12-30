@@ -683,6 +683,22 @@ fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             custom_tool_path: None,
         },
         ToolDefinition {
+            name: "compact".into(),
+            description: "Compact conversation history into a concise handoff summary and continue in a fresh context window.".into(),
+            category: ToolCategory::Memory,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            permissions: vec![ToolPermission::Read],
+            read_only: true,
+            requires_code_exec: false,
+            enabled: true,
+            mcp_server: None,
+            custom_tool_path: None,
+        },
+        ToolDefinition {
             name: "symphony_status".into(),
             description: "Inspect Symphony LAN mesh devices/models/thermals ('mesh') or current workspace config/branch ('workspace').".into(),
             category: ToolCategory::Orchestration,

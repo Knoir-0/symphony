@@ -5,14 +5,14 @@ use symphony_core::domain::{GoalQuestionInput, QuestionOption};
 use symphony_inference::AgentChatMessage;
 
 #[derive(Debug, Clone)]
-struct ToolCallMeta {
-    name: String,
-    action: Option<String>,
-    path: Option<String>,
+pub(super) struct ToolCallMeta {
+    pub(super) name: String,
+    pub(super) action: Option<String>,
+    pub(super) path: Option<String>,
 }
 
 impl ToolCallMeta {
-    fn is_file_write(&self) -> bool {
+    pub(super) fn is_file_write(&self) -> bool {
         matches!(self.name.as_str(), "edit_file" | "write_file")
             || (self.name == "file"
                 && matches!(
@@ -22,7 +22,7 @@ impl ToolCallMeta {
     }
 }
 
-fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
+pub(super) fn parse_tool_call_meta(tc: &Value) -> Option<(String, ToolCallMeta)> {
     let id = tc.get("id").and_then(Value::as_str)?.to_string();
     let func = tc.get("function")?;
     let name = func.get("name").and_then(Value::as_str)?.to_string();
@@ -285,7 +285,7 @@ pub(crate) fn subagent_target_files_budget_for_ctx(worker_ctx: Option<u32>) -> u
 /// Allocates `total_budget` characters across file sizes via max-min fair water-filling so small
 /// files (e.g. `index.html`) take only what they need and larger files (e.g. `script.js`) receive
 /// all remaining budget instead of wasting unused equal-split headroom.
-fn allocate_file_char_budgets(needs: &[usize], total_budget: usize) -> Vec<usize> {
+pub(super) fn allocate_file_char_budgets(needs: &[usize], total_budget: usize) -> Vec<usize> {
     let mut alloc = vec![0usize; needs.len()];
     let mut unfilled: Vec<usize> = needs
         .iter()

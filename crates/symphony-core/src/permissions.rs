@@ -853,7 +853,7 @@ impl PermissionPolicy {
                 .decision
                     != PermissionDecision::Deny
             }
-            "memory" | "memories" | "load_skill" => true,
+            "memory" | "memories" | "load_skill" | "compact" => true,
             other if other.starts_with("mcp__") => {
                 let mut parts = other.splitn(3, "__");
                 let _ = parts.next();
@@ -1255,7 +1255,7 @@ fn evaluate_subagent_preset(
                 ))
             }
         }
-        ToolInvocation::Tool { name } if name == "load_skill" => {
+        ToolInvocation::Tool { name } if name == "load_skill" || name == "compact" => {
             allow("utility tool allowed for subagent")
         }
         _ => deny("operation is not permitted for delegated subagents"),

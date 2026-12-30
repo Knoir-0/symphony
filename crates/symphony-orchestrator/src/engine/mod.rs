@@ -235,6 +235,15 @@ pub trait WorkspaceExecPort: Send + Sync {
             ))
         })
     }
+
+    /// Lists hidden scratch snapshot names saved in the internal checkpoint store for this session.
+    fn list_scratch_snapshots(
+        &self,
+        _workspace: RegisteredWorkspace,
+        _worktree_path: String,
+    ) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// Wraps a `WorkspaceExecPort` with a per-worktree async mutex that serializes mutating tool
@@ -318,6 +327,14 @@ impl WorkspaceExecPort for WorktreeWriteLockExecPort {
                     .await
             }
         })
+    }
+
+    fn list_scratch_snapshots(
+        &self,
+        workspace: RegisteredWorkspace,
+        worktree_path: String,
+    ) -> BoxFuture<'_, Result<Vec<String>>> {
+        self.inner.list_scratch_snapshots(workspace, worktree_path)
     }
 }
 

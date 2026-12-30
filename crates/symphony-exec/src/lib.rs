@@ -23,11 +23,11 @@ pub use agent_tools::{
 pub use checkpoints::{
     checkpoint_store_dir, create_checkpoint_commit, create_scratch_snapshot,
     diff_against_internal_ref, ensure_internal_checkpoint_repo, get_checkpoint_file_diff,
-    list_dirty_internal_files, prune_scratch_snapshots, revert_file_from_internal_ref,
-    sync_turn_baseline, undo_checkpoint_commits, validate_confined_checkpoint_path,
-    worktree_checkpoint_store_dir, CheckpointFileStat, CreateCheckpointCommitRequest,
-    CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome, RevertFileOutcome,
-    ScratchSnapshotInfo, UndoTargetCommit, MAX_BASELINE_FILE_BYTES,
+    list_dirty_internal_files, list_scratch_snapshots, prune_scratch_snapshots,
+    revert_file_from_internal_ref, sync_turn_baseline, undo_checkpoint_commits,
+    validate_confined_checkpoint_path, worktree_checkpoint_store_dir, CheckpointFileStat,
+    CreateCheckpointCommitRequest, CreatedCheckpointCommit, GitUndoConflict, GitUndoOutcome,
+    RevertFileOutcome, ScratchSnapshotInfo, UndoTargetCommit, MAX_BASELINE_FILE_BYTES,
 };
 pub use ingest::truncate_head_tail;
 pub use js_runtime::{
