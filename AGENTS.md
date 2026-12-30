@@ -1,20 +1,13 @@
 # Repository Agent Guidelines
 
-## Workflow & Approval Gates
+## Workflow: Ground -> Iterative Planning <-> Visual Designing -> Execute
 
-Follow these rules in order before commencing work:
-
-1. **Read core docs first.** Always read `README.md` and `DESIGN.md` before commencing work.
-2. **No unsolicited redesigns.** Default to minimal, surgical changes within the existing architecture and UI. Never redesign, rewrite, or replace existing UI views, core architecture, state machines, protocols, or data models unless the user explicitly asks for a redesign.
-3. **Always lead with interactive HTML UI mock-ups for visual changes.** Whenever the user asks for any visual or UI change (`apps/symphony-app/src/App.tsx`, `components/`, `index.css`, `theme.ts`) — whether a new view, layout tweak, style adjustment, or comparing options:
-   - **Lead with the mock-up(s) in your first response** — do not edit any source files first, and do not hold back mock-ups behind text-only planning or abstract visual questions.
-   - **Use interactive HTML/CSS previews (generative UI), never static raster images** (do not use image-generation tools for UI mock-ups).
-   - Present the interactive preview(s) for approval, pair them with any concise clarifying questions if needed, and wait for explicit user approval before writing code.
-   - Never implement visual changes first and ask for approval afterwards.
-   - Only skip mock-ups for purely non-visual plumbing (`src/api/`, `src/types.ts`, `src/orchestrateTimeline.ts`, `src/hooks/`) or when the user explicitly asks to skip mock-ups.
-4. **Clarify before coding.** If a request is ambiguous, under-specified, or has multiple reasonable approaches, ask concise clarifying questions before editing any files (for visual requests, still lead with mock-ups per Rule 3 alongside any clarifying questions). Never guess unclear requirements and start implementing.
-5. **Plan and wait before editing.** For any non-trivial change (touching more than 1–2 files, changing behavior across crates/layers, modifying IPC/mesh/database schemas, or altering architecture), present a brief plan (scope, files, tradeoffs) and **wait for explicit user approval before editing any code**.
-6. **Keep changes strictly scoped.** Only modify code required for the approved task. Do not refactor unrelated code in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and never add silent fallbacks, stubbed implementations, or swallowed errors to work around failures.
+1. **Ground in code first.** Read `README.md` and `DESIGN.md`, and inspect the actual relevant crates/files before proposing anything. Never guess architecture, existing behavior, or security boundaries.
+2. **Iterative planning <-> visual designing (zero source edits):**
+   - **Plan:** Discuss architecture, files, and tradeoffs in plain text. For anything with security implications (permissions, auth, mTLS/mesh, code/shell exec, filesystem/worktrees, secrets, tool/network access), explicitly work through trust boundaries, attack surface, and fail-closed defaults before locking the plan.
+   - **Visual design:** When UI is involved (`App.tsx`, `components/`, `index.css`, `theme.ts`), pair planning with interactive HTML/CSS previews (generative UI, never raster images) so plan and UI evolve together. Skip for purely non-visual changes or if asked.
+   - **No shortcutting the loop:** Never replace open-ended planning or security design with a shallow multiple-choice questionnaire (`ask_question`), never assume unstated requirements, and never treat feedback or answered questions as permission to code. Stay in this loop until the user explicitly approves execution.
+3. **Execute (only after explicit approval).** Implement strictly what was approved — minimal, surgical changes, no unsolicited redesigns, no unrelated refactoring in large files (`App.tsx`, `OrchestrateView.tsx`, `AutomateView.tsx`, `symphony-orchestrator/src/lib.rs`, `supervisor.rs`), and no silent fallbacks or swallowed errors.
 
 ## Workspace Overview
 
